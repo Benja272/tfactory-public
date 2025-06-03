@@ -1,0 +1,617 @@
+---
+description: 
+globs: 
+alwaysApply: false
+---
+**Specification: Requirements for Implementing the EDGE Bid–Ask Spread Estimator**
+
+Below is a comprehensive list of requirements and guidelines for integrating the EDGE (Efficient Differential Generalized) bid–ask spread estimator into your modular algorithmic trading library (using yfinance for equities and ccxt for crypto data). This specification is written in English and assumes you will source daily (or intraday) OHLC data from Yahoo Finance (for stocks) and an equivalent trade-based feed for cryptocurrencies.
+
+---
+
+## 1. Purpose and Context
+
+The EDGE estimator provides a bias‐corrected, minimum‐variance estimate of the effective bid–ask spread using only OHLC price data. In a backtesting context—both for stocks (via Yahoo Finance) and for cryptocurrencies (via ccxt)—incorporating an accurate spread estimate is critical to:
+
+* Simulate trading costs more realistically (slippage and implicit spread).
+* Improve signal adjustments (e.g., filter out false signals caused by wide spreads).
+* Compare strategies across assets with differing liquidity profiles.
+
+---
+
+## 2. High‐Level Assumptions
+
+Before implementing EDGE, you must confirm that the following core assumptions hold (or are acceptably approximated) by your data sources and market environment:
+
+1. **OHLC Data Originates from Executed Trades**
+
+   * For equities: Yahoo Finance’s daily (or intraday) OHLC fields must be computed from actual transaction records (first trade of the interval → Open; highest trade price → High; lowest trade price → Low; last trade of the interval → Close).
+   * For cryptocurrencies: ccxt (or equivalent exchange APIs) should supply “candles” aggregated exclusively from executed trades on a single exchange (or, if you combine multiple exchanges, ensure you merge only trades into the same timestamp bins).
+   * **Rationale:** EDGE’s bias‐correction terms ($\pi_o,\pi_c$) rely on measuring the probability that the open (or previous close) equals the high/low *among trades*. Including quotes that were never executed invalidates the analytic correction and introduces bias.
+
+2. **Discrete‐Time Observation**
+
+   * The estimator presumes that, within each interval (e.g., calendar day or *n*‐minute bar), there may be zero or more trades. If an interval has only one trade (or all trades at the same price), the “$\tau=0$” correction flags it.
+   * You must have enough nonzero‐$\tau$ intervals (i.e., intervals where high, low, open/close come from distinct trades) within each estimation window to estimate probabilities like $\Pr(o_t = h_t \mid \tau_t=1)$ reliably.
+
+3. **Statistical Independence (Approximate)**
+
+   * EDGE’s derivation assumes that:
+
+     * Fundamental‐price returns (log‐price changes absent the bid–ask bounce) are uncorrelated over consecutive intervals.
+     * The “bounce” component—$\frac{D_t\,S_t}{2}$ where $D_t\in\{\pm1\}$—is uncorrelated with the fundamental‐return innovation and serially uncorrelated across intervals conditional on $\tau_t=1$.
+   * In practice, check for excessive autocorrelation in returns or persistent “inventory” effects that could slightly violate these assumptions. If your data (especially for low‐liquidity cryptos) show strong return autocorrelation at the chosen interval, consider using shorter bars or an alternative estimator.
+
+4. **Stationarity within Each Estimation Window**
+
+   * EDGE produces a single scalar $\widehat S_{\text{EDGE}}$ per estimation window (e.g., a rolling 20‐day window or a fixed calendar month). Within that window, liquidity characteristics (average spread relative to volatility) should be roughly stable.
+   * If your asset experiences abrupt liquidity regime shifts (e.g., a token listing event or halving), shorten your estimation window around that period or reset $\pi_o,\pi_c$ more frequently.
+
+---
+
+## 3. Data Requirements
+
+### 3.1 Asset Coverage
+
+* **Equities (via yfinance)**
+
+  * Tickers must correspond to U.S. exchanges or other venues where Yahoo aggregates trade data (e.g., “AAPL”, “MSFT”, “TSLA”).
+  * Use the “History → Download” API or `yfinance.Ticker.history()` method to obtain:
+
+    * `Open`, `High`, `Low`, `Close` (unadjusted), and optionally `Adj Close` for corporate‐action corrections.
+    * All prices must derive from actual trades. (Yahoo Finance’s historical data for listed equities is trade‐based by default.)
+
+* **Cryptocurrencies (via ccxt)**
+
+  * For each trading pair (e.g., “BTC/USDT” on Binance), fetch OHLC “candles” at your desired resolution (daily, 1‐hour, 15‐min, etc.) via `exchange.fetch_ohlcv(symbol, timeframe, since, limit)`.
+  * Confirm that ccxt’s OHLC candles come from executed‐trades aggregation (almost all major exchanges do). Do not use “order book mid‐price” as OHLC; that violates the “trade‐only” requirement.
+
+### 3.2 Timeframe and Granularity
+
+* Decide on a fixed interval (e.g., **1‐day bars** for monthly backtests, or **1‐hour bars** for intraday crypto arbitrage).
+
+* For each interval $t$, record:
+
+  * $o_t = \ln(\text{Open}_t)$
+  * $h_t = \ln(\text{High}_t)$
+  * $l_t = \ln(\text{Low}_t)$
+  * $c_t = \ln(\text{Close}_t)$
+  * Also store $c_{t-1}$ from the prior interval for use in formulas.
+
+* **Minimum Data Frequency**
+
+  * Because the bias‐correction factors ($\pi_o,\pi_c$) require nonzero $\tau$ observations, ensure that your resolution is not so high that many bars have zero or single trades. For low‐volume altcoins, a **daily** bar might still have $\tau=0$ frequently; consider switching to a **4‐hour** or **12‐hour** bar if needed.
+
+### 3.3 Historical Window Size
+
+* To estimate probabilities $\Pr(o_t = h_t \mid \tau_t=1)$ and $\Pr(c_{t-1} = h_{t-1} \mid \tau_t=1)$ with reasonable accuracy, each estimation window should contain at least **20–30 nonzero‐$\tau$** intervals.
+* **Recommendation:** Use a rolling window of **N intervals** where $N\geq 30$ for liquid assets. For less liquid cryptos, expand the window or reduce the frequency until you consistently get at least 20 intervals with $\tau=1$.
+
+---
+
+## 4. Preprocessing Steps
+
+1. **Fetch Raw OHLC Data**
+
+   * Equities:
+
+     ```python
+     import yfinance as yf
+     df = yf.Ticker("AAPL").history(period="2y", interval="1d")
+     # df has columns: Open, High, Low, Close, Volume, Dividends, Stock Splits
+     ```
+   * Crypto:
+
+     ```python
+     import ccxt
+     exchange = ccxt.binance()
+     ohlcv = exchange.fetch_ohlcv("BTC/USDT", timeframe="1h", since=...)
+     # ohlcv columns: [timestamp, open, high, low, close, volume]
+     df = pd.DataFrame(ohlcv, columns=["timestamp", "Open", "High", "Low", "Close", "Volume"])
+     ```
+
+2. **Convert Prices to Natural Logarithms**
+
+   * Create new columns:
+
+     ```python
+     df["o"] = np.log(df["Open"])
+     df["h"] = np.log(df["High"])
+     df["l"] = np.log(df["Low"])
+     df["c"] = np.log(df["Close"])
+     ```
+
+3. **Compute Mid‐Price $\eta_t$ and Lagged Variables**
+
+   * $\eta_t = (h_t + l_t)/2$
+   * Lagged mid‐price and lagged close:
+
+     ```python
+     df["eta"] = 0.5 * (df["h"] + df["l"])
+     df["eta_prev"] = df["eta"].shift(1)
+     df["c_prev"]   = df["c"].shift(1)
+     ```
+
+4. **Identify Intervals with Active Trading ($\tau_t$)**
+
+   * An interval has $\tau_t=1$ if there was at least one price change (i.e., high ≠ low or close$_{t-1}$ ≠ open$_t$). In log terms:
+
+     ```python
+     # condition1: high != low
+     cond1 = (df["High"] != df["Low"])
+     # condition2: open_t != close_{t-1}
+     cond2 = (df["Open"] != df["Close"].shift(1))
+     df["tau"] = ((cond1 | cond2).astype(int))
+     ```
+   * If $\tau_t=0$, then $o_t = h_t = l_t = c_{t-1}$, implying no price movement (e.g., zero or one trade at the same price). Those intervals contribute no information to the spread estimate; you can set their $x_{1,t},x_{2,t}$ to zero or simply exclude them from moment calculations.
+
+---
+
+## 5. Estimation of Bias‐Correction Coefficients ($\pi_o,\pi_c$)
+
+Within each estimation window (e.g., the past **M** intervals), do:
+
+1. **Filter to $\tau=1$ Subset**
+
+   ```python
+   window_df = df.loc[start_idx : end_idx]      # rolling window slice
+   df_tau1    = window_df[window_df["tau"] == 1]  # at least one price move
+   ```
+
+2. **Calculate $\Pr(o_t = h_t \mid \tau_t=1)$ and $\Pr(o_t = l_t \mid \tau_t=1)$**
+
+   * Count how many intervals in the window satisfy $o_t = h_t$ (in log scale: `df_tau1["o"] == df_tau1["h"]`), divided by `len(df_tau1)`.
+
+     ```python
+     p_o_h = (df_tau1["o"] == df_tau1["h"]).sum() / len(df_tau1)
+     p_o_l = (df_tau1["o"] == df_tau1["l"]).sum() / len(df_tau1)
+     ```
+   * Compute denominator for $\pi_o$:
+
+     $$
+       \text{denom}_o = [\,1 - p_{o\to h}\,] + [\,1 - p_{o\to l}\,]\,.
+     $$
+
+     ```python
+     denom_o = (1 - p_o_h) + (1 - p_o_l)
+     ```
+   * Set
+
+     $$
+       \pi_o = -\frac{8}{\,\text{denom}_o\,}\,.
+     $$
+
+     ```python
+     pi_o = -8.0 / denom_o
+     ```
+
+3. **Calculate $\Pr(c_{t-1} = h_{t-1} \mid \tau_t=1)$ and $\Pr(c_{t-1} = l_{t-1} \mid \tau_t=1)$**
+
+   * We need to check, among all intervals with $\tau=1$, how often the **previous close** equals the **previous‐interval high** (and similarly for low). Since our DataFrame has aligned rows for interval $t$ and $t-1$:
+
+     ```python
+     # First, restrict to intervals t where tau_t = 1, AND t-1 exists.
+     df_tau1 = df_tau1.dropna(subset=["c_prev", "h_prev", "l_prev"])
+     # Now test: c_{t-1} == h_{t-1}, c_{t-1} == l_{t-1}
+     p_c_h = (df_tau1["c_prev"] == df_tau1["h"].shift(1)).sum() / len(df_tau1)
+     p_c_l = (df_tau1["c_prev"] == df_tau1["l"].shift(1)).sum() / len(df_tau1)
+     denom_c = (1 - p_c_h) + (1 - p_c_l)
+     pi_c   = -8.0 / denom_c
+     ```
+   * Note: you may need to create `h_prev = df["h"].shift(1)` and `l_prev = df["l"].shift(1)` before slicing into `df_tau1` so that you compare the prior‐interval high/low directly.
+
+4. **Edge Cases & Validation**
+
+   * If $\text{denom}_o$ or $\text{denom}_c$ is numerically zero (e.g., $p_{o\to h}=p_{o\to l}=1$), this implies *every* $\tau=1$ interval had `open == high == low`, which only happens if the asset traded exactly once at a constant price. In that rare scenario, you cannot estimate a spread—skip this window or widen it.
+   * If $\len(df_{\tau=1}) < 20$, warn that the $\pi$ estimates may be noisy. Consider increasing the window length or switching to a lower‐frequency bar.
+
+---
+
+## 6. Computation of Moment‐Series $x_{1,t}$ and $x_{2,t}$
+
+Once you have $\pi_o,\pi_c$ for the current window, compute for each interval $t$ in that window:
+
+1. $$
+   x_{1,t} \;=\; \frac{\pi_o}{2}\,(\eta_t - o_t)\,(o_t - \eta_{t-1})\;+\;\frac{\pi_c}{2}\,(\eta_t - c_{t-1})\,(c_{t-1} - \eta_{t-1}).
+   $$
+
+   In code:
+
+   ```python
+   df["x1"] = (pi_o / 2) * (df["eta"] - df["o"]) * (df["o"] - df["eta_prev"]) \
+            + (pi_c / 2) * (df["eta"] - df["c_prev"]) * (df["c_prev"] - df["eta_prev"])
+   ```
+
+2. $$
+   x_{2,t} \;=\; \frac{\pi_o}{2}\,(\eta_t - o_t)\,(o_t - c_{t-1})\;+\;\frac{\pi_c}{2}\,(o_t - c_{t-1})\,(c_{t-1} - \eta_{t-1}).
+   $$
+
+   In code:
+
+   ```python
+   df["x2"] = (pi_o / 2) * (df["eta"] - df["o"]) * (df["o"] - df["c_prev"]) \
+            + (pi_c / 2) * (df["o"] - df["c_prev"]) * (df["c_prev"] - df["eta_prev"])
+   ```
+
+3. **Handle $\tau=0$ Cases**
+
+   * For intervals with $\tau_t = 0$, set `x1 = 0` and `x2 = 0` (or drop them from subsequent averaging/variance computations) because they carry no spread information.
+   * Example:
+
+     ```python
+     df.loc[df["tau"] == 0, ["x1", "x2"]] = 0.0
+     ```
+
+---
+
+## 7. GMM‐Based Weighting and Final Spread Estimate
+
+Within the same window:
+
+1. **Select Only $\tau=1$ Intervals**
+
+   ```python
+   valid = (df["tau"] == 1)
+   x1_vals = df.loc[valid, "x1"].dropna()
+   x2_vals = df.loc[valid, "x2"].dropna()
+   ```
+
+2. **Compute Sample Means and Variances**
+
+   ```python
+   mu1   = x1_vals.mean()
+   mu2   = x2_vals.mean()
+   var1  = x1_vals.var(ddof=1)   # sample variance
+   var2  = x2_vals.var(ddof=1)
+   ```
+
+3. **Compute GMM Weights**
+
+   $$
+   w_1 = \frac{\Var(x_{2,t})}{\,\Var(x_{1,t}) + \Var(x_{2,t})\,}, 
+   \quad
+   w_2 = \frac{\Var(x_{1,t})}{\,\Var(x_{1,t}) + \Var(x_{2,t})\,}.
+   $$
+
+   In code:
+
+   ```python
+   w1 = var2 / (var1 + var2)
+   w2 = var1 / (var1 + var2)
+   ```
+
+4. **Combine to Get $\widehat S^2$ and Take Square Root**
+
+   $$
+   \widehat S^2 = w_1 \,\mu_1 \;+\; w_2 \,\mu_2,\qquad
+   \widehat S = \sqrt{\max\{0,\widehat S^2\}}\,.
+   $$
+
+   In code:
+
+   ```python
+   S2_hat = w1 * mu1 + w2 * mu2
+   S_hat  = np.sqrt(max(0.0, S2_hat))
+   ```
+
+   * If `S2_hat` is negative due to sampling noise, the `max(0.0, ·)` guard trivially yields 0.
+
+5. **Result**
+
+   * $\widehat S$ is the estimated half‐spread in **log** terms.
+   * To express it approximately in percentage points (linear), multiply by 100 (e.g., `spread_pct = S_hat * 100`).
+   * Store $\widehat S$ (and perhaps $\widehat S^2$, $\pi_o$, $\pi_c$) for further analysis or to feed into transaction‐cost models in your backtester.
+
+---
+
+## 8. Integration with Your Modular Backtesting Library
+
+Your project overview outlines the following relevant modules:
+
+1. **Data Management**
+
+   * **Equities**: use `yfinance` to fetch daily OHLC.
+   * **Crypto**: use `ccxt` to fetch intraday/daily trade OHLC.
+
+   **EDGE Integration**:
+
+   * Create a submodule (e.g., `spread_estimators.py`) that contains a function `estimate_edge_spread(df: DataFrame, window: int) → Series`, returning a time series of $\widehat S$ computed over a rolling window.
+   * Plug this into your data pipeline immediately after you assemble and clean raw OHLC bars but before you compute log‐returns.
+   * Add a configuration flag so that the user can choose:
+
+     * `spread_model = "edge_daily"` or `spread_model = "edge_intraday"` (if they want hourly/daily estimation).
+     * Optionally, `spread_model = "fixed_pct"` for a constant‐percentage assumption, as a fallback.
+
+2. **Preprocessing (Log Returns & Spread)**
+
+   * Normally you compute log‐returns as:
+
+     ```python
+     df["log_ret"] = np.log(df["Close"] / df["Close"].shift(1))
+     ```
+   * Once you have $\widehat S_t$ for each interval, you can:
+
+     * Subtract the implied percentage cost from each trade’s return when simulating market orders. For instance, if at time $t$ your signal indicates “buy at next open,” assume you cross half‐spread: cost = $+\widehat S_t$; if “sell,” cost = $+\widehat S_t$.
+     * Adjust spread per side: total cost per round‐trip ≈ $2\,\widehat S_t$.
+
+3. **Backtesting (Vectorized Engine)**
+
+   * In a vectorized backtest (e.g., using `vectorbt`), store a time series `spread = edge_spread_series`. Then, whenever an order is triggered at bar $t$, impose slippage equal to `spread[t]`.
+   * If your backtester simulates different order types (market, limit), you may assume:
+
+     * **Market order**: instant execution at $P_{\text{mid}} \pm \widehat S$.
+     * **Limit order**: fill probability model can depend on $\widehat S$ (narrow spreads → higher chance of getting filled).
+   * Expose these parameters in your trade cost model so users can toggle them.
+
+4. **Position Sizing (LSM / f%)**
+
+   * Many position‐sizing algorithms assume frictionless execution. By feeding in a time‐series cost `c_t = 2·S_t`, you can:
+
+     * Penalize high‐spread intervals by down‐weighting position size (the risk-adjusted return net of costs decreases).
+     * In a leverage‐space model, you could scale exposure by $\frac{\text{expected_return}_t}{\text{expected_volatility}_t + \lambda \cdot \widehat S_t}$, where $\lambda$ is a tunable parameter.
+
+5. **Validation System**
+
+   * **In‐Sample Optimization**: If you optimize on raw returns but then backtest *with* EDGE costs, be sure to include EDGE in both phases.
+   * **Permutation Tests**: You can permute returns but keep the *same* EDGE spread series (since it depends only on price paths, not on the signal). This checks how much random noise plus realistic spreads affect profitability.
+   * **Walk‐Forward Testing**: Recompute the rolling EDGE estimate in‐sample as you move forward, so out‐of‐sample windows always have their own spread series (avoid “look‐ahead” bias by baking in futurebid–ask).
+   * **Walk‐Forward Permutation**: When you permute in‐sample returns, recalc EDGE in that window as if prices moved randomly but still follow the same OHLC statistical properties.
+
+---
+
+## 9. Practical Implementation Checklist
+
+1. **YFinance Setup (Equities)**
+
+   * Install and import:
+
+     ```bash
+     pip install yfinance
+     ```
+   * Fetch daily OHLC for each ticker, ensure no missing bars, align dates across tickers.
+
+2. **CCXT Setup (Crypto)**
+
+   * Install and import:
+
+     ```bash
+     pip install ccxt
+     ```
+   * For each symbol, fetch bars at a chosen timeframe (`"1h"`, `"4h"`, `"1d"`), ensure your timestamps are converted to timezone America/Argentina/Cordoba if you need local alignment (for intraday scheduling).
+
+3. **Data Cleaning**
+
+   * Drop intervals with zero volume or obviously erroneous quotes (e.g., spikes that exceed 10× the prior high).
+   * Forward‐fill missing bars only if you track $\tau=0$ correctly (bars with no price movement).
+
+4. **Rolling Window Parameters**
+
+   * Let `window_size = 30` for liquid names (30 daily bars = \~1.5 months).
+   * For illiquid or low‐vol crypto, start with `window_size = 60` or adjust until you observe at least 20 bars with $\tau=1$ consistently.
+   * Store rolling estimates:
+
+     ```python
+     df["edge_spread"] = df.rolling(window=window_size, min_periods=window_size) \
+                           .apply(lambda sub_df: estimate_edge_spread(sub_df), raw=False)
+     ```
+
+     where `estimate_edge_spread` implements steps in Sections 5–7.
+
+5. **Validation of Spread Series**
+
+   * **Visual Inspection**: Plot `edge_spread` over time for a few tickers/pairs. Verify it tracks known liquidity events (e.g., quarterly earnings → narrower spreads; market crashes → wider spreads).
+   * **Statistical Check**: Correlate your daily EDGE estimate against any known benchmark (e.g., high‐frequency mid‐quote spreads if available). Expect a correlation > 0.5 for liquid stocks.
+
+6. **Integration into Backtesting Pipeline**
+
+   * **Execution Cost Model**:
+
+     ```python
+     # At each trade timestamp t:
+     mid_price = df["Close"].iloc[t]  # or df["Open"].iloc[t] if executing at open
+     half_spread = df["edge_spread"].iloc[t]
+     if order_side == "buy":
+         execution_price = mid_price + half_spread
+     elif order_side == "sell":
+         execution_price = mid_price - half_spread
+     realized_cost = abs(half_spread)
+     ```
+   * If you model commission separately (e.g., 0.1% per trade), sum `realized_cost + commission` for total slippage.
+
+7. **Edge Cases & Fallbacks**
+
+   * **Windows with All $\tau=0$:** Skip or set `edge_spread = NaN`. In your backtester, treat NaN as a conservative high‐spread assumption (e.g., fill with the highest spread historically seen for that asset).
+   * **Extreme Spreads (Outliers):** Cap $\widehat S_t$ at a pre‐defined maximum (e.g., 5% for a major stock or 20% for an illiquid altcoin).
+   * **Intra‐Window Regime Shifts**: If halfway through the window your trading pair moves from low volume to high volume, the rolling $\pi_o,\pi_c$ estimates may jump. To smooth that, consider an exponentially weighted moving estimate of $\pi$ parameters with a decay factor (while ensuring asymptotic unbiasedness).
+
+---
+
+## 10. Limitations and Best Practices
+
+1. **Low‐Liquidity Assets**
+
+   * Cryptocurrencies with very low daily volume may produce many $\tau=0$ bars (no price change). In that case, switch to a lower‐frequency bar or a different spread estimator that can handle intervals with zero trades (e.g., use a hybrid mid‐quote approach or assume a minimum tick‐size spread).
+
+2. **Non‐Trading Hours**
+
+   * U.S. equities have pre‐market and after‐hours trades which Yahoo Finance sometimes does not include in the daily “Open.” Decide whether to:
+
+     * Use **regular‐hours only** (9:30 AM–4:00 PM EST) to match Yahoo’s aggregation, or
+     * Source intraday data with full 24-hour coverage and build a custom “calendar day” OHLC if you want pre/post‐market.
+   * For crypto, markets run 24/7; only candle‐based “days” will vary by exchange timezone or UTC. Align your window definitions carefully (e.g., use UTC midnight–midnight).
+
+3. **Corporate Actions (Stocks Only)**
+
+   * Split Adjustments: If you use “Adj Close” for returns, you must also adjust the corresponding Open/High/Low in a consistent manner. Ideally, compute spreads on the “raw” (unadjusted) log‐prices, then later adjust if you want returns net of splits.
+   * Dividends: Dividends do not affect bid–ask spreads directly, but they create jumps in “Close” relative to “Open+1.” Ensure you detect ex-dividend days and treat them as $\tau=1$ intervals with a large fundamental jump; you can drop them from your spread calculation window if the dividend jump is enormous.
+
+4. **Market Microstructure Differences**
+
+   * **Equities**: Typically 6.5 hours of continuous trading per day. Tick size is \$0.01 for U.S. stocks priced ≥ \$1.0.
+   * **Crypto**: Tick size may be as small as 0.0001 USDT or even less; spreads can be a few cents on BTC or 0.1 USDT on small‐cap tokens. You must ensure that your estimation window is long enough to detect genuine “bounces” rather than noise.
+
+5. **Use of Adjusted vs. Unadjusted Prices**
+
+   * For spread estimation, use **unadjusted prices** because splits/dividends distort high/low ranges. After you compute $S_t$, you can rebase your return series with “Adj Close” for PnL calculations, but always compute spread on raw OHLC.
+
+---
+
+## 11. Example of a High‐Level Implementation Outline
+
+```python
+import numpy as np
+import pandas as pd
+import yfinance as yf
+from ccxt import binance
+
+def fetch_equity_data(ticker: str, start: str, end: str) -> pd.DataFrame:
+    df = yf.Ticker(ticker).history(start=start, end=end, interval="1d")
+    df = df[["Open", "High", "Low", "Close"]].dropna().copy()
+    df["o"] = np.log(df["Open"])
+    df["h"] = np.log(df["High"])
+    df["l"] = np.log(df["Low"])
+    df["c"] = np.log(df["Close"])
+    df["eta"] = 0.5 * (df["h"] + df["l"])
+    df["eta_prev"] = df["eta"].shift(1)
+    df["c_prev"]   = df["c"].shift(1)
+    # tau calculation
+    cond1 = (df["High"] != df["Low"])
+    cond2 = (df["Open"] != df["Close"].shift(1))
+    df["tau"] = ((cond1 | cond2).astype(int))
+    return df
+
+def estimate_edge_spread(df_window: pd.DataFrame) -> float:
+    df_tau1 = df_window.loc[df_window["tau"] == 1].copy()
+    if len(df_tau1) < 2:
+        return np.nan  # insufficient data
+    
+    # Compute pi_o
+    p_o_h = (df_tau1["o"] == df_tau1["h"]).mean()
+    p_o_l = (df_tau1["o"] == df_tau1["l"]).mean()
+    denom_o = (1 - p_o_h) + (1 - p_o_l)
+    if denom_o <= 0:
+        return np.nan
+    pi_o = -8.0 / denom_o
+    
+    # Compute pi_c
+    df_tau1["h_prev"] = df_window["h"].shift(1).loc[df_window["tau"] == 1]
+    df_tau1["l_prev"] = df_window["l"].shift(1).loc[df_window["tau"] == 1]
+    df_tau1 = df_tau1.dropna(subset=["h_prev", "l_prev", "c_prev"])
+    if len(df_tau1) < 2:
+        return np.nan
+    
+    p_c_h = (df_tau1["c_prev"] == df_tau1["h_prev"]).mean()
+    p_c_l = (df_tau1["c_prev"] == df_tau1["l_prev"]).mean()
+    denom_c = (1 - p_c_h) + (1 - p_c_l)
+    if denom_c <= 0:
+        return np.nan
+    pi_c = -8.0 / denom_c
+    
+    # Compute x1, x2 for entire window
+    df_window["x1"] = (pi_o / 2) * (df_window["eta"] - df_window["o"]) * (df_window["o"] - df_window["eta_prev"]) \
+                    + (pi_c / 2) * (df_window["eta"] - df_window["c_prev"]) * (df_window["c_prev"] - df_window["eta_prev"])
+    df_window["x2"] = (pi_o / 2) * (df_window["eta"] - df_window["o"]) * (df_window["o"] - df_window["c_prev"]) \
+                    + (pi_c / 2) * (df_window["o"] - df_window["c_prev"]) * (df_window["c_prev"] - df_window["eta_prev"])
+    
+    df_window.loc[df_window["tau"] == 0, ["x1", "x2"]] = 0.0
+    valid = (df_window["tau"] == 1)
+    x1_vals = df_window.loc[valid, "x1"].dropna()
+    x2_vals = df_window.loc[valid, "x2"].dropna()
+    if len(x1_vals) < 2 or len(x2_vals) < 2:
+        return np.nan
+    
+    mu1  = x1_vals.mean()
+    mu2  = x2_vals.mean()
+    var1 = x1_vals.var(ddof=1)
+    var2 = x2_vals.var(ddof=1)
+    if var1 + var2 == 0:
+        return np.nan
+    
+    w1 = var2 / (var1 + var2)
+    w2 = var1 / (var1 + var2)
+    S2_hat = w1 * mu1 + w2 * mu2
+    return np.sqrt(max(0.0, S2_hat))
+
+def rolling_edge_spread(df: pd.DataFrame, window: int) -> pd.Series:
+    spread_series = df.rolling(window=window, min_periods=window) \
+                      .apply(lambda sub: estimate_edge_spread(sub), raw=False)
+    return spread_series
+
+# Example usage for AAPL:
+df_aapl = fetch_equity_data("AAPL", start="2021-01-01", end="2025-06-01")
+df_aapl["edge_spread"] = rolling_edge_spread(df_aapl, window=30)
+```
+
+* **Integration Points**:
+
+  1. Place the above code in a module like `spread_estimators.py`.
+  2. In your backtesting engine (e.g., under `backtest/transaction_costs.py`), import `edge_spread` series and apply it to each simulated trade.
+  3. In your configuration file (`trading_library_spec.md`), add a section:
+
+     ```markdown
+     ### Spread Estimation
+     - Model: `edge`
+     - Data Source:  
+       - Equities: `yfinance` daily OHLC (trade‐based)  
+       - Crypto: `ccxt` 1h/4h/1d candles (trade‐based)  
+     - Rolling Window: 30 intervals (default; user‐configurable)  
+     - Output: `edge_spread[t]` = half‐spread in log units at interval t  
+     ```
+  4. Ensure that any alternative spread model (e.g., constant‐spread, tick‐size floor) is easily switchable via a configuration key like `spread_model = "edge"`.
+
+---
+
+## 12. Summary of Requirements Checklist
+
+* **Data Source**:
+
+  * Equities: Yahoo Finance (OHLC from trades).
+  * Crypto: ccxt (OHLC candles from executed trades).
+
+* **Timeframe**:
+
+  * User‐specified (e.g., daily for equities; hourly/4h/daily for crypto).
+  * Ensure $\tau=1$ appears in at least 20–30 intervals per window.
+
+* **Preprocessing**:
+
+  * Convert all price fields (Open, High, Low, Close) to natural logs.
+  * Compute $\eta_t$, $\eta_{t-1}$, $c_{t-1}$, and $\tau_t$.
+
+* **Window Length**:
+
+  * Default: 30 intervals (≥ 20 nonzero‐$\tau$ bars).
+  * Adjust for low‐liquidity assets (e.g., use 60 or 90).
+
+* **Bias Correction ($\pi_o,\pi_c$)**:
+
+  * Estimate in each window from empirical $\Pr(o_t = h_t)$, $\Pr(o_t = l_t)$, $\Pr(c_{t-1} = h_{t-1})$, $\Pr(c_{t-1} = l_{t-1})$.
+  * If denominators vanish or sample size is too small, return NaN or fallback (e.g., skip spread this interval).
+
+* **Moment Series ($x_{1,t}, x_{2,t}$)**:
+
+  * Compute per interval; set to 0 if $\tau_t=0$.
+
+* **GMM Weights and Final Estimate**:
+
+  * Compute sample means/variances of $\{x_{1,t}\}, \{x_{2,t}\}$ over the window.
+  * Derive $w_1,w_2$; compute $\widehat S^2$; take $\max(0,\cdot)$ and square root.
+
+* **Integration**:
+
+  * Expose a rolling‐window function in your library.
+  * In backtesting, subtract $\widehat S$ per side (total cost = $2\,\widehat S$).
+  * Allow user to choose between “edge” and alternative models.
+
+* **Validation**:
+
+  * Visualize $\widehat S_t$ versus known liquidity events.
+  * Check that $\widehat S_t$ remains positive definite and does not explode.
+  * Perform correlation tests against any available tick‐level spread benchmarks.
+
+* **Documentation**:
+
+  * In your project’s spec (`trading_library_spec.md`), add the “Spread Estimation” section.
+  * Document configuration parameters: `window_size`, `min_tau_obs`, `max_spread_cap`, and `fallback` strategy when $\widehat S$ is NaN.
+
+By following these requirements carefully—particularly ensuring that your OHLC data come from **real trades**, choosing an appropriate window length, and respecting the statistical assumptions—you will obtain a robust, nearly unbiased, minimum‐variance estimate of the effective bid–ask spread. This will enhance the realism of your backtests and help calibrate position sizing and performance metrics across both equities (via Yahoo Finance) and cryptocurrencies (via ccxt).

@@ -1,0 +1,16 @@
+# Phase 1 Dependencies - Basic Infrastructure
+
+# Data manipulation and mathematical operations
+pandas>=2.0.0
+numpy>=1.24.0
+
+# Data acquisition
+yfinance>=0.2.0
+ccxt>=4.0.0
+
+# Optional: Future Phase 1 enhancement
+# vectorbt>=0.25.0  # Uncomment when ready to implement vectorized backtesting
+
+# Development and testing
+pytest>=7.0.0
+pytest-cov>=4.0.0 

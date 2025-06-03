@@ -1,0 +1,35 @@
+---
+description: 
+globs: 
+alwaysApply: true
+---
+# Modular Algorithmic Trading Library - Project Overview
+
+This project implements a comprehensive modular algorithmic trading library with the following core functionalities:
+
+## Core Features
+- **Data Management**: Historical data via yfinance and real-time crypto data via ccxt
+- **Preprocessing**: Logarithmic price differences for returns calculation
+- **Backtesting**: Vectorized backtesting engine with integrated trading costs (slippage and commissions)
+- **Metrics**: Geometric mean of returns as primary metric, adjusted by maximum drawdown
+- **Position Sizing**: Leverage Space Model (LSM) implementation with confidence-weighted f%
+
+## Validation System
+The library implements a robust 4-layer validation system:
+1. **In-sample optimization**: Historical data viability confirmation
+2. **Permutation tests**: Profitability evaluation vs random noise
+3. **Walk-forward testing**: Validation with periodic reoptimization
+4. **Walk-forward permutation**: Combined approach for maximum robustness
+
+## Key Dependencies
+- **pandas/numpy**: Data manipulation and mathematical operations
+- **yfinance/ccxt**: Market data acquisition
+- **vectorbt**: High-performance vectorized backtesting
+- **scipy/statsmodels**: Statistical analysis and tests
+- **empyrical**: Financial performance metrics
+- **DEAP**: Evolutionary algorithms for optimization
+
+## Development Approach
+The project follows a 7-phase incremental development plan, building from basic infrastructure to advanced analysis features while maintaining modularity and independent testing capabilities.
+
+Reference the main specification: [trading_library_spec.md](mdc:trading_library_spec.md)

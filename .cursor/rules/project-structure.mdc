@@ -1,0 +1,56 @@
+---
+description: Project Structure Guidelines
+globs: 
+alwaysApply: false
+---
+# Project Structure Guidelines
+
+The trading library follows this standardized structure with the current directory as the root:
+
+```
+tfactory/ (root)
+├── src/                          # Core library modules
+│   ├── __init__.py              # Package initialization
+│   ├── data_fetcher.py          # Historical and real-time data acquisition
+│   ├── preprocessing.py         # Data preprocessing and log returns
+│   ├── sizing.py                # Leverage Space Model position sizing
+│   ├── metrics.py               # Financial performance metrics
+│   ├── backtest.py              # Backtesting engine using vectorbt
+│   ├── tests.py                 # Robustness testing (permutations, walk-forward)
+│   ├── simulation.py            # Monte Carlo simulations
+│   ├── analysis.py              # Advanced analysis (seasonality, regime correlations)
+│   └── utils.py                 # Utility functions
+├── examples/                     # Usage examples
+│   ├── basic_strategy_example.py
+│   └── full_validation_pipeline.py
+├── tests/                        # Unit tests
+│   ├── test_data_fetcher.py
+│   ├── test_metrics.py
+│   └── test_backtest.py
+├── .cursor/                      # Cursor IDE rules
+│   └── rules/                   # Project-specific rules
+├── README.md                     # Project documentation
+├── requirements.txt              # Python dependencies
+├── setup.py                     # Package setup
+├── pyproject.toml               # Modern Python packaging
+└── trading_library_spec.md      # Technical specification
+```
+
+## Key File Purposes
+
+### Core Modules (src/)
+- **[src/data_fetcher.py](mdc:src/data_fetcher.py)**: Handles yfinance and ccxt data download
+- **[src/preprocessing.py](mdc:src/preprocessing.py)**: Computes log returns and aligns signals
+- **[src/sizing.py](mdc:src/sizing.py)**: Implements Ralph Vince's Leverage Space Model
+- **[src/metrics.py](mdc:src/metrics.py)**: Financial metrics (geometric mean, RoMaD, Sharpe)
+- **[src/backtest.py](mdc:src/backtest.py)**: Vectorized backtesting with trading costs and slippage
+- **[src/tests.py](mdc:src/tests.py)**: Robustness validation (permutations, walk-forward)
+- **[src/simulation.py](mdc:src/simulation.py)**: Monte Carlo analysis and ruin probability
+- **[src/analysis.py](mdc:src/analysis.py)**: STATN seasonality and regime analysis
+
+### Supporting Files
+- **[requirements.txt](mdc:requirements.txt)**: All library dependencies with versions
+- **[setup.py](mdc:setup.py)**: Package installation and distribution setup
+- **[README.md](mdc:README.md)**: Comprehensive usage guide and examples
+
+Reference the full specification: [trading_library_spec.md](mdc:trading_library_spec.md)

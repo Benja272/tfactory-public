@@ -1,0 +1,65 @@
+---
+description: Data Acquisition and Preprocessing Guidelines
+globs: 
+alwaysApply: false
+---
+# Data Acquisition and Preprocessing Guidelines
+
+## Data Sources and Methods
+
+### Historical Data
+- **Primary**: yfinance for traditional financial instruments
+- **Method**: `yf.download(symbol, start, end)` with proper error handling
+- **Format**: OHLCV pandas DataFrame with datetime index
+- **Adjustments**: Include dividend and split adjustments
+
+### Real-time Cryptocurrency Data
+- **Primary**: ccxt for cryptocurrency exchanges
+- **Method**: `exchange.fetch_ohlcv()` with rate limiting
+- **Exchanges**: Support major exchanges (Binance, Coinbase, etc.)
+- **Error Handling**: Implement retry logic for API failures
+
+## Preprocessing Standards
+
+### Log Returns Calculation
+```python
+def compute_log_returns(prices: pd.Series) -> pd.Series:
+    """Calculates logarithmic price differences"""
+    return (prices / prices.shift(1)).apply(np.log).dropna()
+```
+
+### Signal-Price Alignment
+- **Temporal Sync**: Ensure signals and prices have matching timestamps
+- **Forward-looking Bias**: Prevent using future information
+- **Data Gaps**: Handle missing data appropriately
+
+### Trading Costs Integration
+- **Slippage**: Applied during backtesting based on signal direction (handled in Backtester class)
+- **Commission**: Deducted during backtest execution, not from raw data
+- **Implementation**: All execution costs handled in backtesting module, keep raw data clean
+
+## Key Modules
+
+### [data_fetcher.py](mdc:src/data_fetcher.py)
+```python
+class DataFetcher:
+    def get_historical(symbol: str, start: date, end: date) -> pd.DataFrame
+    def get_live(symbol: str, exchange: str) -> pd.DataFrame
+```
+
+### [preprocessing.py](mdc:src/preprocessing.py)
+```python
+def compute_log_returns(prices: pd.Series) -> pd.Series
+def align_signals_and_prices(signals: pd.Series, prices: pd.Series) -> tuple
+def validate_data_quality(data: pd.DataFrame) -> dict
+def fill_missing_data(data: pd.DataFrame, method: str) -> pd.DataFrame
+```
+
+## Quality Assurance
+- **Data Validation**: Check for gaps, outliers, and inconsistencies
+- **Timezone Handling**: Standardize all timestamps to UTC
+- **Frequency Consistency**: Ensure uniform time intervals
+- **Forward-fill**: Handle weekend gaps in financial data appropriately
+- **Cost Separation**: Keep raw data separate from execution costs (applied in backtesting)
+
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

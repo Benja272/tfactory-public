@@ -1,0 +1,128 @@
+---
+description: Development Phases and Implementation Roadmap
+globs: 
+alwaysApply: false
+---
+# Development Phases and Implementation Roadmap
+
+## 7-Phase Incremental Development Plan
+
+### Phase 1 - Basic Infrastructure ✅ Start Here
+**Goal**: Establish data foundation and basic preprocessing
+**Files to Create**:
+- [src/data_fetcher.py](mdc:src/data_fetcher.py) - yfinance and ccxt integration
+- [src/preprocessing.py](mdc:src/preprocessing.py) - log returns calculation
+- [src/backtest.py](mdc:src/backtest.py) - basic vectorbt implementation
+
+**Validation**: Verify data download and log-returns calculation with known datasets
+
+### Phase 2 - Performance Metrics
+**Goal**: Implement core performance measurement
+**Files to Create**:
+- [src/metrics.py](mdc:src/metrics.py) - geometric mean, RoMaD, Sharpe ratio
+
+**Integration**: Connect metrics to backtesting engine
+**Validation**: Test calculations against known financial examples
+
+### Phase 3 - LSM Position Sizing
+**Goal**: Implement Leverage Space Model
+**Files to Create**:
+- [src/sizing.py](mdc:src/sizing.py) - Kelly fraction and confidence weighting
+
+**Integration**: Connect with backtesting for dynamic position sizing
+**Testing**: Validate with example win/loss sequences
+
+### Phase 4 - Robustness Tests
+**Goal**: Build validation framework
+**Files to Create**:
+- [src/tests.py](mdc:src/tests.py) - permutations, monkey tests, walk-forward
+
+**Critical Features**:
+- Bar permutation with trend preservation
+- Walk-forward testing with reoptimization
+- Statistical significance testing
+
+### Phase 5 - Monte Carlo Simulations
+**Goal**: Risk analysis and simulation
+**Files to Create**:
+- [src/simulation.py](mdc:src/simulation.py) - Monte Carlo, ruin probability
+
+**Outputs**: Drawdown distributions, risk metrics, simulation results
+
+### Phase 6 - Advanced Analysis
+**Goal**: Sophisticated statistical analysis
+**Files to Create**:
+- [src/analysis.py](mdc:src/analysis.py) - STATN seasonality, regime correlations
+
+**Features**: 
+- Seasonal pattern analysis
+- Volatility regime detection
+- Advanced correlation studies
+
+### Phase 7 - Final Integration
+**Goal**: Complete library packaging
+**Files to Create**:
+- Unit tests in `tests/` directory
+- [examples/basic_strategy_example.py](mdc:examples/basic_strategy_example.py)
+- [examples/full_validation_pipeline.py](mdc:examples/full_validation_pipeline.py)
+- [README.md](mdc:README.md) with comprehensive documentation
+- [setup.py](mdc:setup.py) and [requirements.txt](mdc:requirements.txt)
+
+## Implementation Priorities
+
+### Must-Have Features (Phases 1-4)
+1. **Data acquisition** (yfinance, ccxt)
+2. **Log returns preprocessing**
+3. **Vectorized backtesting** with costs
+4. **Geometric mean metrics**
+5. **LSM position sizing**
+6. **Permutation testing**
+7. **Walk-forward validation**
+
+### Advanced Features (Phases 5-7)
+8. Monte Carlo simulations
+9. STATN seasonality analysis
+10. Regime-based correlations
+11. Comprehensive documentation
+12. Example implementations
+
+## Development Guidelines
+
+### Modular Design
+- Each module should be independently testable
+- Clear interfaces between components
+- Minimal coupling between modules
+
+### Testing Strategy
+- Unit tests for each phase
+- Integration tests for module interactions
+- Validation against known results
+
+### Documentation Requirements
+- Docstrings for all public functions
+- Type hints for parameters and returns
+- Usage examples in docstrings
+
+### Performance Considerations
+- Use vectorbt for performance-critical backtesting
+- Leverage pandas/numpy vectorized operations
+- Profile and optimize bottlenecks
+
+## Quality Gates
+
+### Phase Completion Criteria
+Each phase must meet these criteria before proceeding:
+1. **Functionality**: All specified features implemented
+2. **Testing**: Unit tests with >90% coverage
+3. **Documentation**: Complete docstrings and examples
+4. **Integration**: Seamless integration with previous phases
+5. **Validation**: Results validated against known benchmarks
+
+### Final Delivery Standards
+- Complete test suite
+- Professional documentation
+- Working examples
+- Performance benchmarks
+- Installation package
+
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

@@ -1,0 +1,121 @@
+---
+description: Position Sizing - Leverage Space Model (LSM)
+globs: 
+alwaysApply: false
+---
+# Position Sizing - Leverage Space Model (LSM)
+
+## Ralph Vince's Leverage Space Model Implementation
+
+### Core Concept
+The Leverage Space Model determines optimal position sizing based on:
+- Historical win/loss distribution
+- Kelly fraction calculation
+- Confidence-weighted adjustments
+- Risk of ruin consideration
+
+### Key Implementation: [sizing.py](mdc:src/sizing.py)
+
+```python
+class LeverageSpaceModel:
+    """Implements Ralph Vince's position sizing model"""
+    
+    def kelly_fraction(self) -> float:
+        """Calculates optimal Kelly fraction"""
+        # Based on win probability and average win/loss ratio
+        
+    def f_confidence(self, confidence: float) -> float:
+        """Adjusts f% based on prediction confidence"""
+        # Scales position size by prediction confidence (0-1)
+
+def optimal_bet_fraction(w: float, l: float, p: float) -> float:
+    """
+    Calculates optimal fraction according to LSM
+    Args:
+        w: Average win amount (positive)
+        l: Average loss amount (positive) 
+        p: Probability of win
+    """
+    return (p * w - (1 - p) * l) / (w * l)
+```
+
+## Position Sizing Workflow
+
+### 1. Historical Analysis
+- Calculate win rate from historical trades
+- Determine average win and loss amounts
+- Analyze win/loss distribution
+
+### 2. Kelly Fraction Calculation
+```python
+# Standard Kelly formula adaptation
+kelly_f = (win_prob * avg_win - loss_prob * avg_loss) / avg_win
+```
+
+### 3. Confidence Weighting
+- Integrate prediction confidence (0-1 scale)
+- Scale position size: `position = kelly_f * confidence`
+- Conservative approach for uncertain signals
+
+### 4. Risk Management
+- Apply maximum position limits
+- Consider correlation between positions
+- Account for portfolio heat and overall risk
+
+## Integration with Backtesting
+
+### Signal Enhancement
+Enhance trading signals with confidence scores:
+```python
+# Enhanced signal format
+signal = {
+    'direction': 1,  # 1 for long, -1 for short
+    'confidence': 0.75,  # 0-1 confidence score
+    'timestamp': datetime,
+}
+
+# Position sizing calculation
+position_size = lsm.f_confidence(signal['confidence']) * signal['direction']
+```
+
+### Backtesting Integration
+The LSM should integrate seamlessly with [backtest.py](mdc:src/backtest.py):
+- Apply position sizes to signals before backtesting
+- Include position sizing effects in performance metrics
+- Account for changing position sizes over time
+
+## Risk Considerations
+
+### Maximum Position Limits
+- Cap individual positions at reasonable portfolio percentages
+- Implement position heat limits (total risk exposure)
+- Consider liquidity constraints for position sizing
+
+### Portfolio Level Risk
+- Account for correlation between positions
+- Implement portfolio-level risk budgets
+- Monitor overall leverage and exposure
+
+### Dynamic Adjustment
+- Recalculate LSM parameters periodically
+- Adjust for changing market conditions
+- Update confidence models based on recent performance
+
+## Mathematical Foundation
+
+### Kelly Criterion Base
+```python
+f* = (bp - q) / b
+# where:
+# b = odds received (win_amount / loss_amount)
+# p = probability of win
+# q = probability of loss (1-p)
+```
+
+### LSM Enhancement
+The LSM extends Kelly by:
+- Using actual win/loss distributions instead of fixed odds
+- Incorporating confidence weighting
+- Adding risk management overlays
+
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

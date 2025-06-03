@@ -1,0 +1,100 @@
+---
+description: Validation and Robustness Testing Framework
+globs: 
+alwaysApply: false
+---
+# Validation and Robustness Testing Framework
+
+## 4-Layer Validation System
+
+### 1. In-Sample Optimization
+- **Purpose**: Confirm strategy viability on historical data
+- **Method**: Optimize parameters on training dataset
+- **Metrics**: Use geometric mean adjusted by maximum drawdown
+
+### 2. Permutation Tests
+- **Bar Permutation**: Full shuffle to evaluate profit-generating capacity
+- **Trend-Preserving**: Block bootstrap on OOS dataset to detect overfitting
+- **Implementation**: Compare strategy returns vs permuted data returns
+
+### 3. Walk-Forward Testing
+- **Method**: Periodic reoptimization with rolling windows
+- **Validation**: Test on out-of-sample data after each reoptimization
+- **Parameters**: Define train_size and step_size for rolling windows
+
+### 4. Walk-Forward Permutation
+- **Combined Approach**: Walk-forward testing + permutation for maximum robustness
+- **Purpose**: Detect both overfitting and random luck
+
+## Statistical Tests Implementation
+
+### [tests.py](mdc:src/tests.py) - Core Testing Functions
+```python
+def permute_bars(prices: pd.Series, preserve_trend: bool = False) -> pd.Series:
+    """Bar permutation with optional trend preservation"""
+    
+def monkey_test(strategy_func, prices, n: int = 1000) -> float:
+    """Test strategy against completely random strategies"""
+    
+def walk_forward_test(signals, prices, train_size, step):
+    """Walk-forward testing with periodic reoptimization"""
+    
+def walk_forward_permutation(signals, prices, ...):
+    """Combined walk-forward and permutation testing"""
+```
+
+### Specific Test Types
+
+#### Permutation Tests
+- **Bar Permutation**: `scipy.stats.permutation_test()` for statistical significance
+- **Trend-Preserving**: Block bootstrap maintaining local correlations
+- **Purpose**: Distinguish strategy skill from random luck
+
+#### Monkey Tests
+- **Method**: Compare strategy against 1000+ random strategies
+- **Threshold**: Strategy should outperform 95%+ of random strategies
+- **Implementation**: Generate random entry/exit signals
+
+#### Monte Carlo Analysis
+Located in [simulation.py](mdc:src/simulation.py):
+```python
+def monte_carlo_returns(returns: pd.Series, n_sims: int) -> pd.DataFrame:
+    """Monte Carlo simulations of strategy returns"""
+    
+def probability_of_ruin(mc_equities: pd.DataFrame, threshold: float) -> float:
+    """Calculate probability of reaching ruin threshold"""
+    
+def mc_drawdowns(mc_equities: pd.DataFrame) -> pd.Series:
+    """Distribution of maximum drawdowns across simulations"""
+```
+
+## Advanced Analysis Components
+
+### [analysis.py](mdc:src/analysis.py) - Advanced Statistical Analysis
+```python
+def seasonality_analysis(prices: pd.Series) -> pd.DataFrame:
+    """STATN seasonality pattern analysis"""
+    
+def volatility_regime_correlations(returns: pd.DataFrame) -> dict:
+    """Separate correlation analysis in low/high volatility periods"""
+```
+
+## Validation Workflow
+1. **Initial Backtest**: Run strategy on historical data
+2. **Permutation Testing**: Verify against random strategies
+3. **Walk-Forward**: Validate with periodic reoptimization
+4. **Monte Carlo**: Assess ruin probability and drawdown distributions
+5. **Advanced Analysis**: Seasonality and regime-based validation
+
+## Success Criteria
+- **Permutation p-value**: < 0.05 (strategy beats random)
+- **Walk-forward consistency**: Positive returns across multiple periods
+- **Monte Carlo ruin probability**: < 5%
+- **Drawdown tolerance**: Maximum drawdown within acceptable limits
+
+## Key Dependencies
+- **scipy.stats**: Statistical tests and permutations
+- **statsmodels**: Time series analysis and decomposition
+- **numpy**: Random number generation and array operations
+
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
