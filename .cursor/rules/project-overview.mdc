@@ -13,6 +13,12 @@ This project implements a comprehensive modular algorithmic trading library with
 - **Backtesting**: Vectorized backtesting engine with integrated trading costs (slippage and commissions)
 - **Metrics**: Geometric mean of returns as primary metric, adjusted by maximum drawdown
 - **Position Sizing**: Leverage Space Model (LSM) implementation with confidence-weighted f%
+- **Leverage Space Model integration**:  
+  - Uses geometric mean (EGM) and drawdown-adjusted return (RoMaD) as core performance metrics.  
+  - Implements single-asset f optimization via grid search and multi-asset f optimization via Genetic Algorithms (PyGAD or DEAP).  
+- **Vince Drawdown Engine (CAR & RRR)**:  
+  - Adds `vince_drawdown_risk(equity, α)` in `metrics.py`, computing historical drawdowns, CAR at confidence α, and RRR (CAGR/CAR).  
+  - Used as a constraint when optimizing f (ensuring CAR ≤ threshold) and for reporting risk‐return trade‐off per Vince's model.
 
 ## Validation System
 The library implements a robust 4-layer validation system:
@@ -22,12 +28,56 @@ The library implements a robust 4-layer validation system:
 4. **Walk-forward permutation**: Combined approach for maximum robustness
 
 ## Key Dependencies
+- **Core**: Python 3.10+, pandas, NumPy, vectorbt  
+- **Data sources**: yfinance (historical), ccxt (live)  
+- **Analytics**: (optional) PyGAD / DEAP for Genetic Algorithms, (optional) SciPy for advanced statistics  
 - **pandas/numpy**: Data manipulation and mathematical operations
 - **yfinance/ccxt**: Market data acquisition
 - **vectorbt**: High-performance vectorized backtesting
 - **scipy/statsmodels**: Statistical analysis and tests
 - **empyrical**: Financial performance metrics
 - **DEAP**: Evolutionary algorithms for optimization
+
+## Architecture Overview (Updated)
+
+1. **data_fetcher** (pandas, yfinance, ccxt)  
+2. **preprocessing** (log returns)  
+3. **backtesting** (vectorbt + slippage/cost handlers + LSM metrics)  
+4. **metrics** (EGM, GHPR, TWR, MaxDD, RoMaD, Profit Factor, Sharpe)  
+5. **position_sizing** (LSM f optimization; single and multi-asset)  
+6. **tests** (permute_bars, monkey_test, walk_forward, walk_forward_permutation)  
+7. **simulation** (Monte Carlo for ruin/drawdown)  
+8. **analysis** (seasonality / volatility regime placeholders)  
+
+## Usage Example with LSM Integration
+
+```python
+from trading_factory.data_fetcher import DataFetcher
+from trading_factory.preprocessing import compute_log_returns
+from trading_factory.backtesting import Backtester
+from trading_factory.metrics import geometric_mean, max_drawdown, romad
+from trading_factory.position_sizing import find_optimal_f_single
+
+# 1. Load data
+df = DataFetcher().get_historical("BTC-USD", "2021-01-01", "2025-05-01")
+returns = compute_log_returns(df['Close'])
+
+# 2. Generate signals (e.g., simple MA crossover)
+# ... (omitted)
+
+# 3. Backtest with vectorbt (includes slippage & costs)
+pf = Backtester().run_backtest(df, signals, fee=0.001, slippage=0.001)
+
+# 4. Compute PL per trade, then LSM f
+pl_array = pf.trades.records['PnL (net)']
+f_opt = find_optimal_f_single(pl_array, max_dd_threshold=0.2)
+
+# 5. Re-run backtest with risk fraction f_opt and evaluate RoMaD
+pf2 = Backtester().run_backtest(df, signals, fee=0.001, slippage=0.001, fraction=f_opt)
+ghpr = geometric_mean(pl_array * f_opt)
+max_dd = max_drawdown(pf2.value())
+print("RoMaD:", romad(ghpr, max_dd))
+```
 
 ## Development Approach
 The project follows a 7-phase incremental development plan, building from basic infrastructure to advanced analysis features while maintaining modularity and independent testing capabilities.

@@ -16,38 +16,75 @@ alwaysApply: false
 
 **Validation**: Verify data download and log-returns calculation with known datasets
 
-### Phase 2 - Performance Metrics
-**Goal**: Implement core performance measurement
+### Phase 2 - LSM Performance Metrics ✅ Completed
+**Goal**: Implement Leverage Space Model performance measurement
 **Files to Create**:
-- [src/metrics.py](mdc:src/metrics.py) - geometric mean, RoMaD, Sharpe ratio
+- [src/metrics.py](mdc:src/metrics.py) - LSM metrics: HPR, GHPR, EGM, TWR, RoMaD, Profit Factor, Sharpe
 
-**Integration**: Connect metrics to backtesting engine
-**Validation**: Test calculations against known financial examples
+**Key LSM Components**:
+- `compute_hpr()` - Holding Period Return calculation with f and BL
+- `geometric_mean()` - Expected Geometric Mean (EGM) calculation  
+- `compute_ghpr()` - Geometric Holding Period Return
+- `time_weighted_return()` - Time-Weighted Return (TWR)
+- `max_drawdown()` - Maximum drawdown calculation
+- `romad()` - Return over Maximum Drawdown ratio
+- `compute_lsm_metrics()` - Comprehensive LSM metrics computation
+- `simulate_equity_curve()` - LSM-based equity curve simulation
 
-### Phase 3 - LSM Position Sizing
-**Goal**: Implement Leverage Space Model
+**Integration**: Connect LSM metrics to backtesting engine
+**Validation**: Test calculations against known LSM examples and Ralph Vince's formulas
+
+### Phase 3 - LSM Position Sizing ✅ Completed  
+**Goal**: Implement Leverage Space Model position sizing optimization
 **Files to Create**:
-- [src/sizing.py](mdc:src/sizing.py) - Kelly fraction and confidence weighting
+- [src/position_sizing.py](mdc:src/position_sizing.py) - LSM f optimization for single and multi-asset scenarios
 
-**Integration**: Connect with backtesting for dynamic position sizing
-**Testing**: Validate with example win/loss sequences
+**Key LSM Position Sizing Components**:
+- `find_optimal_f_single()` - Single-asset f optimization via grid search
+- `find_optimal_f_multi()` - Multi-asset f optimization (placeholder for genetic algorithms)
+- `egm_objective()` - EGM objective function for optimization
+- `multi_asset_egm()` - Multi-asset EGM calculation
+- `multi_asset_max_dd()` - Multi-asset maximum drawdown
+- `kelly_fraction()` - Kelly criterion for binary outcomes
+- `confidence_weighted_f()` - Confidence-adjusted f fractions
+- `validate_f_constraints()` - LSM constraint validation
+
+**Mathematical Foundation**:
+- Single-asset: f_opt = argmax_f EGM(f) subject to MaxDD(f) ≤ threshold
+- Multi-asset: GHPR(f) = ∏[HPR_j(f)]^(π_j) where HPR_j = 1 + Σ(f_k * PL_{k,j}/BL_k)
+- Constraint optimization with drawdown limits
+
+**Integration**: Connect with backtesting for dynamic position sizing with LSM
+**Testing**: Validate with example win/loss sequences and multi-asset scenarios
 
 ### Phase 4 - Robustness Tests
-**Goal**: Build validation framework
+**Goal**: Build validation framework with LSM integration
 **Files to Create**:
-- [src/tests.py](mdc:src/tests.py) - permutations, monkey tests, walk-forward
+- [src/tests.py](mdc:src/tests.py) - permutations, monkey tests, walk-forward with LSM metrics
 
 **Critical Features**:
 - Bar permutation with trend preservation
-- Walk-forward testing with reoptimization
-- Statistical significance testing
+- Walk-forward testing with LSM f re-optimization
+- Statistical significance testing using RoMaD and EGM
+- LSM-aware validation methods
+
+**LSM Integration**:
+- Re-optimize f fractions during walk-forward periods
+- Use EGM and RoMaD as primary validation metrics
+- Test f stability across different market regimes
 
 ### Phase 5 - Monte Carlo Simulations
-**Goal**: Risk analysis and simulation
+**Goal**: Risk analysis and simulation with LSM
 **Files to Create**:
-- [src/simulation.py](mdc:src/simulation.py) - Monte Carlo, ruin probability
+- [src/simulation.py](mdc:src/simulation.py) - Monte Carlo, ruin probability with LSM
 
-**Outputs**: Drawdown distributions, risk metrics, simulation results
+**LSM-Enhanced Features**:
+- Monte Carlo simulations using LSM equity curves
+- Probability of ruin calculations with optimal f
+- Drawdown distributions under different f scenarios
+- Sensitivity analysis for f parameter changes
+
+**Outputs**: LSM-based drawdown distributions, risk metrics, f sensitivity analysis
 
 ### Phase 6 - Advanced Analysis
 **Goal**: Sophisticated statistical analysis
@@ -58,71 +95,97 @@ alwaysApply: false
 - Seasonal pattern analysis
 - Volatility regime detection
 - Advanced correlation studies
+- LSM performance across different market conditions
 
 ### Phase 7 - Final Integration
-**Goal**: Complete library packaging
+**Goal**: Complete library packaging with LSM showcase
 **Files to Create**:
-- Unit tests in `tests/` directory
+- Unit tests in `tests/` directory with LSM test coverage
 - [examples/basic_strategy_example.py](mdc:examples/basic_strategy_example.py)
+- [examples/lsm_single_asset.py](mdc:examples/lsm_single_asset.py) - Single-asset LSM demonstration
+- [examples/lsm_multi_asset.py](mdc:examples/lsm_multi_asset.py) - Multi-asset LSM with genetic algorithms
 - [examples/full_validation_pipeline.py](mdc:examples/full_validation_pipeline.py)
-- [README.md](mdc:README.md) with comprehensive documentation
+- [README.md](mdc:README.md) with comprehensive LSM documentation
 - [setup.py](mdc:setup.py) and [requirements.txt](mdc:requirements.txt)
+
+**LSM Documentation**:
+- Complete mathematical formulations
+- Usage examples with real trading scenarios
+- Performance comparison: arithmetic vs geometric metrics
+- Genetic algorithm setup for multi-asset optimization
 
 ## Implementation Priorities
 
-### Must-Have Features (Phases 1-4)
+### Must-Have Features (Phases 1-3) ✅ LSM Core Complete
 1. **Data acquisition** (yfinance, ccxt)
 2. **Log returns preprocessing**
 3. **Vectorized backtesting** with costs
-4. **Geometric mean metrics**
-5. **LSM position sizing**
-6. **Permutation testing**
-7. **Walk-forward validation**
+4. **LSM metrics** (HPR, GHPR, EGM, TWR, RoMaD)
+5. **LSM position sizing** (single-asset grid search, multi-asset framework)
+6. **Constraint optimization** (drawdown limits)
 
-### Advanced Features (Phases 5-7)
-8. Monte Carlo simulations
-9. STATN seasonality analysis
-10. Regime-based correlations
-11. Comprehensive documentation
-12. Example implementations
+### Advanced Features (Phases 4-7)
+7. **LSM-aware validation** (walk-forward with f re-optimization)
+8. **Monte Carlo with LSM** (ruin probability, f sensitivity)
+9. **STATN seasonality analysis**
+10. **Regime-based correlations**
+11. **Comprehensive LSM documentation**
+12. **Genetic algorithm integration** (PyGAD/DEAP for multi-asset)
 
 ## Development Guidelines
 
+### LSM-Specific Design Principles
+- **Geometric Focus**: All performance metrics based on geometric means, not arithmetic
+- **F-Optimization**: Position sizing always includes drawdown constraints
+- **BL Normalization**: All P/L values scaled by worst single-trade loss magnitude
+- **HPR Validation**: Ensure all Holding Period Returns remain positive
+
 ### Modular Design
 - Each module should be independently testable
-- Clear interfaces between components
+- LSM metrics and position sizing cleanly separated
+- Clear interfaces between LSM components and backtesting
 - Minimal coupling between modules
 
 ### Testing Strategy
-- Unit tests for each phase
-- Integration tests for module interactions
-- Validation against known results
+- Unit tests for each LSM function with known mathematical results
+- Integration tests for LSM workflow (metrics → position sizing → backtesting)
+- Validation against Ralph Vince's published examples
+- Performance benchmarking for genetic algorithm optimization
 
 ### Documentation Requirements
-- Docstrings for all public functions
-- Type hints for parameters and returns
-- Usage examples in docstrings
+- Mathematical formulas in docstrings (LSM equations)
+- Type hints for all LSM parameters and returns
+- Usage examples demonstrating f optimization workflow
+- Clear explanation of LSM vs traditional metrics differences
 
 ### Performance Considerations
 - Use vectorbt for performance-critical backtesting
-- Leverage pandas/numpy vectorized operations
-- Profile and optimize bottlenecks
+- Leverage pandas/numpy vectorized operations for LSM calculations
+- Profile genetic algorithm performance for multi-asset scenarios
+- Optimize grid search parameters for single-asset f optimization
 
 ## Quality Gates
 
 ### Phase Completion Criteria
 Each phase must meet these criteria before proceeding:
-1. **Functionality**: All specified features implemented
-2. **Testing**: Unit tests with >90% coverage
-3. **Documentation**: Complete docstrings and examples
-4. **Integration**: Seamless integration with previous phases
-5. **Validation**: Results validated against known benchmarks
+1. **Functionality**: All specified LSM features implemented
+2. **Mathematical Accuracy**: LSM formulas match Ralph Vince's specifications
+3. **Testing**: Unit tests with >90% coverage, validated against known results
+4. **Documentation**: Complete docstrings with LSM equations and examples
+5. **Integration**: Seamless integration with previous phases
+6. **Validation**: Results validated against published LSM benchmarks
+
+### LSM-Specific Quality Gates
+- **Phase 2**: All LSM metrics produce mathematically correct results
+- **Phase 3**: Single-asset f optimization converges to known optimal values
+- **Phase 4**: Walk-forward testing maintains LSM constraint satisfaction
+- **Phase 5**: Monte Carlo simulations correctly model LSM equity distributions
 
 ### Final Delivery Standards
-- Complete test suite
-- Professional documentation
-- Working examples
-- Performance benchmarks
-- Installation package
+- Complete LSM test suite with mathematical validation
+- Professional documentation with LSM theory and implementation
+- Working examples demonstrating single and multi-asset LSM
+- Performance benchmarks for LSM vs traditional metrics
+- Installation package with all LSM dependencies
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

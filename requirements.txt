@@ -9,8 +9,13 @@ yfinance>=0.2.0
 ccxt>=4.0.0
 
 # Optional: Future Phase 1 enhancement
-# vectorbt>=0.25.0  # Uncomment when ready to implement vectorized backtesting
+vectorbt>=0.25.0  # Uncomment when ready to implement vectorized backtesting
 
 # Development and testing
 pytest>=7.0.0
-pytest-cov>=4.0.0 
+pytest-cov>=4.0.0
+
+# LSM (Leverage Space Model) Dependencies
+pygad>=3.0.0      # Genetic Algorithm optimization for multi-asset LSM
+scipy>=1.10.0     # Statistical routines and optimization
+empyrical>=0.5.0  # Financial performance metrics (optional) 

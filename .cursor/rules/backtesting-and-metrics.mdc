@@ -89,3 +89,143 @@ Functions for all performance metrics:
 The backtesting engine should work seamlessly with the Leverage Space Model from [sizing.py](mdc:src/sizing.py) to apply confidence-weighted position sizing.
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
+
+## Leverage Space Model Performance Metrics
+
+We follow Ralph Vince's framework of optimizing f via geometric metrics. Below are the key definitions:
+
+1. **Holding Period Return (HPR)** for a single trade:
+   $$
+   \mathrm{HPR}_i(f) \;=\; 1 \;+\; f \cdot \frac{PL_i}{BL}
+   $$
+   – where \(f\) is the fraction of capital risked, \(PL_i\) is net profit/loss of the _i_-th trade (signed), and \(BL\) is the largest single-trade loss (as a positive value).  
+
+2. **Geometric Holding Period Return (GHPR)** across \(n\) scenarios (or trades):
+   $$
+   \mathrm{GHPR}(f) \;=\; \biggl(\prod_{i=1}^{n} \mathrm{HPR}_i(f)^{\,p_i}\biggr)^{\!1/n} \quad\text{or (empirical case with equally likely trades):}\quad 
+   \mathrm{GHPR}(f) \;=\; \left(\prod_{i=1}^{n} \mathrm{HPR}_i(f)\right)^{1/n}.
+   $$
+   – where \(p_i\) is the probability of the _i_-th scenario.  
+
+3. **Time-Weighted Return (TWR)** over \(n\) periods:
+   $$
+   \mathrm{TWR}(f) \;=\; \prod_{i=1}^{n} \mathrm{HPR}_i(f).
+   $$
+
+4. **Expected Geometric Mean Return (EGM)** (for repeated bets over \(q\) periods):
+   $$
+   \mathrm{EGM}(f) \;=\; \Bigl[\prod_{i=1}^{n} \mathrm{HPR}_i(f)\Bigr]^{1/n}.
+   $$
+   – or, when approximated via arithmetic mean \(\mathrm{AHPR}\) and standard deviation \(\mathrm{SDHPR}\):
+   $$
+   \mathrm{TWR}(f) \;=\; \bigl(\mathrm{AHPR}(f)\bigr) \;-\; \tfrac{1}{2}\,\mathrm{SDHPR}(f)^2\quad\Rightarrow\quad
+   \mathrm{AHPR}(f) \;=\; 2\,\mathrm{EGM}(f)\;+\;2\,\mathrm{SDHPR}(f)^2.
+   $$
+   – Explanation: this substitution allows a normal-distribution approximation when trade outcomes \(\{PL_i\}\) are roughly Gaussian.  
+
+5. **Maximum Drawdown (Max DD)**:
+   $$
+   \mathrm{MaxDD} \;=\; \max_{t}\Bigl[\;1 \;-\; \frac{\mathrm{Equity}(t)}{\max_{s \le t}\mathrm{Equity}(s)}\Bigr].
+   $$
+
+6. **RoMaD (Return over Max Drawdown)**:
+   $$
+   \mathrm{RoMaD}(f) \;=\; \frac{\mathrm{EGM}(f)}{\mathrm{MaxDD}(f)}.
+   $$
+
+7. **Profit Factor** and **Sharpe Ratio** (for completeness):
+   $$
+   \mathrm{ProfitFactor} = \frac{\sum_{\text{winning trades}} \text{PL}}{\sum_{\text{losing trades}} |\text{PL}|}, 
+   \quad
+   \mathrm{Sharpe} = \frac{\overline{r} - r_f}{\sigma_r}.
+   $$
+
+### LSM Implementation Example
+
+```python
+import numpy as np
+import pandas as pd
+import vectorbt as vbt
+
+# Suppose we have a vectorbt portfolio `pf` from backtest
+# 1) Extract per-trade P/L and largest loss BL
+pl_series = pf.trades.records_readable['PnL (net)']  # e.g. net profit/loss per trade
+BL = -pl_series.min()  # BL > 0: magnitude of worst loss
+
+# 2) Compute HPR_i for a given f
+def compute_hpr_array(pl_array, f, BL):
+    # pl_array: NumPy array of trade P/L values
+    return 1.0 + f * (pl_array / BL)
+
+pl_array = pl_series.values
+f = 0.02  # sample fraction (2%)
+hpr_array = compute_hpr_array(pl_array, f, BL)
+
+# 3) GHPR over all trades
+ghpr = np.prod(hpr_array) ** (1.0 / len(hpr_array))
+
+# 4) Equity timeseries and max drawdown
+equity = pf.value()  # vector of portfolio value over time
+drawdowns = vbt.returns.max_drawdown(pf.returns())  # vectorbt built-in
+max_dd = drawdowns.max()
+
+# 5) RoMaD
+romad = ghpr / max_dd
+
+print(f"GHPR: {ghpr:.4f}, MaxDD: {max_dd:.4f}, RoMaD: {romad:.4f}")
+```
+
+#### Vince's Drawdown Engine
+
+To complement standard drawdown, we add a "Vince Drawdown Engine" that computes:
+1. **Running Peak and Drawdown**  
+```
+peaks[t] = max_{s ≤ t}(Equity[s])
+drawdown[t] = (peaks[t] – Equity[t]) / peaks[t]
+```
+2. **Historical Max Drawdown** = `max(drawdown)`
+3. **Current Account Risk (CAR)** at confidence level α (e.g., α=0.95):
+```
+CAR_α = Quantile_{q=α}(drawdown)
+```
+– Interpreted as: with probability α, drawdown will not exceed CAR.
+
+4. **Compound Annual Growth Rate (CAGR)**:
+```
+CAGR = (Equity_final / Equity_initial)^(1 / Years) – 1
+where Years = (# of bars) / 252  [for daily data].
+```
+5. **Risk‐Return Ratio (RRR)** = CAGR / CAR
+
+**Example Python:**
+```python
+# Assuming `pf` is a vectorbt Portfolio:
+equity = pf.value()  # Pandas Series of portfolio value
+from metrics import vince_drawdown_risk
+
+result = vince_drawdown_risk(equity, confidence=0.95)
+print("MaxDD:", result['max_dd'])
+print("CAR(95):", result['car'])
+print("RRR:", result['rrr'])
+```
+
+## Backtesting Architecture
+
+### Core Components
+- **Vectorized Backtesting**: Use `vectorbt.Portfolio.from_signals()` for high-performance backtesting
+- **Cost Integration**: Include slippage and commissions in backtesting calculations
+- **Signal-Price Alignment**: Ensure proper temporal alignment between signals and prices
+- **LSM Metrics Integration**: Calculate HPR, GHPR, EGM, and RoMaD for each backtest
+
+### Implementation Guidelines
+- Geometric mean (EGM) should be the primary performance metric, not arithmetic mean
+- Maximum drawdown must be calculated and used in RoMaD ratio
+- In LSM, the order of trades does not alter GHPR; only the multiset of outcomes matters
+- All backtests should include trading costs (slippage + commissions) from the start
+- Portfolio equity curves should be used for drawdown calculations
+
+### Key Dependencies
+- **vectorbt**: High-performance vectorized backtesting engine
+- **pandas/numpy**: Data manipulation and mathematical operations
+- **empyrical**: Financial performance metrics (optional, can be implemented directly)
+- Cross-reference: See `position-sizing.mdc` for optimal f selection methods
