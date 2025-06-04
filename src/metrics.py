@@ -135,7 +135,7 @@ def max_drawdown(equity_curve: Union[pd.Series, ArrayLike]) -> float:
     return float(np.max(drawdown))
 
 
-def vince_drawdown_risk(equity: pd.Series, confidence: float = 0.95) -> dict:
+def vince_drawdown_risk(equity: pd.Series, confidence: float = 0.95, periods_per_year: int = 365) -> dict:
     """
     Implements Vince's drawdown engine. Given an equity curve (Pandas Series of portfolio value),
     it computes:
@@ -146,6 +146,7 @@ def vince_drawdown_risk(equity: pd.Series, confidence: float = 0.95) -> dict:
     Args:
         equity (pd.Series): Time series of portfolio equity (cumulative value).
         confidence (float): Confidence level for drawdown (e.g., 0.95).
+        periods_per_year (int): Number of periods per year (365 for crypto, 252 for stocks, etc.).
 
     Returns:
         {
@@ -159,6 +160,7 @@ def vince_drawdown_risk(equity: pd.Series, confidence: float = 0.95) -> dict:
     Notes:
       - CAR is the quantile (1 ‒ confidence) of historical drawdown distribution.
       - RRR = CAGR(equity) / CAR, matching Vince's "CAR vs. Compound Return" analysis.
+      - periods_per_year: 365 for crypto (24/7), 252 for stocks, 365*24 for hourly, etc.
     """
     # 1) compute running peak and drawdown array
     peaks = np.asarray(equity.cummax().values)
@@ -174,7 +176,7 @@ def vince_drawdown_risk(equity: pd.Series, confidence: float = 0.95) -> dict:
 
     # 4) compute CAGR from equity: CAGR = (final/initial)^(1/years) ‒ 1
     num_periods = len(equity)
-    years = num_periods / 252  # assume daily bars; adjust if intraday
+    years = num_periods / periods_per_year  # flexible periods per year
     start_val, end_val = equity.iloc[0], equity.iloc[-1]
     cagr = (end_val / start_val) ** (1 / years) - 1
 
