@@ -10,6 +10,12 @@ Phase 2: LSM Performance Metrics ✅
 - LSM metrics (HPR, GHPR, EGM, TWR, RoMaD)
 - Comprehensive performance measurement
 - Geometric mean-based calculations
+
+Phase 3: LSM Position Sizing ✅
+- Kelly fraction and confidence weighting
+- Single-asset f optimization via grid search
+- Multi-asset f optimization with genetic algorithms
+- CAR and MaxDD constraint validation
 """
 
 # Phase 1 - Basic Infrastructure
@@ -46,7 +52,7 @@ from .position_sizing import (
     validate_f_constraints
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __author__ = "Trading Factory"
 
 __all__ = [

@@ -34,28 +34,32 @@ alwaysApply: false
 **Integration**: Connect LSM metrics to backtesting engine
 **Validation**: Test calculations against known LSM examples and Ralph Vince's formulas
 
-### Phase 3 - LSM Position Sizing ✅ Completed  
-**Goal**: Implement Leverage Space Model position sizing optimization
-**Files to Create**:
-- [src/position_sizing.py](mdc:src/position_sizing.py) - LSM f optimization for single and multi-asset scenarios
+### Phase 3: LSM Position Sizing ✅ COMPLETED
 
-**Key LSM Position Sizing Components**:
-- `find_optimal_f_single()` - Single-asset f optimization via grid search
-- `find_optimal_f_multi()` - Multi-asset f optimization (placeholder for genetic algorithms)
-- `egm_objective()` - EGM objective function for optimization
-- `multi_asset_egm()` - Multi-asset EGM calculation
-- `multi_asset_max_dd()` - Multi-asset maximum drawdown
-- `kelly_fraction()` - Kelly criterion for binary outcomes
-- `confidence_weighted_f()` - Confidence-adjusted f fractions
-- `validate_f_constraints()` - LSM constraint validation
+**Objective**: Implement Ralph Vince's Leverage Space Model for optimal position sizing
+
+**Components Implemented**:
+- ✅ Kelly fraction calculation for baseline sizing
+- ✅ Confidence-weighted position sizing
+- ✅ Single-asset f optimization via grid search
+- ✅ Multi-asset f optimization using SciPy and genetic algorithms
+- ✅ Constraint validation (MaxDD and CAR)
+- ✅ Integration with Vince's drawdown engine
+
+**Key Functions**:
+- `kelly_fraction()` - Classic Kelly criterion calculation
+- `confidence_weighted_f()` - Adjust position size by signal confidence
+- `find_optimal_f_single()` - Grid search optimization for single asset
+- `find_optimal_f_multi()` - Multi-asset portfolio optimization
+- `validate_f_constraints()` - Risk constraint validation
 
 **Mathematical Foundation**:
-- Single-asset: f_opt = argmax_f EGM(f) subject to MaxDD(f) ≤ threshold
-- Multi-asset: GHPR(f) = ∏[HPR_j(f)]^(π_j) where HPR_j = 1 + Σ(f_k * PL_{k,j}/BL_k)
-- Constraint optimization with drawdown limits
+- Single-asset: f_opt = argmax EGM(f) subject to constraint
+- Multi-asset: optimize joint f vector with genetic algorithms
+- CAR constraint: leverages Vince's drawdown engine for risk control
 
-**Integration**: Connect with backtesting for dynamic position sizing with LSM
-**Testing**: Validate with example win/loss sequences and multi-asset scenarios
+**Validation**: ✅ Comprehensive testing with realistic trading scenarios
+**Examples**: ✅ Practical usage demonstrations available
 
 ### Phase 4 - Robustness Tests
 **Goal**: Build validation framework with LSM integration
