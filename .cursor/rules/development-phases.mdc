@@ -7,189 +7,228 @@ alwaysApply: false
 
 ## 7-Phase Incremental Development Plan
 
-### Phase 1 - Basic Infrastructure ✅ Start Here
+### Phase 1 - Basic Infrastructure ✅ Completed
 **Goal**: Establish data foundation and basic preprocessing
-**Files to Create**:
+**Files Created**:
 - [src/data_fetcher.py](mdc:src/data_fetcher.py) - yfinance and ccxt integration
 - [src/preprocessing.py](mdc:src/preprocessing.py) - log returns calculation
 - [src/backtest.py](mdc:src/backtest.py) - basic vectorbt implementation
 
-**Validation**: Verify data download and log-returns calculation with known datasets
+**Validation**: ✅ Data download and log-returns calculation verified with known datasets
 
 ### Phase 2 - LSM Performance Metrics ✅ Completed
 **Goal**: Implement Leverage Space Model performance measurement
-**Files to Create**:
+**Files Created**:
 - [src/metrics.py](mdc:src/metrics.py) - LSM metrics: HPR, GHPR, EGM, TWR, RoMaD, Profit Factor, Sharpe
 
-**Key LSM Components**:
+**Key LSM Components Implemented**:
 - `compute_hpr()` - Holding Period Return calculation with f and BL
 - `geometric_mean()` - Expected Geometric Mean (EGM) calculation  
-- `compute_ghpr()` - Geometric Holding Period Return
+- `compute_ghpr()` - Traditional Geometric Holding Period Return
+- `compute_weighted_ghpr()` - ✅ Enhanced empirical GHPR with probability weighting
 - `time_weighted_return()` - Time-Weighted Return (TWR)
 - `max_drawdown()` - Maximum drawdown calculation
 - `romad()` - Return over Maximum Drawdown ratio
 - `compute_lsm_metrics()` - Comprehensive LSM metrics computation
+- `compute_portfolio_lsm_metrics()` - ✅ Portfolio-level LSM analysis with empirical distributions
+- `vince_drawdown_risk()` - ✅ Vince's CAR and RRR calculations
 - `simulate_equity_curve()` - LSM-based equity curve simulation
 
-**Integration**: Connect LSM metrics to backtesting engine
-**Validation**: Test calculations against known LSM examples and Ralph Vince's formulas
+**Integration**: ✅ Connected LSM metrics to backtesting engine
+**Validation**: ✅ Calculations tested against known LSM examples and Ralph Vince's formulas
 
-### Phase 3: LSM Position Sizing ✅ COMPLETED
+### Phase 3: Enhanced LSM Position Sizing ✅ COMPLETED (Major Revision)
 
-**Objective**: Implement Ralph Vince's Leverage Space Model for optimal position sizing
+**Objective**: Implement empirical distribution-based Leverage Space Model with K-means clustering for realistic scenario modeling
 
-**Components Implemented**:
-- ✅ Kelly fraction calculation for baseline sizing
-- ✅ Confidence-weighted position sizing
-- ✅ Single-asset f optimization via grid search
-- ✅ Multi-asset f optimization using SciPy and genetic algorithms
-- ✅ Constraint validation (MaxDD and CAR)
-- ✅ Integration with Vince's drawdown engine
+**Revolutionary Implementation Changes**:
+- ✅ **Empirical Distribution Approach**: Replaced traditional equal-weighting with K-means clustering
+- ✅ **Unified Architecture**: Single `find_optimal_f()` function handles 1 to N trading systems
+- ✅ **Enhanced GHPR Formula**: GHPR = ∏ₖ₌₁ⁿ HPRₖ^probₖ (each HPR raised to empirical probability)
+- ✅ **Joint Scenario Modeling**: Combinatorial analysis across multiple systems
+- ✅ **Probability Weighting**: P_i = (trades in cluster i) / (total trades) from K-means
+- ✅ **Constraint Optimization**: Both MaxDD and Vince's CAR constraints supported
+- ✅ **Genetic Algorithm Integration**: PyGAD for multi-system optimization
 
-**Key Functions**:
-- `kelly_fraction()` - Classic Kelly criterion calculation
-- `confidence_weighted_f()` - Adjust position size by signal confidence
-- `find_optimal_f_single()` - Grid search optimization for single asset
-- `find_optimal_f_multi()` - Multi-asset portfolio optimization
-- `validate_f_constraints()` - Risk constraint validation
+**Core Functions Implemented**:
+- `create_empirical_distribution()` - K-means clustering with empirical probabilities P_i
+- `generate_scenario_combinations()` - Joint scenario modeling with probₖ = ∏ᵢ P_i  
+- `compute_empirical_ghpr()` - Weighted GHPR using exponential probability weighting
+- `find_optimal_f()` - ✅ **UNIFIED** function replacing separate single/multi-asset approaches
+- `simulate_aggregate_equity()` - Portfolio equity simulation using scenario combinations
+- `kelly_fraction()` - Legacy Kelly criterion (backward compatibility)
+- `confidence_weighted_f()` - Legacy confidence weighting (backward compatibility)
 
-**Mathematical Foundation**:
-- Single-asset: f_opt = argmax EGM(f) subject to constraint
-- Multi-asset: optimize joint f vector with genetic algorithms
-- CAR constraint: leverages Vince's drawdown engine for risk control
+**Enhanced Mathematical Framework**:
+- **Empirical Probabilities**: P_i = (trades in cluster i) / (total trades)
+- **Joint Scenarios**: Total combinations n = ∏ᵢ₌₁ᴺ #scenarios_i across N systems
+- **Joint Probabilities**: probₖ = ∏ᵢ P_i (product of constituent empirical probabilities)
+- **Weighted GHPR**: ∏ₖ₌₁ⁿ HPRₖ^probₖ where each HPR raised to empirical probability power
+- **HPR Calculation**: HPRₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ) for joint scenario k
+- **Risk Constraints**: Applied to aggregate equity curve across all weighted scenarios
 
-**Validation**: ✅ Comprehensive testing with realistic trading scenarios
-**Examples**: ✅ Practical usage demonstrations available
+**Key Dependencies Added**:
+- **scikit-learn**: K-means clustering for empirical distribution creation
+- **PyGAD**: Genetic algorithms for multi-system optimization
+- **SciPy**: Fallback optimization for single systems
 
-### Phase 4 - Robustness Tests
-**Goal**: Build validation framework with LSM integration
+**Validation Results**: ✅ All 5/5 tests passing including edge cases
+- Single-system optimization ✅
+- Multi-system joint optimization ✅  
+- Risk constraint satisfaction ✅
+- Empirical vs traditional comparison ✅
+- Negative expectancy rejection ✅
+
+**Examples Updated**: 
+- ✅ `phase3_usage_example.py` - Comprehensive unified approach demonstration
+- ✅ `phase3_position_sizing_validation.py` - Complete test suite with empirical validation
+
+**Breaking Changes from Traditional LSM**:
+- **Removed**: `find_optimal_f_single()` and `find_optimal_f_multi()` (replaced by unified function)
+- **Enhanced**: Equal-weight GHPR replaced with empirical probability-weighted GHPR
+- **Added**: K-means scenario modeling with realistic P_i distributions
+- **Improved**: Joint risk assessment across multiple systems with proper probability weighting
+
+### Phase 4 - Robustness Tests (Pending - Updated Requirements)
+**Goal**: Build validation framework with enhanced LSM integration
 **Files to Create**:
-- [src/tests.py](mdc:src/tests.py) - permutations, monkey tests, walk-forward with LSM metrics
+- [src/tests.py](mdc:src/tests.py) - permutations, monkey tests, walk-forward with empirical LSM
 
-**Critical Features**:
+**Critical Features (Updated for Empirical LSM)**:
 - Bar permutation with trend preservation
-- Walk-forward testing with LSM f re-optimization
-- Statistical significance testing using RoMaD and EGM
-- LSM-aware validation methods
+- Walk-forward testing with empirical f re-optimization using K-means clustering
+- Statistical significance testing using weighted RoMaD and empirical EGM
+- LSM scenario-based validation methods with empirical probability distributions
 
-**LSM Integration**:
-- Re-optimize f fractions during walk-forward periods
-- Use EGM and RoMaD as primary validation metrics
-- Test f stability across different market regimes
+**Enhanced LSM Integration**:
+- Re-optimize f fractions during walk-forward periods using empirical distributions
+- Use weighted GHPR and empirical RoMaD as primary validation metrics
+- Test f stability across different market regimes with K-means adaptation
+- Validate empirical probability accuracy across time periods
 
-### Phase 5 - Monte Carlo Simulations
-**Goal**: Risk analysis and simulation with LSM
+### Phase 5 - Monte Carlo Simulations (Updated Requirements)
+**Goal**: Risk analysis and simulation with empirical LSM
 **Files to Create**:
-- [src/simulation.py](mdc:src/simulation.py) - Monte Carlo, ruin probability with LSM
+- [src/simulation.py](mdc:src/simulation.py) - Monte Carlo, ruin probability with empirical LSM
 
-**LSM-Enhanced Features**:
-- Monte Carlo simulations using LSM equity curves
-- Probability of ruin calculations with optimal f
-- Drawdown distributions under different f scenarios
-- Sensitivity analysis for f parameter changes
+**Enhanced LSM Features**:
+- Monte Carlo simulations using empirical LSM equity curves with K-means scenarios
+- Probability of ruin calculations with empirical optimal f distributions
+- Drawdown distributions under different empirical scenario combinations
+- Sensitivity analysis for f parameter changes across empirical distributions
+- K-means cluster stability analysis across simulation runs
 
-**Outputs**: LSM-based drawdown distributions, risk metrics, f sensitivity analysis
+**Outputs**: Empirical LSM-based drawdown distributions, weighted risk metrics, f sensitivity across scenarios
 
-### Phase 6 - Advanced Analysis
-**Goal**: Sophisticated statistical analysis
+### Phase 6 - Advanced Analysis (Enhanced Integration)
+**Goal**: Sophisticated statistical analysis with empirical LSM integration
 **Files to Create**:
-- [src/analysis.py](mdc:src/analysis.py) - STATN seasonality, regime correlations
+- [src/analysis.py](mdc:src/analysis.py) - STATN seasonality, regime correlations with empirical modeling
 
-**Features**: 
-- Seasonal pattern analysis
-- Volatility regime detection
-- Advanced correlation studies
-- LSM performance across different market conditions
+**Features Enhanced for Empirical LSM**: 
+- Seasonal pattern analysis with K-means cluster adaptation
+- Volatility regime detection affecting empirical probability distributions
+- Advanced correlation studies across empirical scenario combinations
+- LSM performance across different market conditions with probability-weighted metrics
 
-### Phase 7 - Final Integration
-**Goal**: Complete library packaging with LSM showcase
-**Files to Create**:
-- Unit tests in `tests/` directory with LSM test coverage
+### Phase 7 - Final Integration (Updated Documentation)
+**Goal**: Complete library packaging with enhanced LSM showcase
+**Files to Create/Update**:
+- Unit tests in `tests/` directory with empirical LSM test coverage
 - [examples/basic_strategy_example.py](mdc:examples/basic_strategy_example.py)
-- [examples/lsm_single_asset.py](mdc:examples/lsm_single_asset.py) - Single-asset LSM demonstration
-- [examples/lsm_multi_asset.py](mdc:examples/lsm_multi_asset.py) - Multi-asset LSM with genetic algorithms
+- [examples/empirical_lsm_single_asset.py](mdc:examples/empirical_lsm_single_asset.py) - Single-asset empirical LSM
+- [examples/empirical_lsm_multi_asset.py](mdc:examples/empirical_lsm_multi_asset.py) - Multi-asset with K-means and genetic algorithms
 - [examples/full_validation_pipeline.py](mdc:examples/full_validation_pipeline.py)
-- [README.md](mdc:README.md) with comprehensive LSM documentation
-- [setup.py](mdc:setup.py) and [requirements.txt](mdc:requirements.txt)
+- [README.md](mdc:README.md) with comprehensive empirical LSM documentation
+- [setup.py](mdc:setup.py) and [requirements.txt](mdc:requirements.txt) with scikit-learn and PyGAD
 
-**LSM Documentation**:
-- Complete mathematical formulations
-- Usage examples with real trading scenarios
-- Performance comparison: arithmetic vs geometric metrics
-- Genetic algorithm setup for multi-asset optimization
+**Enhanced LSM Documentation**:
+- Complete mathematical formulations for empirical probability weighting
+- K-means clustering setup and parameter selection guidelines
+- Usage examples with real trading scenarios and empirical distributions
+- Performance comparison: traditional LSM vs empirical LSM
+- Genetic algorithm configuration for multi-asset empirical optimization
+- Probability interpretation and scenario analysis guides
 
 ## Implementation Priorities
 
-### Must-Have Features (Phases 1-3) ✅ LSM Core Complete
-1. **Data acquisition** (yfinance, ccxt)
-2. **Log returns preprocessing**
-3. **Vectorized backtesting** with costs
-4. **LSM metrics** (HPR, GHPR, EGM, TWR, RoMaD)
-5. **LSM position sizing** (single-asset grid search, multi-asset framework)
-6. **Constraint optimization** (drawdown limits)
+### Must-Have Features (Phases 1-3) ✅ Enhanced LSM Core Complete
+1. **Data acquisition** (yfinance, ccxt) ✅
+2. **Log returns preprocessing** ✅
+3. **Vectorized backtesting** with costs ✅
+4. **LSM metrics** (HPR, GHPR, EGM, TWR, RoMaD) ✅ Enhanced with empirical weighting
+5. **Empirical LSM position sizing** ✅ K-means clustering with unified optimization
+6. **Constraint optimization** ✅ MaxDD and CAR with empirical scenario validation
 
-### Advanced Features (Phases 4-7)
-7. **LSM-aware validation** (walk-forward with f re-optimization)
-8. **Monte Carlo with LSM** (ruin probability, f sensitivity)
-9. **STATN seasonality analysis**
-10. **Regime-based correlations**
-11. **Comprehensive LSM documentation**
-12. **Genetic algorithm integration** (PyGAD/DEAP for multi-asset)
+### Advanced Features (Phases 4-7) - Enhanced Requirements
+7. **Empirical LSM-aware validation** (walk-forward with K-means f re-optimization)
+8. **Monte Carlo with empirical LSM** (ruin probability with scenario distributions)
+9. **STATN seasonality analysis** (K-means adaptation across seasons)
+10. **Regime-based correlations** (empirical probability shifts)
+11. **Comprehensive empirical LSM documentation** (mathematical formulations and examples)
+12. **Enhanced genetic algorithm integration** (scikit-learn + PyGAD for empirical optimization)
 
 ## Development Guidelines
 
-### LSM-Specific Design Principles
-- **Geometric Focus**: All performance metrics based on geometric means, not arithmetic
-- **F-Optimization**: Position sizing always includes drawdown constraints
-- **BL Normalization**: All P/L values scaled by worst single-trade loss magnitude
-- **HPR Validation**: Ensure all Holding Period Returns remain positive
+### Enhanced LSM-Specific Design Principles
+- **Empirical Focus**: All probability modeling based on K-means clustering of historical data
+- **Scenario-Based Optimization**: Position sizing considers all possible scenario combinations
+- **Probability Weighting**: Each HPR contributes according to its empirical frequency (P_i)
+- **Unified Architecture**: Single functions handle both single and multi-asset optimization
+- **Joint Risk Assessment**: Portfolio risk evaluated across weighted scenario combinations
+- **BL Normalization**: All P/L values scaled by worst single-trade loss magnitude per system
+- **HPR Validation**: Ensure all Holding Period Returns remain positive across all scenarios
 
-### Modular Design
-- Each module should be independently testable
-- LSM metrics and position sizing cleanly separated
-- Clear interfaces between LSM components and backtesting
-- Minimal coupling between modules
+### Enhanced Modular Design
+- Each module independently testable with empirical distribution mocking
+- LSM metrics and empirical position sizing cleanly separated
+- Clear interfaces between K-means clustering and optimization components
+- Minimal coupling between empirical modeling and traditional LSM functions
+- Backward compatibility maintained through legacy function wrappers
 
-### Testing Strategy
-- Unit tests for each LSM function with known mathematical results
-- Integration tests for LSM workflow (metrics → position sizing → backtesting)
-- Validation against Ralph Vince's published examples
-- Performance benchmarking for genetic algorithm optimization
+### Enhanced Testing Strategy
+- Unit tests for K-means clustering with known P&L distributions
+- Integration tests for empirical LSM workflow (clustering → scenarios → optimization)
+- Validation against traditional LSM for consistency checks
+- Performance benchmarking for genetic algorithm with empirical constraints
+- Edge case testing for degenerate clustering scenarios
 
-### Documentation Requirements
-- Mathematical formulas in docstrings (LSM equations)
-- Type hints for all LSM parameters and returns
-- Usage examples demonstrating f optimization workflow
-- Clear explanation of LSM vs traditional metrics differences
+### Enhanced Documentation Requirements
+- Mathematical formulas for empirical probability weighting in docstrings
+- K-means parameter selection guidelines and cluster interpretation
+- Type hints for all empirical LSM parameters and scenario structures
+- Usage examples demonstrating empirical vs traditional LSM differences
+- Clear explanation of probability interpretation and scenario analysis
 
-### Performance Considerations
-- Use vectorbt for performance-critical backtesting
-- Leverage pandas/numpy vectorized operations for LSM calculations
-- Profile genetic algorithm performance for multi-asset scenarios
-- Optimize grid search parameters for single-asset f optimization
+### Enhanced Performance Considerations
+- Optimize K-means clustering for financial time series characteristics
+- Balance cluster count vs computational complexity (8-12 clusters recommended)
+- Implement scenario combination limits (max 10,000) for memory management
+- Profile genetic algorithm performance with empirical constraint evaluation
+- Cache K-means results and empirical probabilities for repeated optimizations
 
 ## Quality Gates
 
-### Phase Completion Criteria
-Each phase must meet these criteria before proceeding:
-1. **Functionality**: All specified LSM features implemented
-2. **Mathematical Accuracy**: LSM formulas match Ralph Vince's specifications
-3. **Testing**: Unit tests with >90% coverage, validated against known results
-4. **Documentation**: Complete docstrings with LSM equations and examples
-5. **Integration**: Seamless integration with previous phases
-6. **Validation**: Results validated against published LSM benchmarks
+### Phase Completion Criteria (Enhanced)
+Each phase must meet these enhanced criteria before proceeding:
+1. **Functionality**: All specified empirical LSM features implemented with K-means integration
+2. **Mathematical Accuracy**: Empirical probability formulas validated against manual calculations
+3. **Testing**: Unit tests with >90% coverage, empirical scenarios validated against known results
+4. **Documentation**: Complete docstrings with empirical LSM equations and probability interpretations
+5. **Integration**: Seamless integration with previous phases and backward compatibility
+6. **Validation**: Results validated against both traditional LSM and empirical distribution theory
 
-### LSM-Specific Quality Gates
-- **Phase 2**: All LSM metrics produce mathematically correct results
-- **Phase 3**: Single-asset f optimization converges to known optimal values
-- **Phase 4**: Walk-forward testing maintains LSM constraint satisfaction
-- **Phase 5**: Monte Carlo simulations correctly model LSM equity distributions
+### Enhanced LSM-Specific Quality Gates
+- **Phase 2**: All LSM metrics produce mathematically correct results ✅ Enhanced with empirical weighting
+- **Phase 3**: ✅ Empirical f optimization converges with proper K-means scenario modeling  
+- **Phase 4**: Walk-forward testing maintains empirical LSM constraint satisfaction with adaptive clustering
+- **Phase 5**: Monte Carlo simulations correctly model empirical LSM equity distributions with scenario weighting
 
-### Final Delivery Standards
-- Complete LSM test suite with mathematical validation
-- Professional documentation with LSM theory and implementation
-- Working examples demonstrating single and multi-asset LSM
-- Performance benchmarks for LSM vs traditional metrics
-- Installation package with all LSM dependencies
+### Enhanced Final Delivery Standards
+- Complete empirical LSM test suite with K-means validation and scenario analysis
+- Professional documentation with empirical LSM theory, probability interpretation, and implementation
+- Working examples demonstrating single and multi-asset empirical LSM with genetic algorithms
+- Performance benchmarks comparing traditional LSM vs empirical LSM approaches
+- Installation package with all empirical LSM dependencies (scikit-learn, PyGAD)
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

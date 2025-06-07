@@ -15,7 +15,8 @@ vectorbt>=0.25.0  # Uncomment when ready to implement vectorized backtesting
 pytest>=7.0.0
 pytest-cov>=4.0.0
 
-# LSM (Leverage Space Model) Dependencies
-pygad>=3.0.0      # Genetic Algorithm optimization for multi-asset LSM
-scipy>=1.10.0     # Statistical routines and optimization
-empyrical>=0.5.0  # Financial performance metrics (optional) 
+# Enhanced LSM Position Sizing Dependencies
+scikit-learn>=1.3.0  # K-means clustering for empirical distributions
+pygad>=3.0.0         # Genetic Algorithm optimization for multi-asset LSM
+scipy>=1.10.0        # Statistical routines and optimization
+empyrical>=0.5.0     # Financial performance metrics (optional) 

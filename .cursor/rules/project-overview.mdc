@@ -5,20 +5,36 @@ alwaysApply: true
 ---
 # Modular Algorithmic Trading Library - Project Overview
 
-This project implements a comprehensive modular algorithmic trading library with the following core functionalities:
-
 ## Core Features
 - **Data Management**: Historical data via yfinance and real-time crypto data via ccxt
 - **Preprocessing**: Logarithmic price differences for returns calculation
 - **Backtesting**: Vectorized backtesting engine with integrated trading costs (slippage and commissions)
 - **Metrics**: Geometric mean of returns as primary metric, adjusted by maximum drawdown
-- **Position Sizing**: Leverage Space Model (LSM) implementation with confidence-weighted f%
-- **Leverage Space Model integration**:  
-  - Uses geometric mean (EGM) and drawdown-adjusted return (RoMaD) as core performance metrics.  
-  - Implements single-asset f optimization via grid search and multi-asset f optimization via Genetic Algorithms (PyGAD or DEAP).  
-- **Vince Drawdown Engine (CAR & RRR)**:  
-  - Adds `vince_drawdown_risk(equity, α)` in `metrics.py`, computing historical drawdowns, CAR at confidence α, and RRR (CAGR/CAR).  
-  - Used as a constraint when optimizing f (ensuring CAR ≤ threshold) and for reporting risk‐return trade‐off per Vince's model.
+- **Position Sizing**: Advanced Leverage Space Model (LSM) with empirical distribution modeling
+- **Scenario-Based Optimization**: K-means clustering for creating empirical distributions and combinatorial scenario analysis
+- **Risk Management**: Vince Drawdown Engine (CAR & RRR) for robust risk assessment
+
+## Advanced Position Sizing Architecture
+
+### Empirical Distribution Approach
+The library implements a sophisticated position sizing methodology that goes beyond traditional LSM:
+
+1. **K-means Clustering**: Creates empirical distributions from historical P&L data
+2. **Empirical Probabilities**: P_i = (trades in cluster i) / (total trades) for each scenario
+3. **Scenario Combinations**: Generates all possible combinations across multiple trading systems
+4. **Weighted Optimization**: Each HPR raised to power of joint empirical probabilities in GHPR calculations
+5. **Risk Constraints**: Applies aggregate risk assessment across all scenarios
+
+### Mathematical Framework
+```
+GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
+```
+Where:
+- n = ∏ᵢ₌₁ᴺ #scenariosᵢ (total scenario combinations)
+- probₖ = ∏ᵢ P_i (joint probability from empirical distributions)
+- P_i = (trades in cluster i) / (total trades) from K-means clustering
+- HPR(f₁, .., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ)
+- **Each HPR is raised to the power of its empirical probability**
 
 ## Validation System
 The library implements a robust 4-layer validation system:
@@ -30,56 +46,125 @@ The library implements a robust 4-layer validation system:
 ## Key Dependencies
 - **Core**: Python 3.10+, pandas, NumPy, vectorbt  
 - **Data sources**: yfinance (historical), ccxt (live)  
-- **Analytics**: (optional) PyGAD / DEAP for Genetic Algorithms, (optional) SciPy for advanced statistics  
-- **pandas/numpy**: Data manipulation and mathematical operations
-- **yfinance/ccxt**: Market data acquisition
-- **vectorbt**: High-performance vectorized backtesting
-- **scipy/statsmodels**: Statistical analysis and tests
-- **empyrical**: Financial performance metrics
-- **DEAP**: Evolutionary algorithms for optimization
+- **Machine Learning**: scikit-learn (K-means clustering for empirical distributions)
+- **Analytics**: PyGAD/DEAP for Genetic Algorithms, SciPy for optimization
+- **Statistical Analysis**: scipy, statsmodels for statistical tests
+- **Financial Metrics**: empyrical for performance evaluation
 
 ## Architecture Overview (Updated)
 
+### Core Modules
 1. **data_fetcher** (pandas, yfinance, ccxt)  
-2. **preprocessing** (log returns)  
-3. **backtesting** (vectorbt + slippage/cost handlers + LSM metrics)  
-4. **metrics** (EGM, GHPR, TWR, MaxDD, RoMaD, Profit Factor, Sharpe)  
-5. **position_sizing** (LSM f optimization; single and multi-asset)  
-6. **tests** (permute_bars, monkey_test, walk_forward, walk_forward_permutation)  
-7. **simulation** (Monte Carlo for ruin/drawdown)  
-8. **analysis** (seasonality / volatility regime placeholders)  
+2. **preprocessing** (log returns, data validation)  
+3. **backtesting** (vectorbt + cost integration + LSM position sizing)  
+4. **metrics** (EGM, GHPR, TWR, MaxDD, RoMaD, Profit Factor, Sharpe, Vince CAR)  
+5. **position_sizing** (unified empirical distribution-based LSM optimization)
+6. **tests** (permutation, walk-forward validation, robustness testing)  
+7. **simulation** (Monte Carlo for ruin/drawdown) 
+8. **analysis** (seasonality, volatility regime detection)  
 
-## Usage Example with LSM Integration
+### Position Sizing Integration
+- **Unified Function**: Single `find_optimal_f()` function handles both single and multi-asset optimization
+- **Empirical Modeling**: K-means clustering creates realistic scenario distributions with P_i probabilities
+- **Combinatorial Analysis**: Evaluates all possible scenario combinations across systems
+- **Probability Weighting**: Each HPR raised to power of empirical probability in GHPR calculation
+- **Risk-Aware Optimization**: Applies constraints to aggregate equity curves
+
+## Usage Example with Enhanced LSM
 
 ```python
 from trading_factory.data_fetcher import DataFetcher
 from trading_factory.preprocessing import compute_log_returns
 from trading_factory.backtesting import Backtester
-from trading_factory.metrics import geometric_mean, max_drawdown, romad
-from trading_factory.position_sizing import find_optimal_f_single
+from trading_factory.position_sizing import find_optimal_f
+from trading_factory.metrics import compute_portfolio_lsm_metrics
 
-# 1. Load data
-df = DataFetcher().get_historical("BTC-USD", "2021-01-01", "2025-05-01")
-returns = compute_log_returns(df['Close'])
+# 1. Load data for multiple systems
+df1 = DataFetcher().get_historical("BTC-USD", "2021-01-01", "2025-05-01")
+df2 = DataFetcher().get_historical("ETH-USD", "2021-01-01", "2025-05-01")
 
-# 2. Generate signals (e.g., simple MA crossover)
-# ... (omitted)
+# 2. Generate signals for each system
+# ... (signal generation code)
 
-# 3. Backtest with vectorbt (includes slippage & costs)
-pf = Backtester().run_backtest(df, signals, fee=0.001, slippage=0.001)
+# 3. Historical P&L matrix (rows=trades, columns=systems)
+pl_matrix = np.array([
+    [btc_trade1_pl, eth_trade1_pl],
+    [btc_trade2_pl, eth_trade2_pl],
+    # ... more historical trades
+])
 
-# 4. Compute PL per trade, then LSM f
-pl_array = pf.trades.records['PnL (net)']
-f_opt = find_optimal_f_single(pl_array, max_dd_threshold=0.2)
+# 4. Find optimal position sizes using empirical distribution
+# K-means creates clusters with empirical probabilities P_i for each system
+# Joint scenarios have probₖ = P_BTC_i × P_ETH_j 
+# GHPR = ∏ₖ HPRₖ^probₖ (each HPR raised to empirical probability)
+optimization_result = find_optimal_f(
+    pl_matrix=pl_matrix,
+    n_clusters=10,                    # K-means clusters per system
+    max_dd_threshold=0.15,           # 15% max drawdown constraint
+    use_car=True,                    # Use Vince's CAR instead of MaxDD
+    car_confidence=0.95,             # 95% confidence level
+    optimization_method='genetic'     # Genetic algorithm for multi-system
+)
 
-# 5. Re-run backtest with risk fraction f_opt and evaluate RoMaD
-pf2 = Backtester().run_backtest(df, signals, fee=0.001, slippage=0.001, fraction=f_opt)
-ghpr = geometric_mean(pl_array * f_opt)
-max_dd = max_drawdown(pf2.value())
-print("RoMaD:", romad(ghpr, max_dd))
+# 5. Apply optimized position sizes in backtesting
+optimal_f_vector = optimization_result['optimal_f_vector']
+print(f"Optimal f values: BTC={optimal_f_vector[0]:.3f}, ETH={optimal_f_vector[1]:.3f}")
+print(f"Expected GHPR (empirically weighted): {optimization_result['optimal_ghpr']:.4f}")
+print(f"Risk constraint satisfied: {optimization_result['constraint_satisfied']}")
+
+# 6. Portfolio-level metrics analysis
+portfolio_metrics = compute_portfolio_lsm_metrics(
+    pl_matrix=pl_matrix,
+    f_vector=optimal_f_vector,
+    n_clusters=10
+)
+
+print(f"Portfolio RoMaD: {portfolio_metrics['romad']:.4f}")
+print(f"Vince RRR: {portfolio_metrics['vince_rrr']:.4f}")
 ```
+
+## Key Improvements in Enhanced LSM
+
+### Traditional LSM vs Enhanced LSM
+
+| Aspect | Traditional LSM | Enhanced LSM |
+|--------|----------------|--------------|
+| **Data Input** | Raw P&L sequence | K-means clustered scenarios |
+| **Optimization** | Direct sequence | Combinatorial scenarios |
+| **Risk Assessment** | Historical MaxDD | Aggregate scenario analysis |
+| **Multi-Asset** | Independent optimization | Joint scenario modeling |
+| **Probability Model** | Equal weight trades | Empirical probability weights P_i |
+| **GHPR Calculation** | [∏ HPRᵢ]^(1/n) | ∏ HPRₖ^probₖ |
+
+### Benefits of Empirical Distribution Approach
+
+1. **Realistic Modeling**: K-means captures actual P&L distribution patterns with empirical probabilities
+2. **Scenario Robustness**: Tests strategy performance across all possible combinations weighted by P_i
+3. **Joint Risk Assessment**: Evaluates portfolio-level risk more accurately using joint probabilities
+4. **Probability Weighting**: Each HPR contributes proportionally to its empirical frequency of occurrence
+5. **Scalable Architecture**: Single function handles any number of systems with proper probability weighting
 
 ## Development Approach
 The project follows a 7-phase incremental development plan, building from basic infrastructure to advanced analysis features while maintaining modularity and independent testing capabilities.
+
+### Phase Updates for Enhanced LSM
+- **Phase 3**: Now implements unified empirical distribution-based position sizing with P_i weighting
+- **Phase 4**: Enhanced robustness tests with scenario-based validation using empirical probabilities
+- **Phase 5**: Monte Carlo simulations incorporate K-means scenario modeling with proper weighting
+- **Phases 6-7**: Advanced analysis integrates with empirical distribution framework
+
+## Performance Considerations
+
+### Computational Efficiency
+- **Cluster Optimization**: 8-12 clusters per system for optimal P_i estimation vs performance balance
+- **Scenario Limits**: Cap total combinations at 10,000 for memory management
+- **Genetic Algorithm**: Preferred for >3 systems due to search space complexity
+- **Caching Strategy**: Store K-means results and empirical probabilities P_i for repeated optimizations
+
+### Memory Management
+- Use generators for large scenario iteration
+- Implement chunked processing for portfolios with >5 systems
+- Consider approximate methods for extremely large combination spaces
+- Cache empirical probability matrices to avoid recalculation
 
 Reference the main specification: [trading_library_spec.md](mdc:trading_library_spec.md)

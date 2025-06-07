@@ -5,7 +5,7 @@ Financial performance metrics following Ralph Vince's Leverage Space Model (LSM)
 All metrics are based on geometric means and drawdown-adjusted returns.
 """
 
-from typing import Union, Optional, Any
+from typing import Union, Optional, Any, List, Dict
 import pandas as pd
 import numpy as np
 from numpy.typing import ArrayLike
@@ -72,7 +72,7 @@ def geometric_mean(returns: Union[pd.Series, ArrayLike]) -> float:
 
 def compute_ghpr(pl_array: np.ndarray, f: float, BL: float) -> float:
     """
-    Compute Geometric Holding Period Return (GHPR)
+    Compute traditional Geometric Holding Period Return (GHPR)
     
     Args:
         pl_array: Array of trade P/L values
@@ -80,13 +80,52 @@ def compute_ghpr(pl_array: np.ndarray, f: float, BL: float) -> float:
         BL: Largest single-trade loss magnitude
         
     Returns:
-        GHPR value
+        GHPR value (equal weighting)
         
     Formula:
         GHPR(f) = [∏(i=1 to n) HPR_i(f)]^(1/n)
     """
     hpr_array = compute_hpr(pl_array, f, BL)
     return float(np.prod(hpr_array) ** (1.0 / len(hpr_array)))
+
+
+def compute_weighted_ghpr(
+    scenario_combinations: List[Dict],
+    f_vector: np.ndarray,
+    bl_vector: np.ndarray
+) -> float:
+    """
+    Enhanced GHPR using empirical probabilities:
+    GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
+    
+    Args:
+        scenario_combinations: List of scenario dictionaries with joint probabilities
+        f_vector: Position size fractions for each system
+        bl_vector: Largest loss magnitudes for each system
+        
+    Returns:
+        Weighted GHPR value
+        
+    Where:
+    - Each HPR is raised to the power of its empirical probability P_i
+    - probₖ = ∏ᵢ P_i (joint probability from K-means clustering)
+    - P_i = (trades in cluster i) / (total trades)
+    
+    This replaces equal weighting with realistic empirical weighting
+    """
+    ghpr = 1.0
+    
+    for combo in scenario_combinations:
+        # Calculate HPR for this joint scenario
+        hpr = 1.0 + np.sum(f_vector * (combo['scenario_values'] / bl_vector))
+        
+        # Each HPR raised to the power of its empirical probability
+        if hpr > 0:
+            ghpr *= (hpr ** combo['joint_probability'])
+        else:
+            return 0.0  # Ruin scenario
+    
+    return ghpr
 
 
 def time_weighted_return(pl_array: np.ndarray, f: float, BL: float) -> float:
@@ -312,6 +351,95 @@ def compute_lsm_metrics(
         'profit_factor': pf_value,
         'sharpe_ratio': sharpe_value,
         'total_return': float((curve_array[-1] / curve_array[0]) - 1) if len(curve_array) > 0 else 0.0
+    }
+
+
+def compute_portfolio_lsm_metrics(
+    pl_matrix: np.ndarray,
+    f_vector: np.ndarray,
+    n_clusters: int = 10,
+    use_car: bool = False
+) -> dict:
+    """
+    LSM analysis for portfolio of trading systems using empirical distributions
+    
+    Args:
+        pl_matrix: 2D array where columns = systems, rows = trades
+        f_vector: Position size fractions for each system
+        n_clusters: Number of K-means clusters per system
+        use_car: Whether to use CAR instead of MaxDD
+        
+    Returns:
+        Dictionary with portfolio-level LSM metrics
+        
+    Process:
+    1. Create K-means clusters for each system → empirical probabilities P_i
+    2. Generate all scenario combinations → joint probabilities probₖ = ∏ᵢ P_i
+    3. Calculate weighted GHPR: ∏ₖ HPRₖ^probₖ (each HPR raised to empirical probability)
+    4. Compute portfolio-level risk metrics using aggregate equity curve
+    """
+    # Import here to avoid circular imports
+    from .position_sizing import (
+        create_empirical_distribution, 
+        generate_scenario_combinations,
+        simulate_aggregate_equity
+    )
+    
+    # Ensure 2D matrix
+    if pl_matrix.ndim == 1:
+        pl_matrix = pl_matrix.reshape(-1, 1)
+    
+    n_trades, n_systems = pl_matrix.shape
+    
+    # Calculate BL vector
+    bl_vector = np.array([
+        float(-np.min(pl_matrix[:, k])) if np.min(pl_matrix[:, k]) < 0 else 1.0
+        for k in range(n_systems)
+    ])
+    
+    # Create empirical distributions
+    distributions = []
+    for k in range(n_systems):
+        dist = create_empirical_distribution(pl_matrix[:, k], n_clusters)
+        distributions.append(dist)
+    
+    # Generate scenario combinations
+    scenario_combinations = generate_scenario_combinations(distributions)
+    
+    # Calculate weighted GHPR
+    weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, bl_vector)
+    
+    # Simulate portfolio equity curve
+    equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, bl_vector)
+    
+    # Calculate portfolio metrics
+    max_dd_value = max_drawdown(equity_curve)
+    
+    if use_car:
+        equity_series = pd.Series(equity_curve)
+        vince_result = vince_drawdown_risk(equity_series, confidence=0.95)
+        risk_metric = vince_result['car']
+        risk_metric_name = 'car'
+        vince_rrr = vince_result['rrr']
+    else:
+        risk_metric = max_dd_value
+        risk_metric_name = 'max_dd'
+        vince_rrr = np.nan
+    
+    # RoMaD calculation
+    romad_value = romad(weighted_ghpr - 1.0, risk_metric)
+    
+    return {
+        'weighted_ghpr': weighted_ghpr,
+        'max_drawdown': max_dd_value,
+        'romad': romad_value,
+        'n_scenarios': len(scenario_combinations),
+        'n_systems': n_systems,
+        'f_vector': f_vector,
+        'bl_vector': bl_vector,
+        'total_return': (equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
+        'vince_rrr': vince_rrr,
+        f'{risk_metric_name}': risk_metric
     }
 
 

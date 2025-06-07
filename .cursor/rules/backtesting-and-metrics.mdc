@@ -5,227 +5,387 @@ alwaysApply: false
 ---
 # Backtesting Engine and Performance Metrics
 
-## Backtesting Standards
+## Overview
 
-### Vectorized Backtesting with vectorbt
-- **Primary Library**: vectorbt for high-performance vectorized operations
-- **Alternative**: backtesting library for simpler implementations
-- **Cost Integration**: Include slippage and commission in all backtests
-- **Signal Processing**: Handle entry/exit signals with proper timing
-- **Slippage Application**: Apply directional slippage (buy=higher price, sell=lower price)
+The backtesting module provides vectorized backtesting capabilities using vectorbt with integrated trading costs and LSM-based position sizing. The system now supports empirical distribution-based position sizing that creates scenario-based risk modeling for more robust optimization.
 
-### Trading Costs Implementation
+## Core Architecture
+
+### Backtesting Engine
 ```python
-# Slippage applied during backtesting based on signal direction
-def _apply_slippage(prices: pd.Series, signals: pd.Series, slippage: float) -> pd.Series:
-    """Apply slippage based on signal direction"""
-    # Buy signals: pay higher price (1 + slippage)
-    # Sell signals: receive lower price (1 - slippage)
+class Backtester:
+    def __init__(
+        self,
+        initial_capital: float = 10000.0,
+        slippage: float = 0.001,
+        commission: float = 0.001
+    )
     
-def apply_trading_costs(returns: pd.Series, cost_per_trade: float) -> pd.Series:
-    """Deduct commission costs from returns"""
+    def run_backtest(
+        self,
+        signals: pd.Series,
+        prices: pd.Series,
+        position_sizing_method: str = 'fixed',  # 'fixed', 'lsm_empirical'
+        pl_history: np.ndarray = None,          # Required for LSM
+        n_clusters: int = 10,                   # K-means clusters for LSM
+        max_dd_threshold: float = 0.2           # Risk constraint for LSM
+    ) -> Dict[str, Any]
 ```
 
-## Performance Metrics Priority
+### Integration with Position Sizing
 
-### Primary Metric: Geometric Mean
+#### Fixed Position Sizing (Traditional)
 ```python
-def geometric_mean(returns: pd.Series) -> float:
-    """Returns geometric mean of returns - primary performance metric"""
-    return (1 + returns).prod() ** (1 / len(returns)) - 1
+# Traditional approach - fixed fraction or dollar amount
+results = backtester.run_backtest(
+    signals=signals,
+    prices=prices,
+    position_sizing_method='fixed'
+)
+```
+
+#### LSM Empirical Distribution Sizing
+```python
+# New approach - empirical distribution with K-means clustering
+results = backtester.run_backtest(
+    signals=signals,
+    prices=prices,
+    position_sizing_method='lsm_empirical',
+    pl_history=historical_trades_pl,  # Previous trade P&L for clustering
+    n_clusters=8,
+    max_dd_threshold=0.15
+)
+```
+
+## Trading Cost Integration
+
+### Slippage Application
+```python
+def apply_slippage(
+    prices: pd.Series,
+    signals: pd.Series,
+    slippage: float
+) -> pd.Series:
+    """
+    Apply slippage based on signal direction:
+    - Buy signals: price × (1 + slippage)
+    - Sell signals: price × (1 - slippage)
+    """
+```
+
+### Commission Handling
+```python
+def apply_trading_costs(
+    returns: pd.Series,
+    commission_rate: float,
+    signal_changes: pd.Series
+) -> pd.Series:
+    """
+    Apply commission costs on signal changes
+    Deduct commission percentage from returns on trade execution
+    """
+```
+
+## Performance Metrics (LSM-Based)
+
+### Core LSM Metrics
+All metrics follow Ralph Vince's Leverage Space Model framework:
+
+#### Holding Period Return (HPR)
+```python
+def compute_hpr(pl_array: np.ndarray, f: float, BL: float) -> np.ndarray:
+    """
+    HPR_i(f) = 1 + f × (PL_i / BL)
+    Where BL = largest single-trade loss magnitude
+    """
+```
+
+#### Geometric Holding Period Return (GHPR)
+```python
+def compute_ghpr(pl_array: np.ndarray, f: float, BL: float) -> float:
+    """
+    Traditional GHPR(f) = [∏(i=1 to n) HPR_i(f)]^(1/n)
+    Geometric mean of HPR values (equal weighting)
+    """
+```
+
+#### Weighted GHPR (New - for Empirical Distribution)
+```python
+def compute_weighted_ghpr(
+    scenario_combinations: List[Dict],
+    f_vector: np.ndarray,
+    bl_vector: np.ndarray
+) -> float:
+    """
+    Enhanced GHPR using empirical probabilities:
+    GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
+    
+    Where:
+    - Each HPR is raised to the power of its empirical probability P_i
+    - probₖ = ∏ᵢ P_i (joint probability from K-means clustering)
+    - P_i = (trades in cluster i) / (total trades)
+    
+    This replaces equal weighting with realistic empirical weighting
+    """
+```
+
+#### Time-Weighted Return (TWR)
+```python
+def time_weighted_return(pl_array: np.ndarray, f: float, BL: float) -> float:
+    """
+    TWR(f) = ∏(i=1 to n) HPR_i(f)
+    Total multiplicative return
+    """
 ```
 
 ### Risk-Adjusted Metrics
+
+#### Maximum Drawdown
 ```python
-def romad(returns: pd.Series, equity: pd.Series) -> float:
-    """Return over Maximum Drawdown - primary risk-adjusted metric"""
-    
-def max_drawdown(equity: pd.Series) -> float:
-    """Maximum drawdown calculation"""
-    
-def sharpe_ratio(returns: pd.Series, risk_free: float = 0) -> float:
-    """Sharpe ratio for risk-adjusted returns"""
-    
-def profit_factor(returns: pd.Series) -> float:
-    """Profit Factor: gross profit / gross loss"""
+def max_drawdown(equity_curve: pd.Series) -> float:
+    """
+    MaxDD = max_t[1 - Equity(t) / max(s≤t) Equity(s)]
+    """
 ```
 
-## Key Implementation Files
-
-### [backtest.py](mdc:src/backtest.py)
+#### Vince Drawdown Risk Engine
 ```python
-class Backtester:
-    """Vectorized backtesting engine with integrated costs"""
-    
-    def run_backtest(signals, prices, slippage, commission) -> dict:
-        """Main backtesting method with integrated costs"""
-        # Use vbt.Portfolio.from_signals() for vectorized execution
-        
-    def _apply_slippage(prices, signals, slippage) -> pd.Series:
-        """Apply directional slippage based on signal type"""
-        
-    def apply_trading_costs(returns, cost_per_trade) -> pd.Series:
-        """Apply trading costs to returns series"""
+def vince_drawdown_risk(
+    equity: pd.Series,
+    confidence: float = 0.95,
+    periods_per_year: int = 365
+) -> dict:
+    """
+    Returns:
+        {
+            'car': float,           # Current Account Risk at confidence level
+            'rrr': float,           # Risk-Return Ratio (CAGR/CAR)
+            'max_dd': float,        # Historical maximum drawdown
+            'drawdowns': np.ndarray # Full drawdown series
+        }
+    """
 ```
 
-### [metrics.py](mdc:src/metrics.py)
-Functions for all performance metrics:
-- `geometric_mean()` - Primary metric
-- `max_drawdown()` - Risk measurement  
-- `romad()` - Risk-adjusted performance
-- `sharpe_ratio()` - Classical risk-adjusted metric
-- `profit_factor()` - Win/loss ratio metric
+#### Return over Maximum Drawdown (RoMaD)
+```python
+def romad(egm_value: float, max_dd_value: float) -> float:
+    """
+    RoMaD(f) = EGM(f) / MaxDD(f)
+    Expected Geometric Mean divided by Maximum Drawdown
+    """
+```
 
-## Backtesting Best Practices
-- **No Look-Ahead Bias**: Ensure signals use only historical information
-- **Realistic Execution**: Include slippage and commission costs
-- **Directional Slippage**: Apply higher prices for buys, lower for sells
-- **Proper Alignment**: Match signal timing with execution prices
-- **Position Sizing**: Integrate with Leverage Space Model
-- **Vectorization**: Use vectorbt for performance-critical operations
-- **Cost Centralization**: Handle all execution costs in backtesting, not data layer
+### Additional Financial Metrics
 
-## Integration with Position Sizing
-The backtesting engine should work seamlessly with the Leverage Space Model from [sizing.py](mdc:src/sizing.py) to apply confidence-weighted position sizing.
+#### Profit Factor
+```python
+def profit_factor(pl_array: np.ndarray) -> float:
+    """
+    ProfitFactor = sum(winning trades) / sum(|losing trades|)
+    """
+```
 
-Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
+#### Sharpe Ratio
+```python
+def sharpe_ratio(returns: pd.Series, risk_free_rate: float = 0.0) -> float:
+    """
+    Sharpe = (mean_return - risk_free_rate) / std_return
+    """
+```
 
-## Leverage Space Model Performance Metrics
+## Comprehensive LSM Analysis
 
-We follow Ralph Vince's framework of optimizing f via geometric metrics. Below are the key definitions:
+### Single System Analysis
+```python
+def compute_lsm_metrics(
+    pl_array: np.ndarray,
+    equity_curve: pd.Series,
+    f: float,
+    BL: Optional[float] = None
+) -> dict:
+    """
+    Complete LSM analysis for single trading system
+    
+    Returns comprehensive metrics dictionary including:
+    - HPR statistics
+    - GHPR and TWR values
+    - Risk metrics (MaxDD, CAR, RoMaD)
+    - Traditional metrics (Profit Factor, Sharpe)
+    """
+```
 
+### Multi-System Portfolio Analysis
+```python
+def compute_portfolio_lsm_metrics(
+    pl_matrix: np.ndarray,
+    f_vector: np.ndarray,
+    n_clusters: int = 10,
+    use_car: bool = False
+) -> dict:
+    """
+    LSM analysis for portfolio of trading systems using empirical distributions
+    
+    Process:
+    1. Create K-means clusters for each system → empirical probabilities P_i
+    2. Generate all scenario combinations → joint probabilities probₖ = ∏ᵢ P_i
+    3. Calculate weighted GHPR: ∏ₖ HPRₖ^probₖ (each HPR raised to empirical probability)
+    4. Compute portfolio-level risk metrics using aggregate equity curve
+    """
+```
+
+## Equity Curve Simulation
+
+### Single System Simulation
+```python
+def simulate_equity_curve(
+    pl_array: np.ndarray,
+    f: float,
+    BL: float,
+    initial_capital: float = 10000
+) -> np.ndarray:
+    """
+    Generate equity curve from P&L using LSM
+    """
+```
+
+### Portfolio Simulation (New)
+```python
+def simulate_portfolio_equity(
+    scenario_combinations: List[Dict],
+    f_vector: np.ndarray,
+    bl_vector: np.ndarray,
+    initial_capital: float = 10000,
+    simulation_method: str = 'weighted'  # 'weighted' or 'monte_carlo'
+) -> np.ndarray:
+    """
+    Simulate portfolio equity curve using empirical probability weighting
+    
+    Methods:
+    - 'weighted': Each scenario weighted by probₖ = ∏ᵢ P_i from K-means
+    - 'monte_carlo': Random sampling respecting empirical probability distribution
+    
+    The empirical probabilities ensure realistic scenario contributions
+    """
+```
+
+## Usage Examples
+
+### Traditional LSM Backtesting
+```python
+from trading_factory.backtest import Backtester
+from trading_factory.metrics import compute_lsm_metrics
+
+# Run backtest
+backtester = Backtester(initial_capital=10000, slippage=0.001)
+results = backtester.run_backtest(signals, prices)
+
+# Analyze with LSM
+lsm_metrics = compute_lsm_metrics(
+    pl_array=results['trade_pnl'],
+    equity_curve=results['equity_curve'],
+    f=0.25  # 25% position size
+)
+
+print(f"GHPR: {lsm_metrics['ghpr']:.4f}")
+print(f"RoMaD: {lsm_metrics['romad']:.4f}")
+```
+
+### Empirical Distribution Portfolio Optimization
+```python
+from trading_factory.position_sizing import find_optimal_f
+from trading_factory.backtest import Backtester
+
+# Historical P&L data for multiple systems
+pl_data = np.array([
+    [sys1_pl1, sys2_pl1, sys3_pl1],
+    [sys1_pl2, sys2_pl2, sys3_pl2],
+    # ... more trades
+])
+
+# K-means clustering creates empirical distributions:
+# Each system: clusters with probabilities P_i = count_i / total_trades
+# Joint scenarios: probₖ = P_A_i × P_B_j × P_C_k
+# Weighted GHPR: ∏ₖ HPRₖ^probₖ (each HPR raised to empirical probability)
+
+# Find optimal position sizes
+optimization_result = find_optimal_f(
+    pl_matrix=pl_data,
+    n_clusters=8,
+    max_dd_threshold=0.15,
+    use_car=True
+)
+
+# Use optimized f values in backtesting
+optimal_f = optimization_result['optimal_f_vector']
+print(f"Optimal f values: {optimal_f}")
+print(f"Expected GHPR (empirically weighted): {optimization_result['optimal_ghpr']:.4f}")
+```
+
+## Dependencies
+```python
+import vectorbt as vbt          # Vectorized backtesting
+import pandas as pd             # Data handling
+import numpy as np              # Numerical operations
+from sklearn.cluster import KMeans  # K-means clustering for empirical distributions
+from scipy import stats         # Statistical functions
+from typing import Dict, List, Optional, Union
+```
+
+## Performance Considerations
+
+### Optimization Tips
+- **Cluster Count**: Start with 8-12 clusters per system for good P_i estimation
+- **Scenario Limits**: Cap total combinations at 10,000 for performance
+- **Genetic Algorithm**: Use for >3 systems, scipy for ≤3 systems
+- **Caching**: Cache K-means results and empirical probabilities for repeated optimizations
+
+### Memory Management
+- Large scenario combinations require careful memory handling
+- Use generators for scenario iteration when possible
+- Consider chunked processing for very large portfolios
+
+## Traditional LSM Reference Formulas
+
+### Core LSM Metrics
 1. **Holding Period Return (HPR)** for a single trade:
    $$
    \mathrm{HPR}_i(f) \;=\; 1 \;+\; f \cdot \frac{PL_i}{BL}
    $$
-   – where \(f\) is the fraction of capital risked, \(PL_i\) is net profit/loss of the _i_-th trade (signed), and \(BL\) is the largest single-trade loss (as a positive value).  
 
-2. **Geometric Holding Period Return (GHPR)** across \(n\) scenarios (or trades):
+2. **Traditional GHPR** (equal weights):
    $$
-   \mathrm{GHPR}(f) \;=\; \biggl(\prod_{i=1}^{n} \mathrm{HPR}_i(f)^{\,p_i}\biggr)^{\!1/n} \quad\text{or (empirical case with equally likely trades):}\quad 
-   \mathrm{GHPR}(f) \;=\; \left(\prod_{i=1}^{n} \mathrm{HPR}_i(f)\right)^{1/n}.
-   $$
-   – where \(p_i\) is the probability of the _i_-th scenario.  
-
-3. **Time-Weighted Return (TWR)** over \(n\) periods:
-   $$
-   \mathrm{TWR}(f) \;=\; \prod_{i=1}^{n} \mathrm{HPR}_i(f).
+   \mathrm{GHPR}(f) \;=\; \left(\prod_{i=1}^{n} \mathrm{HPR}_i(f)\right)^{1/n}
    $$
 
-4. **Expected Geometric Mean Return (EGM)** (for repeated bets over \(q\) periods):
+3. **Enhanced GHPR** (empirical probability weighting):
    $$
-   \mathrm{EGM}(f) \;=\; \Bigl[\prod_{i=1}^{n} \mathrm{HPR}_i(f)\Bigr]^{1/n}.
+   \mathrm{GHPR}(f) \;=\; \prod_{i=1}^{n} \mathrm{HPR}_i(f)^{P_i}
    $$
-   – or, when approximated via arithmetic mean \(\mathrm{AHPR}\) and standard deviation \(\mathrm{SDHPR}\):
-   $$
-   \mathrm{TWR}(f) \;=\; \bigl(\mathrm{AHPR}(f)\bigr) \;-\; \tfrac{1}{2}\,\mathrm{SDHPR}(f)^2\quad\Rightarrow\quad
-   \mathrm{AHPR}(f) \;=\; 2\,\mathrm{EGM}(f)\;+\;2\,\mathrm{SDHPR}(f)^2.
-   $$
-   – Explanation: this substitution allows a normal-distribution approximation when trade outcomes \(\{PL_i\}\) are roughly Gaussian.  
+   Where P_i = (trades in cluster i) / (total trades)
 
-5. **Maximum Drawdown (Max DD)**:
+4. **Time-Weighted Return (TWR)** over n periods:
    $$
-   \mathrm{MaxDD} \;=\; \max_{t}\Bigl[\;1 \;-\; \frac{\mathrm{Equity}(t)}{\max_{s \le t}\mathrm{Equity}(s)}\Bigr].
+   \mathrm{TWR}(f) \;=\; \prod_{i=1}^{n} \mathrm{HPR}_i(f)
+   $$
+
+5. **Maximum Drawdown (MaxDD)**:
+   $$
+   \mathrm{MaxDD} \;=\; \max_{t}\Bigl[\;1 \;-\; \frac{\mathrm{Equity}(t)}{\max_{s \le t}\mathrm{Equity}(s)}\Bigr]
    $$
 
 6. **RoMaD (Return over Max Drawdown)**:
    $$
-   \mathrm{RoMaD}(f) \;=\; \frac{\mathrm{EGM}(f)}{\mathrm{MaxDD}(f)}.
+   \mathrm{RoMaD}(f) \;=\; \frac{\mathrm{EGM}(f)}{\mathrm{MaxDD}(f)}
    $$
 
-7. **Profit Factor** and **Sharpe Ratio** (for completeness):
-   $$
-   \mathrm{ProfitFactor} = \frac{\sum_{\text{winning trades}} \text{PL}}{\sum_{\text{losing trades}} |\text{PL}|}, 
-   \quad
-   \mathrm{Sharpe} = \frac{\overline{r} - r_f}{\sigma_r}.
-   $$
+### Enhanced LSM with Empirical Distribution
+For the new approach using K-means clustering and empirical probabilities:
+$$
+GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^{probₖ}
+$$
+Where:
+- probₖ = ∏ᵢ P_i (joint probability from empirical distributions)
+- P_i = empirical probability of cluster i from K-means
+- **Each HPR is raised to the power of its empirical probability**
 
-### LSM Implementation Example
-
-```python
-import numpy as np
-import pandas as pd
-import vectorbt as vbt
-
-# Suppose we have a vectorbt portfolio `pf` from backtest
-# 1) Extract per-trade P/L and largest loss BL
-pl_series = pf.trades.records_readable['PnL (net)']  # e.g. net profit/loss per trade
-BL = -pl_series.min()  # BL > 0: magnitude of worst loss
-
-# 2) Compute HPR_i for a given f
-def compute_hpr_array(pl_array, f, BL):
-    # pl_array: NumPy array of trade P/L values
-    return 1.0 + f * (pl_array / BL)
-
-pl_array = pl_series.values
-f = 0.02  # sample fraction (2%)
-hpr_array = compute_hpr_array(pl_array, f, BL)
-
-# 3) GHPR over all trades
-ghpr = np.prod(hpr_array) ** (1.0 / len(hpr_array))
-
-# 4) Equity timeseries and max drawdown
-equity = pf.value()  # vector of portfolio value over time
-drawdowns = vbt.returns.max_drawdown(pf.returns())  # vectorbt built-in
-max_dd = drawdowns.max()
-
-# 5) RoMaD
-romad = ghpr / max_dd
-
-print(f"GHPR: {ghpr:.4f}, MaxDD: {max_dd:.4f}, RoMaD: {romad:.4f}")
-```
-
-#### Vince's Drawdown Engine
-
-To complement standard drawdown, we add a "Vince Drawdown Engine" that computes:
-1. **Running Peak and Drawdown**  
-```
-peaks[t] = max_{s ≤ t}(Equity[s])
-drawdown[t] = (peaks[t] – Equity[t]) / peaks[t]
-```
-2. **Historical Max Drawdown** = `max(drawdown)`
-3. **Current Account Risk (CAR)** at confidence level α (e.g., α=0.95):
-```
-CAR_α = Quantile_{q=α}(drawdown)
-```
-– Interpreted as: with probability α, drawdown will not exceed CAR.
-
-4. **Compound Annual Growth Rate (CAGR)**:
-```
-CAGR = (Equity_final / Equity_initial)^(1 / Years) – 1
-where Years = (# of bars) / 252  [for daily data].
-```
-5. **Risk‐Return Ratio (RRR)** = CAGR / CAR
-
-**Example Python:**
-```python
-# Assuming `pf` is a vectorbt Portfolio:
-equity = pf.value()  # Pandas Series of portfolio value
-from metrics import vince_drawdown_risk
-
-result = vince_drawdown_risk(equity, confidence=0.95)
-print("MaxDD:", result['max_dd'])
-print("CAR(95):", result['car'])
-print("RRR:", result['rrr'])
-```
-
-## Backtesting Architecture
-
-### Core Components
-- **Vectorized Backtesting**: Use `vectorbt.Portfolio.from_signals()` for high-performance backtesting
-- **Cost Integration**: Include slippage and commissions in backtesting calculations
-- **Signal-Price Alignment**: Ensure proper temporal alignment between signals and prices
-- **LSM Metrics Integration**: Calculate HPR, GHPR, EGM, and RoMaD for each backtest
-
-### Implementation Guidelines
-- Geometric mean (EGM) should be the primary performance metric, not arithmetic mean
-- Maximum drawdown must be calculated and used in RoMaD ratio
-- In LSM, the order of trades does not alter GHPR; only the multiset of outcomes matters
-- All backtests should include trading costs (slippage + commissions) from the start
-- Portfolio equity curves should be used for drawdown calculations
-
-### Key Dependencies
-- **vectorbt**: High-performance vectorized backtesting engine
-- **pandas/numpy**: Data manipulation and mathematical operations
-- **empyrical**: Financial performance metrics (optional, can be implemented directly)
-- Cross-reference: See `position-sizing.mdc` for optimal f selection methods
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

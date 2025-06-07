@@ -1,303 +1,313 @@
 """
 Position Sizing Module
 
-Implements Ralph Vince's Leverage Space Model (LSM) position sizing algorithms.
-Includes single-asset and multi-asset f optimization with genetic algorithms.
+Implements Ralph Vince's Leverage Space Model (LSM) with empirical distribution approach.
+Uses K-means clustering to create scenario distributions and combinatorial optimization.
 """
 
-from typing import Union, Tuple, Optional, Dict, List, Callable, Any
+from typing import Union, Tuple, Optional, Dict, List, Any
 import numpy as np
 import pandas as pd
-from .metrics import compute_hpr, compute_ghpr, max_drawdown, simulate_equity_curve, vince_drawdown_risk
+from itertools import product
+from .metrics import compute_hpr, vince_drawdown_risk, max_drawdown, simulate_equity_curve
+
+try:
+    from sklearn.cluster import KMeans
+    SKLEARN_AVAILABLE = True
+except ImportError:
+    SKLEARN_AVAILABLE = False
+    print("Warning: scikit-learn not available. K-means clustering disabled.")
+
+try:
+    import pygad
+    PYGAD_AVAILABLE = True
+except ImportError:
+    PYGAD_AVAILABLE = False
+    
+try:
+    from scipy.optimize import minimize
+    SCIPY_AVAILABLE = True
+except ImportError:
+    SCIPY_AVAILABLE = False
 
 
-def kelly_fraction(win_prob: float, avg_win: float, avg_loss: float) -> float:
+def create_empirical_distribution(
+    pl_series: np.ndarray,
+    n_clusters: int = 10
+) -> Dict[str, np.ndarray]:
     """
-    Calculate Kelly fraction for position sizing
+    Create empirical distribution using K-means clustering
     
     Args:
-        win_prob: Probability of winning trade (0 to 1)
-        avg_win: Average winning trade amount
-        avg_loss: Average losing trade amount (positive value)
+        pl_series: 1D array of P&L values for a single system
+        n_clusters: Number of K-means clusters
         
     Returns:
-        Kelly fraction (can be negative if strategy has negative expectancy)
-        
-    Formula:
-        Kelly f = (bp - q) / b
-        where b = avg_win/avg_loss, p = win_prob, q = 1-p
-    """
-    if avg_loss <= 0:
-        raise ValueError("Average loss must be positive")
-    if not 0 <= win_prob <= 1:
-        raise ValueError("Win probability must be between 0 and 1")
-    
-    b = avg_win / avg_loss  # Odds ratio
-    p = win_prob
-    q = 1 - p
-    
-    kelly_f = (b * p - q) / b
-    return kelly_f
-
-
-def confidence_weighted_f(base_f: float, confidence: float, max_f: float = 1.0) -> float:
-    """
-    Apply confidence weighting to base position size
-    
-    Args:
-        base_f: Base f fraction (e.g., from Kelly or LSM optimization)
-        confidence: Confidence level (0 to 1)
-        max_f: Maximum allowed f fraction
-        
-    Returns:
-        Confidence-weighted f fraction
-        
-    Formula:
-        f_conf = base_f * confidence, capped at max_f
-    """
-    if not 0 <= confidence <= 1:
-        raise ValueError("Confidence must be between 0 and 1")
-    
-    weighted_f = base_f * confidence
-    return min(weighted_f, max_f)
-
-
-def validate_f_constraints(
-    f: float, 
-    pl_array: np.ndarray, 
-    max_dd_threshold: float = 0.2,
-    use_car: bool = False,
-    car_confidence: float = 0.95
-) -> Dict[str, Any]:
-    """
-    Validate f fraction against risk constraints
-    
-    Args:
-        f: Fraction to validate
-        pl_array: Array of trade P/L values
-        max_dd_threshold: Maximum allowed drawdown or CAR
-        use_car: Whether to use CAR instead of traditional max drawdown
-        car_confidence: Confidence level for CAR calculation
-        
-    Returns:
-        Dictionary with validation results
-    """
-    if f <= 0 or f >= 1:
-        return {
-            'valid': False,
-            'reason': f'Invalid f value: {f}. Must be between 0 and 1.',
-            'f': f,
-            'constraint_value': None,
-            'threshold': max_dd_threshold
+        Dictionary with empirical distribution data:
+        {
+            'centroids': cluster centroids (scenario values),
+            'probabilities': P_i = count_i / total_trades for each cluster,
+            'labels': cluster assignments for each trade,
+            'cluster_counts': number of trades per cluster
         }
-    
-    try:
-        # Calculate largest loss for HPR computation
-        BL = float(-np.min(pl_array)) if np.min(pl_array) < 0 else 1.0
-        
-        # Simulate equity curve
-        equity_curve = simulate_equity_curve(pl_array, f, BL)
-        
-        if use_car:
-            # Use Vince's CAR constraint
-            equity_series = pd.Series(equity_curve)
-            vince_result = vince_drawdown_risk(equity_series, confidence=car_confidence)
-            constraint_value = vince_result['car']
-            constraint_name = f'CAR({car_confidence:.0%})'
-        else:
-            # Use traditional max drawdown
-            constraint_value = max_drawdown(equity_curve)
-            constraint_name = 'MaxDD'
-        
-        is_valid = constraint_value <= max_dd_threshold
-        
-        return {
-            'valid': is_valid,
-            'reason': f'{constraint_name} = {constraint_value:.4f} {"<=" if is_valid else ">"} {max_dd_threshold:.4f}',
-            'f': f,
-            'constraint_value': constraint_value,
-            'threshold': max_dd_threshold,
-            'constraint_type': constraint_name
-        }
-        
-    except Exception as e:
-        return {
-            'valid': False,
-            'reason': f'Error validating f={f}: {str(e)}',
-            'f': f,
-            'constraint_value': None,
-            'threshold': max_dd_threshold
-        }
-
-
-def find_optimal_f_single(
-    pl_array: np.ndarray,
-    max_dd_threshold: float = 0.2,
-    f_min: float = 0.01,
-    f_max: float = 0.99,
-    n_points: int = 100,
-    use_car: bool = False,
-    car_confidence: float = 0.95
-) -> Dict[str, Any]:
     """
-    Find optimal f for single asset using grid search
+    if not SKLEARN_AVAILABLE:
+        raise ImportError("scikit-learn required for K-means clustering")
     
-    Args:
-        pl_array: Array of trade P/L values (signed)
-        max_dd_threshold: Maximum allowed drawdown or CAR
-        f_min: Minimum f to search
-        f_max: Maximum f to search  
-        n_points: Number of grid points to evaluate
-        use_car: Whether to use CAR constraint instead of max drawdown
-        car_confidence: Confidence level for CAR calculation
-        
-    Returns:
-        Dictionary with optimization results
-    """
-    if len(pl_array) == 0:
-        raise ValueError("P/L array cannot be empty")
+    if len(pl_series) < n_clusters:
+        n_clusters = len(pl_series)
     
-    # Calculate largest loss for HPR computation
-    BL = float(-np.min(pl_array)) if np.min(pl_array) < 0 else 1.0
+    # Reshape for sklearn
+    pl_reshaped = pl_series.reshape(-1, 1)
     
-    # Grid search over f values
-    f_grid = np.linspace(f_min, f_max, n_points)
+    # Fit K-means
+    kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
+    labels = kmeans.fit_predict(pl_reshaped)
+    centroids = kmeans.cluster_centers_.flatten()
     
-    best_f = 0.0
-    best_egm = -np.inf
-    valid_candidates = []
+    # Calculate empirical probabilities P_i
+    unique_labels, counts = np.unique(labels, return_counts=True)
+    total_trades = len(pl_series)
+    probabilities = counts / total_trades
     
-    for f in f_grid:
-        try:
-            # Check constraints first
-            validation = validate_f_constraints(
-                f, pl_array, max_dd_threshold, use_car, car_confidence
-            )
-            
-            if validation['valid']:
-                # Calculate EGM (Expected Geometric Mean)
-                egm = compute_ghpr(pl_array, f, BL)
-                valid_candidates.append({
-                    'f': f,
-                    'egm': egm,
-                    'constraint_value': validation['constraint_value']
-                })
-                
-                # Update best if EGM is higher
-                if egm > best_egm:
-                    best_egm = egm
-                    best_f = f
-                    
-        except Exception:
-            # Skip invalid f values
-            continue
+    # Ensure all clusters are represented
+    full_probabilities = np.zeros(n_clusters)
+    full_counts = np.zeros(n_clusters, dtype=int)
     
-    # Prepare results
-    constraint_type = f'CAR({car_confidence:.0%})' if use_car else 'MaxDD'
+    for i, label in enumerate(unique_labels):
+        full_probabilities[label] = probabilities[i]
+        full_counts[label] = counts[i]
     
-    result = {
-        'optimal_f': best_f,
-        'optimal_egm': best_egm,
-        'n_valid_candidates': len(valid_candidates),
-        'constraint_type': constraint_type,
-        'constraint_threshold': max_dd_threshold,
-        'BL': BL,
-        'n_trades': len(pl_array),
-        'valid_candidates': valid_candidates[:10]  # Top 10 for inspection
+    return {
+        'centroids': centroids,
+        'probabilities': full_probabilities,
+        'labels': labels,
+        'cluster_counts': full_counts
     }
+
+
+def generate_scenario_combinations(
+    distributions: List[Dict],
+    max_combinations: int = 10000
+) -> List[Dict]:
+    """
+    Generate all possible scenario combinations across systems
     
-    if best_f > 0:
-        # Add additional metrics for optimal f
-        try:
-            equity_curve = simulate_equity_curve(pl_array, best_f, BL)
-            final_validation = validate_f_constraints(
-                best_f, pl_array, max_dd_threshold, use_car, car_confidence
-            )
+    Args:
+        distributions: List of empirical distributions (one per system)
+        max_combinations: Maximum number of combinations to generate
+        
+    Returns:
+        List of dictionaries with scenario combinations:
+        {
+            'scenario_values': [value1, value2, ...],  # One per system
+            'joint_probability': ∏ᵢ P_i,              # Product of empirical probabilities
+            'system_indices': [idx1, idx2, ...]       # Scenario indices per system
+        }
+    """
+    n_systems = len(distributions)
+    
+    # Get cluster counts for each system
+    cluster_counts = [len(dist['centroids']) for dist in distributions]
+    total_combinations = np.prod(cluster_counts)
+    
+    if total_combinations > max_combinations:
+        print(f"Warning: {total_combinations} combinations exceed limit of {max_combinations}")
+        # Could implement sampling here, for now we'll take all
+    
+    combinations = []
+    
+    # Generate all combinations using itertools.product
+    indices_ranges = [range(count) for count in cluster_counts]
+    
+    for combo_indices in product(*indices_ranges):
+        scenario_values = []
+        joint_probability = 1.0
+        
+        for sys_idx, cluster_idx in enumerate(combo_indices):
+            # Get centroid value and probability for this cluster
+            centroid = distributions[sys_idx]['centroids'][cluster_idx]
+            prob = distributions[sys_idx]['probabilities'][cluster_idx]
             
-            result.update({
-                'success': True,
-                'final_equity': equity_curve[-1],
-                'total_return': (equity_curve[-1] / equity_curve[0]) - 1,
-                'constraint_value': final_validation['constraint_value'],
-                'validation': final_validation
-            })
-        except Exception as e:
-            result.update({
-                'success': False,
-                'error': str(e)
-            })
-    else:
-        result.update({
-            'success': False,
-            'error': 'No valid f found within constraints'
+            scenario_values.append(centroid)
+            joint_probability *= prob
+        
+        combinations.append({
+            'scenario_values': np.array(scenario_values),
+            'joint_probability': joint_probability,
+            'system_indices': list(combo_indices)
         })
     
-    return result
+    return combinations
 
 
-def find_optimal_f_multi(
-    pl_matrix: np.ndarray,
-    max_dd_threshold: float = 0.2,
-    use_genetic: bool = True,
-    n_generations: int = 50,
-    population_size: int = 30,
-    use_car: bool = False,
-    car_confidence: float = 0.95
-) -> Dict[str, Any]:
+def compute_joint_hpr(
+    f_vector: np.ndarray,
+    scenario_values: np.ndarray,
+    bl_vector: np.ndarray
+) -> float:
     """
-    Find optimal f vector for multiple assets
+    Compute HPR for joint scenario
     
     Args:
-        pl_matrix: 2D array where each column is P/L sequence for one asset
-        max_dd_threshold: Maximum allowed drawdown or CAR
-        use_genetic: Whether to use genetic algorithm (True) or scipy optimization (False)
-        n_generations: Number of generations for genetic algorithm
-        population_size: Population size for genetic algorithm
-        use_car: Whether to use CAR constraint instead of max drawdown
+        f_vector: Position size fractions for each system
+        scenario_values: P&L values for this scenario (one per system)
+        bl_vector: Largest loss magnitudes for each system
+        
+    Returns:
+        HPR for this joint scenario = 1 + ∑ᵢ fᵢ × (PLᵢ / BLᵢ)
+    """
+    return 1.0 + np.sum(f_vector * (scenario_values / bl_vector))
+
+
+def compute_empirical_ghpr(
+    scenario_combinations: List[Dict],
+    f_vector: np.ndarray,
+    bl_vector: np.ndarray
+) -> float:
+    """
+    Compute weighted GHPR using empirical probabilities:
+    
+    GHPR = ∏ₖ₌₁ⁿ HPRₖ^probₖ
+    
+    Where:
+    - HPRₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ) for scenario k
+    - probₖ = joint probability from K-means clustering
+    - Each HPR raised to power of its empirical probability
+    """
+    ghpr = 1.0
+    
+    for combo in scenario_combinations:
+        hpr = compute_joint_hpr(f_vector, combo['scenario_values'], bl_vector)
+        
+        # Each HPR raised to the power of its empirical probability
+        if hpr > 0:
+            ghpr *= (hpr ** combo['joint_probability'])
+        else:
+            return 0.0  # Ruin scenario
+    
+    return ghpr
+
+
+def simulate_aggregate_equity(
+    f_vector: np.ndarray,
+    scenario_combinations: List[Dict],
+    bl_vector: np.ndarray,
+    initial_capital: float = 10000
+) -> np.ndarray:
+    """
+    Simulate equity curve using weighted scenario approach
+    Each scenario contributes according to its empirical probability
+    """
+    equity_points = []
+    current_equity = initial_capital
+    
+    # Use scenarios in probability-weighted order for simulation
+    for combo in scenario_combinations:
+        hpr = compute_joint_hpr(f_vector, combo['scenario_values'], bl_vector)
+        
+        # Weight the contribution by probability
+        # For simulation, we repeat scenarios according to their probability
+        n_repeats = max(1, int(combo['joint_probability'] * 100))
+        
+        for _ in range(n_repeats):
+            current_equity *= hpr
+            equity_points.append(current_equity)
+    
+    return np.array(equity_points)
+
+
+def find_optimal_f(
+    pl_matrix: np.ndarray,
+    n_clusters: int = 10,
+    max_dd_threshold: float = 0.2,
+    f_bounds: Tuple[float, float] = (0.01, 0.5),
+    use_car: bool = False,
+    car_confidence: float = 0.95,
+    constraint_percentile: Optional[float] = None,
+    optimization_method: str = 'genetic'
+) -> Dict[str, Any]:
+    """
+    Unified position sizing function for single or multi-asset optimization
+    
+    Args:
+        pl_matrix: 2D array where columns = systems, rows = trades
+        n_clusters: K-means clusters per system
+        max_dd_threshold: Risk constraint (MaxDD or CAR)
+        f_bounds: (min_f, max_f) bounds for individual position sizes
+        use_car: Use CAR instead of MaxDD constraint
         car_confidence: Confidence level for CAR calculation
+        constraint_percentile: Apply constraint to percentile of simulations
+        optimization_method: 'genetic' or 'scipy'
         
     Returns:
         Dictionary with optimization results
     """
-    if pl_matrix.ndim != 2:
-        raise ValueError("P/L matrix must be 2-dimensional")
+    # Ensure 2D matrix
+    if pl_matrix.ndim == 1:
+        pl_matrix = pl_matrix.reshape(-1, 1)
     
-    n_scenarios, n_assets = pl_matrix.shape
+    n_trades, n_systems = pl_matrix.shape
     
-    if n_scenarios == 0 or n_assets == 0:
-        raise ValueError("P/L matrix cannot be empty")
+    if n_trades == 0:
+        raise ValueError("P&L matrix cannot be empty")
     
-    # Calculate largest loss per asset for HPR computation
-    BL_vector = np.array([
+    # Check for negative expectancy - reject systems with no profit potential
+    for k in range(n_systems):
+        system_pl = pl_matrix[:, k]
+        mean_pl = np.mean(system_pl)
+        max_pl = np.max(system_pl)
+        
+        # Reject if system has negative mean AND no positive trades
+        if mean_pl <= 0 and max_pl <= 0:
+            return {
+                'optimal_f_vector': np.zeros(n_systems),
+                'success': False,
+                'error': f'System {k+1} has negative expectancy (mean={mean_pl:.4f}, max={max_pl:.4f}). No optimization possible.',
+                'n_systems': n_systems,
+                'n_scenarios_total': 0,
+                'constraint_satisfied': False
+            }
+    
+    # Calculate BL vector (largest loss per system)
+    bl_vector = np.array([
         float(-np.min(pl_matrix[:, k])) if np.min(pl_matrix[:, k]) < 0 else 1.0
-        for k in range(n_assets)
+        for k in range(n_systems)
     ])
     
+    # Create empirical distributions for each system
+    print(f"Creating empirical distributions with {n_clusters} clusters per system...")
+    distributions = []
+    for k in range(n_systems):
+        dist = create_empirical_distribution(pl_matrix[:, k], n_clusters)
+        distributions.append(dist)
+        print(f"System {k+1}: {len(np.nonzero(dist['probabilities'])[0])} active clusters")
+    
+    # Generate scenario combinations
+    print("Generating scenario combinations...")
+    scenario_combinations = generate_scenario_combinations(distributions, max_combinations=10000)
+    print(f"Generated {len(scenario_combinations)} scenario combinations")
+    
+    # Define objective function
     def objective_function(f_vector: np.ndarray) -> float:
         """
-        Objective function for multi-asset optimization
-        Returns negative EGM for minimization algorithms
+        Objective: maximize empirical GHPR = ∏ₖ HPRₖ^probₖ
+        Returns negative value for minimization algorithms
         """
-        # Normalize f_vector to sum to <= 1
+        # Normalize f_vector if sum > 1
         f_sum = np.sum(f_vector)
         if f_sum > 1.0:
             f_vector = f_vector / f_sum
         
         try:
-            # Calculate joint HPR for each scenario
-            hpr_scenarios = 1.0 + np.sum(
-                (pl_matrix / BL_vector) * f_vector, axis=1
-            )
+            # Calculate empirical GHPR
+            ghpr = compute_empirical_ghpr(scenario_combinations, f_vector, bl_vector)
             
-            # Check for negative HPR (ruin)
-            if np.any(hpr_scenarios <= 0):
+            if ghpr <= 0:
                 return 1e6  # Large penalty for ruin
             
-            # Calculate GHPR (geometric mean of HPRs)
-            ghpr = np.prod(hpr_scenarios) ** (1.0 / len(hpr_scenarios))
-            
-            # Validate constraints
-            equity_curve = np.cumprod(hpr_scenarios) * 10000  # Assume $10k start
+            # Validate risk constraints
+            equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, bl_vector)
             
             if use_car:
                 # Use CAR constraint
@@ -312,62 +322,60 @@ def find_optimal_f_multi(
             # Penalty for constraint violation
             penalty = 1000 * constraint_violation
             
-            # Return negative EGM + penalty (for minimization)
+            # Return negative GHPR + penalty (for minimization)
             return -(ghpr - 1.0) + penalty
             
-        except Exception:
-            return 1e6  # Large penalty for invalid combinations
+        except Exception as e:
+            print(f"Error in objective function: {e}")
+            return 1e6
     
-    if use_genetic:
-        # Use genetic algorithm optimization
-        try:
-            import pygad  # type: ignore
-            
-            def fitness_function(ga_instance, solution, solution_idx):
-                return -objective_function(solution)
-            
-            # Define parameter bounds
-            gene_space = [{'low': 0.01, 'high': 0.5} for _ in range(n_assets)]
-            
-            ga_instance = pygad.GA(
-                num_generations=n_generations,
-                num_parents_mating=population_size // 2,
-                fitness_func=fitness_function,
-                sol_per_pop=population_size,
-                num_genes=n_assets,
-                gene_space=gene_space,
-                parent_selection_type="sss",
-                keep_parents=2,
-                crossover_type="single_point",
-                mutation_type="random",
-                mutation_percent_genes=10
-            )
-            
-            ga_instance.run()
-            solution, solution_fitness, _ = ga_instance.best_solution()
-            
-            # Normalize solution
-            f_opt = solution / np.sum(solution) if np.sum(solution) > 0 else solution
-            
-            optimization_method = "Genetic Algorithm (PyGAD)"
-            success = True
-            
-        except ImportError:
-            # Fallback to scipy if PyGAD not available
-            use_genetic = False
-            
-    if not use_genetic:
-        # Use scipy optimization as fallback
-        from scipy.optimize import minimize
+    # Optimization
+    success = False
+    optimal_f_vector = np.zeros(n_systems)
+    
+    if optimization_method == 'genetic' and PYGAD_AVAILABLE and n_systems > 1:
+        # Use genetic algorithm for multi-asset
+        print("Using genetic algorithm optimization...")
         
-        # Initial guess: equal allocation
-        x0 = np.ones(n_assets) / n_assets * 0.1
+        def fitness_function(ga_instance, solution, solution_idx):
+            return -objective_function(solution)
+        
+        # Define parameter bounds
+        gene_space = [{'low': f_bounds[0], 'high': f_bounds[1]} for _ in range(n_systems)]
+        
+        ga_instance = pygad.GA(
+            num_generations=100,
+            num_parents_mating=20,
+            fitness_func=fitness_function,
+            sol_per_pop=50,
+            num_genes=n_systems,
+            gene_space=gene_space,
+            parent_selection_type="sss",
+            keep_parents=2,
+            crossover_type="single_point",
+            mutation_type="random",
+            mutation_percent_genes="10",
+            suppress_warnings=True
+        )
+        
+        ga_instance.run()
+        solution, solution_fitness, _ = ga_instance.best_solution()
+        optimal_f_vector = solution
+        success = True
+        optimization_method_used = "Genetic Algorithm (PyGAD)"
+        
+    elif SCIPY_AVAILABLE:
+        # Use scipy optimization
+        print("Using scipy optimization...")
+        
+        # Initial guess
+        x0 = np.ones(n_systems) / n_systems * 0.1
         
         # Constraints: sum of f <= 1, each f >= 0
         constraints = [
             {'type': 'ineq', 'fun': lambda x: 1.0 - np.sum(x)},  # sum <= 1
         ]
-        bounds = [(0.01, 0.5) for _ in range(n_assets)]
+        bounds = [f_bounds for _ in range(n_systems)]
         
         result = minimize(
             objective_function,
@@ -378,21 +386,22 @@ def find_optimal_f_multi(
             options={'maxiter': 1000}
         )
         
-        f_opt = result.x
-        optimization_method = "SciPy SLSQP"
+        optimal_f_vector = result.x
         success = result.success
+        optimization_method_used = "SciPy SLSQP"
+    
+    else:
+        raise ImportError("Neither PyGAD nor SciPy available for optimization")
     
     # Calculate final metrics
     try:
         # Normalize final solution
-        if np.sum(f_opt) > 1.0:
-            f_opt = f_opt / np.sum(f_opt)
+        if np.sum(optimal_f_vector) > 1.0:
+            optimal_f_vector = optimal_f_vector / np.sum(optimal_f_vector)
         
-        # Calculate final equity curve
-        hpr_scenarios = 1.0 + np.sum((pl_matrix / BL_vector) * f_opt, axis=1)
-        equity_curve = np.cumprod(hpr_scenarios) * 10000
-        
-        final_ghpr = np.prod(hpr_scenarios) ** (1.0 / len(hpr_scenarios))
+        # Calculate final GHPR and equity curve
+        final_ghpr = compute_empirical_ghpr(scenario_combinations, optimal_f_vector, bl_vector)
+        equity_curve = simulate_aggregate_equity(optimal_f_vector, scenario_combinations, bl_vector)
         
         # Final constraint validation
         if use_car:
@@ -405,27 +414,54 @@ def find_optimal_f_multi(
             constraint_type = 'MaxDD'
         
         return {
-            'optimal_f_vector': f_opt,
-            'optimal_egm': final_ghpr,
-            'success': success,
+            'optimal_f_vector': optimal_f_vector,
+            'optimal_ghpr': final_ghpr,
+            'n_scenarios_total': len(scenario_combinations),
+            'n_systems': n_systems,
+            'empirical_distributions': distributions,
+            'constraint_satisfied': final_constraint <= max_dd_threshold,
             'constraint_value': final_constraint,
             'constraint_threshold': max_dd_threshold,
             'constraint_type': constraint_type,
-            'constraint_satisfied': final_constraint <= max_dd_threshold,
-            'total_return': (equity_curve[-1] / equity_curve[0]) - 1,
-            'n_assets': n_assets,
-            'n_scenarios': n_scenarios,
-            'BL_vector': BL_vector,
-            'optimization_method': optimization_method,
-            'f_sum': np.sum(f_opt)
+            'aggregate_equity_curve': equity_curve,
+            'optimization_method': optimization_method_used,
+            'success': success,
+            'total_return': (equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
+            'f_sum': np.sum(optimal_f_vector),
+            'bl_vector': bl_vector
         }
         
     except Exception as e:
         return {
-            'optimal_f_vector': f_opt,
+            'optimal_f_vector': optimal_f_vector,
             'success': False,
             'error': str(e),
-            'optimization_method': optimization_method,
-            'n_assets': n_assets,
-            'n_scenarios': n_scenarios
-        } 
+            'optimization_method': optimization_method_used,
+            'n_systems': n_systems,
+            'n_scenarios_total': len(scenario_combinations)
+        }
+
+
+# Legacy functions for backward compatibility
+def kelly_fraction(win_prob: float, avg_win: float, avg_loss: float) -> float:
+    """
+    Calculate Kelly fraction for position sizing (legacy function)
+    """
+    if avg_loss <= 0:
+        raise ValueError("Average loss must be positive")
+    if not 0 <= win_prob <= 1:
+        raise ValueError("Win probability must be between 0 and 1")
+    
+    b = avg_win / avg_loss
+    return (b * win_prob - (1 - win_prob)) / b
+
+
+def confidence_weighted_f(base_f: float, confidence: float, max_f: float = 1.0) -> float:
+    """
+    Apply confidence weighting to base position size (legacy function)
+    """
+    if not 0 <= confidence <= 1:
+        raise ValueError("Confidence must be between 0 and 1")
+    
+    weighted_f = base_f * confidence
+    return min(weighted_f, max_f) 

@@ -5,292 +5,289 @@ alwaysApply: false
 ---
 # Position Sizing - Leverage Space Model (LSM)
 
-## Ralph Vince's Leverage Space Model Implementation
+## Overview
 
-### Core Concept
-The Leverage Space Model determines optimal position sizing based on:
-- Historical win/loss distribution
-- Kelly fraction calculation
-- Confidence-weighted adjustments
-- Risk of ruin consideration
+This module implements Ralph Vince's Leverage Space Model (LSM) with an advanced empirical distribution approach. Instead of using raw P&L sequences, the system creates empirical distributions using K-means clustering and evaluates all possible scenario combinations for robust position sizing optimization.
 
-### Key Implementation: [sizing.py](mdc:src/sizing.py)
+## Key Concepts
 
+### Empirical Distribution via K-means Clustering
+- **Input**: P&L series for each trading system/asset
+- **Method**: K-means clustering from sklearn to create bins/scenarios
+- **Representative Values**: Cluster centroids serve as scenario values
+- **Empirical Probability**: P_i = (trades in cluster i) / (total trades) for each scenario
+
+### Combinatorial Scenario Modeling
+For N systems with scenarios {S₁, S₂, ..., Sₙ}:
+- **Total Combinations**: n = ∏ᵢ₌₁ᴺ #scenariosᵢ
+- **Joint Scenarios**: Each combination takes one scenario from each system
+- **Joint Probability**: probₖ = ∏ᵢ P_i (product of constituent bin probabilities)
+
+### Weighted Geometric Mean Calculation
+```
+GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
+```
+Where:
+- HPR(f₁, .., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ)
+- probₖ = ∏ᵢ P_i (joint probability from empirical distributions)
+- **Each HPR is raised to the power of its empirical probability**
+
+## Core Functions
+
+### Unified Position Sizing Function
 ```python
-class LeverageSpaceModel:
-    """Implements Ralph Vince's position sizing model"""
+def find_optimal_f(
+    pl_matrix: np.ndarray,           # 2D: columns = systems, rows = trades
+    n_clusters: int = 10,            # K-means clusters per system
+    max_dd_threshold: float = 0.2,   # Risk constraint
+    f_bounds: Tuple[float, float] = (0.01, 0.5),
+    use_car: bool = False,           # Use CAR instead of MaxDD
+    car_confidence: float = 0.95,    # CAR confidence level
+    constraint_percentile: float = None,  # Optional: apply constraint to percentile
+    optimization_method: str = 'genetic'  # 'genetic' or 'scipy'
+) -> Dict[str, Any]:
+```
+
+### Empirical Distribution Creation
+```python
+def create_empirical_distribution(
+    pl_series: np.ndarray,
+    n_clusters: int = 10
+) -> Dict[str, np.ndarray]:
+    """
+    Create empirical distribution using K-means clustering
     
-    def kelly_fraction(self) -> float:
-        """Calculates optimal Kelly fraction"""
-        # Based on win probability and average win/loss ratio
-        
-    def f_confidence(self, confidence: float) -> float:
-        """Adjusts f% based on prediction confidence"""
-        # Scales position size by prediction confidence (0-1)
-
-def optimal_bet_fraction(w: float, l: float, p: float) -> float:
+    Returns:
+        {
+            'centroids': cluster centroids (scenario values),
+            'probabilities': P_i = count_i / total_trades for each cluster,
+            'labels': cluster assignments for each trade,
+            'cluster_counts': number of trades per cluster
+        }
     """
-    Calculates optimal fraction according to LSM
-    Args:
-        w: Average win amount (positive)
-        l: Average loss amount (positive) 
-        p: Probability of win
-    """
-    return (p * w - (1 - p) * l) / (w * l)
 ```
 
-## Position Sizing Workflow
-
-### 1. Historical Analysis
-- Calculate win rate from historical trades
-- Determine average win and loss amounts
-- Analyze win/loss distribution
-
-### 2. Kelly Fraction Calculation
+### Scenario Combination Generator
 ```python
-# Standard Kelly formula adaptation
-kelly_f = (win_prob * avg_win - loss_prob * avg_loss) / avg_win
+def generate_scenario_combinations(
+    distributions: List[Dict],
+    max_combinations: int = 10000
+) -> List[Dict]:
+    """
+    Generate all possible scenario combinations across systems
+    
+    Returns list of:
+        {
+            'scenario_values': [value1, value2, ...],  # One per system
+            'joint_probability': ∏ᵢ P_i,              # Product of empirical probabilities
+            'system_indices': [idx1, idx2, ...]       # Scenario indices per system
+        }
+    """
 ```
 
-### 3. Confidence Weighting
-- Integrate prediction confidence (0-1 scale)
-- Scale position size: `position = kelly_f * confidence`
-- Conservative approach for uncertain signals
+## Mathematical Framework
 
-### 4. Risk Management
-- Apply maximum position limits
-- Consider correlation between positions
-- Account for portfolio heat and overall risk
-
-## Integration with Backtesting
-
-### Signal Enhancement
-Enhance trading signals with confidence scores:
+### HPR Calculation for Joint Scenarios
 ```python
-# Enhanced signal format
-signal = {
-    'direction': 1,  # 1 for long, -1 for short
-    'confidence': 0.75,  # 0-1 confidence score
-    'timestamp': datetime,
+def compute_joint_hpr(
+    f_vector: np.ndarray,
+    scenario_values: np.ndarray,
+    bl_vector: np.ndarray
+) -> float:
+    """
+    HPR for joint scenario = 1 + ∑ᵢ fᵢ × (PLᵢ / BLᵢ)
+    """
+```
+
+### Weighted GHPR Optimization
+```python
+def weighted_ghpr_objective(
+    f_vector: np.ndarray,
+    scenario_combinations: List[Dict],
+    bl_vector: np.ndarray
+) -> float:
+    """
+    Objective: maximize GHPR(f₁, .., fₙ) = ∏ₖ HPRₖ^probₖ
+    
+    Where probₖ = ∏ᵢ P_i (product of empirical probabilities)
+    Each HPR is weighted by its joint empirical probability
+    
+    Subject to: risk constraints on aggregate equity curve
+    """
+```
+
+### Empirical Probability Weighting
+```python
+def compute_empirical_ghpr(
+    scenario_combinations: List[Dict],
+    f_vector: np.ndarray,
+    bl_vector: np.ndarray
+) -> float:
+    """
+    Compute weighted GHPR using empirical probabilities:
+    
+    GHPR = ∏ₖ₌₁ⁿ HPRₖ^probₖ
+    
+    Where:
+    - HPRₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ) for scenario k
+    - probₖ = joint probability from K-means clustering
+    - Each HPR raised to power of its empirical probability
+    """
+```
+
+## Risk Constraint Application
+
+### Aggregate Equity Simulation
+```python
+def simulate_aggregate_equity(
+    f_vector: np.ndarray,
+    scenario_combinations: List[Dict],
+    bl_vector: np.ndarray,
+    initial_capital: float = 10000
+) -> np.ndarray:
+    """
+    Simulate equity curve using weighted scenario approach
+    Each scenario contributes according to its empirical probability
+    """
+```
+
+### Constraint Validation
+- **Standard**: Apply MaxDD/CAR constraint to aggregate equity curve
+- **Robust**: Apply constraint to specified percentile (e.g., 95th percentile)
+- **Method**: Generate multiple equity paths weighted by empirical probabilities
+
+## Implementation Architecture
+
+### Single Asset (N=1)
+```python
+# Input: pl_matrix with shape (n_trades, 1)
+pl_data = np.array([[trade1], [trade2], ...])  # Single column
+
+# K-means creates clusters with empirical probabilities
+# P_i = (trades in cluster i) / (total trades)
+# GHPR = ∏ᵢ HPRᵢ^P_i
+
+result = find_optimal_f(pl_data, n_clusters=10)
+```
+
+### Multi-Asset (N>1)
+```python
+# Input: pl_matrix with shape (n_trades, n_systems)
+pl_data = np.array([
+    [sys1_trade1, sys2_trade1, sys3_trade1],
+    [sys1_trade2, sys2_trade2, sys3_trade2],
+    ...
+])
+
+# Each system gets K-means clustering with probabilities P_i
+# Joint scenarios have probₖ = ∏ᵢ P_i across systems
+# GHPR = ∏ₖ HPRₖ^probₖ
+
+result = find_optimal_f(pl_data, n_clusters=8)
+```
+
+## Dependencies
+```python
+from sklearn.cluster import KMeans
+from scipy.optimize import minimize
+import numpy as np
+import pandas as pd
+from itertools import product
+from typing import List, Dict, Tuple, Optional
+```
+
+## Optimization Methods
+
+### Genetic Algorithm (Default)
+- **Library**: PyGAD or DEAP
+- **Population**: 50-100 individuals
+- **Generations**: 100-200
+- **Crossover**: Uniform or blend
+- **Mutation**: Gaussian with adaptive sigma
+
+### Scipy Optimization (Fallback)
+- **Method**: SLSQP or trust-constr
+- **Constraints**: Linear (sum of f ≤ 1) + Nonlinear (risk constraints)
+- **Bounds**: Individual f bounds per system
+
+## Return Structure
+```python
+{
+    'optimal_f_vector': np.ndarray,      # Optimal f values per system
+    'optimal_ghpr': float,               # Weighted geometric mean with empirical probabilities
+    'n_scenarios_total': int,            # Total scenario combinations
+    'n_systems': int,                    # Number of trading systems
+    'empirical_distributions': List[Dict], # K-means results with P_i probabilities
+    'constraint_satisfied': bool,        # Risk constraint validation
+    'constraint_value': float,           # Actual MaxDD/CAR achieved
+    'aggregate_equity_curve': np.ndarray, # Simulated equity path
+    'optimization_method': str,          # Method used
+    'success': bool                      # Optimization success flag
 }
-
-# Position sizing calculation
-position_size = lsm.f_confidence(signal['confidence']) * signal['direction']
 ```
 
-### Backtesting Integration
-The LSM should integrate seamlessly with [backtest.py](mdc:src/backtest.py):
-- Apply position sizes to signals before backtesting
-- Include position sizing effects in performance metrics
-- Account for changing position sizes over time
-
-## Risk Considerations
-
-### Maximum Position Limits
-- Cap individual positions at reasonable portfolio percentages
-- Implement position heat limits (total risk exposure)
-- Consider liquidity constraints for position sizing
-
-### Portfolio Level Risk
-- Account for correlation between positions
-- Implement portfolio-level risk budgets
-- Monitor overall leverage and exposure
-
-### Dynamic Adjustment
-- Recalculate LSM parameters periodically
-- Adjust for changing market conditions
-- Update confidence models based on recent performance
-
-## Mathematical Foundation
-
-### Kelly Criterion Base
+## Usage Example
 ```python
-f* = (bp - q) / b
-# where:
-# b = odds received (win_amount / loss_amount)
-# p = probability of win
-# q = probability of loss (1-p)
+from trading_factory.position_sizing import find_optimal_f
+
+# Multi-system P&L data
+pl_data = np.array([
+    [10, -5, 8],    # Trade 1: [System A, System B, System C]
+    [-3, 12, -2],   # Trade 2
+    [7, -8, 15],    # Trade 3
+    # ... more trades
+])
+
+# K-means clustering will create empirical distributions:
+# System A: clusters with probabilities P_A1, P_A2, ..., P_A8
+# System B: clusters with probabilities P_B1, P_B2, ..., P_B8  
+# System C: clusters with probabilities P_C1, P_C2, ..., P_C8
+
+# Joint scenarios have probₖ = P_Ai × P_Bj × P_Ck
+# GHPR = ∏ₖ HPRₖ^probₖ (each HPR raised to empirical probability)
+
+result = find_optimal_f(
+    pl_matrix=pl_data,
+    n_clusters=8,
+    max_dd_threshold=0.15,
+    use_car=True,
+    car_confidence=0.95
+)
+
+print(f"Optimal f values: {result['optimal_f_vector']}")
+print(f"Expected GHPR (empirically weighted): {result['optimal_ghpr']:.4f}")
+print(f"Risk constraint satisfied: {result['constraint_satisfied']}")
 ```
 
-### LSM Enhancement
-The LSM extends Kelly by:
-- Using actual win/loss distributions instead of fixed odds
-- Incorporating confidence weighting
-- Adding risk management overlays
+## Traditional LSM Formulas (Reference)
 
-Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
-
-## Leverage Space Model Bet Sizing
-
-The goal is to find the fraction \(f\) that maximizes the Expected Geometric Mean Return (EGM) while respecting a maximum drawdown threshold \(b\).  
-Let:
-- \(PL_i\) = Profit/Loss of the _i_-th trade (signed).  
-- \(BL > 0\) = Worst (most negative) single-trade loss magnitude.  
-- \(HPR_i(f) = 1 + f \cdot \frac{PL_i}{BL}.\)
-
-**Kelly-type optimum** for a single asset:
-$$
-f_{\mathrm{opt}} \;=\; \arg\max_{f\in(0,1)} \left[\Bigl(\prod_{i=1}^{n} HPR_i(f)\Bigr)^{1/n}\right].
-$$
-
-In practice, we solve:
-$$
-\max_{f} \; \mathrm{EGM}(f) 
-\quad\text{subject to}\quad 
-\mathrm{MaxDD}(f) \;\le\; b.
-$$
-
-### 2.1. Single‐Asset f via Numerical Search
-
-For \(n\) historical trades, we can search over a grid \(f \in [0,\,f_{\max}]\) to find:
+### Single-Asset f via Numerical Search
+For n historical trades, search over grid f ∈ [0, f_max]:
 $$
 f_{\mathrm{opt}} = \underset{f}{\arg\max} \; \biggl(\prod_{i=1}^n [\,1 \;+\; f\,\tfrac{PL_i}{BL}\,]\biggr)^{1/n}
 \quad\text{subject to}\quad \max\text{drawdown}(f) \le b.
 $$
 
-In Python:
+### HPR and GHPR Definitions
 ```python
-import numpy as np
+# Holding Period Return for trade i
+HPR_i(f) = 1 + f * (PL_i / BL)
 
-pl_array = np.array([...] )  # list of trade P/L values
-BL = -pl_array.min()
+# Traditional GHPR (equal weights)
+GHPR(f) = [∏(i=1 to n) HPR_i(f)]^(1/n)
 
-def egm(f):
-    hpr = 1 + f * (pl_array / BL)
-    # If any HPR_i <= 0, return large negative penalty
-    if np.any(hpr <= 0):
-        return -np.inf
-    return np.prod(hpr) ** (1.0 / len(hpr))
-
-def max_drawdown_for_f(f):
-    # Simulate equity curve from sequential trades:
-    hpr = 1 + f * (pl_array / BL)
-    equity = np.cumprod(hpr)
-    dd = np.maximum.accumulate(equity) - equity
-    return (dd.max() / np.maximum.accumulate(equity).max())
-
-# Grid search:
-f_grid = np.linspace(0.0, 1.0, 101)
-best = (0, -np.inf)
-for f in f_grid:
-    if max_drawdown_for_f(f) <= max_dd_threshold:
-        val = egm(f)
-        if val > best[1]:
-            best = (f, val)
-f_opt, egm_opt = best
-print(f"Optimal f: {f_opt:.4f} with MaxDD constraint")
+# Enhanced GHPR with empirical probabilities  
+GHPR(f) = ∏(i=1 to n) HPR_i(f)^P_i
 ```
 
-##### 2.X. Incorporating CAR into f Optimization
-
-When selecting \(f_{\mathrm{opt}}\), we not only maximize EGM but also ensure that CAR(_α_) ≤ allowable risk (_b_). That is:
+### Enhanced LSM with Vince's CAR
+When using CAR constraint instead of traditional max drawdown:
 $$
-\max_{f} \; \mathrm{EGM}(f)
+\max_{f} \; \mathrm{GHPR}(f)
 \quad\text{subject to}\quad 
 CAR_\alpha\bigl(\mathrm{Equity}(f)\bigr) \;\le\; b,
 $$
-where \(CAR_\alpha\) is computed by the drawdown engine (see `metrics.py.vince_drawdown_risk`).
 
-**Implementation sketch:**
-```python
-# After computing equity curve for a given f:
-rr = vince_drawdown_risk(equity_series, confidence=0.95)
-if rr['car'] <= max_dd_threshold:
-    # candidate is valid; accept EGM score = ghpr(f)
-else:
-    # penalize or reject this f
-```
+Where GHPR now uses empirical probability weighting from K-means clustering.
 
-### 2.2. Multi-Asset Leverage Space Formulation
-
-Suppose we trade \(N\) components simultaneously. Index assets by \(k=1,\dots,N\).  
-Let \(f_k\) be the fraction allocated to asset _k_ each period (subject to \(\sum f_k \le 1\)).  
-Denote \(PL_{k,i}\) as the P/L for asset _k_ in trade _i_ (signed), and \(BL_k\) the worst single-trade loss for asset _k_.  
-
-**Joint Holding Period Return (HPR) for scenario _j_:**  
-$$
-\mathrm{HPR}_j(\mathbf{f}) \;=\; 1 \;+\; \sum_{k=1}^N \Bigl(f_k \,\frac{PL_{k,j}}{BL_k}\Bigr).
-$$
-
-**GHPR across \(q\) scenarios** (each scenario _j_ has probability \(\pi_j\)):  
-$$
-\mathrm{GHPR}(\mathbf{f}) = \prod_{j=1}^{q} \bigl[\mathrm{HPR}_j(\mathbf{f})\bigr]^{\,\pi_j}.
-$$
-– For an empirical sample of \(q\) equally likely joint outcomes, \(\pi_j = 1/q\).  
-
-**Constraint (Max Drawdown)**: We require
-$$
-\max_{\ell=1..L} \Bigl[\,1 \;-\; \frac{\mathrm{Equity}(\ell; \mathbf{f})}{\max_{m \le \ell}\mathrm{Equity}(m; \mathbf{f})}\Bigr] \;\le\; b.
-$$
-
-**Optimization via Genetic Algorithm (DEAP or PyGAD)**:
-```python
-from pygad import GA
-import numpy as np
-
-# Suppose joint_outcomes is a (q x N) array: row j = [PL_{1,j}, PL_{2,j}, ..., PL_{N,j}]
-joint_pl = np.load("joint_pl.npy")
-BL = np.max(np.abs(joint_pl.min(axis=0)))  # vector of worst losses per asset
-
-def egm_multi(f_vec):
-    # f_vec: array of length N, sum(f_vec) <= 1
-    # Build HPR_j for each scenario
-    hpr_j = 1 + np.dot(joint_pl / BL, f_vec)
-    if np.any(hpr_j <= 0):
-        return -1e6
-    return np.prod(hpr_j) ** (1.0 / len(hpr_j))
-
-def max_dd_multi(f_vec):
-    # simulate equity path across q scenarios in order
-    eq = np.cumprod(1 + np.dot(joint_pl / BL, f_vec))
-    dd = np.maximum.accumulate(eq) - eq
-    return (dd.max() / np.maximum.accumulate(eq).max())
-
-def fitness_func(solution, solution_idx):
-    f_vec = solution / np.sum(solution)  # ensure sum=1
-    if max_dd_multi(f_vec) > max_dd_threshold:
-        return -1e3
-    return egm_multi(f_vec)
-
-ga_instance = GA(num_generations=100, 
-                 num_parents_mating=10,
-                 sol_per_pop=50,
-                 num_genes=N,
-                 fitness_func=fitness_func,
-                 gene_type=float)
-ga_instance.run()
-solution, _ = ga_instance.best_solution()
-f_opt = solution / np.sum(solution)
-print("Optimal fractions:", f_opt)
-```
-
-## LSM Implementation Guidelines
-
-### Core Principles
-1. **Geometric Mean Focus**: Always optimize for EGM, not arithmetic mean returns
-2. **Drawdown Constraints**: Include maximum drawdown limits in all optimizations
-3. **BL Normalization**: Scale all P/L values by the worst single-trade loss (BL)
-4. **Risk Fraction Bounds**: Ensure f values stay within reasonable bounds (0 < f < 1)
-
-### Single-Asset Position Sizing
-- Use grid search for simple, reliable optimization
-- Validate results with multiple historical periods
-- Consider walk-forward optimization for time-varying optimal f
-- Always check that HPR values remain positive (HPR > 0)
-
-### Multi-Asset Position Sizing
-- Use genetic algorithms (PyGAD/DEAP) for complex optimization landscape
-- Ensure fraction constraints: sum(f_k) ≤ 1
-- Consider correlation between assets in joint P/L scenarios
-- Validate GA convergence with multiple runs
-
-### Risk Management Integration
-- Set maximum drawdown thresholds based on risk tolerance
-- Use confidence-weighted f% for prediction uncertainty
-- Implement position size scaling based on market volatility
-- Cross-reference with validation framework in `validation-and-testing.mdc`
-
-## Key Dependencies
-- **PyGAD** or **DEAP**: Genetic algorithm optimization for multi-asset scenarios
-- **NumPy/SciPy**: Mathematical operations and optimization routines
-- **pandas**: Data manipulation for P/L series and equity curves
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
