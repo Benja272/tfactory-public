@@ -83,6 +83,19 @@ from .metrics import (
 )
 from .backtest import Backtester
 
+# Import all optimization functions  
+from .optimization import StrategyOptimizer
+
+# Import position sizing functions
+from .position_sizing import find_optimal_f, create_empirical_distribution
+
+# Import all testing and validation functions (Phase 5)
+from .tests import (
+    permute_bars, bar_permutation_test, monkey_test, 
+    walk_forward_test, walk_forward_permutation,
+    comprehensive_robustness_test, WindowType, StatisticalResult
+)
+
 __version__ = "0.3.1"
 __author__ = "Trading Factory"
 
@@ -108,5 +121,10 @@ __all__ = [
     "simulate_aggregate_equity",
     "compute_joint_hpr",
     "kelly_fraction",
-    "confidence_weighted_f"
+    "confidence_weighted_f",
+    
+    # Phase 5 - Testing and Validation
+    "permute_bars", "bar_permutation_test", "monkey_test",
+    "walk_forward_test", "walk_forward_permutation",
+    "comprehensive_robustness_test", "WindowType", "StatisticalResult"
 ] 

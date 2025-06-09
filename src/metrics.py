@@ -240,17 +240,20 @@ def romad(egm_value: float, max_dd_value: float) -> float:
         max_dd_value: Maximum drawdown value
         
     Returns:
-        RoMaD ratio
+        RoMaD ratio (finite value for statistical compatibility)
         
     Formula:
         RoMaD(f) = EGM(f) / MaxDD(f)
     """
-    # Handle edge cases
+    # Handle edge cases with finite values for statistical compatibility
+    if not np.isfinite(egm_value):
+        return 0.0
+    
     if max_dd_value == 0:
         if egm_value > 0:
-            return float('inf')  # Positive return with no drawdown
+            return 10000.0  # Large finite value instead of infinity
         elif egm_value < 0:
-            return float('-inf')  # Negative return with no drawdown  
+            return -10000.0  # Large negative finite value  
         else:
             return 0.0  # No return, no drawdown
     
@@ -261,7 +264,14 @@ def romad(egm_value: float, max_dd_value: float) -> float:
         else:
             return egm_value / 1e-4  # Use minimum threshold
     
-    return egm_value / max_dd_value
+    result = egm_value / max_dd_value
+    
+    # Ensure finite result for statistical functions
+    if not np.isfinite(result):
+        return 0.0
+    
+    # Cap extreme values to prevent statistical issues
+    return float(np.clip(result, -10000.0, 10000.0))
 
 
 def profit_factor(pl_array: np.ndarray) -> float:

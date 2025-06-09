@@ -3,98 +3,127 @@ description: Validation and Robustness Testing Framework
 globs: 
 alwaysApply: false
 ---
-# Validation and Robustness Testing Framework
+# Validation and Robustness Testing Framework ✅ IMPLEMENTED
 
-## 4-Layer Validation System
+## 4-Layer Validation System ✅ COMPLETED
 
-### 1. In-Sample Optimization
+### 1. In-Sample Optimization ✅
 - **Purpose**: Confirm strategy viability on historical data
-- **Method**: Optimize parameters on training dataset
-- **Metrics**: Use geometric mean adjusted by maximum drawdown
+- **Method**: Optimize parameters on training dataset using grid search
+- **Metrics**: Use LSM metrics (RoMaD, GHPR, etc.) for optimization
+- **Implementation**: Integrated with `StrategyOptimizer` class
 
-### 2. Permutation Tests
-- **Bar Permutation**: Full shuffle to evaluate profit-generating capacity
-- **Trend-Preserving**: Block bootstrap on OOS dataset to detect overfitting
-- **Implementation**: Compare strategy returns vs permuted data returns
+### 2. Permutation Tests ✅ IMPLEMENTED
+- **Bar Permutation**: Full shuffle to evaluate profit-generating capacity vs random noise
+- **Trend-Preserving**: Block bootstrap to maintain local correlations and detect overfitting
+- **Implementation**: `bar_permutation_test()` with statistical hypothesis testing
+- **Statistical Method**: H₀: Strategy performance ≤ random permuted performance
+- **Output**: p-values, effect sizes (Cohen's d), confidence intervals
 
-### 3. Walk-Forward Testing
+### 3. Walk-Forward Testing ✅ IMPLEMENTED  
 - **Method**: Periodic reoptimization with rolling windows
+- **Window Types**: FIXED (sliding) and INCREMENTAL (expanding) windows
 - **Validation**: Test on out-of-sample data after each reoptimization
-- **Parameters**: Define train_size and step_size for rolling windows
+- **Statistical Tests**: Consistency, stability, and trend tests on OOS results
+- **Implementation**: `walk_forward_test()` with flexible window configuration
 
-### 4. Walk-Forward Permutation
-- **Combined Approach**: Walk-forward testing + permutation for maximum robustness
-- **Purpose**: Detect both overfitting and random luck
+### 4. Walk-Forward Permutation ✅ IMPLEMENTED
+- **Combined Approach**: Walk-forward testing + OOS dataset permutation for maximum robustness
+- **Corrected Method**: Permutation applied to OOS data, not training data
+- **Purpose**: Detect both overfitting and random luck in temporal validation
+- **Multiple Testing**: FDR corrections for family-wise error control
 
-## Statistical Tests Implementation
+## Statistical Tests Implementation ✅ COMPLETED
 
-### [tests.py](mdc:src/tests.py) - Core Testing Functions
+### Core Testing Functions in [tests.py](mdc:src/tests.py)
+
 ```python
-def permute_bars(prices: pd.Series, preserve_trend: bool = False) -> pd.Series:
-    """Bar permutation with optional trend preservation"""
+# ✅ IMPLEMENTED
+def permute_bars(prices: pd.Series, preserve_trend: bool = False, block_size: Optional[int] = None) -> pd.Series:
+    """Bar permutation with optional trend preservation using block bootstrap"""
+
+def bar_permutation_test(strategy_func: Callable, data: pd.DataFrame, n_permutations: int = 1000, 
+                        metric: str = 'romad', alpha: float = 0.05, preserve_trend: bool = False,
+                        random_state: Optional[int] = None) -> StatisticalResult:
+    """Statistical permutation test with proper hypothesis testing"""
     
-def monkey_test(strategy_func, prices, n: int = 1000) -> float:
-    """Test strategy against completely random strategies"""
+def monkey_test(strategy_func: Callable, data: pd.DataFrame, n_random_strategies: int = 1000,
+               metric: str = 'romad', alpha: float = 0.05, random_state: Optional[int] = None) -> Dict[str, Any]:
+    """Test strategy against 1000+ completely random strategies with percentile ranking"""
     
-def walk_forward_test(signals, prices, train_size, step):
-    """Walk-forward testing with periodic reoptimization"""
+def walk_forward_test(strategy_class: type, param_grid: Dict[str, List], data: pd.DataFrame,
+                     train_size: int = 252, step_size: int = 63, window_type: WindowType = WindowType.FIXED,
+                     min_oos_size: int = 30, metric: str = 'romad', alpha: float = 0.05) -> Dict[str, Any]:
+    """Walk-forward testing with FIXED/INCREMENTAL window types and statistical analysis"""
     
-def walk_forward_permutation(signals, prices, ...):
-    """Combined walk-forward and permutation testing"""
+def walk_forward_permutation(strategy_class: type, param_grid: Dict[str, List], data: pd.DataFrame,
+                           n_permutations: int = 100, preserve_trend: bool = False, **kwargs) -> Dict[str, Any]:
+    """Walk-forward testing with OOS dataset permutation and multiple testing corrections"""
+
+def comprehensive_robustness_test(strategy_class: type, param_grid: Dict[str, List], data: pd.DataFrame,
+                                alpha: float = 0.05, n_permutations: int = 1000, n_monkey_strategies: int = 1000,
+                                random_state: Optional[int] = None) -> Dict[str, Any]:
+    """Run all 4 layers of robustness testing with comprehensive assessment"""
 ```
 
-### Specific Test Types
+### Statistical Methodology ✅ IMPLEMENTED
 
 #### Permutation Tests
-- **Bar Permutation**: `scipy.stats.permutation_test()` for statistical significance
-- **Trend-Preserving**: Block bootstrap maintaining local correlations
-- **Purpose**: Distinguish strategy skill from random luck
+- **Statistical Framework**: Proper null hypothesis testing with H₀: performance = random chance
+- **P-value Calculation**: Conservative approach: `(n_better + 1) / (n_permutations + 1)`
+- **Effect Size**: Cohen's d for practical significance assessment
+- **Confidence Intervals**: Bootstrap-based 95% CIs for performance metrics
 
 #### Monkey Tests
-- **Method**: Compare strategy against 1000+ random strategies
-- **Threshold**: Strategy should outperform 95%+ of random strategies
-- **Implementation**: Generate random entry/exit signals
+- **Method**: Generate 1000+ random strategies with various signal probabilities
+- **Statistical Test**: Percentile ranking and p-value vs random distribution
+- **Threshold**: Strategy should outperform 95th percentile of random strategies
+- **Output**: Percentile rank, p-value, random distribution statistics
 
-#### Monte Carlo Analysis
-Located in [simulation.py](mdc:src/simulation.py):
-```python
-def monte_carlo_returns(returns: pd.Series, n_sims: int) -> pd.DataFrame:
-    """Monte Carlo simulations of strategy returns"""
-    
-def probability_of_ruin(mc_equities: pd.DataFrame, threshold: float) -> float:
-    """Calculate probability of reaching ruin threshold"""
-    
-def mc_drawdowns(mc_equities: pd.DataFrame) -> pd.Series:
-    """Distribution of maximum drawdowns across simulations"""
-```
+#### Walk-Forward Analysis ✅ ENHANCED
+- **Window Types**: 
+  - **FIXED**: Sliding window with constant train_size
+  - **INCREMENTAL**: Expanding window that grows with each step
+- **Statistical Tests**:
+  - **Consistency Test**: H₀: Mean OOS return ≤ 0 (t-test)
+  - **Stability Test**: Variance stability over time (Levene test)
+  - **Trend Test**: Temporal trend in performance (Spearman correlation)
+- **Parameter Stability**: Track optimal parameter changes over time
 
-## Advanced Analysis Components
+#### Walk-Forward Permutation ✅ CORRECTED
+- **Correct Approach**: Permute OOS dataset bars, not training data
+- **Process**: For each OOS period, permute OOS data and test strategy performance
+- **Statistical Analysis**: Compare real OOS vs permuted OOS performance
+- **Multiple Testing**: Benjamini-Hochberg FDR correction across OOS periods
 
-### [analysis.py](mdc:src/analysis.py) - Advanced Statistical Analysis
-```python
-def seasonality_analysis(prices: pd.Series) -> pd.DataFrame:
-    """STATN seasonality pattern analysis"""
-    
-def volatility_regime_correlations(returns: pd.DataFrame) -> dict:
-    """Separate correlation analysis in low/high volatility periods"""
-```
+## Validation Workflow ✅ IMPLEMENTED
+1. **Initial Backtest**: Run strategy on historical data with optimization
+2. **Layer 1 - Permutation Testing**: Verify performance against permuted data (bar-level)
+3. **Layer 2 - Monkey Testing**: Compare against completely random strategies
+4. **Layer 3 - Walk-Forward**: Validate with temporal splitting and reoptimization  
+5. **Layer 4 - WF Permutation**: Maximum rigor with OOS permutation testing
+6. **Assessment**: EXCELLENT/GOOD/FAIR/POOR/FAILED rating based on layers passed
 
-## Validation Workflow
-1. **Initial Backtest**: Run strategy on historical data
-2. **Permutation Testing**: Verify against random strategies
-3. **Walk-Forward**: Validate with periodic reoptimization
-4. **Monte Carlo**: Assess ruin probability and drawdown distributions
-5. **Advanced Analysis**: Seasonality and regime-based validation
+## Success Criteria ✅ IMPLEMENTED
+- **Layer 1**: Permutation p-value < 0.05 (strategy beats random bars)
+- **Layer 2**: Percentile rank > 95th percentile vs random strategies  
+- **Layer 3**: Consistent positive OOS returns (t-test p < 0.05)
+- **Layer 4**: Significant outperformance vs permuted OOS data (≥30% of periods)
+- **Overall**: ≥3/4 layers pass for deployment recommendation
 
-## Success Criteria
-- **Permutation p-value**: < 0.05 (strategy beats random)
-- **Walk-forward consistency**: Positive returns across multiple periods
-- **Monte Carlo ruin probability**: < 5%
-- **Drawdown tolerance**: Maximum drawdown within acceptable limits
+## Statistical Standards ✅ IMPLEMENTED
+- **Significance Level**: α = 0.05 (configurable)
+- **Sample Sizes**: ≥1000 permutations, ≥1000 random strategies, ≥20 OOS periods
+- **Effect Size**: Cohen's d reporting for practical significance
+- **Multiple Testing**: FDR/Bonferroni corrections when testing multiple strategies/periods
+- **Robustness Rating**: 5-level scale (EXCELLENT/GOOD/FAIR/POOR/FAILED)
 
-## Key Dependencies
-- **scipy.stats**: Statistical tests and permutations
-- **statsmodels**: Time series analysis and decomposition
-- **numpy**: Random number generation and array operations
+## Key Dependencies ✅ AVAILABLE
+- **scipy.stats**: Statistical tests, permutation testing, and distribution analysis
+- **statsmodels**: Multiple testing corrections (with fallback if unavailable)
+- **numpy**: Random number generation, array operations, and mathematical functions
+
+## Example Usage ✅ DEMONSTRATED
+See [examples/phase5_robustness_validation.py](mdc:examples/phase5_robustness_validation.py) for comprehensive demonstration of all statistical validation methods with real and synthetic data.
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

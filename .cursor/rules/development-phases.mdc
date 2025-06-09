@@ -75,15 +75,41 @@ alwaysApply: false
 - Backtester correctly generates P/L arrays for metric calculation
 - Full OHLCV data utilization confirmed (High/Low prices in breakout strategy)
 
-### Phase 5: Robustness Tests
+### Phase 5: Robustness Tests ✅ COMPLETED
 - **Goal**: Implement statistical tests to validate strategy robustness.
-- **Modules**: `src/tests.py`
-- **Key Functions**: `permute_bars`, `monkey_test`, `walk_forward_test`
-- **Tasks**:
-    1.  Implement bar permutation tests (full shuffle and trend-preserving).
-    2.  Create a "monkey test" to compare against random strategies.
-    3.  Build a walk-forward testing framework with periodic re-optimization.
-    4.  Develop a combined walk-forward permutation test for maximum rigor.
+- **Modules**: `src/tests.py`, `examples/phase5_robustness_validation.py`
+- **Key Functions**: `permute_bars`, `bar_permutation_test`, `monkey_test`, `walk_forward_test`, `walk_forward_permutation`, `comprehensive_robustness_test`
+- **Status**: ✅ **COMPLETED** - Comprehensive 4-layer statistical validation framework implemented
+- **Achievements**:
+    1. ✅ **Bar Permutation Testing**: Full shuffle and trend-preserving permutation with proper hypothesis testing
+    2. ✅ **Monkey Testing**: Statistical comparison against 1000+ random strategies with percentile ranking
+    3. ✅ **Flexible Walk-Forward Testing**: Both FIXED (sliding) and INCREMENTAL (expanding) window types
+    4. ✅ **Walk-Forward Permutation**: OOS dataset permutation approach (corrected per user feedback)
+    5. ✅ **Statistical Rigor**: Proper p-values, effect sizes (Cohen's d), confidence intervals
+    6. ✅ **Multiple Testing Corrections**: FDR/Bonferroni corrections for family-wise error control
+    7. ✅ **Comprehensive Framework**: All 4 validation layers integrated with PASS/FAIL recommendations
+
+**Key Statistical Features Implemented**:
+- **Hypothesis Testing**: H₀: Strategy performance = random chance, with conservative p-value calculations
+- **Effect Size Analysis**: Cohen's d for practical significance beyond statistical significance  
+- **Window Type Flexibility**: Fixed sliding windows vs incremental expanding windows
+- **OOS Permutation**: Correct approach - permutes OOS data, not training data
+- **Robustness Ratings**: EXCELLENT/GOOD/FAIR/POOR/FAILED based on layers passed
+- **Statistical Power**: Post-hoc power analysis and minimum sample requirements
+
+**Validation Results**: ✅ Successfully implemented all 4 layers
+- Layer 1: Bar permutation with trend-preserving and full shuffle options
+- Layer 2: Monkey test with percentile ranking vs random strategies  
+- Layer 3: Walk-forward with statistical tests (consistency, stability, trend)
+- Layer 4: Walk-forward permutation with multiple testing corrections
+
+**Statistical Standards Applied**:
+- Significance level: α = 0.05 (adjustable)
+- Minimum 1000 permutations for stable p-values
+- Conservative p-value calculation: (n_better + 1) / (n_permutations + 1)
+- Multiple testing correction using Benjamini-Hochberg FDR
+- Confidence intervals and effect size reporting
+- Parameter stability analysis across time periods
 
 ### Phase 6: Monte Carlo Simulations
 - **Goal**: Add tools for probabilistic analysis of outcomes.
