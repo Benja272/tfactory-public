@@ -245,8 +245,21 @@ def romad(egm_value: float, max_dd_value: float) -> float:
     Formula:
         RoMaD(f) = EGM(f) / MaxDD(f)
     """
+    # Handle edge cases
     if max_dd_value == 0:
-        return np.inf if egm_value > 0 else 0.0
+        if egm_value > 0:
+            return float('inf')  # Positive return with no drawdown
+        elif egm_value < 0:
+            return float('-inf')  # Negative return with no drawdown  
+        else:
+            return 0.0  # No return, no drawdown
+    
+    # Handle very small drawdowns (less than 0.0001 or 0.01%)
+    if abs(max_dd_value) < 1e-4:
+        if egm_value > 0:
+            return 10000.0  # Cap at a large but finite value
+        else:
+            return egm_value / 1e-4  # Use minimum threshold
     
     return egm_value / max_dd_value
 
@@ -293,6 +306,10 @@ def sharpe_ratio(returns: Union[pd.Series, ArrayLike], risk_free_rate: float = 0
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
     
     if len(returns_array) == 0:
+        return 0.0
+    
+    # Need at least 2 data points to calculate standard deviation with ddof=1
+    if len(returns_array) < 2:
         return 0.0
     
     mean_return = float(np.mean(returns_array))

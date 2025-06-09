@@ -37,118 +37,79 @@ alwaysApply: false
 **Integration**: ✅ Connected LSM metrics to backtesting engine
 **Validation**: ✅ Calculations tested against known LSM examples and Ralph Vince's formulas
 
-### Phase 3: Enhanced LSM Position Sizing ✅ COMPLETED (Major Revision)
+### Phase 3: LSM Position Sizing
+- **Goal**: Implement the Leverage Space Model for sophisticated position sizing.
+- **Modules**: `src/position_sizing.py`, `src/metrics.py`
+- **Key Functions**: `find_optimal_f`, `compute_lsm_metrics`
+- **Tasks**:
+    1.  Implement core LSM functions (HPR, GHPR, RoMaD).
+    2.  Develop the `find_optimal_f` function for single-asset optimization.
+    3.  Integrate K-means clustering for the empirical distribution approach.
+    4.  Extend `find_optimal_f` to handle multi-asset portfolios with joint probabilities.
+    5.  Create validation examples to test the position sizing outputs.
 
-**Objective**: Implement empirical distribution-based Leverage Space Model with K-means clustering for realistic scenario modeling
+### Phase 4: Strategy Parameter Optimization ✅ COMPLETED
+- **Goal**: Introduce a framework for optimizing the parameters of trading strategies.
+- **Modules**: `src/strategies.py`, `src/optimization.py`, `src/backtest.py`
+- **Key Classes**: `Strategy`, `StrategyOptimizer`
+- **Status**: ✅ **COMPLETED** - Full framework for strategy optimization implemented
+- **Achievements**:
+    1. ✅ **Strategy Framework**: Abstract `Strategy` base class with OHLCV support
+    2. ✅ **Concrete Implementations**: `MovingAverageCrossStrategy` and `BreakoutStrategy`
+    3. ✅ **Optimization Engine**: `StrategyOptimizer` with grid search functionality
+    4. ✅ **Enhanced Backtester**: Updated to return per-trade P/L array (`pl_array`)
+    5. ✅ **Full OHLCV Support**: Strategies can use High/Low/Open/Volume data, not just Close
+    6. ✅ **Example Implementation**: `examples/phase4_optimization_example.py` demonstrates usage
 
-**Revolutionary Implementation Changes**:
-- ✅ **Empirical Distribution Approach**: Replaced traditional equal-weighting with K-means clustering
-- ✅ **Unified Architecture**: Single `find_optimal_f()` function handles 1 to N trading systems
-- ✅ **Enhanced GHPR Formula**: GHPR = ∏ₖ₌₁ⁿ HPRₖ^probₖ (each HPR raised to empirical probability)
-- ✅ **Joint Scenario Modeling**: Combinatorial analysis across multiple systems
-- ✅ **Probability Weighting**: P_i = (trades in cluster i) / (total trades) from K-means
-- ✅ **Constraint Optimization**: Both MaxDD and Vince's CAR constraints supported
-- ✅ **Genetic Algorithm Integration**: PyGAD for multi-system optimization
+**Key Features Implemented**:
+- **Strategy Base Class**: Standardized interface for all trading strategies
+- **Parameter Validation**: Automatic parameter checking in strategy constructors
+- **Grid Search Optimization**: Systematic testing of parameter combinations
+- **Performance Metrics Integration**: Uses LSM metrics (RoMaD, GHPR, etc.) for optimization
+- **Multi-Strategy Support**: Framework supports any number of strategy implementations
+- **OHLCV Bar Processing**: Strategies can analyze full candlestick data beyond just closing prices
 
-**Core Functions Implemented**:
-- `create_empirical_distribution()` - K-means clustering with empirical probabilities P_i
-- `generate_scenario_combinations()` - Joint scenario modeling with probₖ = ∏ᵢ P_i  
-- `compute_empirical_ghpr()` - Weighted GHPR using exponential probability weighting
-- `find_optimal_f()` - ✅ **UNIFIED** function replacing separate single/multi-asset approaches
-- `simulate_aggregate_equity()` - Portfolio equity simulation using scenario combinations
-- `kelly_fraction()` - Legacy Kelly criterion (backward compatibility)
-- `confidence_weighted_f()` - Legacy confidence weighting (backward compatibility)
+**Validation Results**: ✅ Successfully optimized multiple strategies
+- Moving Average Cross Strategy: 16 parameter combinations tested
+- Breakout Strategy: 16 parameter combinations tested  
+- Backtester correctly generates P/L arrays for metric calculation
+- Full OHLCV data utilization confirmed (High/Low prices in breakout strategy)
 
-**Enhanced Mathematical Framework**:
-- **Empirical Probabilities**: P_i = (trades in cluster i) / (total trades)
-- **Joint Scenarios**: Total combinations n = ∏ᵢ₌₁ᴺ #scenarios_i across N systems
-- **Joint Probabilities**: probₖ = ∏ᵢ P_i (product of constituent empirical probabilities)
-- **Weighted GHPR**: ∏ₖ₌₁ⁿ HPRₖ^probₖ where each HPR raised to empirical probability power
-- **HPR Calculation**: HPRₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ) for joint scenario k
-- **Risk Constraints**: Applied to aggregate equity curve across all weighted scenarios
+### Phase 5: Robustness Tests
+- **Goal**: Implement statistical tests to validate strategy robustness.
+- **Modules**: `src/tests.py`
+- **Key Functions**: `permute_bars`, `monkey_test`, `walk_forward_test`
+- **Tasks**:
+    1.  Implement bar permutation tests (full shuffle and trend-preserving).
+    2.  Create a "monkey test" to compare against random strategies.
+    3.  Build a walk-forward testing framework with periodic re-optimization.
+    4.  Develop a combined walk-forward permutation test for maximum rigor.
 
-**Key Dependencies Added**:
-- **scikit-learn**: K-means clustering for empirical distribution creation
-- **PyGAD**: Genetic algorithms for multi-system optimization
-- **SciPy**: Fallback optimization for single systems
+### Phase 6: Monte Carlo Simulations
+- **Goal**: Add tools for probabilistic analysis of outcomes.
+- **Modules**: `src/simulation.py`
+- **Key Functions**: `monte_carlo_returns`, `probability_of_ruin`, `mc_drawdowns`
+- **Tasks**:
+    1.  Implement Monte Carlo simulations based on historical or scenario-based returns.
+    2.  Calculate the probability of ruin based on a specified threshold.
+    3.  Generate distributions of maximum drawdowns from simulations.
 
-**Validation Results**: ✅ All 5/5 tests passing including edge cases
-- Single-system optimization ✅
-- Multi-system joint optimization ✅  
-- Risk constraint satisfaction ✅
-- Empirical vs traditional comparison ✅
-- Negative expectancy rejection ✅
+### Phase 7: Advanced Analysis
+- **Goal**: Provide tools for deeper market analysis.
+- **Modules**: `src/analysis.py`
+- **Key Functions**: `seasonality_analysis`, `volatility_regime_correlations`
+- **Tasks**:
+    1.  Implement seasonality analysis using statistical methods.
+    2.  Develop functions to analyze asset correlations in different volatility regimes.
 
-**Examples Updated**: 
-- ✅ `phase3_usage_example.py` - Comprehensive unified approach demonstration
-- ✅ `phase3_position_sizing_validation.py` - Complete test suite with empirical validation
-
-**Breaking Changes from Traditional LSM**:
-- **Removed**: `find_optimal_f_single()` and `find_optimal_f_multi()` (replaced by unified function)
-- **Enhanced**: Equal-weight GHPR replaced with empirical probability-weighted GHPR
-- **Added**: K-means scenario modeling with realistic P_i distributions
-- **Improved**: Joint risk assessment across multiple systems with proper probability weighting
-
-### Phase 4 - Robustness Tests (Pending - Updated Requirements)
-**Goal**: Build validation framework with enhanced LSM integration
-**Files to Create**:
-- [src/tests.py](mdc:src/tests.py) - permutations, monkey tests, walk-forward with empirical LSM
-
-**Critical Features (Updated for Empirical LSM)**:
-- Bar permutation with trend preservation
-- Walk-forward testing with empirical f re-optimization using K-means clustering
-- Statistical significance testing using weighted RoMaD and empirical EGM
-- LSM scenario-based validation methods with empirical probability distributions
-
-**Enhanced LSM Integration**:
-- Re-optimize f fractions during walk-forward periods using empirical distributions
-- Use weighted GHPR and empirical RoMaD as primary validation metrics
-- Test f stability across different market regimes with K-means adaptation
-- Validate empirical probability accuracy across time periods
-
-### Phase 5 - Monte Carlo Simulations (Updated Requirements)
-**Goal**: Risk analysis and simulation with empirical LSM
-**Files to Create**:
-- [src/simulation.py](mdc:src/simulation.py) - Monte Carlo, ruin probability with empirical LSM
-
-**Enhanced LSM Features**:
-- Monte Carlo simulations using empirical LSM equity curves with K-means scenarios
-- Probability of ruin calculations with empirical optimal f distributions
-- Drawdown distributions under different empirical scenario combinations
-- Sensitivity analysis for f parameter changes across empirical distributions
-- K-means cluster stability analysis across simulation runs
-
-**Outputs**: Empirical LSM-based drawdown distributions, weighted risk metrics, f sensitivity across scenarios
-
-### Phase 6 - Advanced Analysis (Enhanced Integration)
-**Goal**: Sophisticated statistical analysis with empirical LSM integration
-**Files to Create**:
-- [src/analysis.py](mdc:src/analysis.py) - STATN seasonality, regime correlations with empirical modeling
-
-**Features Enhanced for Empirical LSM**: 
-- Seasonal pattern analysis with K-means cluster adaptation
-- Volatility regime detection affecting empirical probability distributions
-- Advanced correlation studies across empirical scenario combinations
-- LSM performance across different market conditions with probability-weighted metrics
-
-### Phase 7 - Final Integration (Updated Documentation)
-**Goal**: Complete library packaging with enhanced LSM showcase
-**Files to Create/Update**:
-- Unit tests in `tests/` directory with empirical LSM test coverage
-- [examples/basic_strategy_example.py](mdc:examples/basic_strategy_example.py)
-- [examples/empirical_lsm_single_asset.py](mdc:examples/empirical_lsm_single_asset.py) - Single-asset empirical LSM
-- [examples/empirical_lsm_multi_asset.py](mdc:examples/empirical_lsm_multi_asset.py) - Multi-asset with K-means and genetic algorithms
-- [examples/full_validation_pipeline.py](mdc:examples/full_validation_pipeline.py)
-- [README.md](mdc:README.md) with comprehensive empirical LSM documentation
-- [setup.py](mdc:setup.py) and [requirements.txt](mdc:requirements.txt) with scikit-learn and PyGAD
-
-**Enhanced LSM Documentation**:
-- Complete mathematical formulations for empirical probability weighting
-- K-means clustering setup and parameter selection guidelines
-- Usage examples with real trading scenarios and empirical distributions
-- Performance comparison: traditional LSM vs empirical LSM
-- Genetic algorithm configuration for multi-asset empirical optimization
-- Probability interpretation and scenario analysis guides
+### Phase 8: Final Integration
+- **Goal**: Package the library for distribution.
+- **Modules**: `setup.py`, `pyproject.toml`, `README.md`, `tests/`
+- **Tasks**:
+    1.  Write comprehensive unit tests for all critical functions.
+    2.  Finalize all public-facing documentation and docstrings.
+    3.  Create a `setup.py` and `pyproject.toml` for packaging.
+    4.  Publish a final `README.md` with installation and usage instructions.
 
 ## Implementation Priorities
 
@@ -232,3 +193,9 @@ Each phase must meet these enhanced criteria before proceeding:
 - Installation package with all empirical LSM dependencies (scikit-learn, PyGAD)
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
+
+## Implementation Notes
+
+- **Modularity**: Each phase is designed to be as self-contained as possible.
+- **Testing**: Validation scripts and unit tests should be developed concurrently with each phase.
+- **Documentation**: All new functions and classes must be documented with clear docstrings.

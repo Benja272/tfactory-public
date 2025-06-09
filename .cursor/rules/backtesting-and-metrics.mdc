@@ -389,3 +389,44 @@ Where:
 - **Each HPR is raised to the power of its empirical probability**
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
+
+## Backtesting Engine (`backtest.py`)
+
+### Core Responsibilities
+- Execute trading strategies based on signals against historical price data.
+- Accurately model trading costs, including commissions and slippage.
+- Provide detailed performance results for analysis.
+
+### Key Requirement: P/L Array Output
+A critical requirement for the backtesting engine is to produce a **per-trade Profit and Loss (P/L) array**. This `pl_array` is a NumPy array containing the signed P/L value for each individual closed trade.
+
+- **Purpose**: This array is the fundamental input for the `StrategyOptimizer` and for calculating all LSM-based metrics in the `metrics.py` module.
+- **Implementation (`vectorbt`)**: When using `vectorbt`, this can be obtained from the portfolio object's `trades.pnl` attribute.
+- **Output Format**: The `run_backtest` method must return a dictionary that includes this `pl_array`.
+
+```python
+# Expected output from backtester
+backtest_results = {
+    'total_return': 0.15,
+    'equity_curve': pd.Series(...),
+    'num_trades': 50,
+    'pl_array': np.array([10.5, -5.2, 22.0, ...])  # <-- Required output
+}
+```
+
+### Slippage and Commission Modeling
+- **Slippage**: Slippage should be modeled as a percentage of the execution price. Buy orders are executed at a higher price (`price * (1 + slippage)`) and sell orders at a lower price (`price * (1 - slippage)`).
+- **Commission**: Commissions are modeled as a percentage fee on the total value of each trade.
+
+## Performance Metrics (`metrics.py`)
+
+This module implements all financial performance metrics, with a focus on Ralph Vince's Leverage Space Model (LSM) framework.
+
+### Core Philosophy
+- **Geometric Mean Focus**: All return calculations are based on the geometric mean, as it correctly reflects compounded growth over time.
+- **Drawdown-Adjusted Returns**: The primary performance metric is Return over Maximum Drawdown (RoMaD) or its equivalent using Vince's CAR (Current Account Risk).
+- **Empirical Probability Weighting**: For portfolio analysis, all metrics are weighted by their empirical probabilities derived from K-means clustering, providing a more realistic performance expectation.
+
+### Key Metrics
+- **`compute_hpr`**: Calculates the Holding Period Return for individual trades.
+- **`compute_ghpr`**: Computes the Geometric Holding Period Return.

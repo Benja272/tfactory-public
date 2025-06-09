@@ -8,6 +8,8 @@ alwaysApply: true
 ## Core Features
 - **Data Management**: Historical data via yfinance and real-time crypto data via ccxt
 - **Preprocessing**: Logarithmic price differences for returns calculation
+- **Strategy Definition**: A base `Strategy` class for creating modular, pluggable trading strategies.
+- **Parameter Optimization**: A `StrategyOptimizer` for tuning strategy parameters using grid search.
 - **Backtesting**: Vectorized backtesting engine with integrated trading costs (slippage and commissions)
 - **Metrics**: Geometric mean of returns as primary metric, adjusted by maximum drawdown
 - **Position Sizing**: Advanced Leverage Space Model (LSM) with empirical distribution modeling
@@ -67,8 +69,9 @@ The library implements a robust 4-layer validation system:
 - **Unified Function**: Single `find_optimal_f()` function handles both single and multi-asset optimization
 - **Empirical Modeling**: K-means clustering creates realistic scenario distributions with P_i probabilities
 - **Combinatorial Analysis**: Evaluates all possible scenario combinations across systems
-- **Probability Weighting**: Each HPR raised to power of empirical probability in GHPR calculation
+- **Probability Weighting**: Each HPR contributes proportionally to its empirical frequency of occurrence
 - **Risk-Aware Optimization**: Applies constraints to aggregate equity curves
+- **Scalable Architecture**: Single function handles any number of systems with proper probability weighting
 
 ## Usage Example with Enhanced LSM
 
@@ -145,13 +148,14 @@ print(f"Vince RRR: {portfolio_metrics['vince_rrr']:.4f}")
 5. **Scalable Architecture**: Single function handles any number of systems with proper probability weighting
 
 ## Development Approach
-The project follows a 7-phase incremental development plan, building from basic infrastructure to advanced analysis features while maintaining modularity and independent testing capabilities.
+The project follows an 8-phase incremental development plan, building from basic infrastructure to advanced analysis features while maintaining modularity and independent testing capabilities.
 
 ### Phase Updates for Enhanced LSM
 - **Phase 3**: Now implements unified empirical distribution-based position sizing with P_i weighting
-- **Phase 4**: Enhanced robustness tests with scenario-based validation using empirical probabilities
-- **Phase 5**: Monte Carlo simulations incorporate K-means scenario modeling with proper weighting
-- **Phases 6-7**: Advanced analysis integrates with empirical distribution framework
+- **Phase 4**: Adds a framework for strategy parameter optimization.
+- **Phase 5**: Enhanced robustness tests with scenario-based validation using empirical probabilities
+- **Phase 6**: Monte Carlo simulations incorporate K-means scenario modeling with proper weighting
+- **Phases 7-8**: Advanced analysis integrates with empirical distribution framework
 
 ## Performance Considerations
 
