@@ -224,7 +224,7 @@ def find_optimal_f(
     f_bounds: Tuple[float, float] = (0.01, 0.5),
     use_car: bool = False,
     car_confidence: float = 0.95,
-    constraint_percentile: Optional[float] = None,
+    ruin_threshold: float = 0.5,
     optimization_method: str = 'genetic'
 ) -> Dict[str, Any]:
     """
@@ -237,7 +237,7 @@ def find_optimal_f(
         f_bounds: (min_f, max_f) bounds for individual position sizes
         use_car: Use CAR instead of MaxDD constraint
         car_confidence: Confidence level for CAR calculation
-        constraint_percentile: Apply constraint to percentile of simulations
+        ruin_threshold: Fraction of initial capital defining ruin
         optimization_method: 'genetic' or 'scipy'
         
     Returns:
@@ -307,17 +307,20 @@ def find_optimal_f(
                 return 1e6  # Large penalty for ruin
             
             # Validate risk constraints
-            equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, bl_vector)
-            
+            # Use CAR constraint with portfolio P&L
+            portfolio_pl = np.sum(pl_matrix * f_vector, axis=1)  # Weighted portfolio P&L per trade
+            portfolio_pl_series = pd.Series(portfolio_pl)
+            vince_result = vince_drawdown_risk(
+                portfolio_pl_series,
+                confidence=car_confidence,
+                returns=False,  # P&L values, not returns
+                ruin_threshold=ruin_threshold
+            )
             if use_car:
-                # Use CAR constraint
-                equity_series = pd.Series(equity_curve)
-                vince_result = vince_drawdown_risk(equity_series, confidence=car_confidence)
                 constraint_violation = max(0, vince_result['car'] - max_dd_threshold)
             else:
                 # Use max drawdown constraint
-                max_dd = max_drawdown(equity_curve)
-                constraint_violation = max(0, max_dd - max_dd_threshold)
+                constraint_violation = max(0, vince_result['max_dd'] - max_dd_threshold)
             
             # Penalty for constraint violation
             penalty = 1000 * constraint_violation
@@ -404,14 +407,22 @@ def find_optimal_f(
         equity_curve = simulate_aggregate_equity(optimal_f_vector, scenario_combinations, bl_vector)
         
         # Final constraint validation
+        portfolio_pl = np.sum(pl_matrix * optimal_f_vector, axis=1)  # Weighted portfolio P&L per trade
+        portfolio_pl_series = pd.Series(portfolio_pl)
+        vince_result = vince_drawdown_risk(
+            portfolio_pl_series,
+            confidence=car_confidence,
+            returns=False,  # P&L values, not returns
+            ruin_threshold=ruin_threshold
+        )
         if use_car:
-            equity_series = pd.Series(equity_curve)
-            vince_result = vince_drawdown_risk(equity_series, confidence=car_confidence)
             final_constraint = vince_result['car']
             constraint_type = f'CAR({car_confidence:.0%})'
+            final_ruin_risk = vince_result['ruin_risk']
         else:
-            final_constraint = max_drawdown(equity_curve)
+            final_constraint = vince_result['max_dd']
             constraint_type = 'MaxDD'
+            final_ruin_risk = np.nan
         
         return {
             'optimal_f_vector': optimal_f_vector,
@@ -423,6 +434,7 @@ def find_optimal_f(
             'constraint_value': final_constraint,
             'constraint_threshold': max_dd_threshold,
             'constraint_type': constraint_type,
+            'ruin_risk': final_ruin_risk,
             'aggregate_equity_curve': equity_curve,
             'optimization_method': optimization_method_used,
             'success': success,

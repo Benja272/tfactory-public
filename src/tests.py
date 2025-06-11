@@ -25,6 +25,66 @@ from .optimization import StrategyOptimizer
 from .metrics import compute_lsm_metrics
 
 
+# =============================================================================
+# HELPER FUNCTIONS FOR CODE REUSE
+# =============================================================================
+
+def _calculate_performance_metrics(
+    backtest_result: Dict[str, Any], 
+    metric: str = 'romad',
+    starting_capital: float = 10000,
+    f_value: float = 0.25
+) -> float:
+    """
+    Extract P&L array from backtest and calculate performance metrics.
+    
+    Args:
+        backtest_result: Dictionary from backtester with 'pl_array' key
+        metric: Performance metric to calculate ('romad', 'sharpe', etc.)
+        starting_capital: Starting capital for equity curve
+        f_value: Position sizing fraction for LSM metrics
+        
+    Returns:
+        Performance metric value
+        
+    Raises:
+        ValueError: If backtest has no valid trades
+    """
+    if 'pl_array' not in backtest_result or len(backtest_result['pl_array']) == 0:
+        raise ValueError("Backtest result contains no valid trades")
+    
+    pl_array = np.array(backtest_result['pl_array'])
+    equity_curve = np.cumsum(pl_array) + starting_capital
+    
+    metrics = compute_lsm_metrics(pl_array, equity_curve, f=f_value)
+    return metrics.get(metric, 0)
+
+
+def _extract_close_price(data: Union[pd.DataFrame, List[pd.DataFrame]]) -> pd.Series:
+    """
+    Extract close price series using DataFetcher's standard format.
+    Assumes standard column format: ['Open', 'High', 'Low', 'Close', 'Volume']
+    
+    Args:
+        data: OHLC DataFrame or list of DataFrames (uses first if list)
+        
+    Returns:
+        Close price series
+        
+    Raises:
+        ValueError: If Close column cannot be found
+    """
+    if isinstance(data, list):
+        df = data[0]
+    else:
+        df = data
+    
+    if 'Close' not in df.columns:
+        raise ValueError("Expected 'Close' column not found - data should follow DataFetcher.columns format")
+    
+    return df['Close']
+
+
 class WindowType(Enum):
     """Window type for walk-forward testing"""
     FIXED = "fixed"        # Sliding window with fixed size
@@ -112,29 +172,17 @@ def permute_bars(
     
     # Process each market
     for mkt_i, market_data in enumerate(ohlc_list):
-        # Ensure we have the right column names - check both cases
-        cols = market_data.columns
+        # Use DataFetcher standard format: ['Open', 'High', 'Low', 'Close', 'Volume']
+        required_cols = ['Open', 'High', 'Low', 'Close']
         
-        # Map column names to standard case-insensitive format
-        col_mapping = {}
-        required_cols = ['open', 'high', 'low', 'close']
-        
-        for req_col in required_cols:
-            found = False
-            for col in cols:
-                if col.lower() == req_col:
-                    col_mapping[req_col] = col
-                    found = True
-                    break
-            if not found:
-                raise ValueError(f"Market {mkt_i} missing required column: {req_col}")
-        
-        # Extract OHLC data using mapped column names
-        ohlc_cols = [col_mapping[req_col] for req_col in required_cols]
+        # Validate required columns are present
+        missing_cols = [col for col in required_cols if col not in market_data.columns]
+        if missing_cols:
+            raise ValueError(f"Market {mkt_i} missing required columns: {missing_cols}. Expected DataFetcher.columns format.")
         
         # Convert to log space for realistic price movements
         try:
-            log_bars = np.log(market_data[ohlc_cols].values)
+            log_bars = np.log(market_data[required_cols].values)
         except Exception as e:
             raise ValueError(f"Failed to compute log prices for market {mkt_i}: {e}")
         
@@ -220,21 +268,11 @@ def permute_bars(
     for mkt_i, market_data in enumerate(ohlc_list):
         perm_bars = np.zeros((n_bars, 4))
         
-        # Get original column mapping
-        cols = market_data.columns
-        col_mapping = {}
-        required_cols = ['open', 'high', 'low', 'close']
-        
-        for req_col in required_cols:
-            for col in cols:
-                if col.lower() == req_col:
-                    col_mapping[req_col] = col
-                    break
-        
-        ohlc_cols = [col_mapping[req_col] for req_col in required_cols]
+        # Use DataFetcher standard format: ['Open', 'High', 'Low', 'Close', 'Volume']
+        required_cols = ['Open', 'High', 'Low', 'Close']
         
         # Copy original data before start_index (unchanged)
-        original_log_bars = np.log(market_data[ohlc_cols].values)
+        original_log_bars = np.log(market_data[required_cols].values)
         perm_bars[:perm_index] = original_log_bars[:perm_index]
         
         # Reconstruct permuted bars
@@ -257,7 +295,7 @@ def permute_bars(
         perm_df = pd.DataFrame(
             perm_bars, 
             index=time_index, 
-            columns=ohlc_cols
+            columns=required_cols
         )
         
         permuted_ohlc.append(perm_df)
@@ -562,17 +600,7 @@ def walk_forward_test(
             
             # Calculate OOS performance metrics
             if 'pl_array' in oos_backtest and len(oos_backtest['pl_array']) > 0:
-                # Create a simple equity curve for metrics calculation
-                pl_array = np.array(oos_backtest['pl_array'])
-                equity_curve = np.cumsum(pl_array) + 10000  # Starting capital
-                
-                oos_metrics = compute_lsm_metrics(
-                    pl_array,
-                    equity_curve, 
-                    f=0.25  # Standard f for evaluation
-                )
-                
-                oos_performance = oos_metrics.get(metric, 0)
+                oos_performance = _calculate_performance_metrics(oos_backtest, metric)
             else:
                 # CRITICAL: Backtest succeeded but no trades were generated
                 raise RuntimeError(f"CRITICAL: Strategy generated signals but no trades were executed in OOS period {current_pos}")
@@ -767,16 +795,7 @@ def walk_forward_permutation(
                 
                 if len(permuted_signals[permuted_signals != 0]) > 0:
                     # Handle the close price column access robustly
-                    if isinstance(permuted_oos_data, list):
-                        close_prices = permuted_oos_data[0].iloc[:, 3]  # Assume Close is 4th column
-                    else:
-                        # Try different column name variations
-                        if 'Close' in permuted_oos_data.columns:
-                            close_prices = permuted_oos_data['Close']
-                        elif 'close' in permuted_oos_data.columns:
-                            close_prices = permuted_oos_data['close']
-                        else:
-                            close_prices = permuted_oos_data.iloc[:, 3]  # Fallback to 4th column
+                    close_prices = _extract_close_price(permuted_oos_data)
                     
                     permuted_backtest = backtester.run_backtest(
                         permuted_signals,
@@ -784,16 +803,8 @@ def walk_forward_permutation(
                     )
                     
                     if 'pl_array' in permuted_backtest and len(permuted_backtest['pl_array']) > 0:
-                        pl_array = np.array(permuted_backtest['pl_array'])
-                        equity_curve = np.cumsum(pl_array) + 10000
-                        
-                        permuted_metrics = compute_lsm_metrics(
-                            pl_array,
-                            equity_curve,
-                            f=0.25
-                        )
                         metric = walk_forward_kwargs.get('metric', 'romad')
-                        permuted_performance = permuted_metrics.get(metric, 0)
+                        permuted_performance = _calculate_performance_metrics(permuted_backtest, metric)
                     else:
                         # CRITICAL: Backtest succeeded but no trades on permuted data
                         raise RuntimeError(f"CRITICAL: Strategy generated signals but no trades on permuted OOS data in period {oos_period['period']}, permutation {i}")
@@ -906,13 +917,11 @@ def comprehensive_robustness_test(
             strategy = strategy_class(params)
             signals = strategy.generate_signals(df)
             backtester = Backtester()
-            backtest = backtester.run_backtest(signals, df['Close'])
+            close_prices = _extract_close_price(df)
+            backtest = backtester.run_backtest(signals, close_prices)
             
             if 'pl_array' in backtest and len(backtest['pl_array']) > 0:
-                pl_array = np.array(backtest['pl_array'])
-                equity_curve = np.cumsum(pl_array) + 10000
-                metrics = compute_lsm_metrics(pl_array, equity_curve, f=0.25)
-                return metrics.get('romad', 0)
+                return _calculate_performance_metrics(backtest, 'romad')
             return 0
         return strategy_func
     
@@ -1042,3 +1051,8 @@ def multipletests(pvals, alpha=0.05, method='fdr_bh', is_sorted=False, returnsor
         rejected = corrected_pvals <= alpha
     
     return rejected, corrected_pvals, alpha, alpha 
+
+
+# =============================================================================
+# MAIN TEST CLASSES AND FUNCTIONS  
+# ============================================================================= 

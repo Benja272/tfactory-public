@@ -49,7 +49,6 @@ def main():
         # Fetch BTC data
         print("   Fetching BTC-USD data...")
         btc_data = fetcher.get_historical('BTC-USD', start=date(2023, 1, 1), end=date(2023, 6, 30))
-        
         # Fetch ETH data  
         print("   Fetching ETH-USD data...")
         eth_data = fetcher.get_historical('ETH-USD', start=date(2023, 1, 1), end=date(2023, 6, 30))

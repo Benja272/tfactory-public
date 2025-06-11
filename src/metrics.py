@@ -9,6 +9,7 @@ from typing import Union, Optional, Any, List, Dict
 import pandas as pd
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.stats import norm
 
 
 def compute_hpr(pl_array: np.ndarray, f: float, BL: float) -> np.ndarray:
@@ -174,60 +175,95 @@ def max_drawdown(equity_curve: Union[pd.Series, ArrayLike]) -> float:
     return float(np.max(drawdown))
 
 
-def vince_drawdown_risk(equity: pd.Series, confidence: float = 0.95, periods_per_year: int = 365) -> dict:
+def vince_drawdown_risk(
+    pl_series: pd.Series,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    initial_capital: float = 10000.0,
+    returns: bool = True,
+    ruin_threshold: float = 0.5
+) -> dict:
     """
-    Implements Vince's drawdown engine. Given an equity curve (Pandas Series of portfolio value),
-    it computes:
-      - historical peak‐to‐trough drawdowns for each period
-      - probability that future drawdown exceeds a percentage threshold
-      - CAR (Current Account Risk) and RRR (Risk‐Return Ratio) per Vince's formulas
+    Unified Vince drawdown engine with ruin risk.
+
+    Given a P/L series, this function:
+      1) Estimates required Monte Carlo runs for ±error at confidence.
+      2) Generates permuted equity curves and tracks each sim's min equity.
+      3) Computes drawdown metrics on the stacked series.
+      4) Calculates ruin risk: fraction of simulations below threshold.
 
     Args:
-        equity (pd.Series): Time series of portfolio equity (cumulative value).
-        confidence (float): Confidence level for drawdown (e.g., 0.95).
-        periods_per_year (int): Number of periods per year (365 for crypto, 252 for stocks, etc.).
+        pl_series: pd.Series of per-period P/L or returns.
+        confidence: quantile for CAR (same as percentile constraint).
+        error: ±error margin for CAR estimate.
+        periods_per_year: bars per year (e.g., 365).
+        initial_capital: starting equity per simulation.
+        returns: if True, treat pl_series as returns; else as absolute P/L.
+        ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5).
 
     Returns:
         {
-            'peaks': np.ndarray,        # Running maximum of equity
-            'drawdowns': np.ndarray,    # Drawdown at each timestamp
-            'max_dd': float,            # Maximum historical drawdown
-            'car': float,               # Current Account Risk at given confidence
-            'rrr': float                # Risk‐Return Ratio (CAGR / CAR)
+            'peaks': np.ndarray,       # running max of stacked equity
+            'drawdowns': np.ndarray,   # drawdown values
+            'max_dd': float,           # maximum historical drawdown
+            'car': float,              # Current Account Risk at confidence
+            'rrr': float,              # Risk-Return Ratio (CAGR/CAR)
+            'ruin_risk': float         # probability of falling below threshold
         }
-
-    Notes:
-      - CAR is the quantile (1 ‒ confidence) of historical drawdown distribution.
-      - RRR = CAGR(equity) / CAR, matching Vince's "CAR vs. Compound Return" analysis.
-      - periods_per_year: 365 for crypto (24/7), 252 for stocks, 365*24 for hourly, etc.
     """
-    # 1) compute running peak and drawdown array
+    # 1) Determine number of simulations
+    z = norm.ppf(1 - (1 - confidence) / 2)
+    p = 0.5
+    n_sims = int((z / error) ** 2 * p * (1 - p))
+    print(f"Number of simulations needed: {n_sims}")
+
+    # 2) Generate equity curves and record minima
+    all_equity = []
+    ruin_count = 0
+    pl_vals = np.asarray(pl_series.values)  # Ensure numpy array
+    for _ in range(n_sims):
+        perm = np.random.permutation(pl_vals)
+        if returns:
+            eq = initial_capital * np.cumprod(1 + perm)
+        else:
+            eq = initial_capital + np.cumsum(perm)
+        all_equity.append(eq)
+        if np.min(eq) < initial_capital * ruin_threshold:
+            ruin_count += 1
+
+    # 3) Stack for drawdown calculation
+    big_equity = np.concatenate(all_equity)
+    equity = pd.Series(big_equity)
+
+    # 4) Compute drawdowns
     peaks = np.asarray(equity.cummax().values)
     equity_values = np.asarray(equity.values)
     dd = (peaks - equity_values) / peaks
-
-    # 2) historical max drawdown
     max_dd = float(dd.max())
 
-    # 3) estimate CAR = historical drawdown quantile at (1 ‒ confidence)
-    #    e.g., CAR_95 = np.quantile(dd, 0.95)
+    # 5) CAR quantile
     car = float(np.quantile(dd, confidence))
 
-    # 4) compute CAGR from equity: CAGR = (final/initial)^(1/years) ‒ 1
+    # 6) CAGR
     num_periods = len(equity)
-    years = num_periods / periods_per_year  # flexible periods per year
+    years = num_periods / periods_per_year
     start_val, end_val = equity.iloc[0], equity.iloc[-1]
     cagr = (end_val / start_val) ** (1 / years) - 1
 
-    # 5) Risk‐Return Ratio (RRR) = CAGR / CAR (if CAR > 0)
+    # 7) RRR
     rrr = float(cagr / car) if car > 0 else np.nan
+
+    # 8) Ruin risk
+    ruin_risk = ruin_count / n_sims
 
     return {
         'peaks': peaks,
         'drawdowns': dd,
         'max_dd': max_dd,
         'car': car,
-        'rrr': rrr
+        'rrr': rrr,
+        'ruin_risk': ruin_risk
     }
 
 
@@ -385,7 +421,9 @@ def compute_portfolio_lsm_metrics(
     pl_matrix: np.ndarray,
     f_vector: np.ndarray,
     n_clusters: int = 10,
-    use_car: bool = False
+    use_car: bool = False,
+    car_confidence: float = 0.95,
+    ruin_threshold: float = 0.5
 ) -> dict:
     """
     LSM analysis for portfolio of trading systems using empirical distributions
@@ -395,6 +433,8 @@ def compute_portfolio_lsm_metrics(
         f_vector: Position size fractions for each system
         n_clusters: Number of K-means clusters per system
         use_car: Whether to use CAR instead of MaxDD
+        car_confidence: Confidence level for CAR calculation
+        ruin_threshold: Fraction of initial capital defining ruin
         
     Returns:
         Dictionary with portfolio-level LSM metrics
@@ -442,16 +482,26 @@ def compute_portfolio_lsm_metrics(
     # Calculate portfolio metrics
     max_dd_value = max_drawdown(equity_curve)
     
+    # Calculate portfolio P&L for Vince analysis
+    portfolio_pl = np.sum(pl_matrix * f_vector, axis=1)  # Weighted portfolio P&L per trade
+    portfolio_pl_series = pd.Series(portfolio_pl)
+    
     if use_car:
-        equity_series = pd.Series(equity_curve)
-        vince_result = vince_drawdown_risk(equity_series, confidence=0.95)
+        vince_result = vince_drawdown_risk(
+            portfolio_pl_series, 
+            confidence=car_confidence,
+            returns=False,  # P&L values, not returns
+            ruin_threshold=ruin_threshold
+        )
         risk_metric = vince_result['car']
         risk_metric_name = 'car'
         vince_rrr = vince_result['rrr']
+        ruin_risk = vince_result['ruin_risk']
     else:
         risk_metric = max_dd_value
         risk_metric_name = 'max_dd'
         vince_rrr = np.nan
+        ruin_risk = np.nan
     
     # RoMaD calculation
     romad_value = romad(weighted_ghpr - 1.0, risk_metric)
@@ -466,6 +516,7 @@ def compute_portfolio_lsm_metrics(
         'bl_vector': bl_vector,
         'total_return': (equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
         'vince_rrr': vince_rrr,
+        'ruin_risk': ruin_risk,
         f'{risk_metric_name}': risk_metric
     }
 

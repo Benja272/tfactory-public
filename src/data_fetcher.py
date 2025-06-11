@@ -14,6 +14,8 @@ import ccxt
 
 class DataFetcher:
     """Handles historical and real-time data download"""
+
+    columns = ['Open', 'High', 'Low', 'Close', 'Volume']
     
     def __init__(self):
         """Initialize the DataFetcher"""
@@ -50,7 +52,6 @@ class DataFetcher:
                 data.columns = data.columns.get_level_values(0)
             
             # Ensure standard column names (Title Case)
-            expected_columns = ['Open', 'High', 'Low', 'Close', 'Volume']
             
             # Check if we have the required columns
             missing_columns = []
@@ -62,7 +63,7 @@ class DataFetcher:
                 raise ValueError(f"Missing required columns {missing_columns} in data for {symbol}")
             
             # Select only the OHLCV columns we need (drop Adj Close if present)
-            available_columns = [col for col in expected_columns if col in data.columns]
+            available_columns = [col for col in self.columns if col in data.columns]
             data = data[available_columns]
             
             # Remove any rows with all NaN values
