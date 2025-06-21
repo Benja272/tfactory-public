@@ -3,200 +3,173 @@ description: Development Phases and Implementation Roadmap
 globs: 
 alwaysApply: false
 ---
-# Development Phases and Implementation Roadmap ✅ 8-PHASE PLAN
+# Development Phases and Implementation Roadmap ✅ PHASE 1-5 COMPLETED
 
 ## Phase 1: Core Infrastructure ✅ COMPLETED
 - **Data Pipeline**: `DataFetcher` with yfinance (historical) + ccxt (live crypto) ✅
 - **Preprocessing**: `compute_log_returns()` for logarithmic return calculations ✅
 - **Base Strategy**: Abstract Strategy class with signal generation interface ✅
 - **Basic Backtesting**: Initial backtester with simple position tracking ✅
-- **Status**: COMPLETED - All core modules implemented
+- **Status**: ✅ COMPLETED - All core modules implemented
 
-## Phase 2: Basic Strategy System ✅ COMPLETED  
-- **Strategy Examples**: Momentum and Mean Reversion strategies ✅
-- **Signal Generation**: Buy/sell signal methods with parameter support ✅
-- **Position Management**: Entry/exit logic with state tracking ✅
-- **Basic Metrics**: Simple returns, profit factor, win rate calculations ✅
-- **Status**: COMPLETED - Strategy framework operational
+## Phase 2: LSM Performance Metrics ✅ COMPLETED  
+- **LSM Metrics**: HPR, GHPR, TWR, EGM calculations following Ralph Vince's formulations ✅
+- **Vince Drawdown Engine**: Complete Monte Carlo implementation with CAR, RRR, ruin risk ✅
+- **Performance Analysis**: RoMaD, profit factor, Sharpe ratio with LSM integration ✅
+- **Mathematical Validation**: All formulas tested against known LSM specifications ✅
+- **Status**: ✅ COMPLETED - LSM metrics framework operational
 
-## Phase 3: Metrics and Initial Validation ✅ COMPLETED
-- **Comprehensive Metrics**: Sharpe ratio, drawdown, RoMaD analysis ✅
-- **Statistical Tests**: Basic permutation testing for strategy validation ✅
-- **Performance Analysis**: Return distribution analysis and risk metrics ✅
-- **Validation Framework**: Initial robustness testing implementation ✅
-- **Status**: COMPLETED - Validation system operational
+## Phase 3: Enhanced LSM Position Sizing ✅ COMPLETED
+- **Empirical Distributions**: K-means clustering for realistic P&L modeling ✅
+- **Unified Position Sizing**: Single `find_optimal_f()` for single/multi-asset optimization ✅
+- **Probability Weighting**: HPR^P_i calculations with empirical probabilities ✅
+- **Scenario Combinations**: Joint probability modeling across multiple systems ✅
+- **Risk Constraints**: CAR and MaxDD constraints with genetic algorithm optimization ✅
+- **Status**: ✅ COMPLETED - Advanced position sizing framework ready
 
-## Phase 4: Strategy Optimization ✅ COMPLETED
-- **Parameter Optimization**: Grid search via `StrategyOptimizer` class ✅
-- **Walk-Forward Testing**: Temporal validation with reoptimization ✅
-- **Realistic Cost Modeling**: Slippage and commission integration ✅
-- **Dynamic Stepping**: Lookahead prevention with configurable step sizes ✅
-- **Status**: COMPLETED - Optimization framework ready
+## Phase 4: Parameter Optimization ✅ COMPLETED
+- **StrategyOptimizer**: Grid search optimization with multiple objective metrics ✅
+- **Integration**: Full integration with backtesting and LSM metrics ✅
+- **Flexible Configuration**: Parameter grid support with validation ✅
+- **Multi-Metric Support**: Optimization using RoMaD, Sharpe, profit factor ✅
+- **Status**: ✅ COMPLETED - Optimization framework ready
 
-## Phase 5: Validation and Statistical Robustness ✅ COMPLETED
+## Phase 5: Enhanced Validation and Statistical Robustness ✅ COMPLETED
 - **5-Layer Validation System**: In-sample → Permutation → Walk-forward → WF-Permutation → LSM ✅
-- **Statistical Tests**: Comprehensive permutation testing with hypothesis testing ✅
-- **Robustness Assessment**: Multiple validation approaches for strategy verification ✅
+- **Dynamic Stepping**: Lookahead bias prevention for out-of-sample testing ✅
 - **Commission Modeling**: Both percentage-based and fixed-cost commission options ✅
-- **LSM Position Sizing**: Final validation phase using Leverage Space Model ✅
-- **Status**: COMPLETED - Full validation pipeline operational
+- **Statistical Framework**: Comprehensive permutation testing with re-optimization ✅
+- **LSM Integration**: Final validation phase using empirical distribution LSM ✅
+- **CRITICAL FIX**: Dynamic stepping correctly applied only in OOS phases (3-4), not in-sample (1-2) ✅
+- **Status**: ✅ COMPLETED - Full validation pipeline operational
 
-## Phase 6: Advanced Position Sizing ✅ COMPLETED
-- **Empirical LSM**: K-means clustering for realistic P&L distribution modeling ✅
-- **Multi-Asset Support**: Portfolio-level position sizing with joint probability weighting ✅
-- **Risk Management**: Vince CAR, RRR, and drawdown controls ✅
-- **Scenario Analysis**: Combinatorial testing across empirical distributions ✅
-- **Status**: COMPLETED - Advanced position sizing framework ready
+## Phase 6: Advanced Monte Carlo and Simulation ⏳ FUTURE
+- **Dedicated Simulation Module**: Advanced Monte Carlo beyond vince_drawdown_risk()
+- **Scenario Generation**: Complex multi-market scenario modeling
+- **Bootstrap Methods**: Advanced resampling techniques for validation
+- **Risk Simulation**: Extended drawdown and ruin probability modeling
+- **Status**: ⏳ FUTURE - Monte Carlo functionality partially exists in metrics.py
 
-## Phase 7: Monte Carlo and Simulation ✅ COMPLETED
-- **Monte Carlo Testing**: Equity curve simulation for ruin probability ✅
-- **Empirical Bootstrap**: Trade sequence resampling for robust validation ✅
-- **Scenario Modeling**: Integration with K-means empirical distributions ✅
-- **Risk Simulation**: Drawdown and ruin probability estimation ✅
-- **Status**: COMPLETED - Monte Carlo framework operational
+## Phase 7: Advanced Analysis ⏳ FUTURE
+- **Seasonality Analysis**: Time-based pattern detection and exploitation
+- **Volatility Regime Detection**: Market state identification for adaptive strategies
+- **Correlation Analysis**: Multi-asset relationship modeling
+- **Advanced Statistics**: Information ratio, Sortino ratio, and regime-aware metrics
+- **Status**: ⏳ FUTURE - Planned for analysis.py module
 
-## Phase 8: Advanced Analysis and Optimization ✅ COMPLETED
-- **Genetic Algorithms**: Multi-objective optimization for complex parameter spaces ✅
-- **Seasonality Analysis**: Time-based pattern detection and exploitation ✅
-- **Regime Detection**: Market state identification for adaptive strategies ✅
-- **Advanced Metrics**: Information ratio, Sortino ratio, and regime-aware metrics ✅
-- **Status**: COMPLETED - Full analysis suite available
+## Phase 8: Extended Optimization ⏳ FUTURE
+- **Multi-Objective Optimization**: Pareto frontier analysis for competing objectives
+- **Adaptive Strategies**: Dynamic parameter adjustment based on market conditions
+- **Machine Learning Integration**: Advanced pattern recognition and prediction
+- **Real-Time Optimization**: Live parameter adjustment capabilities
+- **Status**: ⏳ FUTURE - Advanced optimization techniques
 
 ## Implementation Priority and Dependencies
 
-### Core Development Order
-1. **Infrastructure First**: Data → Preprocessing → Basic backtesting
-2. **Strategy Layer**: Base classes → Concrete strategies → Signal generation
-3. **Validation Foundation**: Basic metrics → Statistical tests → Robustness framework
-4. **Optimization Layer**: Parameter tuning → Walk-forward → Cost modeling
-5. **Statistical Validation**: 5-layer system with LSM position sizing as final step
-6. **Position Sizing**: Empirical LSM with K-means and multi-asset support
-7. **Simulation Layer**: Monte Carlo → Bootstrap → Risk modeling
-8. **Advanced Features**: Genetic algorithms → Seasonality → Regime detection
+### Completed Core Development (Phases 1-5)
+1. **✅ Infrastructure**: Data → Preprocessing → Basic backtesting
+2. **✅ LSM Metrics**: Complete Ralph Vince metric implementations
+3. **✅ Position Sizing**: Empirical distributions with K-means clustering
+4. **✅ Optimization**: Parameter grid search with LSM integration
+5. **✅ Validation**: 5-layer system with corrected dynamic stepping usage
 
-### Key Architectural Decisions
+### Future Development (Phases 6-8)
+6. **⏳ Advanced Simulation**: Extended Monte Carlo and scenario modeling
+7. **⏳ Analysis Tools**: Seasonality and regime detection capabilities
+8. **⏳ Extended Optimization**: Multi-objective and adaptive optimization
+
+### Key Architectural Achievements ✅
 - **Modular Design**: Each phase builds on previous without breaking changes
-- **Independent Testing**: Each module testable in isolation with comprehensive unit tests
-- **Flexible Configuration**: Parameter-driven system with extensive customization options
-- **Realistic Modeling**: Cost integration and empirical distribution modeling throughout
-- **Statistical Rigor**: Hypothesis testing and multiple validation approaches for reliability
+- **Statistical Rigor**: Comprehensive validation with hypothesis testing
+- **Realistic Modeling**: Proper cost integration and empirical distributions
+- **LSM Integration**: Complete implementation of Ralph Vince's methods
+- **Corrected Implementation**: Dynamic stepping properly limited to OOS phases
 
-## Validation System Integration
+## Current Validation System ✅ FULLY IMPLEMENTED
 
-### Phases 1-4: Traditional Metrics with Logarithmic Returns
-- **Returns Calculation**: All strategies use `log(Close_t / Close_{t-1})` throughout phases 1-4
-- **Cost Application**: Slippage and commissions applied as percentages during trade execution
-- **Metrics Focus**: Individual metric functions from `src.metrics` without f factor:
-  - `geometric_mean(percentage_returns)` for pure geometric mean
-  - `vince_drawdown_risk(returns=True)` for risk analysis from returns
-  - `max_drawdown(cumulative_returns)` from return sequences
-  - `profit_factor(percentage_returns)` for traditional analysis
-- **NO Position Sizing**: All calculations use raw trade returns without f multiplication
-- **Dynamic Stepping**: Prevent lookahead bias by skipping ahead after trade entries
+### Corrected Dynamic Stepping Usage:
+- **Phase 1-2 (In-Sample)**: `dynamic_stepping=False` - No lookahead prevention needed ✅
+- **Phase 3-4 (Out-of-Sample)**: `dynamic_stepping=True` - Essential for unbiased testing ✅
+- **Phase 5 (LSM)**: Not applicable - operates on collected returns ✅
 
-### Phase 5: LSM Position Sizing (Final Validation)
-- **Input**: Realized trade returns from phases 1-4 (converted from logarithmic to arithmetic)
-- **Method**: K-means clustering creates empirical distributions with probability weighting
-- **LSM Functions**: Use LSM-specific functions from `src.metrics`:
-  - `compute_ghpr(pl_array, f, BL)` for LSM geometric mean with f factor
-  - `simulate_equity_curve(pl_array, f, BL)` for equity simulation
-  - `compute_lsm_metrics(pl_array, equity_curve, f)` for comprehensive analysis
-- **Optimization**: Find optimal f values using weighted GHPR calculations
-- **Risk Control**: Apply constraints using MaxDD, CAR, or RRR thresholds
+### 5-Layer Framework:
+1. **In-Sample Optimization** - Parameter grid search without dynamic stepping ✅
+2. **In-Sample Permutation** - Strategy vs permuted data with re-optimization ✅
+3. **Walk-Forward Testing** - OOS validation WITH dynamic stepping ✅
+4. **Walk-Forward Permutation** - OOS robustness WITH dynamic stepping ✅
+5. **LSM Position Sizing** - Final validation using empirical distributions ✅
 
-### Example Implementation Workflow
+### Commission System ✅ CORRECTED:
+- **Bug Fixed**: Commission calculation now returns rate (0.1%) not dollar amount
+- **Percentage Type**: Proper percentage-based commission calculation
+- **Fixed Type**: Dollar amount per trade with proper conversion to percentage
+- **Integration**: Applied during backtesting with correct cost modeling
+
+## Example Implementation Workflow ✅ UPDATED
 
 ```python
-# Phase 1-2: Basic Infrastructure
+# Phase 1-2: Infrastructure and LSM Metrics
 from src.data_fetcher import DataFetcher
 from src.preprocessing import compute_log_returns
-from src.strategies import MomentumStrategy
+from src.strategies import MovingAverageCrossStrategy
+from src.metrics import compute_lsm_metrics, vince_drawdown_risk
 
-# Phase 3-4: Optimization with Individual Metrics (NO f factor)
+# Phase 3: Enhanced Position Sizing
+from src.position_sizing import find_optimal_f, create_empirical_distribution
+
+# Phase 4: Parameter Optimization
 from src.optimization import StrategyOptimizer
-from src.backtest import Backtester
-from src.metrics import geometric_mean, vince_drawdown_risk, max_drawdown, profit_factor
 
-# Phase 5: Statistical Validation (5-layer system) ending with LSM
+# Phase 5: Complete 5-Layer Validation
 from src.tests import comprehensive_robustness_test
-from src.position_sizing import find_optimal_f
-from src.metrics import compute_lsm_metrics, simulate_equity_curve
 
-# Example validation workflow
+# Complete validation workflow
 data = DataFetcher().get_historical("BTC-USD", "2021-01-01", "2024-01-01")
-log_returns = compute_log_returns(data['close'])
-pct_returns = np.exp(log_returns) - 1
 
-# Phases 1-4: Individual metric calculations (NO position sizing)
-validation_metrics = {
-    'geometric_mean': geometric_mean(pct_returns),
-    'vince_result': vince_drawdown_risk(pd.Series(pct_returns), returns=True),
-    'max_dd': max_drawdown(np.cumprod(1 + pct_returns)),
-    'profit_factor': profit_factor(pct_returns)
-}
-
-# Run full 5-layer validation including final LSM sizing
+# Run complete 5-layer validation with corrected dynamic stepping
 results = comprehensive_robustness_test(
-    strategy_class=MomentumStrategy,
-    param_grid={'momentum_window': [10, 20, 30]},
+    strategy_class=MovingAverageCrossStrategy,
+    param_grid={'fast_window': [5, 10, 15], 'slow_window': [20, 30, 40]},
     data=data,
     alpha=0.05,
-    apply_lsm=True,  # Final phase LSM position sizing
-    n_permutations=1000
+    apply_lsm=True,  # Final phase LSM validation
+    dynamic_stepping=True,  # Used only in OOS phases 3-4
+    commission_type='percentage'
 )
 
-# Assessment based on phases passed
-if results['phases_passed'] >= 4:
-    print("Strategy ready for deployment")
-    
-    # Phase 5: Apply LSM position sizing
-    realized_returns = results['realized_trade_returns']
-    lsm_result = find_optimal_f(
-        pl_matrix=realized_returns.reshape(-1, 1),
-        n_clusters=10,
-        max_dd_threshold=0.15
-    )
-    
-    if lsm_result['success']:
-        optimal_f = lsm_result['optimal_f_vector'][0]
-        print(f"Recommended position size: {optimal_f:.3f}")
-        
-        # Generate final metrics with position sizing
-        biggest_loss = -np.min(realized_returns)
-        equity_curve = simulate_equity_curve(realized_returns, optimal_f, biggest_loss)
-        final_metrics = compute_lsm_metrics(realized_returns, equity_curve, optimal_f)
-        print(f"Final GHPR with position sizing: {final_metrics['ghpr']:.4f}")
+# Assessment based on layers passed
+print(f"Validation Results: {results['layers_passed']}/5 layers passed")
+print(f"Robustness Rating: {results['robustness_rating']}")
+print(f"Deployment Ready: {results['deployment_ready']}")
+
+if results['deployment_ready']:
+    lsm_details = results['lsm_validation_test']
+    print(f"Optimal Position Size: {lsm_details['optimal_f']:.3f}")
+    print(f"Expected GHPR: {lsm_details['optimal_ghpr']:.4f}")
 ```
 
-## Phase Dependencies and Integration
+## Current Status: PHASES 1-5 COMPLETED ✅
 
-### Data Flow Architecture
-1. **Raw Data** → DataFetcher → Historical/Live price feeds
-2. **Preprocessing** → compute_log_returns() → Logarithmic return series
-3. **Strategy Layer** → Signal generation using logarithmic returns
-4. **Backtesting** → Cost-adjusted performance with dynamic stepping
-5. **Validation** → 5-layer robustness testing ending with LSM sizing
-6. **Deployment** → Live trading with optimized position sizes
+The trading library successfully implements a comprehensive validation framework with:
 
-### Statistical Validation Pipeline
-- **Phase 1-4**: Use logarithmic returns with traditional metrics for strategy validation
-- **Cost Integration**: Apply realistic slippage and commission modeling throughout
-- **Statistical Testing**: Permutation and walk-forward analysis with hypothesis testing
-- **Phase 5**: LSM position sizing on arithmetic trade returns as final validation step
+### ✅ COMPLETED FEATURES:
+- **Complete LSM Implementation**: Ralph Vince's formulations with empirical distributions
+- **5-Layer Validation**: Comprehensive robustness testing ending with LSM sizing
+- **Dynamic Stepping**: Correctly applied only where needed (OOS phases)
+- **Commission Modeling**: Fixed percentage and fixed-cost with proper calculations
+- **Statistical Rigor**: Permutation testing with re-optimization and hypothesis testing
 
-## Current Status: ALL PHASES COMPLETED ✅
+### ⏳ FUTURE PHASES (6-8):
+- **Advanced Simulation**: Extended Monte Carlo beyond current vince_drawdown_risk()
+- **Analysis Tools**: Seasonality detection and regime analysis capabilities  
+- **Extended Optimization**: Multi-objective and adaptive optimization techniques
 
-The trading library implements a comprehensive 8-phase development plan with:
-- **Complete Infrastructure**: Data, preprocessing, backtesting, and strategy frameworks
-- **Robust Validation**: 5-layer statistical testing system with LSM position sizing
-- **Realistic Modeling**: Cost integration, empirical distributions, and risk management
-- **Advanced Features**: Monte Carlo simulation, genetic optimization, and regime analysis
-
-### Next Steps for Users
-1. **Strategy Development**: Create custom strategies using the base Strategy class
-2. **Parameter Optimization**: Use StrategyOptimizer for systematic parameter tuning
-3. **Validation Testing**: Apply 5-layer robustness testing before deployment
-4. **Position Sizing**: Use empirical LSM for optimal position size determination
-5. **Live Trading**: Deploy validated strategies with realistic cost modeling
+### Deployment Ready Status:
+The framework is **production-ready** for algorithmic trading with:
+1. **Strategy Development**: Using the base Strategy class framework
+2. **Parameter Optimization**: Via StrategyOptimizer with LSM metrics
+3. **Validation Testing**: Complete 5-layer robustness assessment
+4. **Position Sizing**: Empirical LSM with risk constraint satisfaction
+5. **Cost Modeling**: Realistic slippage and commission integration
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

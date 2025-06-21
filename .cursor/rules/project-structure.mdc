@@ -5,173 +5,260 @@ alwaysApply: false
 ---
 # Project Structure Guidelines
 
-## Project Structure (Updated)
+## Current Project Structure (Updated for Phase 5 Implementation)
 
 ```
 tfactory/
 ├── src/
-│   ├── __init__.py                # Package initialization with Phase 1+ exports
-│   ├── data_fetcher.py           # loads data via yfinance / ccxt, applies slippage adjustments
-│   ├── preprocessing.py          # computes log returns, aligns series
-│   ├── backtest.py              # runs backtest with vectorbt + LSM metrics integration
-│   ├── metrics.py               # geometric_mean, max_drawdown, romad, sharpe, profit_factor
-│   ├── position_sizing.py       # LSM single and multi-asset f optimization (grid search & GA)
-│   ├── tests.py                 # permute_bars, monkey_test, walk_forward, walk_forward_permutation
-│   ├── simulation.py            # Monte Carlo for drawdown & ruin probabilities
-│   ├── analysis.py              # seasonality and volatility regime analysis (placeholders)
-│   └── utils.py                 # helper functions (date handling, env config, etc.)
-├── examples/                     # example notebooks & scripts demonstrating LSM features
+│   ├── __init__.py                # Phase 1-5 exports, comprehensive module interface
+│   ├── data_fetcher.py           # IMPLEMENTED: yfinance/ccxt data with slippage adjustments
+│   ├── preprocessing.py          # IMPLEMENTED: log returns, signal alignment, data validation
+│   ├── backtest.py              # IMPLEMENTED: Enhanced backtester with dynamic stepping & commissions
+│   ├── strategies.py            # IMPLEMENTED: Strategy base class, MA Cross, Breakout strategies
+│   ├── optimization.py          # IMPLEMENTED: StrategyOptimizer with grid search
+│   ├── metrics.py               # IMPLEMENTED: Complete LSM metrics with Vince drawdown engine
+│   ├── position_sizing.py       # IMPLEMENTED: Enhanced LSM with empirical distributions & K-means
+│   ├── tests.py                 # IMPLEMENTED: Complete 5-layer validation framework
+│   ├── simulation.py            # NOT IMPLEMENTED: Monte Carlo integrated into metrics.py (vince_drawdown_risk)
+│   ├── analysis.py              # NOT IMPLEMENTED: Seasonality analysis (future Phase 7-8)
+│   └── utils.py                 # NOT IMPLEMENTED: Helper utilities (not needed yet)
+├── examples/                     # EXTENSIVE: Phase 1-5 examples with comprehensive validation
 │   ├── phase1_basic_example.py
-│   ├── example_lsm_single.py
-│   └── example_lsm_multi.py
-├── tests/
-│   ├── test_data_fetcher.py
-│   ├── test_preprocessing.py
-│   ├── test_backtest.py
-│   ├── test_metrics.py
-│   ├── test_position_sizing.py
-│   └── test_lsm_integration.py
-├── requirements.txt              # python dependencies (pandas, numpy, vectorbt, ... optional pygad)
-├── README.md                     # project overview and quickstart
+│   ├── phase2_lsm_validation.py
+│   ├── phase3_usage_example.py
+│   ├── phase3_position_sizing_validation.py
+│   ├── phase4_optimization_example.py
+│   ├── phase5_enhanced_validation.py
+│   └── phase5_robustness_validation.py
+├── tests/                        # EMPTY: Unit tests moved to examples/ for integration testing
+├── requirements.txt              # COMPLETE: All dependencies including PyGAD, scipy, scikit-learn
+├── README.md                     # Updated with Phase 1-5 features
+├── development-phases.mdc        # Phase tracking documentation
+├── trading_library_spec.md       # Main specification document
 └── .cursor/
-    └── rules/                    # Cursor IDE rules for development guidance
+    └── rules/                    # Complete Cursor IDE rules for development guidance
+        ├── project-structure.mdc (this file)
+        ├── backtesting-and-metrics.mdc
+        ├── position-sizing.mdc
+        ├── validation-and-testing.mdc
+        ├── development-phases.mdc
+        ├── data-and-preprocessing.mdc
+        ├── project-overview.mdc
+        └── general.mdc
 ```
 
-## Module Details and LSM Integration
+## Module Implementation Status and Key Functions
 
-### Core Data and Processing Modules
+### ✅ IMPLEMENTED MODULES
 
-**src/data_fetcher.py**
-- Uses yfinance/ccxt to fetch OHLCV data
-- Includes `adjust_for_slippage()` method for price adjustments
-- Handles MultiIndex columns from yfinance automatically
-- Validates data quality and handles missing values
+**src/data_fetcher.py** - Phase 1 ✅
+- `DataFetcher` class with `get_historical()` and `get_live()` methods
+- Automatic MultiIndex column handling for yfinance data
+- Built-in slippage adjustment capabilities
+- Data quality validation and error handling
 
-**src/preprocessing.py**
-- Contains `compute_log_returns()` and alignment helpers
-- Implements signal-price temporal synchronization
-- Data quality validation and missing data handling
+**src/preprocessing.py** - Phase 1 ✅
+- `compute_log_returns()` - Convert prices to logarithmic returns
+- `align_signals_and_prices()` - Temporal synchronization
+- `validate_data_quality()` - Data validation utilities
+- `fill_missing_data()` - Missing data handling
 
-**src/backtest.py**
-- Wraps vectorbt.Portfolio for high-performance backtesting
-- Calls metrics.py to calculate LSM metrics (EGM, RoMaD)
-- Integrates slippage and commission costs
-- TODO: After each backtest, call metrics.compute_lsm_metrics(pf.trades, pf.value())
+**src/strategies.py** - Phase 1-4 ✅
+- `Strategy` base class for modular strategy development
+- `MovingAverageCrossStrategy` - MA cross implementation
+- `BreakoutStrategy` - Breakout strategy implementation
+- Clean signal generation interface with `generate_signals()`
 
-### LSM-Specific Modules
+**src/optimization.py** - Phase 4 ✅
+- `StrategyOptimizer` class for parameter optimization
+- `run_grid_search()` - Grid search optimization with multiple metrics
+- Integration with backtesting and LSM metrics
+- Comprehensive parameter validation
 
-**src/metrics.py**
-- Implements geometric_mean, max_drawdown, romad using LSM formulas
-- Contains HPR, GHPR, TWR, EGM calculations
-- Profit Factor and Sharpe ratio for completeness
-- All metrics follow LSM mathematical definitions
-- (New) contains `vince_drawdown_risk` in addition to GHPR, MaxDD, RoMaD, etc.
+**src/backtest.py** - Phase 1-5 ✅ (ENHANCED)
+- `Backtester` class with advanced features:
+  - **Dynamic stepping** for lookahead bias prevention
+  - **Flexible commissions** (percentage and fixed-cost)
+  - **Enhanced cost modeling** with realistic trade execution
+  - `run_backtest()` returns detailed trade-level data
+  - Full integration with log returns and LSM metrics
 
-**src/position_sizing.py**
-- Implements LSM f optimization for single-asset and multi-asset scenarios
-- Single-asset: Grid search over f values with drawdown constraints
-- Multi-asset: Genetic algorithm optimization (PyGAD/DEAP)
-- LSM implementation placeholders:
+**src/metrics.py** - Phase 2-3 ✅ (COMPREHENSIVE)
+Core LSM Functions:
+- `compute_hpr()` - Holding Period Returns calculation
+- `geometric_mean()` - Geometric mean of returns  
+- `compute_ghpr()` - Geometric Holding Period Returns
+- `compute_weighted_ghpr()` - Enhanced GHPR with empirical probabilities
+- `time_weighted_return()` - TWR calculations
+- `max_drawdown()` - Maximum drawdown calculation
+- `vince_drawdown_risk()` - **Complete Vince drawdown engine with Monte Carlo**
+- `romad()` - Return over Maximum Drawdown
+- `profit_factor()` - Profit factor calculation
+- `sharpe_ratio()` - Sharpe ratio
+- `compute_lsm_metrics()` - Complete LSM analysis
+- `compute_portfolio_lsm_metrics()` - Portfolio-level LSM with empirical distributions
+- `simulate_equity_curve()` - Equity curve simulation from P&L
 
-```python
-def find_optimal_f_single(pl_array, max_dd_threshold):
-    """
-    TODO: Implement grid search (LSM). See formulas in metrics.py.
-    Args:
-        pl_array: Array of trade P/L values
-        max_dd_threshold: Maximum allowed drawdown (e.g., 0.2 for 20%)
-    Returns:
-        Optimal f fraction
-    """
-    pass
+**src/position_sizing.py** - Phase 3 ✅ (ENHANCED WITH EMPIRICAL DISTRIBUTIONS)
+Revolutionary LSM Implementation:
+- `find_optimal_f()` - **Unified position sizing for single/multi-asset**
+- `create_empirical_distribution()` - K-means clustering for realistic P&L distributions
+- `generate_scenario_combinations()` - Combinatorial scenario analysis
+- `compute_empirical_ghpr()` - GHPR calculation with empirical probability weighting (HPR^P_i)
+- `simulate_aggregate_equity()` - Portfolio equity simulation
+- `compute_joint_hpr()` - Joint HPR calculation for multiple systems
+- Genetic algorithm optimization for multi-asset portfolios
+- Advanced risk constraints (CAR and MaxDD)
 
-def find_optimal_f_multi(joint_pl, max_dd_threshold):
-    """
-    TODO: Implement GA‐based multi-asset LSM solver using PyGAD or DEAP.
-    Args:
-        joint_pl: (q x N) array of joint P/L scenarios
-        max_dd_threshold: Maximum allowed drawdown
-    Returns:
-        Array of optimal f fractions for each asset
-    """
-    pass
-```
+**src/tests.py** - Phase 5 ✅ (COMPLETE 5-LAYER VALIDATION FRAMEWORK)
+Comprehensive Validation System:
+- `permute_bars()` - **Sophisticated OHLC bar permutation** with trend preservation
+- `bar_permutation_test()` - Statistical permutation testing with full re-optimization
+- `monkey_test()` - Random strategy comparison testing
+- `walk_forward_test()` - Walk-forward validation with dynamic stepping
+- `walk_forward_permutation()` - OOS dataset permutation testing
+- `lsm_validation_test()` - **LSM position sizing as final validation layer**
+- `comprehensive_robustness_test()` - **Complete 5-layer validation system**
+- `WindowType` enum and `StatisticalResult` dataclass for structured results
 
-### Validation and Testing Modules
+### ❌ NOT IMPLEMENTED MODULES
 
-**src/tests.py**
-- Contains `permute_bars()`, `monkey_test()`, `walk_forward_test()`, etc.
-- LSM-aware validation methods
-- Walk-forward testing with f re-optimization
+**src/simulation.py** - Partially integrated into metrics.py
+- Monte Carlo functionality exists in `vince_drawdown_risk()`
+- Dedicated simulation module not needed yet
+- Future implementation for Phase 6 if needed
 
-**src/simulation.py**
-- Monte Carlo simulations for drawdown & ruin (LSM‐relevant)
-- Probability of ruin calculations using LSM equity curves
-- Drawdown distribution analysis
-
-**src/analysis.py**
-- Placeholder for seasonal/regime analysis (STATN)
-- Volatility regime correlations
+**src/analysis.py** - Future Phase 7-8
+- Seasonality analysis placeholder
+- Volatility regime detection
 - Advanced statistical analysis methods
 
-**src/utils.py**
-- General helpers (e.g., read YAML config, logging)
-- Date handling utilities
-- Environment configuration management
+**src/utils.py** - Not needed yet
+- Would contain general helpers (YAML config, logging, date utilities)
+- Current implementation doesn't require separate utilities
 
-## Example Files Structure
+## Enhanced Features Implemented
 
-**examples/example_lsm_single.py**
-```python
-# Demonstrate single-asset LSM f optimization
-from src.position_sizing import find_optimal_f_single
-from src.metrics import geometric_mean, max_drawdown, romad
+### 🚀 Dynamic Stepping (Phase 5)
+- **Lookahead bias prevention** in out-of-sample testing
+- Configurable lookahead periods
+- Automatic signal gap insertion after trades
+- Used in walk-forward testing phases only (NOT in-sample optimization)
 
-# Load historical trades P/L
-# Optimize f using LSM
-# Show EGM and RoMaD results
-```
+### 💰 Advanced Commission Modeling (Phase 5)
+- **Percentage-based commissions** (e.g., 0.1% per trade)
+- **Fixed-cost commissions** (e.g., $10 per trade)
+- Proper commission calculation per trade side (entry + exit)
+- Realistic trade execution cost modeling
 
-**examples/example_lsm_multi.py**
-```python
-# Demonstrate multi-asset LSM optimization
-from src.position_sizing import find_optimal_f_multi
-import pygad  # or DEAP
+### 📊 Empirical Distribution LSM (Phase 3)
+- **K-means clustering** of historical P&L for realistic scenario distributions
+- **Empirical probabilities P_i** from cluster frequencies
+- **Joint probability modeling** across multiple systems
+- **HPR^P_i weighting** - each HPR raised to its empirical probability
+- **Scenario combinations** for comprehensive risk assessment
 
-# Generate joint P/L scenarios
-# Run genetic algorithm optimization
-# Display optimal allocation fractions
-```
+### 🔬 5-Layer Validation Framework (Phase 5)
+1. **In-Sample Optimization** - Parameter grid search
+2. **In-Sample Permutation** - Strategy vs permuted data with re-optimization
+3. **Walk-Forward Testing** - Out-of-sample validation with dynamic stepping
+4. **Walk-Forward Permutation** - OOS robustness testing
+5. **LSM Position Sizing** - Final validation with empirical distributions
 
-## Dependencies Update
+### 📈 Vince Drawdown Engine (Phase 2-3)
+- **Monte Carlo simulations** for drawdown distribution
+- **CAR (Current Account Risk)** calculation at specified confidence levels
+- **RRR (Risk-Return Ratio)** calculation
+- **Ruin risk assessment** with configurable thresholds
+- Full integration with LSM position sizing optimization
 
-**requirements.txt**
+## Current Example Files (Phase 1-5)
+
+**examples/phase1_basic_example.py**
+- Basic data fetching and preprocessing
+- Simple backtesting demonstration
+- Introduction to log returns
+
+**examples/phase2_lsm_validation.py** 
+- Complete LSM metrics validation
+- Vince drawdown engine testing
+- Mathematical formula verification
+
+**examples/phase3_usage_example.py**
+- Single-asset position sizing
+- LSM optimization demonstration
+- Performance metrics analysis
+
+**examples/phase3_position_sizing_validation.py**
+- Enhanced LSM with empirical distributions
+- Multi-asset optimization testing
+- K-means clustering validation
+
+**examples/phase4_optimization_example.py**
+- Parameter optimization workflows
+- Grid search with multiple metrics
+- Strategy performance comparison
+
+**examples/phase5_enhanced_validation.py**
+- **Complete 5-layer validation demonstration**
+- Dynamic stepping and commission modeling
+- LSM integration as final validation
+- Comprehensive robustness assessment
+
+**examples/phase5_robustness_validation.py**
+- Advanced validation techniques
+- Statistical significance testing  
+- Walk-forward permutation analysis
+
+## Dependencies (Current requirements.txt)
+
 ```
 pandas>=2.0.0
 numpy>=1.24.0
-vectorbt>=0.25.0
-ccxt>=4.0.0
 yfinance>=0.2.0
-pytest>=7.0.0
-pygad>=3.0.0      # optional (or DEAP>=1.3.0)
-scipy>=1.10.0     # optional (for statistical routines)
-empyrical>=0.5.0  # optional (financial metrics)
+ccxt>=4.0.0
+scipy>=1.10.0
+scikit-learn>=1.3.0    # For K-means clustering in empirical distributions
+pygad>=3.0.0           # For genetic algorithm optimization
+statsmodels>=0.14.0    # For statistical analysis
+empyrical>=0.5.0       # For financial metrics (optional)
+pytest>=7.0.0          # For testing framework
 ```
 
-## Development Guidelines
+## Key Architectural Decisions
 
-### LSM Implementation Priority
-1. **Phase 1**: Basic infrastructure (data, preprocessing, simple backtesting)
-2. **Phase 2**: LSM metrics implementation (EGM, RoMaD, GHPR)
-3. **Phase 3**: Single-asset position sizing (grid search)
-4. **Phase 4**: Multi-asset position sizing (genetic algorithms)
-5. **Phase 5**: Validation and robustness testing
-6. **Phase 6**: Monte Carlo simulations
-7. **Phase 7**: Advanced analysis and optimization
+### 1. Unified Position Sizing Function
+- Single `find_optimal_f()` handles both single and multi-asset optimization
+- Empirical distribution approach using K-means clustering
+- Probability-weighted GHPR calculations (HPR^P_i)
+- Genetic algorithm for multi-system optimization
 
-### Code Organization Principles
-- **Modularity**: Each file focuses on specific functionality
-- **LSM Integration**: All metrics follow Ralph Vince's formulations
-- **Testing**: Comprehensive test coverage for all LSM functions
-- **Documentation**: Clear docstrings with mathematical formulas
-- **Performance**: Vectorized operations using NumPy/pandas
+### 2. Enhanced Backtesting Architecture
+- Dynamic stepping for lookahead prevention in OOS testing only
+- Flexible commission modeling (percentage vs fixed)
+- Integration with log returns throughout
+- Detailed trade-level data collection for LSM validation
+
+### 3. 5-Layer Validation System
+- Progressive validation layers from in-sample to LSM
+- Re-optimization approach in permutation testing
+- Statistical significance testing at each layer
+- LSM position sizing as final validation gate
+
+### 4. Modular Design Principles
+- Clean separation of concerns between modules
+- Strategy pattern for pluggable trading strategies
+- Comprehensive metrics integration
+- Extensive example-driven documentation
+
+## Development Status Summary
+
+- **Phase 1** ✅ Complete - Basic infrastructure
+- **Phase 2** ✅ Complete - LSM metrics with Vince engine
+- **Phase 3** ✅ Complete - Enhanced position sizing with empirical distributions
+- **Phase 4** ✅ Complete - Parameter optimization framework
+- **Phase 5** ✅ Complete - 5-layer validation system with LSM integration
+- **Phase 6** ⏳ Future - Advanced Monte Carlo (partially in vince_drawdown_risk)
+- **Phase 7-8** ⏳ Future - Seasonality and advanced analysis
+
+The project has successfully implemented a comprehensive algorithmic trading framework with state-of-the-art LSM position sizing, empirical distribution modeling, and rigorous 5-layer validation system.

@@ -5,7 +5,7 @@ alwaysApply: false
 ---
 # Validation and Robustness Testing Framework ✅ IMPLEMENTED
 
-## 5-Layer Validation System ✅ COMPLETED
+## 5-Layer Validation System ✅ COMPLETED - CORRECTED IMPLEMENTATION
 
 ### 1. In-Sample Optimization ✅ 
 - **Purpose**: Confirm strategy viability on historical data with realistic cost modeling
@@ -16,7 +16,7 @@ alwaysApply: false
 - **Method**: Optimize parameters on training dataset using grid search with logarithmic returns
 - **Metrics**: Use individual functions from `src.metrics` (geometric_mean, vince_drawdown_risk, max_drawdown) - NO f factor
 - **Implementation**: Integrated with `StrategyOptimizer` class with cost modeling
-- **Note**: Dynamic stepping NOT used in Phase 1 - this is in-sample optimization where lookahead bias is not a concern
+- **CRITICAL**: **Dynamic stepping NOT used in Phase 1** - this is in-sample optimization where lookahead bias is not a concern
 
 ### 2. In-Sample Permutation Test ✅ (Phase 1 Filter)
 - **Bar Permutation**: Full shuffle of logarithmic returns to validate performance under null assumptions
@@ -30,10 +30,11 @@ alwaysApply: false
 - **Statistical Method**: H₀: Best performance on original data ≤ best performance on random permuted data
 - **Metrics**: Pure geometric mean using `geometric_mean(percentage_returns)` function from src.metrics
 - **Output**: p-values, effect sizes (Cohen's d), confidence intervals
-- **Note**: This is computationally intensive but essential - each permutation requires full parameter optimization
+- **CRITICAL**: **Dynamic stepping NOT used in Phase 2** - permutation testing is also in-sample analysis
 
 ### 3. Walk-Forward Testing ✅ 
-- **Full-Trade Walk-Forward**: Use dynamic stepping - when entry occurs, execute trade through exit logic, apply slippage/costs as percentages, then resume signal scanning at `entry_bar + LA`
+- **CRITICAL**: **Dynamic stepping ENABLED in Phase 3** - this is out-of-sample testing where lookahead bias prevention is essential
+- **Full-Trade Walk-Forward**: Use dynamic stepping - when entry occurs, execute trade through exit logic, apply slippage/costs as percentages, then resume signal scanning at `entry_bar + lookahead_period`
 - **Re-optimization**: Exit parameters (profit target, stop loss) on each training window
 - **Testing**: On non-overlapping OOS blocks using logarithmic returns (still NO f factor)
 - **Exit Integrity**: Exit logic uses only information available at exit time - no peeking ahead
@@ -41,15 +42,17 @@ alwaysApply: false
 - **Validation**: Test on out-of-sample data after each reoptimization
 - **Metrics**: Individual metric functions without position sizing: `geometric_mean()`, `vince_drawdown_risk()`, etc.
 - **Statistical Tests**: Consistency, stability, and trend tests on OOS results
-- **Implementation**: `walk_forward_test()` with flexible window configuration
+- **Implementation**: `walk_forward_test()` with flexible window configuration and dynamic stepping
 
 ### 4. Walk-Forward Permutation ✅ (Phase 2 Robustness)
+- **CRITICAL**: **Dynamic stepping ENABLED in Phase 4** - this is also out-of-sample testing
 - **OOS Bar Permutation**: Within each out-of-sample block, permute the logarithmic returns (full shuffle) before replaying the strategy
 - **Combined Approach**: Walk-forward testing + OOS dataset permutation for maximum robustness
 - **Corrected Method**: Permutation applied to OOS data, not training data
 - **Purpose**: Tests whether performance survives randomization of actual market moves
 - **Metrics**: Same individual functions without f factor throughout phases 1-4
 - **Multiple Testing**: FDR corrections for family-wise error control
+- **Implementation**: `walk_forward_permutation()` with dynamic stepping in OOS testing
 
 ### 5. LSM Position Sizing ✅ NEW FINAL PHASE
 - **Applied Last**: After strategy passes Phases 1-4, apply Leverage Space Model sizing to vector of realized trade returns (including slippage/costs)
@@ -58,6 +61,23 @@ alwaysApply: false
 - **LSM Functions**: Use `compute_ghpr()`, `simulate_equity_curve()`, `compute_lsm_metrics()` from src.metrics
 - **Simulation**: Run equity-curve simulation to compute final drawdown, ruin, CAR, RRR, etc.
 - **Integration**: Uses empirical LSM from position_sizing module
+- **Dynamic Stepping**: Not applicable - LSM operates on collected trade returns, not live signal generation
+
+## CORRECTED: Dynamic Stepping Usage ✅
+
+### Where Dynamic Stepping is Used:
+- **Phase 3**: Walk-Forward Testing (OOS validation) ✅
+- **Phase 4**: Walk-Forward Permutation (OOS robustness) ✅
+
+### Where Dynamic Stepping is NOT Used:
+- **Phase 1**: In-Sample Optimization ❌ - Not needed for in-sample analysis
+- **Phase 2**: In-Sample Permutation ❌ - Still in-sample analysis
+- **Phase 5**: LSM Position Sizing ❌ - Operates on collected returns
+
+### Rationale:
+- **In-Sample Phases**: Dynamic stepping prevents data snooping but is unnecessary when the goal is parameter optimization on historical data
+- **Out-of-Sample Phases**: Dynamic stepping is critical to prevent lookahead bias when testing on unseen data
+- **LSM Phase**: Operates on already-collected trade returns, no live signal generation involved
 
 ## Commission Cost Modeling ✅ NEW
 
@@ -93,104 +113,76 @@ Where:
 ### Core Testing Functions in [tests.py](mdc:src/tests.py)
 
 ```python
-# ✅ FOR LOGARITHMIC RETURNS
-def permute_bars(prices: pd.Series, preserve_trend: bool = False, block_size: Optional[int] = None) -> pd.Series:
-    """Bar permutation with optional trend preservation using block bootstrap - now works with logarithmic returns"""
+# ✅ FOR LOGARITHMIC RETURNS - UPDATED FUNCTION SIGNATURES
+def permute_bars(ohlc: Union[pd.DataFrame, List[pd.DataFrame]], preserve_trend: bool = False, 
+                block_size: Optional[int] = None, start_index: int = 0, 
+                seed: Optional[int] = None) -> Union[pd.DataFrame, List[pd.DataFrame]]:
+    """Sophisticated bar permutation with multi-market support and OHLC consistency"""
 
 def bar_permutation_test(strategy_func: Callable, data: pd.DataFrame, n_permutations: int = 1000, 
-                        metric: str = 'sharpe', alpha: float = 0.05, preserve_trend: bool = False,
-                        random_state: Optional[int] = None, use_logarithmic_returns: bool = True) -> StatisticalResult:
-    """Statistical permutation test with proper hypothesis testing on logarithmic returns"""
+                        metric: str = 'romad', alpha: float = 0.05, preserve_trend: bool = False,
+                        random_state: Optional[int] = None) -> StatisticalResult:
+    """Statistical permutation test with re-optimization for each permutation"""
     
 def monkey_test(strategy_func: Callable, data: pd.DataFrame, n_random_strategies: int = 1000,
-               metric: str = 'sharpe', alpha: float = 0.05, random_state: Optional[int] = None,
-               use_logarithmic_returns: bool = True) -> Dict[str, Any]:
-    """Test strategy against 1000+ completely random strategies with percentile ranking using logarithmic returns"""
+               metric: str = 'romad', alpha: float = 0.05, random_state: Optional[int] = None) -> Dict[str, Any]:
+    """Test strategy against random strategies with percentile ranking"""
     
 def walk_forward_test(strategy_class: type, param_grid: Dict[str, List], data: pd.DataFrame,
-                     train_size: int = 252, step_size: int = 63, window_type: WindowType = WindowType.FIXED,
-                     min_oos_size: int = 30, metric: str = 'sharpe', alpha: float = 0.05,
-                     dynamic_stepping: bool = True, lookahead_period: int = 1) -> Dict[str, Any]:
-    """Walk-forward testing with FIXED/INCREMENTAL window types, dynamic stepping, and logarithmic returns"""
+                     train_size: int = 150, step_size: int = 80, window_type: WindowType = WindowType.FIXED,
+                     min_oos_size: int = 60, metric: str = 'romad', alpha: float = 0.05,
+                     dynamic_stepping: bool = True, lookahead_period: int = 1, 
+                     commission_type: str = 'percentage') -> Dict[str, Any]:
+    """Walk-forward testing with dynamic stepping in OOS phases"""
     
 def walk_forward_permutation(strategy_class: type, param_grid: Dict[str, List], data: pd.DataFrame,
                            n_permutations: int = 100, preserve_trend: bool = False, 
-                           use_logarithmic_returns: bool = True, **kwargs) -> Dict[str, Any]:
-    """Walk-forward testing with OOS dataset permutation using logarithmic returns and multiple testing corrections"""
+                           random_state: Optional[int] = None, **walk_forward_kwargs) -> Dict[str, Any]:
+    """Walk-forward testing with OOS dataset permutation and dynamic stepping"""
 
 def lsm_validation_test(realized_trade_returns: np.ndarray, n_clusters: int = 10,
                        max_dd_threshold: float = 0.15, use_car: bool = True,
-                       car_confidence: float = 0.95) -> Dict[str, Any]:
-    """Final phase LSM position sizing validation using realized trade returns from phases 1-4"""
+                       car_confidence: float = 0.95, ruin_threshold: float = 0.5,
+                       f_bounds: Tuple[float, float] = (0.01, 0.5),
+                       position_size_per_trade: float = 1000.0) -> Dict[str, Any]:
+    """Final phase LSM position sizing validation using empirical distributions"""
 
 def comprehensive_robustness_test(strategy_class: type, param_grid: Dict[str, List], data: pd.DataFrame,
                                 alpha: float = 0.05, n_permutations: int = 1000, n_monkey_strategies: int = 1000,
-                                apply_lsm: bool = True, random_state: Optional[int] = None) -> Dict[str, Any]:
-    """Run all 5 layers of robustness testing with comprehensive assessment including final LSM validation"""
+                                apply_lsm: bool = True, random_state: Optional[int] = None,
+                                dynamic_stepping: bool = True, lookahead_period: int = 1,
+                                commission_type: str = 'percentage') -> Dict[str, Any]:
+    """Run all 5 layers of robustness testing with corrected dynamic stepping usage"""
 ```
 
-### Statistical Methodology ✅ UPDATED
+### CORRECTED Statistical Methodology ✅
 
-#### Phases 1-4: Logarithmic Return Focus
-- **Statistical Framework**: Proper null hypothesis testing with H₀: performance = random chance using logarithmic returns
-- **P-value Calculation**: Conservative approach: `(n_better + 1) / (n_permutations + 1)`
-- **Effect Size**: Cohen's d for practical significance assessment on logarithmic return-based metrics
-- **Confidence Intervals**: Bootstrap-based 95% CIs for performance metrics (Sharpe, profit factor, etc.)
-- **Metric Functions**: Use individual functions from `src.metrics` without f factor:
-  ```python
-  from src.metrics import geometric_mean, vince_drawdown_risk, max_drawdown, profit_factor
-  
-  # Convert log returns to percentage for phases 1-4
-  log_returns = compute_log_returns(prices)
-  pct_returns = np.exp(log_returns) - 1
-  
-  # Individual metric calculations (NO f factor)
-  gm = geometric_mean(pct_returns)
-  vince_result = vince_drawdown_risk(pd.Series(pct_returns), returns=True)
-  max_dd = max_drawdown(np.cumprod(1 + pct_returns))
-  pf = profit_factor(pct_returns)
-  ```
+#### Dynamic Stepping Implementation:
+- **Phase 1-2 (In-Sample)**: `dynamic_stepping=False` - No lookahead prevention needed
+- **Phase 3-4 (Out-of-Sample)**: `dynamic_stepping=True` - Essential for unbiased OOS testing
+- **Phase 5 (LSM)**: Not applicable - operates on collected returns
 
-#### Phase 5: LSM Integration
-- **Input**: Vector of realized trade returns (converted from logarithmic to arithmetic) from phases 1-4 including all costs
-- **Method**: K-means clustering for empirical distribution modeling
-- **Optimization**: Find optimal f values using weighted GHPR with empirical probabilities
-- **Validation**: Equity curve simulation with final risk metrics (MaxDD, CAR, RRR)
-- **LSM Functions**: Use LSM-specific functions from `src.metrics`:
-  ```python
-  from src.metrics import compute_ghpr, simulate_equity_curve, compute_lsm_metrics
-  from src.position_sizing import find_optimal_f
-  
-  # LSM optimization and analysis (WITH f factor)
-  optimization_result = find_optimal_f(pl_matrix, n_clusters=10)
-  optimal_f = optimization_result['optimal_f_vector'][0]
-  
-  ghpr = compute_ghpr(trade_pl_array, optimal_f, biggest_loss)
-  equity_curve = simulate_equity_curve(trade_pl_array, optimal_f, biggest_loss)
-  final_metrics = compute_lsm_metrics(trade_pl_array, equity_curve, optimal_f)
-  ```
+#### Commission Cost Bug Fix:
+The commission calculation bug has been fixed:
+```python
+# BEFORE (incorrect):
+def _calculate_commission_cost_percentage(self):
+    return self.commission * estimated_trade_value  # Wrong: treating rate as dollar amount
 
-#### Dynamic Stepping
-- **Lookahead Prevention**: After entry signal at bar `t`, skip to `t + LA` before next signal check
-- **Trade Execution**: Full trade lifecycle (entry → exit logic → costs) before resuming scanning
-- **Cost Application**: Slippage and commissions applied during trade execution using percentage calculations on price levels
+# AFTER (correct):
+def _calculate_commission_cost_percentage(self):
+    return self.commission  # Correct: return the commission rate directly
+```
 
-#### Walk-Forward Analysis ✅ 
-- **Window Types**: 
-  - **FIXED**: Sliding window with constant train_size
-  - **INCREMENTAL**: Expanding window that grows with each step
-- **Processing**: Dynamic stepping with realistic fill modeling and logarithmic returns
-- **Statistical Tests**:
-  - **Consistency Test**: H₀: Mean OOS return ≤ 0 (t-test) using logarithmic returns
-  - **Stability Test**: Variance stability over time (Levene test)
-  - **Trend Test**: Temporal trend in performance (Spearman correlation)
-- **Parameter Stability**: Track optimal parameter changes over time
+#### LSM Integration Correction:
+The LSM validation now properly converts log returns to dollar P&L:
+```python
+# Convert log returns to actual P&L values for LSM
+pl_values = position_size_per_trade * (np.exp(realized_trade_returns) - 1)
 
-#### Walk-Forward Permutation ✅ 
-- **Correct Approach**: Permute OOS dataset logarithmic returns, not training data
-- **Process**: For each OOS period, permute OOS logarithmic returns and test strategy performance
-- **Statistical Analysis**: Compare real OOS vs permuted OOS performance using logarithmic return-based metrics
-- **Multiple Testing**: Benjamini-Hochberg FDR correction across OOS periods
+# Apply LSM optimization to dollar P&L values
+lsm_result = find_optimal_f(pl_matrix=pl_values.reshape(-1, 1), ...)
+```
 
 ## Validation Workflow ✅ UPDATED
 1. **Phase 1 - In-Sample Optimization**: Run strategy on historical data with logarithmic returns, realistic fills, dynamic stepping
@@ -200,13 +192,13 @@ def comprehensive_robustness_test(strategy_class: type, param_grid: Dict[str, Li
 5. **Phase 5 - LSM Position Sizing**: Apply LSM to realized trade returns (converted from log to arithmetic) with empirical distribution modeling
 6. **Assessment**: EXCELLENT/GOOD/FAIR/POOR/FAILED rating based on layers passed
 
-## Success Criteria ✅ 
-- **Phase 1**: Strategy viable with realistic costs using logarithmic returns
-- **Phase 2**: Permutation p-value < 0.05 (strategy beats random logarithmic returns)
-- **Phase 3**: Consistent positive OOS returns using logarithmic return calculations (t-test p < 0.05)
-- **Phase 4**: Significant outperformance vs permuted OOS logarithmic returns (≥30% of periods)
-- **Phase 5**: LSM optimization successful with risk constraints satisfied on empirical distribution
-- **Overall**: ≥4/5 phases pass for deployment recommendation
+## Success Criteria ✅ UPDATED
+- **Phase 1**: Strategy viable with realistic costs using logarithmic returns (no dynamic stepping)
+- **Phase 2**: Permutation p-value < 0.05 (strategy beats random with re-optimization, no dynamic stepping)
+- **Phase 3**: OOS consistency with dynamic stepping enabled for unbiased testing
+- **Phase 4**: OOS robustness survives permutation with dynamic stepping
+- **Phase 5**: LSM position sizing produces viable optimal f > 0.01 with constraint satisfaction
+- **Overall**: Pass ≥4/5 layers for deployment readiness
 
 ## Statistical Standards ✅ 
 - **Significance Level**: α = 0.05 (configurable)
@@ -227,3 +219,10 @@ def comprehensive_robustness_test(strategy_class: type, param_grid: Dict[str, Li
 See [examples/phase5_robustness_validation.py](mdc:examples/phase5_robustness_validation.py) for comprehensive demonstration of all 5 statistical validation phases including the new approach and final LSM validation.
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)
+
+## Implementation Status ✅
+- **All 5 layers implemented and tested**
+- **Dynamic stepping correctly applied only in OOS phases**
+- **Commission calculation bug fixed** 
+- **LSM unit conversion corrected (log returns → dollar P&L)**
+- **Complete validation framework operational**
