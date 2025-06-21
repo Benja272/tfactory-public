@@ -5,11 +5,11 @@ Implements Ralph Vince's Leverage Space Model (LSM) with empirical distribution 
 Uses K-means clustering to create scenario distributions and combinatorial optimization.
 """
 
-from typing import Union, Tuple, Optional, Dict, List, Any
+from typing import Tuple, Dict, List, Any
 import numpy as np
 import pandas as pd
 from itertools import product
-from .metrics import compute_hpr, vince_drawdown_risk, max_drawdown, simulate_equity_curve
+from .metrics import vince_drawdown_risk
 
 try:
     from sklearn.cluster import KMeans

@@ -1,16 +1,17 @@
 """
-LSM Metrics Module
+Metrics and Performance Calculation Module
 
-Financial performance metrics following Ralph Vince's Leverage Space Model (LSM) framework.
-All metrics are based on geometric means and drawdown-adjusted returns.
+This module contains functions for calculating various performance metrics
+used in algorithmic trading and backtesting.
 """
 
-from typing import Union, Optional, Any, List, Dict
 import pandas as pd
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.stats import norm
+from typing import Union, Optional, List, Dict
 
+# Note: position_sizing imports moved inside functions to avoid circular imports
 
 def compute_hpr(pl_array: np.ndarray, f: float, BL: float) -> np.ndarray:
     """

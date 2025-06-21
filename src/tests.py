@@ -11,52 +11,133 @@ Implements 5-layer validation system:
 """
 
 from typing import Dict, Any, Optional, Callable, Union, Tuple, List
-import pandas as pd
-import numpy as np
-from scipy import stats
-
 import warnings
 from dataclasses import dataclass
 from enum import Enum
+
+import pandas as pd
+import numpy as np
+from scipy import stats
 
 # Import our modules
 from .strategies import Strategy
 from .backtest import Backtester
 from .optimization import StrategyOptimizer
-from .metrics import compute_lsm_metrics, calculate_performance_metrics
+from .metrics import compute_lsm_metrics, calculate_performance_metrics, simulate_equity_curve
+from .preprocessing import compute_log_returns
+from .position_sizing import find_optimal_f
 
 
 # =============================================================================
 # HELPER FUNCTIONS FOR CODE REUSE
 # =============================================================================
 
-def _extract_close_price(data: Union[pd.DataFrame, List[pd.DataFrame]]) -> pd.Series:
+
+def _calculate_random_strategy_performance(df: pd.DataFrame, random_signals: np.ndarray, metric: str) -> float:
     """
-    Extract close price series and convert to log returns for backtesting.
+    Calculate performance for a random strategy.
     
     Args:
-        data: OHLC DataFrame or list of DataFrames (uses first if list)
+        df: OHLC DataFrame
+        random_signals: Array of random signals
+        metric: Performance metric to calculate
         
     Returns:
-        Log returns series calculated from close prices
-        
-    Raises:
-        ValueError: If Close column cannot be found
+        Performance value for the random strategy
     """
-    if isinstance(data, list):
-        df = data[0]
-    else:
-        df = data
+    # Simple mock calculation - in practice this would use the same 
+    # backtesting framework as the real strategy
+    returns = df['Close'].pct_change().fillna(0)
+    signals = pd.Series(random_signals, index=df.index)
+    strategy_returns = returns * signals.shift(1).fillna(0)
     
-    if 'Close' not in df.columns:
-        raise ValueError("Expected 'Close' column not found - data should follow DataFetcher.columns format")
+    # Check if strategy generated any actual trades
+    trading_signals = signals[signals != 0]
+    if len(trading_signals) == 0:
+        # For random strategies, this is expected sometimes, so we return 0
+        # rather than throwing an error (unlike real strategies)
+        return 0.0
     
-    # Convert close prices to log returns for backtesting
-    from .preprocessing import compute_log_returns
-    close_prices = df['Close']
-    log_returns = compute_log_returns(close_prices)
+    if metric == 'romad':
+        cumulative = (1 + strategy_returns).cumprod()
+        total_return = float(cumulative.iloc[-1] - 1)
+        max_dd = float((cumulative / cumulative.cummax() - 1).min())
+        return total_return / abs(max_dd) if max_dd != 0 else 0.0
+    elif metric == 'sharpe':
+        mean_ret = float(strategy_returns.mean())
+        std_ret = float(strategy_returns.std())
+        return mean_ret / std_ret if std_ret > 0 else 0.0
+    else:  # total_return
+        cumulative_product = (1 + strategy_returns).prod()
+        # Ensure numeric conversion for type safety
+        numeric_result = pd.to_numeric(cumulative_product, errors='coerce')
+        return float(numeric_result - 1) if pd.notna(numeric_result) else 0.0
+
+
+def _optimize_strategy_on_permuted_data(df: pd.DataFrame, strategy_class: type, param_grid: Dict[str, List], commission_type: str) -> float:
+    """
+    Optimize strategy parameters on a given dataset (original or permuted).
     
-    return log_returns
+    Args:
+        df: OHLC DataFrame
+        strategy_class: Strategy class to optimize
+        param_grid: Parameter grid for optimization
+        commission_type: Commission type for backtesting
+        
+    Returns:
+        Best metric value from optimization
+    """
+    try:
+        backtester_phase2 = Backtester(
+            dynamic_stepping=False,  # NO dynamic stepping in Phase 2
+            commission_type=commission_type
+        )
+        
+        # Run full parameter optimization on this dataset
+        optimizer = StrategyOptimizer(strategy_class, df, backtester_phase2)
+        optimization_result = optimizer.run_grid_search(param_grid, objective_metric='romad')
+        
+        if 'error' in optimization_result:
+            return -np.inf  # Failed optimization
+        
+        return optimization_result['best_metric_value']
+    except Exception:
+        return -np.inf
+
+
+def _calculate_monkey_strategy_performance(df: pd.DataFrame, best_in_sample_params: Dict[str, Any], strategy_class: type, commission_type: str) -> float:
+    """
+    Calculate performance for monkey test strategy comparison.
+    
+    Args:
+        df: OHLC DataFrame
+        best_in_sample_params: Optimized parameters from in-sample optimization
+        strategy_class: Strategy class to test
+        commission_type: Commission type for backtesting
+        
+    Returns:
+        Performance metric value
+    """
+    try:
+        backtester_monkey = Backtester(
+            dynamic_stepping=False,
+            commission_type=commission_type
+        )
+        strategy = strategy_class(best_in_sample_params)
+        signals = strategy.generate_signals(df)
+        
+        # FIXED: Convert close prices to log returns for backtester
+        log_returns = compute_log_returns(df['Close'])
+        backtest_result = backtester_monkey.run_backtest(signals, log_returns)
+        
+        if 'trade_returns' in backtest_result and len(backtest_result['trade_returns']) > 0:
+            return calculate_performance_metrics(np.array(backtest_result['trade_returns']), 'romad', 'log')
+        else:
+            warnings.warn("No trades generated in monkey test")
+            return np.nan
+    except Exception as e:
+        warnings.warn(f"Monkey test strategy failed: {e}")
+        return np.nan
 
 
 class WindowType(Enum):
@@ -441,31 +522,7 @@ def monkey_test(
         
         try:
             # Use a generic performance calculation for random signals
-            def random_strategy_func(df):
-                # Simple mock calculation - in practice this would use the same 
-                # backtesting framework as the real strategy
-                returns = df['Close'].pct_change().fillna(0)
-                signals = pd.Series(random_signals, index=df.index)
-                strategy_returns = returns * signals.shift(1).fillna(0)
-                
-                # Check if strategy generated any actual trades
-                trading_signals = signals[signals != 0]
-                if len(trading_signals) == 0:
-                    # For random strategies, this is expected sometimes, so we return 0
-                    # rather than throwing an error (unlike real strategies)
-                    return 0.0
-                
-                if metric == 'romad':
-                    cumulative = (1 + strategy_returns).cumprod()
-                    total_return = cumulative.iloc[-1] - 1
-                    max_dd = (cumulative / cumulative.cummax() - 1).min()
-                    return total_return / abs(max_dd) if max_dd != 0 else 0
-                elif metric == 'sharpe':
-                    return strategy_returns.mean() / strategy_returns.std() if strategy_returns.std() > 0 else 0
-                else:  # total_return
-                    return (1 + strategy_returns).prod() - 1
-            
-            perf = random_strategy_func(random_data)
+            perf = _calculate_random_strategy_performance(random_data, random_signals, metric)
             random_results.append(perf)
         except Exception as e:
             warnings.warn(f"Random strategy {i} failed: {e}")
@@ -581,7 +638,6 @@ def walk_forward_test(
         oos_signals = oos_strategy.generate_signals(oos_data)
         
         # Run backtest on OOS data using log returns
-        from .preprocessing import compute_log_returns
         oos_log_returns = compute_log_returns(oos_data['Close'])
         oos_backtest = backtester.run_backtest(oos_signals, oos_log_returns)
         
@@ -590,7 +646,6 @@ def walk_forward_test(
             trade_returns = np.array(oos_backtest['trade_returns'])
             oos_performance = calculate_performance_metrics(trade_returns, metric, 'log')
         else:
-            import warnings
             warnings.warn(f"No trades generated in OOS period {len(oos_results) + 1} - strategy may not be viable for this period")
             oos_performance = np.nan  # Use NaN to indicate missing data
         
@@ -642,7 +697,6 @@ def walk_forward_test(
         stability_test = None  
         trend_test = None
         if len(valid_performances) == 0:
-            import warnings
             warnings.warn("No valid OOS performances - all periods had no trades")
     
     return {
@@ -755,8 +809,6 @@ def walk_forward_permutation(
                 permuted_signals = strategy.generate_signals(permuted_oos_data)
                 
                 # Run backtest on permuted OOS data using log returns
-                from .preprocessing import compute_log_returns
-                
                 # Handle both DataFrame and List[DataFrame] returns from permute_bars
                 if isinstance(permuted_oos_data, list):
                     permuted_df = permuted_oos_data[0]  # Take first DataFrame if list
@@ -864,9 +916,6 @@ def lsm_validation_test(
         Dictionary with LSM validation results and optimal position sizing
     """
     try:
-        from .position_sizing import find_optimal_f
-        from .metrics import compute_lsm_metrics, simulate_equity_curve
-        
         # Convert log returns to actual P&L values in dollars
         # For small returns: P&L ≈ log_return × position_size
         # For larger returns: P&L = position_size × (exp(log_return) - 1)
@@ -1001,10 +1050,6 @@ def comprehensive_robustness_test(
         'commission_type': commission_type
     }
     
-    # Import backtesting components
-    from .backtest import Backtester
-    from .optimization import StrategyOptimizer
-    
     # DEDICATED CLEAN RUN: Get clean trade returns for LSM validation
     # This prevents corruption from permutation/monkey tests
     realized_trade_returns = None
@@ -1037,7 +1082,6 @@ def comprehensive_robustness_test(
             signals = best_strategy.generate_signals(data)
             
             # FIXED: Convert close prices to log returns for backtester
-            from .preprocessing import compute_log_returns
             log_returns = compute_log_returns(data['Close'])
             clean_backtest_result = backtester_phase1.run_backtest(signals, log_returns)
             
@@ -1051,7 +1095,6 @@ def comprehensive_robustness_test(
                 else:
                     raise ValueError("Trade returns contain non-finite values")
             else:
-                import warnings
                 warnings.warn("No trade returns generated - strategy may not be viable")
                 realized_trade_returns = None
         
@@ -1081,29 +1124,15 @@ def comprehensive_robustness_test(
         # Get the best performance from Layer 1 for comparison
         best_in_sample_performance = results['in_sample_optimization']['best_performance']
         
-        # Create a function that optimizes parameters for each dataset (original or permuted)
-        def optimize_strategy_on_data(df):
-            try:
-                backtester_phase2 = Backtester(
-                    dynamic_stepping=False,  # NO dynamic stepping in Phase 2
-                    commission_type=commission_type
-                )
-                
-                # Run full parameter optimization on this dataset
-                optimizer = StrategyOptimizer(strategy_class, df, backtester_phase2)
-                optimization_result = optimizer.run_grid_search(param_grid, objective_metric='romad')
-                
-                if 'error' in optimization_result:
-                    return -np.inf  # Failed optimization
-                
-                return optimization_result['best_metric_value']
-            except Exception:
-                return -np.inf
-        
         # Run bar permutation test with re-optimization for each permutation
         print(f"   Re-optimizing parameters for {n_permutations} permuted datasets...")
+        
+        # Create a partial function with the required parameters
+        def strategy_optimization_func(df):
+            return _optimize_strategy_on_permuted_data(df, strategy_class, param_grid, commission_type)
+        
         bar_perm_result = bar_permutation_test(
-            optimize_strategy_on_data, data, n_permutations=n_permutations, 
+            strategy_optimization_func, data, n_permutations=n_permutations, 
             alpha=alpha, random_state=random_state
         )
         
@@ -1206,33 +1235,12 @@ def comprehensive_robustness_test(
     if n_monkey_strategies > 0:
         print("Running Optional: Monkey Test...")
         try:
-            def strategy_func_monkey(df):
-                try:
-                    backtester_monkey = Backtester(
-                        dynamic_stepping=False,
-                        commission_type=commission_type
-                    )
-                    strategy = strategy_class(best_in_sample_params)
-                    signals = strategy.generate_signals(df)
-                    
-                    # FIXED: Convert close prices to log returns for backtester
-                    from .preprocessing import compute_log_returns
-                    log_returns = compute_log_returns(df['Close'])
-                    backtest_result = backtester_monkey.run_backtest(signals, log_returns)
-                    
-                    if 'trade_returns' in backtest_result and len(backtest_result['trade_returns']) > 0:
-                        return calculate_performance_metrics(np.array(backtest_result['trade_returns']), 'romad', 'log')
-                    else:
-                        import warnings
-                        warnings.warn("No trades generated in monkey test")
-                        return np.nan
-                except Exception as e:
-                    import warnings
-                    warnings.warn(f"Monkey test strategy failed: {e}")
-                    return np.nan
+            # Create a partial function with the required parameters
+            def monkey_strategy_func(df):
+                return _calculate_monkey_strategy_performance(df, best_in_sample_params, strategy_class, commission_type)
             
             monkey_result = monkey_test(
-                strategy_func_monkey, data, n_random_strategies=n_monkey_strategies,
+                monkey_strategy_func, data, n_random_strategies=n_monkey_strategies,
                 alpha=alpha, random_state=random_state
             )
             results['monkey_test'] = monkey_result

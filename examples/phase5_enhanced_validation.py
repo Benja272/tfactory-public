@@ -11,7 +11,6 @@ Demonstrates the complete 5-layer validation system with:
 import sys
 import os
 from datetime import date, datetime, timedelta
-import pandas as pd
 import numpy as np
 
 # Add src to path for imports
@@ -22,8 +21,6 @@ from src.preprocessing import compute_log_returns, align_signals_and_prices
 from src.backtest import Backtester
 from src.strategies import MovingAverageCrossStrategy
 from src.tests import comprehensive_robustness_test, lsm_validation_test
-from src.position_sizing import find_optimal_f
-from src.metrics import compute_lsm_metrics, simulate_equity_curve
 
 
 def main():
