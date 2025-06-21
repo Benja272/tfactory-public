@@ -566,7 +566,6 @@ def walk_forward_test(
     metric: str = 'romad',
     alpha: float = 0.05,
     dynamic_stepping: bool = True,
-    lookahead_period: int = 1,
     commission_type: str = 'percentage'
 ) -> Dict[str, Any]:
     """
@@ -586,8 +585,7 @@ def walk_forward_test(
         min_oos_size: Minimum out-of-sample size
         metric: Optimization and evaluation metric
         alpha: Significance level for statistical tests
-        dynamic_stepping: Enable dynamic stepping for lookahead prevention
-        lookahead_period: Lookahead period for dynamic stepping
+        dynamic_stepping: Enable trade-based dynamic stepping for lookahead prevention
         commission_type: Commission type ('percentage' or 'fixed')
         
     Returns:
@@ -596,7 +594,6 @@ def walk_forward_test(
     # Initialize enhanced backtester
     backtester = Backtester(
         dynamic_stepping=dynamic_stepping,
-        lookahead_period=lookahead_period,
         commission_type=commission_type
     )
     n_data = len(data)
@@ -1005,8 +1002,6 @@ def comprehensive_robustness_test(
     n_monkey_strategies: int = 1000,
     apply_lsm: bool = True,
     random_state: Optional[int] = None,
-    dynamic_stepping: bool = True,
-    lookahead_period: int = 1,
     commission_type: str = 'percentage'
 ) -> Dict[str, Any]:
     """
@@ -1028,8 +1023,6 @@ def comprehensive_robustness_test(
         n_monkey_strategies: Number of random strategies for monkey test (optional)
         apply_lsm: Whether to apply LSM position sizing as final validation
         random_state: Random seed for reproducibility
-        dynamic_stepping: Enable dynamic stepping in walk-forward phases ONLY
-        lookahead_period: Lookahead period for dynamic stepping
         commission_type: Commission type ('percentage' or 'fixed')
         
     Returns:
@@ -1045,8 +1038,6 @@ def comprehensive_robustness_test(
         'n_permutations': n_permutations,
         'n_monkey_strategies': n_monkey_strategies,
         'apply_lsm': apply_lsm,
-        'dynamic_stepping': dynamic_stepping,
-        'lookahead_period': lookahead_period,
         'commission_type': commission_type
     }
     
@@ -1156,8 +1147,7 @@ def comprehensive_robustness_test(
         # NOW we enable dynamic stepping for out-of-sample testing
         wf_result = walk_forward_test(
             strategy_class, param_grid, data, alpha=alpha,
-            dynamic_stepping=dynamic_stepping,  # Enable for OOS testing
-            lookahead_period=lookahead_period,
+            dynamic_stepping=True,  # Enable for OOS testing
             commission_type=commission_type
             # Use default larger OOS sizes: train_size=150, step_size=80, min_oos_size=60
         )
@@ -1181,8 +1171,7 @@ def comprehensive_robustness_test(
             strategy_class, param_grid, data, 
             n_permutations=min(n_permutations, 100),  # Reduced for performance
             alpha=alpha, random_state=random_state,
-            dynamic_stepping=dynamic_stepping,  # Enable for OOS testing
-            lookahead_period=lookahead_period,
+            dynamic_stepping=True,  # Enable for OOS testing
             commission_type=commission_type
         )
         results['walk_forward_permutation_test'] = wf_perm_result

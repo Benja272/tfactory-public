@@ -13,3 +13,4 @@ Let my know your doubts before coding, ask my for statistical problems or errors
 When an error occurs try to actually fix it, not just log or handle the error only.
 i do not like the capping and error handling without throwing an error, this are horrible fixes.
 Code imports should be at the top of the file, not inside any function.
+Do not define functions inside others functions

@@ -27,21 +27,19 @@ class Backtester:
         commission: float = 0.001,
         commission_type: str = 'percentage',
         fixed_cost_per_trade: float = 5.0,
-        dynamic_stepping: bool = True,
-        lookahead_period: int = 1
+        dynamic_stepping: bool = True
     ):
         """
-        Initialize the Enhanced Backtester for logarithmic differences
+        Initialize the Backtester with enhanced cost modeling and dynamic stepping.
         
         Args:
-            initial_capital: Initial capital for commission calculations
-            estimated_trade_size_pct: Estimated trade size as percentage of capital (e.g., 0.10 for 10%)
-            slippage: Slippage as log return cost (e.g., 0.001 for 0.1% log cost)
-            commission: Commission rate (percentage of trade value or fixed cost basis)
-            commission_type: 'percentage' or 'fixed' commission structure
-            fixed_cost_per_trade: Fixed cost per trade in currency units
-            dynamic_stepping: Enable dynamic stepping for lookahead prevention
-            lookahead_period: Bars to skip ahead after entry (LA parameter)
+            initial_capital: Starting capital amount
+            estimated_trade_size_pct: Estimated trade size as percentage of capital (for commission calculation)
+            slippage: Slippage percentage per trade side
+            commission: Commission rate (percentage) or fixed cost per trade
+            commission_type: 'percentage' or 'fixed'
+            fixed_cost_per_trade: Fixed dollar cost per trade (if commission_type='fixed')
+            dynamic_stepping: If True, prevents new entries while a position is active
         """
         self.initial_capital = initial_capital
         self.estimated_trade_size_pct = estimated_trade_size_pct
@@ -50,7 +48,6 @@ class Backtester:
         self.commission_type = commission_type
         self.fixed_cost_per_trade = fixed_cost_per_trade
         self.dynamic_stepping = dynamic_stepping
-        self.lookahead_period = lookahead_period
     
     def _calculate_commission_cost_percentage(self) -> float:
         """
@@ -129,36 +126,29 @@ class Backtester:
         slippage: float
     ) -> Dict[str, Any]:
         """
-        Enhanced backtest with dynamic stepping using logarithmic differences
+        Enhanced backtest with trade-based dynamic stepping using logarithmic differences
         
-        After entry signal at bar t, skip ahead by lookahead_period LA before checking for next entry.
-        Works purely with log returns and cumulative returns.
-        Commission costs are subtracted as percentages from trade returns.
-        Slippage is applied only at actual entry/exit points.
+        Dynamic stepping means: ignore new entry signals while a position is active.
+        This prevents overlapping trades and lookahead bias in a natural way.
+        
+        Returns are accumulated normally during holding periods without additional costs.
+        Costs (slippage + commission) are only applied at actual entry/exit points.
         """
         position_active = False
         
         trade_returns = []
-        strategy_returns = []
         trades = []
-        
-        # Convert to list for easier indexing
-        return_index = list(log_returns.index)
-        n_bars = len(return_index)
         
         entry_date = None
         entry_cumulative = 0.0
-        i = 0  # Current bar index
         
         # Calculate commission cost percentage once
         commission_cost_pct = self._calculate_commission_cost_percentage()
         
-        while i < n_bars:
-            current_date = return_index[i]
-            current_log_return = log_returns.at[current_date]
+        for current_date, current_log_return in log_returns.items():
             current_signal = signals.get(current_date, 0.0)
             
-            # Exit logic (close position)
+            # Exit logic (close position) - always processed immediately
             if current_signal < 0 and position_active:
                 # Apply slippage to exit return (slippage cost reduces the exit return)
                 exit_return_with_slippage = current_log_return - slippage
@@ -178,24 +168,14 @@ class Backtester:
                     'gross_trade_return': trade_return,
                     'commission_cost_pct': total_commission_pct,
                     'slippage_cost': 2 * slippage,  # Entry + Exit slippage
-                    'net_trade_return': net_trade_return,
-                    'entry_index': i,
-                    'exit_index': i
+                    'net_trade_return': net_trade_return
                 })
-                
-                # Add trade return to strategy returns
-                strategy_returns.append(net_trade_return)
                 
                 position_active = False
                 entry_cumulative = 0.0
                 entry_date = None
-                
-                # Dynamic stepping: skip ahead after exit
-                if self.dynamic_stepping:
-                    i += self.lookahead_period
-                    continue
             
-            # Entry logic (open position)
+            # Entry logic (open position) - only if no position is active
             elif current_signal > 0 and not position_active:
                 # Apply slippage to entry return (slippage cost reduces the entry return)
                 entry_return_with_slippage = current_log_return - slippage
@@ -204,26 +184,20 @@ class Backtester:
                 entry_cumulative = entry_return_with_slippage
                 position_active = True
                 entry_date = current_date
-                
-                # Dynamic stepping: skip ahead after entry to prevent overlapping data
-                if self.dynamic_stepping:
-                    i += self.lookahead_period
-                    continue
             
-            # Continue holding position
+            # Continue holding position - accumulate returns with NO additional costs
             elif position_active:
-                # Accumulate returns while holding position (no slippage during holding)
+                # Accumulate returns while holding position (no slippage or commission during holding)
                 entry_cumulative += current_log_return
-                strategy_returns.append(0.0)  # No completed trade this period
-            else:
-                # No position, no return
-                strategy_returns.append(0.0)
+                
+                # Dynamic stepping effect: ignore any new entry signals while position is active
+                # (This happens automatically since we only check entry signals when not position_active)
             
-            i += 1
+            # else: No position, no signal - do nothing (no need to track zeros)
         
         # Close any remaining position at the end
         if position_active:
-            final_date = return_index[-1]
+            final_date = log_returns.index[-1]
             
             # Apply slippage to final exit (market close)
             final_return_with_slippage = -slippage  # Only exit slippage, no market return
@@ -240,23 +214,19 @@ class Backtester:
                 'gross_trade_return': entry_cumulative + final_return_with_slippage,
                 'commission_cost_pct': total_commission_pct,
                 'slippage_cost': 2 * slippage,  # Entry + Exit slippage
-                'net_trade_return': final_trade_return,
-                'entry_index': len(return_index) - 1,
-                'exit_index': len(return_index) - 1
+                'net_trade_return': final_trade_return
             })
-            
-            strategy_returns.append(final_trade_return)
         
-        # Calculate cumulative returns
-        cumulative_returns = np.cumsum(strategy_returns)
-        total_return = cumulative_returns[-1] if cumulative_returns.size > 0 else 0.0
+        # Calculate performance metrics
+        trade_returns_array = np.array(trade_returns)
+        total_return = np.sum(trade_returns_array) if len(trade_returns_array) > 0 else 0.0
+        cumulative_returns = np.cumsum(trade_returns_array) if len(trade_returns_array) > 0 else np.array([])
         total_commission_costs = len(trades) * 2 * commission_cost_pct  # Total commission percentage
         total_slippage_costs = len(trades) * 2 * slippage  # Total slippage costs
         
         return {
             'total_return': total_return,
-            'trade_returns': np.array(trade_returns),
-            'strategy_returns': np.array(strategy_returns),
+            'trade_returns': trade_returns_array,
             'cumulative_returns': cumulative_returns,
             'trades': trades,
             'num_trades': len(trades),
@@ -266,8 +236,7 @@ class Backtester:
             'slippage_cost_per_trade': 2 * slippage,
             'commission_type': commission_type,
             'dynamic_stepping_used': self.dynamic_stepping,
-            'lookahead_period': self.lookahead_period,
-            'pl_array': np.array(trade_returns)  # For LSM compatibility
+            'pl_array': trade_returns_array  # For LSM compatibility
         }
     
     def apply_trading_costs(
@@ -314,7 +283,6 @@ class Backtester:
         position_active = False
         
         trade_returns = []
-        strategy_returns = []
         trades = []
         
         entry_date = None
@@ -340,7 +308,6 @@ class Backtester:
                 net_trade_return = trade_return - total_commission_pct
                 
                 trade_returns.append(net_trade_return)
-                strategy_returns.append(net_trade_return)
                 
                 trades.append({
                     'entry_date': entry_date,
@@ -364,15 +331,14 @@ class Backtester:
                 entry_cumulative = entry_return_with_slippage
                 position_active = True
                 entry_date = date
-                strategy_returns.append(0.0)  # No completed trade yet
 
             # Continue holding position
             elif position_active:
                 # Accumulate returns while holding position (no slippage during holding)
                 entry_cumulative += current_log_return
-                strategy_returns.append(0.0)  # No completed trade yet
             else:
-                strategy_returns.append(0.0)  # No position
+                # No position
+                pass
 
         # If position is still open, close it
         if position_active:
@@ -382,7 +348,6 @@ class Backtester:
             total_commission_pct = 2 * commission_cost_pct
             final_trade_return = entry_cumulative + final_return_with_slippage - total_commission_pct
             trade_returns.append(final_trade_return)
-            strategy_returns.append(final_trade_return)
             
             trades.append({
                 'entry_date': entry_date,
@@ -394,15 +359,14 @@ class Backtester:
             })
 
         # Calculate results
-        strategy_returns_array = np.array(strategy_returns)
-        cumulative_returns = np.cumsum(strategy_returns_array)
-        total_return = cumulative_returns[-1] if cumulative_returns.size > 0 else 0.0
+        trade_returns_array = np.array(trade_returns)
+        cumulative_returns = np.cumsum(trade_returns_array)
+        total_return = np.sum(trade_returns_array) if len(trade_returns_array) > 0 else 0.0
         total_slippage_costs = len(trades) * 2 * slippage  # Total slippage costs
         
         results = {
             'total_return': total_return,
-            'trade_returns': np.array(trade_returns),
-            'strategy_returns': strategy_returns_array,
+            'trade_returns': trade_returns_array,
             'cumulative_returns': cumulative_returns,
             'trades': trades,
             'num_trades': len(trades),
@@ -412,7 +376,7 @@ class Backtester:
             'slippage_cost_per_trade': 2 * slippage,
             'slippage_used': slippage,
             'commission_used': commission,
-            'pl_array': np.array(trade_returns)  # For LSM compatibility
+            'pl_array': trade_returns_array  # For LSM compatibility
         }
         
         return results

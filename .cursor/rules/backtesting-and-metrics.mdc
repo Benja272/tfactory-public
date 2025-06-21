@@ -195,19 +195,21 @@ def apply_fixed_commission(
     return fixed_cost / (alpha * equity)
 ```
 
-#### **Dynamic Stepping for Lookahead Prevention**
+#### **Trade-Based Dynamic Stepping for Lookahead Prevention**
 ```python
-def apply_dynamic_stepping(
-    entry_bar: int,
-    lookahead_period: int
-) -> int:
+def trade_based_dynamic_stepping(
+    signals: pd.Series,
+    position_active: bool
+) -> bool:
     """
-    After entry at bar t, skip ahead by lookahead period LA
-    to prevent overlapping data between trades.
+    Trade-based dynamic stepping: ignore new entry signals while a position is active.
+    This prevents overlapping trades and lookahead bias naturally.
     
-    Returns: next_scan_bar = entry_bar + lookahead_period
+    Returns: whether to process the current signal or ignore it
     """
-    return entry_bar + lookahead_period
+    if signals > 0 and position_active:
+        return False  # Ignore entry signal while position is active
+    return True  # Process signal normally
 ```
 
 ### Slippage Application

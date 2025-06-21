@@ -70,8 +70,7 @@ def main():
         slippage=0.001,
         commission=0.001,  # 0.1% commission rate
         commission_type='percentage',
-        dynamic_stepping=True,
-        lookahead_period=3  # Skip 3 bars after entry
+        dynamic_stepping=True
     )
     
     # Test with fixed-cost commissions
@@ -82,8 +81,7 @@ def main():
         commission=0.001,
         commission_type='fixed',
         fixed_cost_per_trade=10.0,  # $10 per trade
-        dynamic_stepping=True,
-        lookahead_period=3
+        dynamic_stepping=True
     )
     
     # Generate simple signals for testing
@@ -177,8 +175,6 @@ def main():
             n_permutations=50,  # Reduced significantly for testing re-optimization approach
             n_monkey_strategies=50,
             apply_lsm=True,
-            dynamic_stepping=True,
-            lookahead_period=3,
             commission_type='percentage',
             random_state=42
         )
