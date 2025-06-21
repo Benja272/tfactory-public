@@ -276,38 +276,32 @@ def romad(egm_value: float, max_dd_value: float) -> float:
         max_dd_value: Maximum drawdown value
         
     Returns:
-        RoMaD ratio (finite value for statistical compatibility)
+        RoMaD ratio
+        
+    Raises:
+        ValueError: When max_dd_value is zero but egm_value is non-zero
         
     Formula:
         RoMaD(f) = EGM(f) / MaxDD(f)
     """
-    # Handle edge cases with finite values for statistical compatibility
     if not np.isfinite(egm_value):
-        return 0.0
+        raise ValueError(f"EGM value must be finite, got: {egm_value}")
     
     if max_dd_value == 0:
-        if egm_value > 0:
-            return 10000.0  # Large finite value instead of infinity
-        elif egm_value < 0:
-            return -10000.0  # Large negative finite value  
-        else:
+        if egm_value == 0:
             return 0.0  # No return, no drawdown
-    
-    # Handle very small drawdowns (less than 0.0001 or 0.01%)
-    if abs(max_dd_value) < 1e-4:
-        if egm_value > 0:
-            return 10000.0  # Cap at a large but finite value
         else:
-            return egm_value / 1e-4  # Use minimum threshold
+            raise ValueError(f"Cannot calculate RoMaD: max drawdown is zero but EGM is {egm_value}")
+    
+    if max_dd_value < 0:
+        raise ValueError(f"Maximum drawdown must be non-negative, got: {max_dd_value}")
     
     result = egm_value / max_dd_value
     
-    # Ensure finite result for statistical functions
     if not np.isfinite(result):
-        return 0.0
+        raise ValueError(f"RoMaD calculation resulted in non-finite value: {result}")
     
-    # Cap extreme values to prevent statistical issues
-    return float(np.clip(result, -10000.0, 10000.0))
+    return float(result)
 
 
 def profit_factor(pl_array: np.ndarray) -> float:
@@ -538,4 +532,169 @@ def simulate_equity_curve(pl_array: np.ndarray, f: float, BL: float, initial_cap
     equity_curve = initial_capital * np.cumprod(hpr_array)
     
     # Prepend initial capital
-    return np.concatenate([[initial_capital], equity_curve]) 
+    return np.concatenate([[initial_capital], equity_curve])
+
+
+def calculate_romad_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = 'log') -> float:
+    """
+    Calculate Return over Maximum Drawdown (RoMaD) from returns series.
+    
+    Args:
+        returns: Series or array of returns
+        return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
+        
+    Returns:
+        RoMaD ratio
+        
+    Formula:
+        RoMaD = total_return / max_drawdown
+    """
+    returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
+    
+    if len(returns_array) == 0:
+        return 0.0
+    
+    if return_type == 'log':
+        # For log returns: cumulative sum gives total log return
+        cumulative_returns = np.cumsum(returns_array)
+        total_return = cumulative_returns[-1] if len(cumulative_returns) > 0 else 0.0
+        
+        # Calculate maximum drawdown in log space
+        running_max = np.maximum.accumulate(cumulative_returns)
+        drawdowns = running_max - cumulative_returns
+        max_drawdown = np.max(drawdowns) if len(drawdowns) > 0 else 0.0
+        
+    else:  # simple returns
+        # For simple returns: cumulative product gives total return
+        cumulative_returns = np.cumprod(1 + returns_array) - 1
+        total_return = cumulative_returns[-1] if len(cumulative_returns) > 0 else 0.0
+        
+        # Calculate maximum drawdown
+        equity_curve = 1 + cumulative_returns
+        running_max = np.maximum.accumulate(equity_curve)
+        drawdowns = (running_max - equity_curve) / running_max
+        max_drawdown = np.max(drawdowns) if len(drawdowns) > 0 else 0.0
+    
+    # Handle edge cases
+    if max_drawdown > 0:
+        return float(total_return / max_drawdown)
+    else:
+        return float(total_return) if total_return > 0 else 0.0
+
+
+def calculate_sharpe_from_returns(returns: Union[pd.Series, np.ndarray], risk_free_rate: float = 0.0) -> float:
+    """
+    Calculate Sharpe ratio from returns series.
+    
+    Args:
+        returns: Series or array of returns (any type)
+        risk_free_rate: Risk-free rate (annualized)
+        
+    Returns:
+        Sharpe ratio
+        
+    Formula:
+        Sharpe = (mean_return - risk_free_rate) / std_return
+    """
+    returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
+    
+    if len(returns_array) == 0:
+        return 0.0
+    
+    # Need at least 2 data points to calculate standard deviation
+    if len(returns_array) < 2:
+        return 0.0
+    
+    mean_return = float(np.mean(returns_array))
+    std_return = float(np.std(returns_array, ddof=1))
+    
+    if std_return == 0:
+        return 0.0
+    
+    return (mean_return - risk_free_rate) / std_return
+
+
+def calculate_total_return_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = 'log') -> float:
+    """
+    Calculate total return from returns series.
+    
+    Args:
+        returns: Series or array of returns
+        return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
+        
+    Returns:
+        Total return
+    """
+    returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
+    
+    if len(returns_array) == 0:
+        return 0.0
+    
+    if return_type == 'log':
+        # For log returns: sum gives total log return
+        return float(np.sum(returns_array))
+    else:  # simple returns
+        # For simple returns: cumulative product
+        return float(np.prod(1 + returns_array) - 1)
+
+
+def calculate_max_drawdown_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = 'log') -> float:
+    """
+    Calculate maximum drawdown from returns series.
+    
+    Args:
+        returns: Series or array of returns
+        return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
+        
+    Returns:
+        Maximum drawdown as a fraction
+    """
+    returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
+    
+    if len(returns_array) == 0:
+        return 0.0
+    
+    if return_type == 'log':
+        # For log returns
+        cumulative_returns = np.cumsum(returns_array)
+        running_max = np.maximum.accumulate(cumulative_returns)
+        drawdowns = running_max - cumulative_returns
+        return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
+        
+    else:  # simple returns
+        # For simple returns
+        equity_curve = np.cumprod(1 + returns_array)
+        running_max = np.maximum.accumulate(equity_curve)
+        drawdowns = (running_max - equity_curve) / running_max
+        return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
+
+
+def calculate_performance_metrics(
+    returns: Union[pd.Series, np.ndarray], 
+    metric: str = 'romad',
+    return_type: str = 'log',
+    risk_free_rate: float = 0.0
+) -> float:
+    """
+    Unified function to calculate performance metrics from returns.
+    
+    Args:
+        returns: Series or array of returns
+        metric: Performance metric to calculate ('romad', 'sharpe', 'total_return', 'max_drawdown')
+        return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
+        risk_free_rate: Risk-free rate for Sharpe ratio calculation
+        
+    Returns:
+        Performance metric value
+    """
+    if metric == 'romad':
+        return calculate_romad_from_returns(returns, return_type)
+    elif metric == 'sharpe':
+        return calculate_sharpe_from_returns(returns, risk_free_rate)
+    elif metric == 'total_return':
+        return calculate_total_return_from_returns(returns, return_type)
+    elif metric == 'max_drawdown':
+        return calculate_max_drawdown_from_returns(returns, return_type)
+    else:
+        # Default to total return
+        return calculate_total_return_from_returns(returns, return_type) 

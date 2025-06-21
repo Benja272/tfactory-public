@@ -10,7 +10,8 @@ from itertools import product
 
 from .strategies import Strategy
 from .backtest import Backtester
-from .metrics import compute_lsm_metrics, simulate_equity_curve
+from .metrics import calculate_performance_metrics
+from .preprocessing import compute_log_returns
 
 
 class StrategyOptimizer:
@@ -71,25 +72,32 @@ class StrategyOptimizer:
                 # 2. Generate signals using the full dataset
                 signals = strategy.generate_signals(self.data)
 
-                # 3. Run backtest using close prices
-                backtest_result = self.backtester.run_backtest(signals, self.data['Close'])
+                # 3. Run backtest using log returns (not close prices)
+                log_returns = compute_log_returns(self.data['Close'])
+                backtest_result = self.backtester.run_backtest(signals, log_returns)
                 
                 # 4. Check for trades and calculate objective metric
-                pl_array = backtest_result.get('pl_array')
-                if pl_array is None or len(pl_array) == 0:
-                    metrics = {'romad': -np.inf, 'ghpr': 0, 'n_trades': 0}
+                trade_returns = backtest_result.get('trade_returns')
+                if trade_returns is None or len(trade_returns) == 0:
+                    # No trades generated
+                    metrics = {'romad': -np.inf, 'total_return': -np.inf, 'sharpe': -np.inf, 'n_trades': 0}
                 else:
-                    BL = -np.min(pl_array[pl_array < 0]) if np.any(pl_array < 0) else 1.0
-                    if BL <= 0: BL = 1.0
+                    # Calculate metrics using centralized functions from metrics.py
+                    trade_returns = np.array(trade_returns)
                     
-                    simulated_equity = simulate_equity_curve(pl_array, f=fixed_f, BL=BL, initial_capital=self.backtester.initial_capital)
+                    # Calculate all metrics using the unified function
+                    romad = calculate_performance_metrics(trade_returns, 'romad', 'log')
+                    total_return = calculate_performance_metrics(trade_returns, 'total_return', 'log')
+                    sharpe = calculate_performance_metrics(trade_returns, 'sharpe', 'log')
+                    max_drawdown = calculate_performance_metrics(trade_returns, 'max_drawdown', 'log')
                     
-                    metrics = compute_lsm_metrics(
-                        pl_array=pl_array,
-                        equity_curve=simulated_equity,
-                        f=fixed_f,
-                        BL=BL
-                    )
+                    metrics = {
+                        'romad': float(romad),
+                        'total_return': float(total_return),
+                        'sharpe': float(sharpe),
+                        'max_drawdown': float(max_drawdown),
+                        'n_trades': len(trade_returns)
+                    }
                 
                 results.append({'params': params, **metrics})
 

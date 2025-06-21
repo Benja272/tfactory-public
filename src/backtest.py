@@ -1,10 +1,12 @@
 """
 Backtesting Module
 
-Basic backtesting engine using vectorbt with integrated trading costs.
+Enhanced backtesting engine with dynamic stepping working with logarithmic differences.
+All inputs are treated as log returns, not raw prices.
+Commission costs are calculated based on estimated trade size as percentage of initial capital.
 """
 
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Union, Callable
 import pandas as pd
 import numpy as np
 # Note: vectorbt import will be added when the package is installed
@@ -12,94 +14,273 @@ import numpy as np
 
 
 class Backtester:
-    """Vectorized backtesting engine using vectorbt"""
+    """Enhanced backtesting engine working with logarithmic differences"""
     
     def __init__(
         self, 
         initial_capital: float = 10000.0,
+        estimated_trade_size_pct: float = 0.10,  # 10% of capital per trade
         slippage: float = 0.001,
-        commission: float = 0.001
+        commission: float = 0.001,
+        commission_type: str = 'percentage',
+        fixed_cost_per_trade: float = 5.0,
+        dynamic_stepping: bool = True,
+        lookahead_period: int = 1
     ):
         """
-        Initialize the Backtester
+        Initialize the Enhanced Backtester for logarithmic differences
         
         Args:
-            initial_capital: Starting capital for backtesting
-            slippage: Slippage percentage (e.g., 0.001 for 0.1%)
-            commission: Commission percentage per trade
+            initial_capital: Initial capital for commission calculations
+            estimated_trade_size_pct: Estimated trade size as percentage of capital (e.g., 0.10 for 10%)
+            slippage: Slippage as log return cost (e.g., 0.001 for 0.1% log cost)
+            commission: Commission rate (percentage of trade value or fixed cost basis)
+            commission_type: 'percentage' or 'fixed' commission structure
+            fixed_cost_per_trade: Fixed cost per trade in currency units
+            dynamic_stepping: Enable dynamic stepping for lookahead prevention
+            lookahead_period: Bars to skip ahead after entry (LA parameter)
         """
         self.initial_capital = initial_capital
+        self.estimated_trade_size_pct = estimated_trade_size_pct
         self.slippage = slippage
         self.commission = commission
+        self.commission_type = commission_type
+        self.fixed_cost_per_trade = fixed_cost_per_trade
+        self.dynamic_stepping = dynamic_stepping
+        self.lookahead_period = lookahead_period
+    
+    def _calculate_commission_cost_percentage(self) -> float:
+        """
+        Calculate commission cost as percentage of trade return to subtract
+        
+        Uses estimated trade size to determine what percentage of each trade
+        is lost to commissions.
+        
+        Returns:
+            Commission cost as percentage to subtract from log returns
+        """
+        # Estimated trade value
+        estimated_trade_value = self.initial_capital * self.estimated_trade_size_pct
+        
+        if self.commission_type == 'percentage':
+            # Commission = commission_rate * trade_value
+            # Percentage of trade lost = commission_rate (NOT multiplied by trade value!)
+            return self.commission
+        elif self.commission_type == 'fixed':
+            # Commission = fixed_cost_per_trade
+            # Percentage of trade lost = fixed_cost / trade_value
+            if estimated_trade_value > 0:
+                return self.fixed_cost_per_trade / estimated_trade_value
+            else:
+                return 0.0
+        else:
+            raise ValueError(f"Unknown commission_type: {self.commission_type}")
     
     def run_backtest(
         self,
         signals: pd.Series,
-        prices: pd.Series,
+        log_returns: pd.Series,
         slippage: Optional[float] = None,
-        commission: Optional[float] = None
+        commission: Optional[float] = None,
+        commission_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Runs backtest with costs included
+        Enhanced backtest working with logarithmic differences
         
         Args:
             signals: Trading signals (1 for buy, -1 for sell, 0 for hold)
-            prices: Price series for the asset
+            log_returns: Log return series for the asset
             slippage: Override default slippage
             commission: Override default commission
+            commission_type: Override default commission type
+            exit_logic: Optional custom exit logic function
             
         Returns:
-            Dictionary with backtest results
+            Dictionary with comprehensive backtest results
         """
         # Use instance defaults if not provided
         slippage = slippage if slippage is not None else self.slippage
         commission = commission if commission is not None else self.commission
+        commission_type = commission_type if commission_type is not None else self.commission_type
         
-        # Align signals and prices using preprocessing function
+        # Align signals and log returns
         from .preprocessing import align_signals_and_prices
-        aligned_signals, aligned_prices = align_signals_and_prices(signals, prices)
+        aligned_signals, aligned_log_returns = align_signals_and_prices(signals, log_returns)
         
-        # Apply slippage to prices
-        adjusted_prices = self._apply_slippage(aligned_prices, aligned_signals, slippage)
+        # Apply slippage to log returns
+        adjusted_log_returns = self._apply_slippage(aligned_log_returns, aligned_signals, slippage)
         
-        # Calculate basic returns
-        results = self._simple_backtest(aligned_signals, adjusted_prices, commission)
+        # Run enhanced backtest with dynamic stepping
+        if self.dynamic_stepping:
+            results = self._dynamic_stepping_backtest(
+                aligned_signals, adjusted_log_returns, commission_type
+            )
+        else:
+            results = self._simple_backtest(aligned_signals, adjusted_log_returns, commission, commission_type)
         
         return results
     
+    def _dynamic_stepping_backtest(
+        self,
+        signals: pd.Series,
+        log_returns: pd.Series,
+        commission_type: str,
+    ) -> Dict[str, Any]:
+        """
+        Enhanced backtest with dynamic stepping using logarithmic differences
+        
+        After entry signal at bar t, skip ahead by lookahead_period LA before checking for next entry.
+        Works purely with log returns and cumulative returns.
+        Commission costs are subtracted as percentages from trade returns.
+        """
+        position_active = False
+        
+        trade_returns = []
+        strategy_returns = []
+        trades = []
+        
+        # Convert to list for easier indexing
+        return_index = list(log_returns.index)
+        n_bars = len(return_index)
+        
+        entry_date = None
+        entry_cumulative = 0.0
+        i = 0  # Current bar index
+        
+        # Calculate commission cost percentage once
+        commission_cost_pct = self._calculate_commission_cost_percentage()
+        
+        while i < n_bars:
+            current_date = return_index[i]
+            current_log_return = log_returns.at[current_date]
+            current_signal = signals.get(current_date, 0.0)
+            
+            # Exit logic (close position)
+            if current_signal < 0 and position_active:
+                # Calculate trade return including current period
+                trade_return = entry_cumulative + current_log_return
+                
+                # Apply commission cost as percentage reduction (roundtrip = entry + exit)
+                total_commission_pct = 2 * commission_cost_pct  # Entry + Exit
+                net_trade_return = trade_return - total_commission_pct
+                
+                trade_returns.append(net_trade_return)
+                
+                trades.append({
+                    'entry_date': entry_date,
+                    'exit_date': current_date,
+                    'gross_trade_return': trade_return,
+                    'commission_cost_pct': total_commission_pct,
+                    'net_trade_return': net_trade_return,
+                    'entry_index': i,
+                    'exit_index': i
+                })
+                
+                # Add trade return to strategy returns
+                strategy_returns.append(net_trade_return)
+                
+                position_active = False
+                entry_cumulative = 0.0
+                entry_date = None
+                
+                # Dynamic stepping: skip ahead after exit
+                if self.dynamic_stepping:
+                    i += self.lookahead_period
+                    continue
+            
+            # Entry logic (open position)
+            elif current_signal > 0 and not position_active:
+                # Start accumulating returns
+                entry_cumulative = current_log_return
+                position_active = True
+                entry_date = current_date
+                
+                # Dynamic stepping: skip ahead after entry to prevent overlapping data
+                if self.dynamic_stepping:
+                    i += self.lookahead_period
+                    continue
+            
+            # Continue holding position
+            elif position_active:
+                # Accumulate returns while holding position
+                entry_cumulative += current_log_return
+                strategy_returns.append(0.0)  # No completed trade this period
+            else:
+                # No position, no return
+                strategy_returns.append(0.0)
+            
+            i += 1
+        
+        # Close any remaining position at the end
+        if position_active:
+            final_date = return_index[-1]
+            
+            # Apply commission cost
+            total_commission_pct = 2 * commission_cost_pct  # Entry + Exit
+            final_trade_return = entry_cumulative - total_commission_pct
+            
+            trade_returns.append(final_trade_return)
+            
+            trades.append({
+                'entry_date': entry_date,
+                'exit_date': final_date,
+                'gross_trade_return': entry_cumulative,
+                'commission_cost_pct': total_commission_pct,
+                'net_trade_return': final_trade_return,
+                'entry_index': len(return_index) - 1,
+                'exit_index': len(return_index) - 1
+            })
+            
+            strategy_returns.append(final_trade_return)
+        
+        # Calculate cumulative returns
+        cumulative_returns = np.cumsum(strategy_returns)
+        total_return = cumulative_returns[-1] if cumulative_returns.size > 0 else 0.0
+        total_commission_costs = len(trades) * 2 * commission_cost_pct  # Total commission percentage
+        
+        return {
+            'total_return': total_return,
+            'trade_returns': np.array(trade_returns),
+            'strategy_returns': np.array(strategy_returns),
+            'cumulative_returns': cumulative_returns,
+            'trades': trades,
+            'num_trades': len(trades),
+            'total_commission_costs': total_commission_costs,
+            'commission_cost_per_trade_pct': 2 * commission_cost_pct,
+            'commission_type': commission_type,
+            'dynamic_stepping_used': self.dynamic_stepping,
+            'lookahead_period': self.lookahead_period,
+            'pl_array': np.array(trade_returns)  # For LSM compatibility
+        }
+    
     def _apply_slippage(
         self,
-        prices: pd.Series,
+        log_returns: pd.Series,
         signals: pd.Series,
         slippage: float
     ) -> pd.Series:
         """
-        Apply slippage to execution prices based on signal direction
+        Apply slippage to log returns based on signal direction
         
         Args:
-            prices: Original price series
+            log_returns: Original log return series
             signals: Trading signals (1=buy, -1=sell, 0=hold)
-            slippage: Slippage percentage (e.g., 0.001 for 0.1%)
+            slippage: Slippage as log return cost
             
         Returns:
-            Price series adjusted for slippage
-            
-        Note:
-            - Buy signals: pay higher price (price * (1 + slippage))
-            - Sell signals: receive lower price (price * (1 - slippage))
-            - Hold signals: no slippage adjustment
+            Log return series adjusted for slippage
         """
-        adjusted_prices = prices.copy()
+        adjusted_returns = log_returns.copy()
         
-        # Buy signals: pay higher price (add slippage)
+        # Buy signals: reduce returns by slippage cost
         buy_mask = signals > 0
-        adjusted_prices.loc[buy_mask] = prices.loc[buy_mask] * (1 + slippage)
+        adjusted_returns.loc[buy_mask] = log_returns.loc[buy_mask] - slippage
         
-        # Sell signals: receive lower price (subtract slippage)
+        # Sell signals: reduce returns by slippage cost
         sell_mask = signals < 0
-        adjusted_prices.loc[sell_mask] = prices.loc[sell_mask] * (1 - slippage)
+        adjusted_returns.loc[sell_mask] = log_returns.loc[sell_mask] - slippage
         
-        return adjusted_prices
+        return adjusted_returns
     
     def apply_trading_costs(
         self, 
@@ -107,18 +288,14 @@ class Backtester:
         cost_per_trade: float
     ) -> pd.Series:
         """
-        Applies trading costs to returns series
+        Applies trading costs to log returns series
         
         Args:
-            returns: Series of returns
-            cost_per_trade: Cost per trade (e.g., 0.001 for 0.1%)
+            returns: Series of log returns
+            cost_per_trade: Cost per trade as log return
             
         Returns:
             Series of returns adjusted for trading costs
-            
-        Note:
-            This method applies a flat cost per trade. For more accurate
-            cost modeling, use the integrated commission handling in run_backtest().
         """
         # Count number of trades (non-zero returns)
         trades = (returns != 0).sum()
@@ -137,101 +314,100 @@ class Backtester:
     def _simple_backtest(
         self,
         signals: pd.Series,
-        prices: pd.Series,
-        commission: float
+        log_returns: pd.Series,
+        commission: float,
+        commission_type: str
     ) -> Dict[str, Any]:
         """
-        Simple backtesting implementation that generates a P/L array.
-        
-        This is a basic implementation that handles long-only strategies based on
-        trading signals (1 for entry, -1 for exit, 0 for hold).
+        Simple backtesting implementation using logarithmic differences
         """
-        initial_capital = self.initial_capital
-        cash = initial_capital
-        position_shares = 0.0
+        position_active = False
         
-        pl_array = []
-        equity_curve: list[float] = []
+        trade_returns = []
+        strategy_returns = []
         trades = []
         
-        # Signals are already position changes from strategy
-        # No need to take diff() again
-        trade_events = signals.fillna(0).astype(float)
-        
-        entry_price = 0.0
         entry_date = None
+        entry_cumulative = 0.0
+        
+        # Calculate commission cost percentage once
+        commission_cost_pct = self._calculate_commission_cost_percentage()
 
-        for date in prices.index:
-            event = trade_events.get(date, 0.0)
-            current_price = prices.at[date]
+        for date in log_returns.index:
+            signal = signals.get(date, 0.0)
+            current_log_return = log_returns.at[date]
 
             # Exit/Sell event (close position)
-            if event < 0 and position_shares > 0:
-                proceeds = position_shares * current_price * (1 - commission)
-                # Simple P/L calculation - commission already applied to cash flows
-                pnl = proceeds - (entry_price * position_shares)
+            if signal < 0 and position_active:
+                # Complete the trade
+                trade_return = entry_cumulative + current_log_return
                 
-                cash += proceeds
-                pl_array.append(pnl)
+                # Apply commission cost (roundtrip)
+                total_commission_pct = 2 * commission_cost_pct
+                net_trade_return = trade_return - total_commission_pct
+                
+                trade_returns.append(net_trade_return)
+                strategy_returns.append(net_trade_return)
+                
                 trades.append({
-                    'exit_date': date,
-                    'exit_price': current_price,
-                    'pnl': pnl,
                     'entry_date': entry_date,
-                    'entry_price': entry_price,
-                    'shares': position_shares
+                    'exit_date': date,
+                    'gross_trade_return': trade_return,
+                    'commission_cost_pct': total_commission_pct,
+                    'net_trade_return': net_trade_return
                 })
-                position_shares = 0.0
-                entry_price = 0.0
+                
+                position_active = False
+                entry_cumulative = 0.0
                 entry_date = None
 
             # Entry/Buy event (open position) 
-            if event > 0 and position_shares == 0:
-                if cash > 0:
-                    shares_to_buy = cash / current_price
-                    cost = shares_to_buy * current_price
-                    if cost <= cash:
-                        position_shares = shares_to_buy
-                        cash -= cost * (1 + commission)  # Apply commission on buy
-                        entry_price = current_price
-                        entry_date = date
+            elif signal > 0 and not position_active:
+                # Start new position
+                entry_cumulative = current_log_return
+                position_active = True
+                entry_date = date
+                strategy_returns.append(0.0)  # No completed trade yet
 
-            equity = cash + (position_shares * current_price)
-            equity_curve.append(equity)
+            # Continue holding position
+            elif position_active:
+                entry_cumulative += current_log_return
+                strategy_returns.append(0.0)  # No completed trade yet
+            else:
+                strategy_returns.append(0.0)  # No position
 
-        # If position is still open, close it at the last price
-        if position_shares > 0:
-            last_price = prices.iloc[-1]
-            proceeds = position_shares * last_price * (1 - commission)
-            pnl = proceeds - (entry_price * position_shares)  # No double commission
-            cash += proceeds
-            pl_array.append(pnl)
+        # If position is still open, close it
+        if position_active:
+            total_commission_pct = 2 * commission_cost_pct
+            final_trade_return = entry_cumulative - total_commission_pct
+            trade_returns.append(final_trade_return)
+            strategy_returns.append(final_trade_return)
+            
             trades.append({
-                'exit_date': prices.index[-1],
-                'exit_price': last_price,
-                'pnl': pnl,
                 'entry_date': entry_date,
-                'entry_price': entry_price,
-                'shares': position_shares
+                'exit_date': log_returns.index[-1],
+                'gross_trade_return': entry_cumulative,
+                'commission_cost_pct': total_commission_pct,
+                'net_trade_return': final_trade_return
             })
-            position_shares = 0.0
-            equity_curve[-1] = cash
 
-        equity_series = pd.Series(equity_curve, index=prices.index)
-        
-        final_equity = equity_series.iloc[-1] if not equity_series.empty else float(initial_capital)
-        initial_capital_float = float(self.initial_capital)
+        # Calculate results
+        strategy_returns_array = np.array(strategy_returns)
+        cumulative_returns = np.cumsum(strategy_returns_array)
+        total_return = cumulative_returns[-1] if cumulative_returns.size > 0 else 0.0
         
         results = {
-            'equity_curve': equity_series,
-            'final_equity': final_equity,
-            'total_return': (final_equity / initial_capital_float) - 1 if initial_capital_float > 0 else 0.0,
+            'total_return': total_return,
+            'trade_returns': np.array(trade_returns),
+            'strategy_returns': strategy_returns_array,
+            'cumulative_returns': cumulative_returns,
             'trades': trades,
             'num_trades': len(trades),
-            'initial_capital': self.initial_capital,
+            'total_commission_costs': len(trades) * 2 * commission_cost_pct,
+            'commission_cost_per_trade_pct': 2 * commission_cost_pct,
             'slippage_used': self.slippage,
             'commission_used': self.commission,
-            'pl_array': np.array(pl_array)
+            'pl_array': np.array(trade_returns)  # For LSM compatibility
         }
         
         return results
@@ -239,25 +415,10 @@ class Backtester:
     def run_vectorbt_backtest(
         self,
         signals: pd.Series,
-        prices: pd.Series
+        log_returns: pd.Series
     ) -> Dict[str, Any]:
         """
         Run backtest using vectorbt (to be implemented when vectorbt is available)
-        
-        This method will contain the actual vectorbt implementation:
-        
-        # Example vectorbt code:
-        # entries = signals > 0
-        # exits = signals < 0
-        # portfolio = vbt.Portfolio.from_signals(
-        #     prices, 
-        #     entries, 
-        #     exits,
-        #     init_cash=self.initial_capital,
-        #     fees=self.commission,
-        #     slippage=self.slippage
-        # )
-        # return portfolio.stats()
         """
         raise NotImplementedError(
             "vectorbt implementation to be added when package is installed. "

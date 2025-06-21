@@ -2,6 +2,7 @@
 Preprocessing Module
 
 Data preprocessing functions including logarithmic returns calculation and signal alignment.
+All backtesting works with logarithmic differences, not raw prices.
 """
 
 from typing import Tuple
@@ -17,7 +18,7 @@ def compute_log_returns(prices: pd.Series) -> pd.Series:
         prices: Series of price data
         
     Returns:
-        Series of logarithmic returns
+        Series of logarithmic returns (log differences)
         
     Example:
         >>> prices = pd.Series([100, 110, 105, 115])
@@ -34,41 +35,44 @@ def compute_log_returns(prices: pd.Series) -> pd.Series:
 
 def align_signals_and_prices(
     signals: pd.Series, 
-    prices: pd.Series
+    log_returns: pd.Series
 ) -> Tuple[pd.Series, pd.Series]:
     """
-    Synchronizes signals and prices series temporally
+    Synchronizes signals and log returns series temporally
+    
+    Note: Despite the function name mentioning 'prices', this function
+    now works with log returns as the second parameter for backtesting.
     
     Args:
         signals: Series of trading signals
-        prices: Series of price data
+        log_returns: Series of logarithmic returns (not raw prices)
         
     Returns:
-        Tuple of (aligned_signals, aligned_prices)
+        Tuple of (aligned_signals, aligned_log_returns)
         
     Example:
         >>> signals = pd.Series([1, 0, -1], index=['2023-01-01', '2023-01-02', '2023-01-03'])
-        >>> prices = pd.Series([100, 110, 105], index=['2023-01-01', '2023-01-02', '2023-01-03'])
-        >>> aligned_signals, aligned_prices = align_signals_and_prices(signals, prices)
+        >>> log_returns = pd.Series([0.095, -0.048, 0.091], index=['2023-01-01', '2023-01-02', '2023-01-03'])
+        >>> aligned_signals, aligned_returns = align_signals_and_prices(signals, log_returns)
     """
     # Ensure both series have datetime index
     if not isinstance(signals.index, pd.DatetimeIndex):
         signals.index = pd.to_datetime(signals.index)
     
-    if not isinstance(prices.index, pd.DatetimeIndex):
-        prices.index = pd.to_datetime(prices.index)
+    if not isinstance(log_returns.index, pd.DatetimeIndex):
+        log_returns.index = pd.to_datetime(log_returns.index)
     
     # Find common dates
-    common_dates = signals.index.intersection(prices.index)
+    common_dates = signals.index.intersection(log_returns.index)
     
     if len(common_dates) == 0:
-        raise ValueError("No common dates found between signals and prices")
+        raise ValueError("No common dates found between signals and log returns")
     
     # Align both series to common dates
     aligned_signals = signals.loc[common_dates].sort_index()
-    aligned_prices = prices.loc[common_dates].sort_index()
+    aligned_log_returns = log_returns.loc[common_dates].sort_index()
     
-    return aligned_signals, aligned_prices
+    return aligned_signals, aligned_log_returns
 
 
 def validate_data_quality(data: pd.DataFrame) -> dict:
@@ -97,7 +101,11 @@ def validate_data_quality(data: pd.DataFrame) -> dict:
         validation_report['date_gaps'] = gaps
     
     # Check for price anomalies (extreme price movements)
-    if 'close' in data.columns:
+    if 'Close' in data.columns:
+        price_changes = data['Close'].pct_change().abs()
+        extreme_moves = (price_changes > 0.5).sum()  # >50% daily moves
+        validation_report['price_anomalies'] = extreme_moves
+    elif 'close' in data.columns:
         price_changes = data['close'].pct_change().abs()
         extreme_moves = (price_changes > 0.5).sum()  # >50% daily moves
         validation_report['price_anomalies'] = extreme_moves

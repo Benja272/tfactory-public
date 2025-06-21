@@ -2,11 +2,12 @@
 Robustness Testing Module - Phase 5
 
 Statistical validation framework for trading strategies with rigorous hypothesis testing.
-Implements 4-layer validation system:
+Implements 5-layer validation system:
 1. Bar permutation tests
 2. Monkey testing (random strategy comparison)  
 3. Walk-forward testing (with fixed/incremental windows)
 4. Walk-forward permutation (OOS dataset permutation)
+5. LSM Position Sizing (final validation on realized trade returns)
 """
 
 from typing import Dict, Any, Optional, Callable, Union, Tuple, List
@@ -22,54 +23,22 @@ from enum import Enum
 from .strategies import Strategy
 from .backtest import Backtester
 from .optimization import StrategyOptimizer
-from .metrics import compute_lsm_metrics
+from .metrics import compute_lsm_metrics, calculate_performance_metrics
 
 
 # =============================================================================
 # HELPER FUNCTIONS FOR CODE REUSE
 # =============================================================================
 
-def _calculate_performance_metrics(
-    backtest_result: Dict[str, Any], 
-    metric: str = 'romad',
-    starting_capital: float = 10000,
-    f_value: float = 0.25
-) -> float:
-    """
-    Extract P&L array from backtest and calculate performance metrics.
-    
-    Args:
-        backtest_result: Dictionary from backtester with 'pl_array' key
-        metric: Performance metric to calculate ('romad', 'sharpe', etc.)
-        starting_capital: Starting capital for equity curve
-        f_value: Position sizing fraction for LSM metrics
-        
-    Returns:
-        Performance metric value
-        
-    Raises:
-        ValueError: If backtest has no valid trades
-    """
-    if 'pl_array' not in backtest_result or len(backtest_result['pl_array']) == 0:
-        raise ValueError("Backtest result contains no valid trades")
-    
-    pl_array = np.array(backtest_result['pl_array'])
-    equity_curve = np.cumsum(pl_array) + starting_capital
-    
-    metrics = compute_lsm_metrics(pl_array, equity_curve, f=f_value)
-    return metrics.get(metric, 0)
-
-
 def _extract_close_price(data: Union[pd.DataFrame, List[pd.DataFrame]]) -> pd.Series:
     """
-    Extract close price series using DataFetcher's standard format.
-    Assumes standard column format: ['Open', 'High', 'Low', 'Close', 'Volume']
+    Extract close price series and convert to log returns for backtesting.
     
     Args:
         data: OHLC DataFrame or list of DataFrames (uses first if list)
         
     Returns:
-        Close price series
+        Log returns series calculated from close prices
         
     Raises:
         ValueError: If Close column cannot be found
@@ -82,7 +51,12 @@ def _extract_close_price(data: Union[pd.DataFrame, List[pd.DataFrame]]) -> pd.Se
     if 'Close' not in df.columns:
         raise ValueError("Expected 'Close' column not found - data should follow DataFetcher.columns format")
     
-    return df['Close']
+    # Convert close prices to log returns for backtesting
+    from .preprocessing import compute_log_returns
+    close_prices = df['Close']
+    log_returns = compute_log_returns(close_prices)
+    
+    return log_returns
 
 
 class WindowType(Enum):
@@ -349,7 +323,12 @@ def bar_permutation_test(
     permuted_results = []
     failed_permutations = 0
     
+    print(f"   Running {n_permutations} permutations with full optimization...")
+    
     for i in range(n_permutations):
+        if i > 0 and i % 100 == 0:
+            print(f"   Progress: {i}/{n_permutations} permutations completed")
+            
         try:
             # Use sophisticated bar permutation
             permuted_data = permute_bars(
@@ -523,15 +502,18 @@ def walk_forward_test(
     strategy_class: type,
     param_grid: Dict[str, List],
     data: pd.DataFrame,
-    train_size: int = 252,
-    step_size: int = 63,
+    train_size: int = 150,  # Smaller training window for 500-day dataset
+    step_size: int = 80,    # Larger steps for bigger OOS periods  
     window_type: WindowType = WindowType.FIXED,
-    min_oos_size: int = 30,
+    min_oos_size: int = 60,  # Much larger minimum OOS size
     metric: str = 'romad',
-    alpha: float = 0.05
+    alpha: float = 0.05,
+    dynamic_stepping: bool = True,
+    lookahead_period: int = 1,
+    commission_type: str = 'percentage'
 ) -> Dict[str, Any]:
     """
-    Walk-forward testing with flexible window types.
+    Walk-forward testing with flexible window types and enhanced backtesting.
     
     Two window options as requested:
     - FIXED: Sliding window with fixed train_size  
@@ -547,11 +529,19 @@ def walk_forward_test(
         min_oos_size: Minimum out-of-sample size
         metric: Optimization and evaluation metric
         alpha: Significance level for statistical tests
+        dynamic_stepping: Enable dynamic stepping for lookahead prevention
+        lookahead_period: Lookahead period for dynamic stepping
+        commission_type: Commission type ('percentage' or 'fixed')
         
     Returns:
         Dictionary with OOS results and statistical analysis
     """
-    backtester = Backtester()
+    # Initialize enhanced backtester
+    backtester = Backtester(
+        dynamic_stepping=dynamic_stepping,
+        lookahead_period=lookahead_period,
+        commission_type=commission_type
+    )
     n_data = len(data)
     oos_results = []
     parameter_stability = []
@@ -580,33 +570,29 @@ def walk_forward_test(
         
         # Optimize parameters on training data
         optimizer = StrategyOptimizer(strategy_class, train_data, backtester)
-        train_results = optimizer.run_grid_search(param_grid, metric)
+        optimization_result = optimizer.run_grid_search(param_grid, objective_metric='romad')
         
-        if 'error' in train_results:
-            # CRITICAL: If all optimizations fail, this should be an error
-            raise RuntimeError(f"CRITICAL: Optimization failed at position {current_pos}: {train_results['error']}")
+        if 'error' in optimization_result:
+            raise RuntimeError(f"Optimization failed at position {current_pos}: {optimization_result['error']}")
         
         # Test optimized strategy on OOS data
-        best_params = train_results['best_params']
+        best_params = optimization_result['best_params']
         oos_strategy = strategy_class(best_params)
         oos_signals = oos_strategy.generate_signals(oos_data)
         
-        # Backtest on OOS data
-        if len(oos_signals[oos_signals != 0]) > 0:  # Ensure we have signals
-            oos_backtest = backtester.run_backtest(
-                oos_signals, 
-                oos_data['Close']
-            )
-            
-            # Calculate OOS performance metrics
-            if 'pl_array' in oos_backtest and len(oos_backtest['pl_array']) > 0:
-                oos_performance = _calculate_performance_metrics(oos_backtest, metric)
-            else:
-                # CRITICAL: Backtest succeeded but no trades were generated
-                raise RuntimeError(f"CRITICAL: Strategy generated signals but no trades were executed in OOS period {current_pos}")
+        # Run backtest on OOS data using log returns
+        from .preprocessing import compute_log_returns
+        oos_log_returns = compute_log_returns(oos_data['Close'])
+        oos_backtest = backtester.run_backtest(oos_signals, oos_log_returns)
+        
+        # Calculate OOS performance using metrics.py functions
+        if 'trade_returns' in oos_backtest and len(oos_backtest['trade_returns']) > 0:
+            trade_returns = np.array(oos_backtest['trade_returns'])
+            oos_performance = calculate_performance_metrics(trade_returns, metric, 'log')
         else:
-            # CRITICAL: Strategy failed to generate any trading signals
-            raise RuntimeError(f"CRITICAL: Strategy generated no trading signals in OOS period {current_pos} (dates: {oos_data.index[0]} to {oos_data.index[-1]})")
+            import warnings
+            warnings.warn(f"No trades generated in OOS period {len(oos_results) + 1} - strategy may not be viable for this period")
+            oos_performance = np.nan  # Use NaN to indicate missing data
         
         # Store results
         oos_results.append({
@@ -619,7 +605,7 @@ def walk_forward_test(
             'oos_size': oos_end - oos_start,
             'best_params': best_params,
             'oos_performance': oos_performance,
-            'train_performance': train_results['best_metric_value']
+            'train_performance': optimization_result['best_metric_value']
         })
         
         parameter_stability.append(best_params)
@@ -628,81 +614,50 @@ def walk_forward_test(
     # Statistical analysis of OOS results
     oos_performances = [r['oos_performance'] for r in oos_results]
     
-    # Clean the performance data before statistical analysis
-    cleaned_performances = []
-    for perf in oos_performances:
-        if np.isfinite(perf):
-            cleaned_performances.append(perf)
-        else:
-            cleaned_performances.append(0.0)  # Replace inf/nan with 0
+    # Filter out NaN values for statistical analysis
+    valid_performances = [x for x in oos_performances if np.isfinite(x)]
     
-    oos_performances = cleaned_performances
-    
-    if len(oos_performances) > 1:
-        # Check if we have enough variance for statistical tests
-        performance_array = np.array(oos_performances)
-        performance_std = np.std(performance_array)
-        performance_range = np.max(performance_array) - np.min(performance_array)
+    if len(valid_performances) > 1:
+        # Consistency test: H₀: Mean OOS return ≤ 0
+        consistency_test = stats.ttest_1samp(valid_performances, 0)
         
-        # Only run statistical tests if we have meaningful variance
-        if performance_std > 1e-10 and performance_range > 1e-10:
-            # Consistency test: H₀: Mean OOS return ≤ 0
-            try:
-                consistency_test = stats.ttest_1samp(oos_performances, 0)
-            except Exception:
-                consistency_test = None
-            
-            # Stability test: Check variance stability over time
-            # Split OOS results in half and compare variances
-            mid_point = len(oos_performances) // 2
-            early_results = oos_performances[:mid_point]
-            late_results = oos_performances[mid_point:]
-            
-            if len(early_results) > 1 and len(late_results) > 1:
-                early_std = np.std(early_results)
-                late_std = np.std(late_results)
-                
-                # Only run Levene test if both groups have variance
-                if early_std > 1e-10 and late_std > 1e-10:
-                    try:
-                        stability_test = stats.levene(early_results, late_results)
-                    except Exception:
-                        stability_test = None
-                else:
-                    stability_test = None
-            else:
-                stability_test = None
-            
-            # Trend test: Check for trend in OOS performance over time
-            periods = list(range(1, len(oos_performances) + 1))
-            if len(periods) > 2:
-                try:
-                    trend_test = stats.spearmanr(periods, oos_performances)
-                except Exception:
-                    trend_test = None
-            else:
-                trend_test = None
+        # Stability test: Check variance stability over time
+        mid_point = len(valid_performances) // 2
+        early_results = valid_performances[:mid_point]
+        late_results = valid_performances[mid_point:]
+        
+        if len(early_results) > 1 and len(late_results) > 1:
+            stability_test = stats.levene(early_results, late_results)
         else:
-            # Not enough variance for meaningful statistical tests
-            consistency_test = None
-            stability_test = None  
+            stability_test = None
+        
+        # Trend test: Check for trend in OOS performance over time
+        periods = list(range(1, len(valid_performances) + 1))
+        if len(periods) > 2:
+            trend_test = stats.spearmanr(periods, valid_performances)
+        else:
             trend_test = None
     else:
         consistency_test = None
         stability_test = None  
         trend_test = None
+        if len(valid_performances) == 0:
+            import warnings
+            warnings.warn("No valid OOS performances - all periods had no trades")
     
     return {
         'oos_results': oos_results,
         'n_periods': len(oos_results),
         'window_type': window_type.value,
         'summary_stats': {
-            'mean_oos_performance': np.mean(oos_performances) if oos_performances else 0,
-            'std_oos_performance': np.std(oos_performances) if len(oos_performances) > 1 else 0,
-            'min_oos_performance': np.min(oos_performances) if oos_performances else 0,
-            'max_oos_performance': np.max(oos_performances) if oos_performances else 0,
-            'positive_periods': sum(1 for x in oos_performances if x > 0),
-            'total_periods': len(oos_performances)
+            'mean_oos_performance': np.mean(valid_performances) if valid_performances else np.nan,
+            'std_oos_performance': np.std(valid_performances) if len(valid_performances) > 1 else np.nan,
+            'min_oos_performance': np.min(valid_performances) if valid_performances else np.nan,
+            'max_oos_performance': np.max(valid_performances) if valid_performances else np.nan,
+            'positive_periods': sum(1 for x in valid_performances if x > 0),
+            'total_periods': len(oos_results),
+            'valid_periods': len(valid_performances),
+            'nan_periods': len(oos_performances) - len(valid_performances)
         },
         'statistical_tests': {
             'consistency_test': {
@@ -735,27 +690,33 @@ def walk_forward_permutation(
     data: pd.DataFrame,
     n_permutations: int = 100,
     preserve_trend: bool = False,
+    random_state: Optional[int] = None,
     **walk_forward_kwargs
 ) -> Dict[str, Any]:
     """
     Walk-forward testing with OOS dataset permutation.
     
-    CORRECTED APPROACH per user feedback:
-    - Permutation is applied to the OOS dataset, not training data
-    - For each OOS period, we permute the OOS bars and test strategy performance
-    - Compare real OOS performance vs permuted OOS performance
+    For each OOS period, permute the OOS data and compare strategy performance
+    against permuted performance to test robustness.
     
     Args:
         strategy_class: Strategy class to test
-        param_grid: Parameter grid for optimization
+        param_grid: Parameter grid for optimization  
         data: OHLCV DataFrame
-        n_permutations: Number of OOS permutations per period
-        preserve_trend: Use trend-preserving permutation on OOS data
+        n_permutations: Number of permutations per OOS period
+        preserve_trend: Whether to preserve trends in permutation
+        random_state: Random seed for reproducibility
         **walk_forward_kwargs: Arguments for walk_forward_test
         
     Returns:
-        Dictionary with original and permuted OOS results
+        Dictionary with permutation test results
     """
+    if random_state is not None:
+        np.random.seed(random_state)
+    
+    # Remove random_state from walk_forward_kwargs to avoid parameter conflicts
+    walk_forward_kwargs.pop('random_state', None)
+    
     # First, run normal walk-forward test
     original_wf_results = walk_forward_test(
         strategy_class, param_grid, data, **walk_forward_kwargs
@@ -793,29 +754,31 @@ def walk_forward_permutation(
                 strategy = strategy_class(best_params)
                 permuted_signals = strategy.generate_signals(permuted_oos_data)
                 
-                if len(permuted_signals[permuted_signals != 0]) > 0:
-                    # Handle the close price column access robustly
-                    close_prices = _extract_close_price(permuted_oos_data)
-                    
-                    permuted_backtest = backtester.run_backtest(
-                        permuted_signals,
-                        close_prices
-                    )
-                    
-                    if 'pl_array' in permuted_backtest and len(permuted_backtest['pl_array']) > 0:
-                        metric = walk_forward_kwargs.get('metric', 'romad')
-                        permuted_performance = _calculate_performance_metrics(permuted_backtest, metric)
-                    else:
-                        # CRITICAL: Backtest succeeded but no trades on permuted data
-                        raise RuntimeError(f"CRITICAL: Strategy generated signals but no trades on permuted OOS data in period {oos_period['period']}, permutation {i}")
+                # Run backtest on permuted OOS data using log returns
+                from .preprocessing import compute_log_returns
+                
+                # Handle both DataFrame and List[DataFrame] returns from permute_bars
+                if isinstance(permuted_oos_data, list):
+                    permuted_df = permuted_oos_data[0]  # Take first DataFrame if list
                 else:
-                    # CRITICAL: Strategy failed to generate signals on permuted data  
-                    raise RuntimeError(f"CRITICAL: Strategy generated no signals on permuted OOS data in period {oos_period['period']}, permutation {i}")
+                    permuted_df = permuted_oos_data
+                
+                permuted_log_returns = compute_log_returns(permuted_df['Close'])
+                permuted_backtest = backtester.run_backtest(permuted_signals, permuted_log_returns)
+                
+                # Calculate performance using metrics.py functions
+                if 'trade_returns' in permuted_backtest and len(permuted_backtest['trade_returns']) > 0:
+                    metric = walk_forward_kwargs.get('metric', 'romad')
+                    permuted_performance = calculate_performance_metrics(np.array(permuted_backtest['trade_returns']), metric, 'log')
+                else:
+                    # No trades in permutation - this is expected sometimes
+                    permuted_performance = np.nan
                     
                 permuted_oos_performances.append(permuted_performance)
                 
             except Exception as e:
                 warnings.warn(f"Permutation {i} failed for OOS period {oos_period['period']}: {e}")
+                permuted_oos_performances.append(np.nan)  # Use NaN for failed permutations
                 continue
         
         # Statistical analysis for this OOS period
@@ -871,6 +834,119 @@ def walk_forward_permutation(
     }
 
 
+def lsm_validation_test(
+    realized_trade_returns: np.ndarray,
+    n_clusters: int = 10,
+    max_dd_threshold: float = 0.15,
+    use_car: bool = True,
+    car_confidence: float = 0.95,
+    ruin_threshold: float = 0.5,
+    f_bounds: Tuple[float, float] = (0.01, 0.5),
+    position_size_per_trade: float = 1000.0  # Add position size parameter
+) -> Dict[str, Any]:
+    """
+    Phase 5: LSM Position Sizing Validation
+    
+    Final validation phase that applies Leverage Space Model sizing to realized trade returns
+    from phases 1-4. Uses empirical distribution modeling with K-means clustering.
+    
+    Args:
+        realized_trade_returns: Array of realized trade returns (log returns) including all costs from phases 1-4
+        n_clusters: Number of K-means clusters for empirical distribution
+        max_dd_threshold: Maximum drawdown threshold for risk constraint
+        use_car: Use Vince CAR instead of MaxDD for risk assessment
+        car_confidence: Confidence level for CAR calculation
+        ruin_threshold: Ruin probability threshold
+        f_bounds: Bounds for position sizing optimization
+        position_size_per_trade: Position size in dollars used for each trade
+        
+    Returns:
+        Dictionary with LSM validation results and optimal position sizing
+    """
+    try:
+        from .position_sizing import find_optimal_f
+        from .metrics import compute_lsm_metrics, simulate_equity_curve
+        
+        # Convert log returns to actual P&L values in dollars
+        # For small returns: P&L ≈ log_return × position_size
+        # For larger returns: P&L = position_size × (exp(log_return) - 1)
+        pl_values = position_size_per_trade * (np.exp(realized_trade_returns) - 1)
+        
+        print(f"Debug conversion - Log returns range: [{np.min(realized_trade_returns):.6f}, {np.max(realized_trade_returns):.6f}]")
+        print(f"Debug conversion - P&L values range: [${np.min(pl_values):.2f}, ${np.max(pl_values):.2f}]")
+        print(f"Debug conversion - Position size per trade: ${position_size_per_trade:.2f}")
+        
+        # Reshape for position sizing if single system
+        if pl_values.ndim == 1:
+            pl_matrix = pl_values.reshape(-1, 1)
+        else:
+            pl_matrix = pl_values
+        
+        # Apply LSM position sizing optimization
+        lsm_result = find_optimal_f(
+            pl_matrix=pl_matrix,
+            n_clusters=n_clusters,
+            max_dd_threshold=max_dd_threshold,
+            f_bounds=f_bounds,
+            use_car=use_car,
+            car_confidence=car_confidence,
+            ruin_threshold=ruin_threshold,
+            optimization_method='genetic' if pl_matrix.shape[1] > 1 else 'scipy'
+        )
+        
+        # Extract results
+        success = lsm_result.get('success', False)
+        optimal_f = lsm_result.get('optimal_f_vector', [0.0])[0] if success else 0.0
+        optimal_ghpr = lsm_result.get('optimal_ghpr', 0.0)
+        constraint_satisfied = lsm_result.get('constraint_satisfied', False)
+        
+        # Generate final metrics if optimization succeeded
+        final_metrics = {}
+        if success and optimal_f > 0:
+            trade_pl = pl_matrix[:, 0]  # Single system P&L in dollars
+            biggest_loss = -np.min(trade_pl[trade_pl < 0]) if np.any(trade_pl < 0) else 1.0
+            
+            # Simulate equity curve with optimal f
+            equity_curve = simulate_equity_curve(trade_pl, optimal_f, biggest_loss)
+            final_metrics = compute_lsm_metrics(trade_pl, equity_curve, optimal_f, biggest_loss)
+        
+        # Determine if LSM validation passes
+        lsm_pass = (
+            success and 
+            constraint_satisfied and 
+            optimal_f > 0.01 and  # Minimum viable position size
+            optimal_ghpr > 1.0    # Positive expected geometric return
+        )
+        
+        return {
+            'lsm_optimization_success': success,
+            'optimal_f': optimal_f,
+            'optimal_ghpr': optimal_ghpr,
+            'constraint_satisfied': constraint_satisfied,
+            'final_metrics': final_metrics,
+            'lsm_pass': lsm_pass,
+            'n_clusters_used': n_clusters,
+            'risk_threshold': max_dd_threshold,
+            'use_car': use_car,
+            'position_size_used': position_size_per_trade,
+            'pl_values_range': f"[${np.min(pl_values):.2f}, ${np.max(pl_values):.2f}]",
+            'full_lsm_result': lsm_result
+        }
+        
+    except ImportError as e:
+        return {
+            'lsm_optimization_success': False,
+            'error': f"LSM dependencies not available: {e}",
+            'lsm_pass': False
+        }
+    except Exception as e:
+        return {
+            'lsm_optimization_success': False,
+            'error': f"LSM validation failed: {e}",
+            'lsm_pass': False
+        }
+
+
 def comprehensive_robustness_test(
     strategy_class: type,
     param_grid: Dict[str, List],
@@ -878,118 +954,329 @@ def comprehensive_robustness_test(
     alpha: float = 0.05,
     n_permutations: int = 1000,
     n_monkey_strategies: int = 1000,
-    random_state: Optional[int] = None
+    apply_lsm: bool = True,
+    random_state: Optional[int] = None,
+    dynamic_stepping: bool = True,
+    lookahead_period: int = 1,
+    commission_type: str = 'percentage'
 ) -> Dict[str, Any]:
     """
-    Run all 4 layers of robustness testing.
+    Run comprehensive 5-layer robustness testing for trading strategies.
     
-    Complete statistical validation pipeline:
-    1. Bar permutation test
-    2. Monkey test
-    3. Walk-forward test  
-    4. Walk-forward permutation test
+    Validation Layers (CORRECTED):
+    1. In-Sample Optimization (find best parameters)
+    2. In-Sample Permutation Test (test optimized strategy vs permuted data)
+    3. Walk-Forward Testing (out-of-sample validation)
+    4. Walk-Forward Permutation (OOS robustness)
+    5. LSM Position Sizing (final validation)
     
     Args:
-        strategy_class: Strategy class to validate
+        strategy_class: Strategy class to test
         param_grid: Parameter grid for optimization
-        data: OHLCV DataFrame
-        alpha: Significance level for all tests
+        data: Historical OHLC data
+        alpha: Significance level for statistical tests
         n_permutations: Permutations for permutation tests
-        n_monkey_strategies: Random strategies for monkey test
+        n_monkey_strategies: Number of random strategies for monkey test (optional)
+        apply_lsm: Whether to apply LSM position sizing as final validation
         random_state: Random seed for reproducibility
+        dynamic_stepping: Enable dynamic stepping in walk-forward phases ONLY
+        lookahead_period: Lookahead period for dynamic stepping
+        commission_type: Commission type ('percentage' or 'fixed')
         
     Returns:
-        Comprehensive results dictionary with recommendations
+        Comprehensive results dictionary with all validation layers
     """
     if random_state is not None:
         np.random.seed(random_state)
     
     results = {
         'strategy_class': strategy_class.__name__,
-        'data_period': f"{data.index[0].date()} to {data.index[-1].date()}",
-        'n_data_points': len(data),
-        'alpha': alpha
+        'param_grid': param_grid,
+        'alpha': alpha,
+        'n_permutations': n_permutations,
+        'n_monkey_strategies': n_monkey_strategies,
+        'apply_lsm': apply_lsm,
+        'dynamic_stepping': dynamic_stepping,
+        'lookahead_period': lookahead_period,
+        'commission_type': commission_type
     }
     
-    # Helper function to create strategy performance function
-    def create_strategy_performance_function(params):
-        def strategy_func(df):
-            strategy = strategy_class(params)
-            signals = strategy.generate_signals(df)
-            backtester = Backtester()
-            close_prices = _extract_close_price(df)
-            backtest = backtester.run_backtest(signals, close_prices)
+    # Import backtesting components
+    from .backtest import Backtester
+    from .optimization import StrategyOptimizer
+    
+    # DEDICATED CLEAN RUN: Get clean trade returns for LSM validation
+    # This prevents corruption from permutation/monkey tests
+    realized_trade_returns = None
+    best_in_sample_params = None
+    
+    # =========================================================================
+    # LAYER 1: IN-SAMPLE OPTIMIZATION
+    # =========================================================================
+    print("Running Layer 1: In-Sample Optimization...")
+    try:
+        # Initialize backtester WITHOUT dynamic stepping (Phase 1 = in-sample)
+        backtester_phase1 = Backtester(
+            dynamic_stepping=False,  # NO dynamic stepping in Phase 1
+            commission_type=commission_type
+        )
+        
+        # Run parameter optimization using StrategyOptimizer
+        optimizer = StrategyOptimizer(strategy_class, data, backtester_phase1)
+        optimization_result = optimizer.run_grid_search(param_grid, objective_metric='romad')
+        
+        if 'error' in optimization_result:
+            raise RuntimeError(f"In-sample optimization failed: {optimization_result['error']}")
+        
+        best_in_sample_params = optimization_result['best_params']
+        best_in_sample_performance = optimization_result['best_metric_value']
+        
+        # Collect clean trade returns for LSM validation
+        if apply_lsm:
+            best_strategy = strategy_class(best_in_sample_params)
+            signals = best_strategy.generate_signals(data)
             
-            if 'pl_array' in backtest and len(backtest['pl_array']) > 0:
-                return _calculate_performance_metrics(backtest, 'romad')
-            return 0
-        return strategy_func
+            # FIXED: Convert close prices to log returns for backtester
+            from .preprocessing import compute_log_returns
+            log_returns = compute_log_returns(data['Close'])
+            clean_backtest_result = backtester_phase1.run_backtest(signals, log_returns)
+            
+            if 'trade_returns' in clean_backtest_result and len(clean_backtest_result['trade_returns']) > 0:
+                clean_trade_returns = clean_backtest_result['trade_returns']
+                
+                if np.all(np.isfinite(clean_trade_returns)):
+                    realized_trade_returns = clean_trade_returns
+                    print(f"   Clean trade returns collected: {len(realized_trade_returns)} trades")
+                    print(f"   Trade returns range: [{np.min(realized_trade_returns):.6f}, {np.max(realized_trade_returns):.6f}]")
+                else:
+                    raise ValueError("Trade returns contain non-finite values")
+            else:
+                import warnings
+                warnings.warn("No trade returns generated - strategy may not be viable")
+                realized_trade_returns = None
+        
+        results['in_sample_optimization'] = {
+            'best_params': best_in_sample_params,
+            'best_performance': best_in_sample_performance,
+            'optimization_success': True,
+            'n_parameter_combinations': len(optimization_result.get('all_results', [])),
+            'metric_used': 'romad'
+        }
+        layer_1_pass = True
+        
+    except Exception as e:
+        print(f"Layer 1 failed: {e}")
+        results['in_sample_optimization'] = {'error': str(e), 'optimization_success': False}
+        layer_1_pass = False
+        best_in_sample_params = {key: values[0] for key, values in param_grid.items()}  # Fallback
     
-    # Layer 1: Bar Permutation Test
-    print("Running Layer 1: Bar Permutation Test...")
+    # =========================================================================
+    # LAYER 2: IN-SAMPLE PERMUTATION TEST
+    # =========================================================================
+    print("Running Layer 2: In-Sample Permutation Test...")
+    try:
+        if not best_in_sample_params:
+            raise RuntimeError("Cannot run permutation test without optimized parameters from Layer 1")
+        
+        # Get the best performance from Layer 1 for comparison
+        best_in_sample_performance = results['in_sample_optimization']['best_performance']
+        
+        # Create a function that optimizes parameters for each dataset (original or permuted)
+        def optimize_strategy_on_data(df):
+            try:
+                backtester_phase2 = Backtester(
+                    dynamic_stepping=False,  # NO dynamic stepping in Phase 2
+                    commission_type=commission_type
+                )
+                
+                # Run full parameter optimization on this dataset
+                optimizer = StrategyOptimizer(strategy_class, df, backtester_phase2)
+                optimization_result = optimizer.run_grid_search(param_grid, objective_metric='romad')
+                
+                if 'error' in optimization_result:
+                    return -np.inf  # Failed optimization
+                
+                return optimization_result['best_metric_value']
+            except Exception:
+                return -np.inf
+        
+        # Run bar permutation test with re-optimization for each permutation
+        print(f"   Re-optimizing parameters for {n_permutations} permuted datasets...")
+        bar_perm_result = bar_permutation_test(
+            optimize_strategy_on_data, data, n_permutations=n_permutations, 
+            alpha=alpha, random_state=random_state
+        )
+        
+        results['in_sample_permutation_test'] = bar_perm_result
+        layer_2_pass = bar_perm_result.is_significant
+        
+        print(f"   Original best performance: {best_in_sample_performance:.4f}")
+        print(f"   Permutation test p-value: {bar_perm_result.p_value:.4f}")
+        print(f"   Effect size (Cohen's d): {bar_perm_result.effect_size:.4f}")
+        
+    except Exception as e:
+        print(f"Layer 2 failed: {e}")
+        results['in_sample_permutation_test'] = {'error': str(e)}
+        layer_2_pass = False
     
-    # Use first parameter combination for permutation test
-    first_params = {key: values[0] for key, values in param_grid.items()}
-    strategy_func = create_strategy_performance_function(first_params)
+    # =========================================================================
+    # LAYER 3: WALK-FORWARD TESTING
+    # =========================================================================
+    print("Running Layer 3: Walk-Forward Testing...")
+    try:
+        # NOW we enable dynamic stepping for out-of-sample testing
+        wf_result = walk_forward_test(
+            strategy_class, param_grid, data, alpha=alpha,
+            dynamic_stepping=dynamic_stepping,  # Enable for OOS testing
+            lookahead_period=lookahead_period,
+            commission_type=commission_type
+            # Use default larger OOS sizes: train_size=150, step_size=80, min_oos_size=60
+        )
+        results['walk_forward_test'] = wf_result
+        
+        # Check if walk-forward test passed
+        consistency_test = wf_result.get('statistical_tests', {}).get('consistency_test', {})
+        layer_3_pass = consistency_test.get('is_significant', False) if consistency_test else False
+        
+    except Exception as e:
+        print(f"Layer 3 failed: {e}")
+        results['walk_forward_test'] = {'error': str(e)}
+        layer_3_pass = False
     
-    bar_perm_result = bar_permutation_test(
-        strategy_func, data, n_permutations, 'romad', alpha, random_state=random_state
-    )
-    results['bar_permutation_test'] = bar_perm_result
-    
-    # Layer 2: Monkey Test
-    print("Running Layer 2: Monkey Test...")
-    monkey_result = monkey_test(
-        strategy_func, data, n_monkey_strategies, 'romad', alpha, random_state=random_state
-    )
-    results['monkey_test'] = monkey_result
-    
-    # Layer 3: Walk-Forward Test
-    print("Running Layer 3: Walk-Forward Test...")
-    wf_result = walk_forward_test(
-        strategy_class, param_grid, data, metric='romad', alpha=alpha
-    )
-    results['walk_forward_test'] = wf_result
-    
-    # Layer 4: Walk-Forward Permutation Test
+    # =========================================================================
+    # LAYER 4: WALK-FORWARD PERMUTATION TEST
+    # =========================================================================
     print("Running Layer 4: Walk-Forward Permutation Test...")
-    wf_perm_result = walk_forward_permutation(
-        strategy_class, param_grid, data, 
-        n_permutations=min(100, n_permutations//10),  # Fewer permutations due to computational cost
-        metric='romad', alpha=alpha
-    )
-    results['walk_forward_permutation_test'] = wf_perm_result
+    try:
+        wf_perm_result = walk_forward_permutation(
+            strategy_class, param_grid, data, 
+            n_permutations=min(n_permutations, 100),  # Reduced for performance
+            alpha=alpha, random_state=random_state,
+            dynamic_stepping=dynamic_stepping,  # Enable for OOS testing
+            lookahead_period=lookahead_period,
+            commission_type=commission_type
+        )
+        results['walk_forward_permutation_test'] = wf_perm_result
+        
+        # Check if walk-forward permutation test passed
+        aggregate_analysis = wf_perm_result.get('aggregate_analysis', {})
+        layer_4_pass = aggregate_analysis.get('family_wise_significant', False)
+        
+    except Exception as e:
+        print(f"Layer 4 failed: {e}")
+        results['walk_forward_permutation_test'] = {'error': str(e)}
+        layer_4_pass = False
     
-    # Overall Assessment
-    layer_1_pass = bar_perm_result.is_significant
-    layer_2_pass = monkey_result['recommendation'] == 'PASS'
-    layer_3_pass = wf_result['recommendation'] == 'PASS'  
-    layer_4_pass = wf_perm_result['interpretation']['recommendation'] == 'PASS'
+    # =========================================================================
+    # LAYER 5: LSM POSITION SIZING (FINAL VALIDATION)
+    # =========================================================================
+    layer_5_pass = False
+    if apply_lsm and realized_trade_returns is not None and len(realized_trade_returns) > 0:
+        print("Running Layer 5: LSM Position Sizing Validation...")
+        try:
+            # Use the same backtester configuration as Phase 1 for position size calculation
+            backtester_lsm = Backtester(
+                dynamic_stepping=False,
+                commission_type=commission_type
+            )
+            position_size_per_trade = backtester_lsm.initial_capital * backtester_lsm.estimated_trade_size_pct
+            
+            lsm_result = lsm_validation_test(
+                realized_trade_returns=realized_trade_returns,
+                n_clusters=10,
+                max_dd_threshold=0.15,
+                use_car=True,
+                car_confidence=0.95,
+                position_size_per_trade=position_size_per_trade
+            )
+            results['lsm_validation_test'] = lsm_result
+            layer_5_pass = lsm_result.get('lsm_pass', False)
+            
+        except Exception as e:
+            print(f"Layer 5 failed: {e}")
+            results['lsm_validation_test'] = {'error': str(e)}
+            layer_5_pass = False
+    elif apply_lsm:
+        results['lsm_validation_test'] = {'error': 'No clean trade returns available for LSM validation'}
     
-    layers_passed = sum([layer_1_pass, layer_2_pass, layer_3_pass, layer_4_pass])
+    # =========================================================================
+    # OPTIONAL: MONKEY TEST (ADDITIONAL VALIDATION)
+    # =========================================================================
+    monkey_test_pass = False
+    if n_monkey_strategies > 0:
+        print("Running Optional: Monkey Test...")
+        try:
+            def strategy_func_monkey(df):
+                try:
+                    backtester_monkey = Backtester(
+                        dynamic_stepping=False,
+                        commission_type=commission_type
+                    )
+                    strategy = strategy_class(best_in_sample_params)
+                    signals = strategy.generate_signals(df)
+                    
+                    # FIXED: Convert close prices to log returns for backtester
+                    from .preprocessing import compute_log_returns
+                    log_returns = compute_log_returns(df['Close'])
+                    backtest_result = backtester_monkey.run_backtest(signals, log_returns)
+                    
+                    if 'trade_returns' in backtest_result and len(backtest_result['trade_returns']) > 0:
+                        return calculate_performance_metrics(np.array(backtest_result['trade_returns']), 'romad', 'log')
+                    else:
+                        import warnings
+                        warnings.warn("No trades generated in monkey test")
+                        return np.nan
+                except Exception as e:
+                    import warnings
+                    warnings.warn(f"Monkey test strategy failed: {e}")
+                    return np.nan
+            
+            monkey_result = monkey_test(
+                strategy_func_monkey, data, n_random_strategies=n_monkey_strategies,
+                alpha=alpha, random_state=random_state
+            )
+            results['monkey_test'] = monkey_result
+            monkey_test_pass = monkey_result.get('percentile_rank', 0) > 95  # Top 5%
+            
+        except Exception as e:
+            print(f"Optional monkey test failed: {e}")
+            results['monkey_test'] = {'error': str(e)}
     
-    results['overall_assessment'] = {
+    # =========================================================================
+    # CALCULATE OVERALL ASSESSMENT
+    # =========================================================================
+    layers_passed = sum([layer_1_pass, layer_2_pass, layer_3_pass, layer_4_pass, layer_5_pass])
+    total_layers = 5 if apply_lsm else 4
+    
+    # Enhanced rating system
+    if layers_passed == total_layers:
+        robustness_rating = "EXCELLENT"
+    elif layers_passed >= total_layers - 1:
+        robustness_rating = "GOOD"
+    elif layers_passed >= total_layers // 2:
+        robustness_rating = "FAIR"
+    elif layers_passed > 0:
+        robustness_rating = "POOR"
+    else:
+        robustness_rating = "FAILED"
+    
+    results.update({
         'layers_passed': layers_passed,
-        'total_layers': 4,
-        'pass_rate': layers_passed / 4,
-        'individual_results': {
-            'layer_1_bar_permutation': 'PASS' if layer_1_pass else 'FAIL',
-            'layer_2_monkey_test': 'PASS' if layer_2_pass else 'FAIL', 
-            'layer_3_walk_forward': 'PASS' if layer_3_pass else 'FAIL',
-            'layer_4_wf_permutation': 'PASS' if layer_4_pass else 'FAIL'
-        },
-        'robustness_rating': (
-            'EXCELLENT' if layers_passed == 4 else
-            'GOOD' if layers_passed == 3 else  
-            'FAIR' if layers_passed == 2 else
-            'POOR' if layers_passed == 1 else
-            'FAILED'
-        ),
-        'final_recommendation': 'DEPLOY' if layers_passed >= 3 else 'REJECT',
-        'confidence_level': 'HIGH' if layers_passed == 4 else 'MEDIUM' if layers_passed >= 2 else 'LOW'
-    }
+        'total_layers': total_layers,
+        'robustness_rating': robustness_rating,
+        'layer_1_in_sample_optimization': 'PASS' if layer_1_pass else 'FAIL',
+        'layer_2_in_sample_permutation': 'PASS' if layer_2_pass else 'FAIL',
+        'layer_3_walk_forward': 'PASS' if layer_3_pass else 'FAIL',
+        'layer_4_walk_forward_permutation': 'PASS' if layer_4_pass else 'FAIL',
+        'layer_5_lsm_validation': 'PASS' if layer_5_pass else 'FAIL' if apply_lsm else 'SKIPPED',
+        'optional_monkey_test': 'PASS' if monkey_test_pass else 'FAIL' if n_monkey_strategies > 0 else 'SKIPPED',
+        'deployment_ready': layers_passed >= (total_layers - 1),  # Allow 1 failure
+        'clean_trade_returns_collected': realized_trade_returns is not None if apply_lsm else 'N/A',
+        'optimization_performed': layer_1_pass,
+        'best_parameters_used': best_in_sample_params
+    })
     
-    return results 
+    return results
 
 
 def multipletests(pvals, alpha=0.05, method='fdr_bh', is_sorted=False, returnsorted=False):
