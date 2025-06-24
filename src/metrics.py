@@ -13,31 +13,37 @@ from typing import Union, Optional, List, Dict
 
 # Note: position_sizing imports moved inside functions to avoid circular imports
 
-def compute_hpr(pl_array: np.ndarray, f: float, BL: float) -> np.ndarray:
+def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> np.ndarray:
     """
-    Compute Holding Period Return (HPR) for each trade
+    Compute Holding Period Return (HPR) for each trade using log returns
     
     Args:
-        pl_array: Array of trade P/L values (signed)
-        f: Fraction of capital risked (0 < f < 1)
-        BL: Largest single-trade loss magnitude (positive value)
+        log_returns_array: Array of trade log returns (e.g., 0.02 for 2% return)
+        f: Fraction of capital risked (0 < f ≤ 1, where f=1 means 100% capital)
+        largest_log_loss: Largest single-trade log loss magnitude (positive value)
         
     Returns:
         Array of HPR values
         
     Formula:
-        HPR_i(f) = 1 + f * (PL_i / BL)
+        HPR_i(f) = 1 + f * (log_return_i / largest_log_loss)
+        
+    Example:
+        - log_return_i = 0.02 (2% gain)
+        - largest_log_loss = 0.05 (5% largest loss)
+        - f = 0.25 (25% of capital)
+        - HPR_i = 1 + 0.25 * (0.02 / 0.05) = 1 + 0.25 * 0.4 = 1.1
     """
-    if BL <= 0:
-        raise ValueError("BL must be positive")
-    if f <= 0 or f >= 1:
-        raise ValueError("f must be between 0 and 1")
+    if largest_log_loss <= 0:
+        raise ValueError("largest_log_loss must be positive")
+    if f <= 0 or f > 1:
+        raise ValueError("f must be between 0 and 1 (where f=1 means 100% capital)")
     
-    hpr = 1.0 + f * (pl_array / BL)
+    hpr = 1.0 + f * (log_returns_array / largest_log_loss)
     
     # Check for negative HPR values (capital goes to zero or negative)
     if np.any(hpr <= 0):
-        raise ValueError("HPR values must be positive. Reduce f or check P/L data.")
+        raise ValueError("HPR values must be positive. Reduce f or check log returns data.")
     
     return hpr
 
@@ -72,14 +78,14 @@ def geometric_mean(returns: Union[pd.Series, ArrayLike]) -> float:
     return float(np.prod(returns_array) ** (1.0 / len(returns_array)))
 
 
-def compute_ghpr(pl_array: np.ndarray, f: float, BL: float) -> float:
+def compute_ghpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
-    Compute traditional Geometric Holding Period Return (GHPR)
+    Compute traditional Geometric Holding Period Return (GHPR) using log returns
     
     Args:
-        pl_array: Array of trade P/L values
-        f: Fraction of capital risked
-        BL: Largest single-trade loss magnitude
+        log_returns_array: Array of trade log returns
+        f: Fraction of capital risked (where f=1 means 100% capital)
+        largest_log_loss: Largest single-trade log loss magnitude
         
     Returns:
         GHPR value (equal weighting)
@@ -87,23 +93,23 @@ def compute_ghpr(pl_array: np.ndarray, f: float, BL: float) -> float:
     Formula:
         GHPR(f) = [∏(i=1 to n) HPR_i(f)]^(1/n)
     """
-    hpr_array = compute_hpr(pl_array, f, BL)
+    hpr_array = compute_hpr(log_returns_array, f, largest_log_loss)
     return float(np.prod(hpr_array) ** (1.0 / len(hpr_array)))
 
 
 def compute_weighted_ghpr(
     scenario_combinations: List[Dict],
     f_vector: np.ndarray,
-    bl_vector: np.ndarray
+    largest_log_loss_vector: np.ndarray
 ) -> float:
     """
-    Enhanced GHPR using empirical probabilities:
+    Enhanced GHPR using empirical probabilities with log returns:
     GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
     
     Args:
         scenario_combinations: List of scenario dictionaries with joint probabilities
-        f_vector: Position size fractions for each system
-        bl_vector: Largest loss magnitudes for each system
+        f_vector: Position size fractions for each system (where f=1 means 100% capital)
+        largest_log_loss_vector: Largest log loss magnitudes for each system
         
     Returns:
         Weighted GHPR value
@@ -112,14 +118,15 @@ def compute_weighted_ghpr(
     - Each HPR is raised to the power of its empirical probability P_i
     - probₖ = ∏ᵢ P_i (joint probability from K-means clustering)
     - P_i = (trades in cluster i) / (total trades)
+    - scenario_values now contain log returns instead of dollar P&L
     
     This replaces equal weighting with realistic empirical weighting
     """
     ghpr = 1.0
     
     for combo in scenario_combinations:
-        # Calculate HPR for this joint scenario
-        hpr = 1.0 + np.sum(f_vector * (combo['scenario_values'] / bl_vector))
+        # Calculate HPR for this joint scenario using log returns
+        hpr = 1.0 + np.sum(f_vector * (combo['scenario_values'] / largest_log_loss_vector))
         
         # Each HPR raised to the power of its empirical probability
         if hpr > 0:
@@ -130,14 +137,14 @@ def compute_weighted_ghpr(
     return ghpr
 
 
-def time_weighted_return(pl_array: np.ndarray, f: float, BL: float) -> float:
+def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
-    Compute Time-Weighted Return (TWR)
+    Compute Time-Weighted Return (TWR) using log returns
     
     Args:
-        pl_array: Array of trade P/L values
-        f: Fraction of capital risked
-        BL: Largest single-trade loss magnitude
+        log_returns_array: Array of trade log returns
+        f: Fraction of capital risked (where f=1 means 100% capital)
+        largest_log_loss: Largest single-trade log loss magnitude
         
     Returns:
         TWR value
@@ -145,7 +152,7 @@ def time_weighted_return(pl_array: np.ndarray, f: float, BL: float) -> float:
     Formula:
         TWR(f) = ∏(i=1 to n) HPR_i(f)
     """
-    hpr_array = compute_hpr(pl_array, f, BL)
+    hpr_array = compute_hpr(log_returns_array, f, largest_log_loss)
     return float(np.prod(hpr_array))
 
 
@@ -363,43 +370,43 @@ def sharpe_ratio(returns: Union[pd.Series, ArrayLike], risk_free_rate: float = 0
 
 
 def compute_lsm_metrics(
-    pl_array: np.ndarray,
+    log_returns_array: np.ndarray,
     equity_curve: Union[pd.Series, ArrayLike],
     f: float,
-    BL: Optional[float] = None
+    largest_log_loss: Optional[float] = None
 ) -> dict:
     """
-    Compute comprehensive LSM metrics for a trading strategy
+    Compute comprehensive LSM metrics for a trading strategy using log returns
     
     Args:
-        pl_array: Array of trade P/L values
+        log_returns_array: Array of trade log returns
         equity_curve: Equity curve over time
-        f: Fraction of capital risked
-        BL: Largest single-trade loss magnitude (calculated if not provided)
+        f: Fraction of capital risked (where f=1 means 100% capital)
+        largest_log_loss: Largest single-trade log loss magnitude (calculated if not provided)
         
     Returns:
         Dictionary containing all LSM metrics
     """
-    if BL is None:
-        BL = float(-np.min(pl_array)) if np.min(pl_array) < 0 else 1.0
+    if largest_log_loss is None:
+        largest_log_loss = float(-np.min(log_returns_array)) if np.min(log_returns_array) < 0 else 1.0
     
     # Ensure equity_curve is numpy array
     curve_array = np.asarray(equity_curve.values if isinstance(equity_curve, pd.Series) else equity_curve)
     
-    # Compute LSM metrics
-    hpr_array = compute_hpr(pl_array, f, BL)
-    ghpr_value = compute_ghpr(pl_array, f, BL)
-    twr_value = time_weighted_return(pl_array, f, BL)
+    # Compute LSM metrics using log returns
+    hpr_array = compute_hpr(log_returns_array, f, largest_log_loss)
+    ghpr_value = compute_ghpr(log_returns_array, f, largest_log_loss)
+    twr_value = time_weighted_return(log_returns_array, f, largest_log_loss)
     egm_value = geometric_mean(hpr_array)
     max_dd_value = max_drawdown(curve_array)
     romad_value = romad(egm_value, max_dd_value)
-    pf_value = profit_factor(pl_array)
-    sharpe_value = sharpe_ratio(pl_array)
+    pf_value = profit_factor(log_returns_array)  # Note: profit_factor should handle log returns
+    sharpe_value = sharpe_ratio(log_returns_array)  # Note: sharpe_ratio should handle log returns
     
     return {
         'f_fraction': f,
-        'BL': BL,
-        'n_trades': len(pl_array),
+        'largest_log_loss': largest_log_loss,
+        'n_trades': len(log_returns_array),
         'hpr_mean': float(np.mean(hpr_array)),
         'ghpr': ghpr_value,
         'twr': twr_value,
@@ -413,7 +420,7 @@ def compute_lsm_metrics(
 
 
 def compute_portfolio_lsm_metrics(
-    pl_matrix: np.ndarray,
+    log_returns_matrix: np.ndarray,
     f_vector: np.ndarray,
     n_clusters: int = 10,
     use_car: bool = False,
@@ -421,11 +428,11 @@ def compute_portfolio_lsm_metrics(
     ruin_threshold: float = 0.5
 ) -> dict:
     """
-    LSM analysis for portfolio of trading systems using empirical distributions
+    LSM analysis for portfolio of trading systems using empirical distributions and log returns
     
     Args:
-        pl_matrix: 2D array where columns = systems, rows = trades
-        f_vector: Position size fractions for each system
+        log_returns_matrix: 2D array where columns = systems, rows = trades (log returns)
+        f_vector: Position size fractions for each system (where f=1 means 100% capital)
         n_clusters: Number of K-means clusters per system
         use_car: Whether to use CAR instead of MaxDD
         car_confidence: Confidence level for CAR calculation
@@ -448,44 +455,44 @@ def compute_portfolio_lsm_metrics(
     )
     
     # Ensure 2D matrix
-    if pl_matrix.ndim == 1:
-        pl_matrix = pl_matrix.reshape(-1, 1)
+    if log_returns_matrix.ndim == 1:
+        log_returns_matrix = log_returns_matrix.reshape(-1, 1)
     
-    n_trades, n_systems = pl_matrix.shape
+    n_trades, n_systems = log_returns_matrix.shape
     
-    # Calculate BL vector
-    bl_vector = np.array([
-        float(-np.min(pl_matrix[:, k])) if np.min(pl_matrix[:, k]) < 0 else 1.0
+    # Calculate largest log loss vector
+    largest_log_loss_vector = np.array([
+        float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
         for k in range(n_systems)
     ])
     
     # Create empirical distributions
     distributions = []
     for k in range(n_systems):
-        dist = create_empirical_distribution(pl_matrix[:, k], n_clusters)
+        dist = create_empirical_distribution(log_returns_matrix[:, k], n_clusters)
         distributions.append(dist)
     
     # Generate scenario combinations
     scenario_combinations = generate_scenario_combinations(distributions)
     
     # Calculate weighted GHPR
-    weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, bl_vector)
+    weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
     
     # Simulate portfolio equity curve
-    equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, bl_vector)
+    equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, largest_log_loss_vector)
     
     # Calculate portfolio metrics
     max_dd_value = max_drawdown(equity_curve)
     
-    # Calculate portfolio P&L for Vince analysis
-    portfolio_pl = np.sum(pl_matrix * f_vector, axis=1)  # Weighted portfolio P&L per trade
-    portfolio_pl_series = pd.Series(portfolio_pl)
+    # Calculate portfolio log returns for Vince analysis
+    portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
+    portfolio_log_returns_series = pd.Series(portfolio_log_returns)
     
     if use_car:
         vince_result = vince_drawdown_risk(
-            portfolio_pl_series, 
+            portfolio_log_returns_series, 
             confidence=car_confidence,
-            returns=False,  # P&L values, not returns
+            returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold
         )
         risk_metric = vince_result['car']
@@ -508,7 +515,7 @@ def compute_portfolio_lsm_metrics(
         'n_scenarios': len(scenario_combinations),
         'n_systems': n_systems,
         'f_vector': f_vector,
-        'bl_vector': bl_vector,
+        'largest_log_loss_vector': largest_log_loss_vector,
         'total_return': (equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
         'vince_rrr': vince_rrr,
         'ruin_risk': ruin_risk,
@@ -516,24 +523,27 @@ def compute_portfolio_lsm_metrics(
     }
 
 
-def simulate_equity_curve(pl_array: np.ndarray, f: float, BL: float, initial_capital: float = 10000) -> np.ndarray:
+def simulate_equity_curve(log_returns_array: np.ndarray, f: float, largest_log_loss: float, initial_capital: float = 10000) -> np.ndarray:
     """
-    Simulate equity curve from P/L array using LSM
+    Simulate equity curve from log returns using position sizing
     
     Args:
-        pl_array: Array of trade P/L values
-        f: Fraction of capital risked
-        BL: Largest single-trade loss magnitude
+        log_returns_array: Array of trade log returns
+        f: Position size fraction (where f=1 means 100% capital)
+        largest_log_loss: Largest single-trade log loss magnitude
         initial_capital: Starting capital
         
     Returns:
         Array of equity values over time
     """
-    hpr_array = compute_hpr(pl_array, f, BL)
-    equity_curve = initial_capital * np.cumprod(hpr_array)
+    hpr_array = compute_hpr(log_returns_array, f, largest_log_loss)
+    equity_curve = np.zeros(len(hpr_array) + 1)
+    equity_curve[0] = initial_capital
     
-    # Prepend initial capital
-    return np.concatenate([[initial_capital], equity_curve])
+    for i, hpr in enumerate(hpr_array):
+        equity_curve[i + 1] = equity_curve[i] * hpr
+    
+    return equity_curve
 
 
 def calculate_romad_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = 'log') -> float:

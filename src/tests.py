@@ -20,12 +20,20 @@ import numpy as np
 from scipy import stats
 
 # Import our modules
-from .strategies import Strategy
-from .backtest import Backtester
-from .optimization import StrategyOptimizer
-from .metrics import compute_lsm_metrics, calculate_performance_metrics, simulate_equity_curve
-from .preprocessing import compute_log_returns
-from .position_sizing import find_optimal_f
+try:
+    from .strategies import Strategy
+    from .backtest import Backtester
+    from .optimization import StrategyOptimizer
+    from .metrics import compute_lsm_metrics, calculate_performance_metrics, simulate_equity_curve
+    from .preprocessing import compute_log_returns
+    from .position_sizing import find_optimal_f
+except ImportError:
+    from strategies import Strategy
+    from backtest import Backtester
+    from optimization import StrategyOptimizer
+    from metrics import compute_lsm_metrics, calculate_performance_metrics, simulate_equity_curve
+    from preprocessing import compute_log_returns
+    from position_sizing import find_optimal_f
 
 
 # =============================================================================
@@ -883,114 +891,256 @@ def walk_forward_permutation(
     }
 
 
-def lsm_validation_test(
-    realized_trade_returns: np.ndarray,
+def walk_forward_position_sizing(
+    strategy_class: type,
+    param_grid: Dict[str, List],
+    data: pd.DataFrame,
+    train_size: int = 150,
+    step_size: int = 80,
+    window_type: WindowType = WindowType.INCREMENTAL,
+    min_trades_for_sizing: int = 30,
     n_clusters: int = 10,
     max_dd_threshold: float = 0.15,
     use_car: bool = True,
     car_confidence: float = 0.95,
     ruin_threshold: float = 0.5,
-    f_bounds: Tuple[float, float] = (0.01, 0.5),
-    position_size_per_trade: float = 1000.0  # Add position size parameter
+    f_bounds: Tuple[float, float] = (0.01, 1.0),
+    commission_type: str = 'percentage'
 ) -> Dict[str, Any]:
     """
-    Phase 5: LSM Position Sizing Validation
+    Walk-forward testing with integrated position sizing as phase 5 validation.
     
-    Final validation phase that applies Leverage Space Model sizing to realized trade returns
-    from phases 1-4. Uses empirical distribution modeling with K-means clustering.
+    Process for each OOS period:
+    1. Optimize strategy parameters on in-sample data (phases 1-4)
+    2. Collect accumulated log returns from all previous in-sample periods
+    3. Calculate optimal f using accumulated returns (never using OOS data)
+    4. Apply optimal f to OOS trades and compare with f=1 (100% capital) performance
+    5. Track both sized and unsized OOS performance
     
     Args:
-        realized_trade_returns: Array of realized trade returns (log returns) including all costs from phases 1-4
-        n_clusters: Number of K-means clusters for empirical distribution
+        strategy_class: Strategy class to test
+        param_grid: Parameter grid for optimization
+        data: Historical OHLC data
+        train_size: Initial training window size
+        step_size: Step size for moving forward
+        window_type: FIXED (sliding) or INCREMENTAL (expanding)
+        min_trades_for_sizing: Minimum number of trades before applying position sizing
+        n_clusters: K-means clusters for empirical distribution
         max_dd_threshold: Maximum drawdown threshold for risk constraint
         use_car: Use Vince CAR instead of MaxDD for risk assessment
         car_confidence: Confidence level for CAR calculation
         ruin_threshold: Ruin probability threshold
-        f_bounds: Bounds for position sizing optimization
-        position_size_per_trade: Position size in dollars used for each trade
+        f_bounds: (min_f, max_f) bounds for position sizes (max=1.0 means 100% capital)
+        commission_type: Commission type ('percentage' or 'fixed')
         
     Returns:
-        Dictionary with LSM validation results and optimal position sizing
+        Dictionary with walk-forward position sizing results including:
+        - oos_results: List with both sized and unsized performance for each period
+        - accumulated_trades: Progressive accumulation of in-sample trades
+        - position_sizing_evolution: How optimal f evolves over time
     """
-    try:
-        # Convert log returns to actual P&L values in dollars
-        # For small returns: P&L ≈ log_return × position_size
-        # For larger returns: P&L = position_size × (exp(log_return) - 1)
-        pl_values = position_size_per_trade * (np.exp(realized_trade_returns) - 1)
+    # Initialize enhanced backtester (no dynamic stepping for in-sample optimization)
+    backtester_train = Backtester(
+        dynamic_stepping=False,
+        commission_type=commission_type
+    )
+    
+    # Initialize backtester with dynamic stepping for OOS testing
+    backtester_oos = Backtester(
+        dynamic_stepping=True,
+        commission_type=commission_type
+    )
+    
+    n_data = len(data)
+    oos_results = []
+    accumulated_log_returns = []  # Accumulate log returns for position sizing
+    position_sizing_evolution = []
+    
+    # Calculate walk-forward splits
+    current_pos = train_size
+    
+    while current_pos + step_size <= n_data:
+        # Define training window
+        if window_type == WindowType.FIXED:
+            # Fixed size sliding window
+            train_start = current_pos - train_size
+            train_end = current_pos
+        else:  # INCREMENTAL
+            # Expanding window from beginning
+            train_start = 0
+            train_end = current_pos
         
-        print(f"Debug conversion - Log returns range: [{np.min(realized_trade_returns):.6f}, {np.max(realized_trade_returns):.6f}]")
-        print(f"Debug conversion - P&L values range: [${np.min(pl_values):.2f}, ${np.max(pl_values):.2f}]")
-        print(f"Debug conversion - Position size per trade: ${position_size_per_trade:.2f}")
+        # Define OOS window
+        oos_start = current_pos
+        oos_end = min(current_pos + step_size, n_data)
         
-        # Reshape for position sizing if single system
-        if pl_values.ndim == 1:
-            pl_matrix = pl_values.reshape(-1, 1)
-        else:
-            pl_matrix = pl_values
+        # Split data
+        train_data = data.iloc[train_start:train_end].copy()
+        oos_data = data.iloc[oos_start:oos_end].copy()
         
-        # Apply LSM position sizing optimization
-        lsm_result = find_optimal_f(
-            pl_matrix=pl_matrix,
-            n_clusters=n_clusters,
-            max_dd_threshold=max_dd_threshold,
-            f_bounds=f_bounds,
-            use_car=use_car,
-            car_confidence=car_confidence,
-            ruin_threshold=ruin_threshold,
-            optimization_method='genetic' if pl_matrix.shape[1] > 1 else 'scipy'
-        )
+        # Optimize parameters on training data
+        optimizer = StrategyOptimizer(strategy_class, train_data, backtester_train)
+        optimization_result = optimizer.run_grid_search(param_grid, objective_metric='romad')
         
-        # Extract results
-        success = lsm_result.get('success', False)
-        optimal_f = lsm_result.get('optimal_f_vector', [0.0])[0] if success else 0.0
-        optimal_ghpr = lsm_result.get('optimal_ghpr', 0.0)
-        constraint_satisfied = lsm_result.get('constraint_satisfied', False)
+        if 'error' in optimization_result:
+            raise RuntimeError(f"Optimization failed at position {current_pos}: {optimization_result['error']}")
         
-        # Generate final metrics if optimization succeeded
-        final_metrics = {}
-        if success and optimal_f > 0:
-            trade_pl = pl_matrix[:, 0]  # Single system P&L in dollars
-            biggest_loss = -np.min(trade_pl[trade_pl < 0]) if np.any(trade_pl < 0) else 1.0
+        # Collect in-sample trade returns for position sizing
+        best_params = optimization_result['best_params']
+        train_strategy = strategy_class(best_params)
+        train_signals = train_strategy.generate_signals(train_data)
+        train_log_returns = compute_log_returns(train_data['Close'])
+        train_backtest = backtester_train.run_backtest(train_signals, train_log_returns)
+        
+        # Accumulate trade returns for position sizing (no future data leakage)
+        if 'trade_returns' in train_backtest and len(train_backtest['trade_returns']) > 0:
+            period_trades = np.array(train_backtest['trade_returns'])
+            accumulated_log_returns.extend(period_trades)
+        
+        # Calculate optimal f if we have enough accumulated trades
+        optimal_f = 1.0  # Default to no position sizing
+        position_sizing_success = False
+        
+        if len(accumulated_log_returns) >= min_trades_for_sizing:
+            try:
+                # Convert to numpy array for position sizing
+                log_returns_array = np.array(accumulated_log_returns)
+                
+                # Apply position sizing using accumulated data only
+                try:
+                    from .position_sizing import find_optimal_f
+                except ImportError:
+                    from position_sizing import find_optimal_f
+                sizing_result = find_optimal_f(
+                    log_returns_matrix=log_returns_array.reshape(-1, 1),  # Single system
+                    n_clusters=n_clusters,
+                    max_dd_threshold=max_dd_threshold,
+                    f_bounds=f_bounds,
+                    use_car=use_car,
+                    car_confidence=car_confidence,
+                    ruin_threshold=ruin_threshold,
+                    optimization_method='scipy'  # Single system, use scipy
+                )
+                
+                if sizing_result.get('success', False) and sizing_result.get('constraint_satisfied', False):
+                    optimal_f = sizing_result['optimal_f_vector'][0]
+                    position_sizing_success = True
+                
+            except Exception as e:
+                print(f"Position sizing failed for period {len(oos_results) + 1}: {e}")
+                optimal_f = 1.0
+        
+        # Test optimized strategy on OOS data
+        oos_strategy = strategy_class(best_params)
+        oos_signals = oos_strategy.generate_signals(oos_data)
+        oos_log_returns = compute_log_returns(oos_data['Close'])
+        oos_backtest = backtester_oos.run_backtest(oos_signals, oos_log_returns)
+        
+        # Calculate OOS performance - DUAL RESULTS
+        unsized_performance = np.nan
+        sized_performance = np.nan
+        
+        if 'trade_returns' in oos_backtest and len(oos_backtest['trade_returns']) > 0:
+            oos_trade_returns = np.array(oos_backtest['trade_returns'])
             
-            # Simulate equity curve with optimal f
-            equity_curve = simulate_equity_curve(trade_pl, optimal_f, biggest_loss)
-            final_metrics = compute_lsm_metrics(trade_pl, equity_curve, optimal_f, biggest_loss)
+            # UNSIZED PERFORMANCE (f=1, pure returns without capital considerations)
+            unsized_performance = calculate_performance_metrics(oos_trade_returns, 'romad', 'log')
+            
+            # SIZED PERFORMANCE (with optimal f applied)
+            if position_sizing_success and optimal_f != 1.0:
+                # Apply position sizing to OOS returns
+                largest_log_loss = float(-np.min(accumulated_log_returns)) if np.min(accumulated_log_returns) < 0 else 1.0
+                
+                # Calculate sized HPRs for OOS trades
+                try:
+                    from .metrics import compute_hpr
+                except ImportError:
+                    from metrics import compute_hpr
+                sized_hprs = compute_hpr(oos_trade_returns, optimal_f, largest_log_loss)
+                
+                # Convert HPRs back to log returns for metric calculation
+                sized_log_returns = np.log(sized_hprs)
+                sized_performance = calculate_performance_metrics(sized_log_returns, 'romad', 'log')
+            else:
+                # If no position sizing applied, sized = unsized
+                sized_performance = unsized_performance
         
-        # Determine if LSM validation passes
-        lsm_pass = (
-            success and 
-            constraint_satisfied and 
-            optimal_f > 0.01 and  # Minimum viable position size
-            optimal_ghpr > 1.0    # Positive expected geometric return
-        )
-        
-        return {
-            'lsm_optimization_success': success,
+        # Store results with dual performance metrics
+        period_result = {
+            'period': len(oos_results) + 1,
+            'train_start': train_start,
+            'train_end': train_end,
+            'oos_start': oos_start,
+            'oos_end': oos_end,
+            'train_size': train_end - train_start,
+            'oos_size': oos_end - oos_start,
+            'best_params': best_params,
+            'train_performance': optimization_result['best_metric_value'],
+            'accumulated_trades_count': len(accumulated_log_returns),
+            'position_sizing_applied': position_sizing_success,
             'optimal_f': optimal_f,
-            'optimal_ghpr': optimal_ghpr,
-            'constraint_satisfied': constraint_satisfied,
-            'final_metrics': final_metrics,
-            'lsm_pass': lsm_pass,
-            'n_clusters_used': n_clusters,
-            'risk_threshold': max_dd_threshold,
-            'use_car': use_car,
-            'position_size_used': position_size_per_trade,
-            'pl_values_range': f"[${np.min(pl_values):.2f}, ${np.max(pl_values):.2f}]",
-            'full_lsm_result': lsm_result
+            # DUAL RESULTS - SEPARATE SECTIONS
+            'unsized_performance': unsized_performance,  # Pure returns (f=1)
+            'sized_performance': sized_performance,      # With position sizing
+            'sizing_benefit': sized_performance - unsized_performance if np.isfinite(sized_performance) and np.isfinite(unsized_performance) else np.nan
         }
         
-    except ImportError as e:
-        return {
-            'lsm_optimization_success': False,
-            'error': f"LSM dependencies not available: {e}",
-            'lsm_pass': False
+        oos_results.append(period_result)
+        
+        # Track position sizing evolution
+        position_sizing_evolution.append({
+            'period': len(oos_results),
+            'accumulated_trades': len(accumulated_log_returns),
+            'optimal_f': optimal_f,
+            'position_sizing_success': position_sizing_success
+        })
+        
+        current_pos += step_size
+    
+    # Calculate summary statistics
+    valid_unsized = [r['unsized_performance'] for r in oos_results if np.isfinite(r['unsized_performance'])]
+    valid_sized = [r['sized_performance'] for r in oos_results if np.isfinite(r['sized_performance'])]
+    valid_benefits = [r['sizing_benefit'] for r in oos_results if np.isfinite(r['sizing_benefit'])]
+    
+    summary_stats = {
+        'total_periods': len(oos_results),
+        'periods_with_trades': len(valid_unsized),
+        'periods_with_sizing': sum(1 for r in oos_results if r['position_sizing_applied']),
+        'unsized_performance': {
+            'mean': np.mean(valid_unsized) if valid_unsized else np.nan,
+            'std': np.std(valid_unsized) if len(valid_unsized) > 1 else np.nan,
+            'min': np.min(valid_unsized) if valid_unsized else np.nan,
+            'max': np.max(valid_unsized) if valid_unsized else np.nan
+        },
+        'sized_performance': {
+            'mean': np.mean(valid_sized) if valid_sized else np.nan,
+            'std': np.std(valid_sized) if len(valid_sized) > 1 else np.nan,
+            'min': np.min(valid_sized) if valid_sized else np.nan,
+            'max': np.max(valid_sized) if valid_sized else np.nan
+        },
+        'sizing_benefits': {
+            'mean': np.mean(valid_benefits) if valid_benefits else np.nan,
+            'positive_periods': sum(1 for b in valid_benefits if b > 0),
+            'negative_periods': sum(1 for b in valid_benefits if b < 0),
+            'total_benefit': np.sum(valid_benefits) if valid_benefits else np.nan
         }
-    except Exception as e:
-        return {
-            'lsm_optimization_success': False,
-            'error': f"LSM validation failed: {e}",
-            'lsm_pass': False
-        }
+    }
+    
+    return {
+        'strategy_class': strategy_class.__name__,
+        'param_grid': param_grid,
+        'window_type': window_type.value,
+        'min_trades_for_sizing': min_trades_for_sizing,
+        'n_clusters': n_clusters,
+        'max_dd_threshold': max_dd_threshold,
+        'use_car': use_car,
+        'oos_results': oos_results,
+        'position_sizing_evolution': position_sizing_evolution,
+        'summary_stats': summary_stats,
+        'total_accumulated_trades': len(accumulated_log_returns),
+        'final_optimal_f': position_sizing_evolution[-1]['optimal_f'] if position_sizing_evolution else 1.0,
+        'recommendation': 'PASS' if summary_stats['sizing_benefits']['mean'] > 0 else 'FAIL'
+    }
 
 
 def comprehensive_robustness_test(
@@ -1000,19 +1150,19 @@ def comprehensive_robustness_test(
     alpha: float = 0.05,
     n_permutations: int = 1000,
     n_monkey_strategies: int = 1000,
-    apply_lsm: bool = True,
+    apply_position_sizing: bool = True,
     random_state: Optional[int] = None,
     commission_type: str = 'percentage'
 ) -> Dict[str, Any]:
     """
     Run comprehensive 5-layer robustness testing for trading strategies.
     
-    Validation Layers (CORRECTED):
+    Validation Layers (UPDATED):
     1. In-Sample Optimization (find best parameters)
     2. In-Sample Permutation Test (test optimized strategy vs permuted data)
     3. Walk-Forward Testing (out-of-sample validation)
     4. Walk-Forward Permutation (OOS robustness)
-    5. LSM Position Sizing (final validation)
+    5. Walk-Forward Position Sizing (integrated position sizing validation)
     
     Args:
         strategy_class: Strategy class to test
@@ -1021,7 +1171,7 @@ def comprehensive_robustness_test(
         alpha: Significance level for statistical tests
         n_permutations: Permutations for permutation tests
         n_monkey_strategies: Number of random strategies for monkey test (optional)
-        apply_lsm: Whether to apply LSM position sizing as final validation
+        apply_position_sizing: Whether to apply walk-forward position sizing as final validation
         random_state: Random seed for reproducibility
         commission_type: Commission type ('percentage' or 'fixed')
         
@@ -1037,13 +1187,10 @@ def comprehensive_robustness_test(
         'alpha': alpha,
         'n_permutations': n_permutations,
         'n_monkey_strategies': n_monkey_strategies,
-        'apply_lsm': apply_lsm,
+        'apply_position_sizing': apply_position_sizing,
         'commission_type': commission_type
     }
     
-    # DEDICATED CLEAN RUN: Get clean trade returns for LSM validation
-    # This prevents corruption from permutation/monkey tests
-    realized_trade_returns = None
     best_in_sample_params = None
     
     # =========================================================================
@@ -1066,28 +1213,6 @@ def comprehensive_robustness_test(
         
         best_in_sample_params = optimization_result['best_params']
         best_in_sample_performance = optimization_result['best_metric_value']
-        
-        # Collect clean trade returns for LSM validation
-        if apply_lsm:
-            best_strategy = strategy_class(best_in_sample_params)
-            signals = best_strategy.generate_signals(data)
-            
-            # FIXED: Convert close prices to log returns for backtester
-            log_returns = compute_log_returns(data['Close'])
-            clean_backtest_result = backtester_phase1.run_backtest(signals, log_returns)
-            
-            if 'trade_returns' in clean_backtest_result and len(clean_backtest_result['trade_returns']) > 0:
-                clean_trade_returns = clean_backtest_result['trade_returns']
-                
-                if np.all(np.isfinite(clean_trade_returns)):
-                    realized_trade_returns = clean_trade_returns
-                    print(f"   Clean trade returns collected: {len(realized_trade_returns)} trades")
-                    print(f"   Trade returns range: [{np.min(realized_trade_returns):.6f}, {np.max(realized_trade_returns):.6f}]")
-                else:
-                    raise ValueError("Trade returns contain non-finite values")
-            else:
-                warnings.warn("No trade returns generated - strategy may not be viable")
-                realized_trade_returns = None
         
         results['in_sample_optimization'] = {
             'best_params': best_in_sample_params,
@@ -1186,36 +1311,40 @@ def comprehensive_robustness_test(
         layer_4_pass = False
     
     # =========================================================================
-    # LAYER 5: LSM POSITION SIZING (FINAL VALIDATION)
+    # LAYER 5: WALK-FORWARD POSITION SIZING (FINAL VALIDATION)
     # =========================================================================
     layer_5_pass = False
-    if apply_lsm and realized_trade_returns is not None and len(realized_trade_returns) > 0:
-        print("Running Layer 5: LSM Position Sizing Validation...")
+    if apply_position_sizing:
+        print("Running Layer 5: Walk-Forward Position Sizing Validation...")
         try:
-            # Use the same backtester configuration as Phase 1 for position size calculation
-            backtester_lsm = Backtester(
-                dynamic_stepping=False,
-                commission_type=commission_type
-            )
-            position_size_per_trade = backtester_lsm.initial_capital * backtester_lsm.estimated_trade_size_pct
-            
-            lsm_result = lsm_validation_test(
-                realized_trade_returns=realized_trade_returns,
+            wf_position_sizing_result = walk_forward_position_sizing(
+                strategy_class=strategy_class,
+                param_grid=param_grid,
+                data=data,
+                train_size=150,
+                step_size=80,
+                window_type=WindowType.INCREMENTAL,
+                min_trades_for_sizing=30,
                 n_clusters=10,
                 max_dd_threshold=0.15,
                 use_car=True,
-                car_confidence=0.95,
-                position_size_per_trade=position_size_per_trade
+                commission_type=commission_type
             )
-            results['lsm_validation_test'] = lsm_result
-            layer_5_pass = lsm_result.get('lsm_pass', False)
+            results['walk_forward_position_sizing'] = wf_position_sizing_result
+            
+            # Check if position sizing validation passed
+            layer_5_pass = wf_position_sizing_result.get('recommendation') == 'PASS'
+            
+            print(f"   Position sizing periods: {wf_position_sizing_result['summary_stats']['periods_with_sizing']}")
+            print(f"   Mean sizing benefit: {wf_position_sizing_result['summary_stats']['sizing_benefits']['mean']:.4f}")
+            print(f"   Final optimal f: {wf_position_sizing_result['final_optimal_f']:.3f}")
             
         except Exception as e:
             print(f"Layer 5 failed: {e}")
-            results['lsm_validation_test'] = {'error': str(e)}
+            results['walk_forward_position_sizing'] = {'error': str(e)}
             layer_5_pass = False
-    elif apply_lsm:
-        results['lsm_validation_test'] = {'error': 'No clean trade returns available for LSM validation'}
+    else:
+        results['walk_forward_position_sizing'] = {'skipped': True}
     
     # =========================================================================
     # OPTIONAL: MONKEY TEST (ADDITIONAL VALIDATION)
@@ -1243,7 +1372,7 @@ def comprehensive_robustness_test(
     # CALCULATE OVERALL ASSESSMENT
     # =========================================================================
     layers_passed = sum([layer_1_pass, layer_2_pass, layer_3_pass, layer_4_pass, layer_5_pass])
-    total_layers = 5 if apply_lsm else 4
+    total_layers = 5 if apply_position_sizing else 4
     
     # Enhanced rating system
     if layers_passed == total_layers:
@@ -1265,10 +1394,9 @@ def comprehensive_robustness_test(
         'layer_2_in_sample_permutation': 'PASS' if layer_2_pass else 'FAIL',
         'layer_3_walk_forward': 'PASS' if layer_3_pass else 'FAIL',
         'layer_4_walk_forward_permutation': 'PASS' if layer_4_pass else 'FAIL',
-        'layer_5_lsm_validation': 'PASS' if layer_5_pass else 'FAIL' if apply_lsm else 'SKIPPED',
+        'layer_5_walk_forward_position_sizing': 'PASS' if layer_5_pass else 'FAIL' if apply_position_sizing else 'SKIPPED',
         'optional_monkey_test': 'PASS' if monkey_test_pass else 'FAIL' if n_monkey_strategies > 0 else 'SKIPPED',
         'deployment_ready': layers_passed >= (total_layers - 1),  # Allow 1 failure
-        'clean_trade_returns_collected': realized_trade_returns is not None if apply_lsm else 'N/A',
         'optimization_performed': layer_1_pass,
         'best_parameters_used': best_in_sample_params
     })

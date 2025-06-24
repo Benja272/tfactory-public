@@ -43,8 +43,7 @@ class StrategyOptimizer:
     def run_grid_search(
         self,
         param_grid: Dict[str, List[Any]],
-        objective_metric: str = 'romad',
-        fixed_f: float = 0.1
+        objective_metric: str = 'romad'
     ) -> Dict[str, Any]:
         """
         Performs a grid search to find the optimal parameters for the strategy.
@@ -53,7 +52,6 @@ class StrategyOptimizer:
             param_grid (Dict[str, List[Any]]): A dictionary where keys are parameter names
                                               and values are lists of parameter values to test.
             objective_metric (str): The metric from the backtest results to optimize for (e.g., 'romad').
-            fixed_f (float): A fixed 'f' value to use for calculating LSM metrics for fair comparison.
 
         Returns:
             Dict[str, Any]: A dictionary containing the best parameters, the best metric value,

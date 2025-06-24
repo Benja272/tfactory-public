@@ -83,7 +83,6 @@ class Backtester:
         slippage: Optional[float] = None,
         commission: Optional[float] = None,
         commission_type: Optional[str] = None,
-        exit_logic: Optional[Callable] = None
     ) -> Dict[str, Any]:
         """
         Enhanced backtest working with logarithmic differences
@@ -114,7 +113,7 @@ class Backtester:
                 aligned_signals, aligned_log_returns, commission_type, slippage
             )
         else:
-            results = self._simple_backtest(aligned_signals, aligned_log_returns, commission, commission_type, slippage)
+            results = self._simple_backtest(aligned_signals, aligned_log_returns, commission, slippage)
         
         return results
     
@@ -273,7 +272,6 @@ class Backtester:
         signals: pd.Series,
         log_returns: pd.Series,
         commission: float,
-        commission_type: str,
         slippage: float
     ) -> Dict[str, Any]:
         """

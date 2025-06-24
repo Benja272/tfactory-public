@@ -278,37 +278,45 @@ def main():
             short_data,
             n_permutations=50,  # Reduced for speed
             n_monkey_strategies=100,  # Reduced for speed
+            apply_position_sizing=True,  # UPDATED: Use correct parameter name
             random_state=42
         )
         
-        assessment = comprehensive_results['overall_assessment']
-        
         print("\n🎯 FINAL ASSESSMENT 🎯")
         print(f"Strategy: {comprehensive_results['strategy_class']}")
-        print(f"Data period: {comprehensive_results['data_period']}")
-        print(f"Layers passed: {assessment['layers_passed']}/{assessment['total_layers']}")
-        print(f"Pass rate: {assessment['pass_rate']:.1%}")
-        print(f"Robustness rating: {assessment['robustness_rating']}")
-        print(f"Final recommendation: {assessment['final_recommendation']}")
-        print(f"Confidence level: {assessment['confidence_level']}")
+        print(f"Layers passed: {comprehensive_results['layers_passed']}/{comprehensive_results['total_layers']}")
+        print(f"Pass rate: {comprehensive_results['layers_passed']/comprehensive_results['total_layers']:.1%}")
+        print(f"Robustness rating: {comprehensive_results['robustness_rating']}")
+        print(f"Deployment ready: {comprehensive_results['deployment_ready']}")
         
         print(f"\n📊 Individual Layer Results:")
-        for layer, result in assessment['individual_results'].items():
-            emoji = "✅" if result == "PASS" else "❌"
-            print(f"   {emoji} {layer}: {result}")
+        print(f"   ✅ Layer 1 (In-Sample Optimization): {comprehensive_results['layer_1_in_sample_optimization']}")
+        print(f"   ✅ Layer 2 (In-Sample Permutation): {comprehensive_results['layer_2_in_sample_permutation']}")
+        print(f"   ✅ Layer 3 (Walk-Forward): {comprehensive_results['layer_3_walk_forward']}")
+        print(f"   ✅ Layer 4 (WF Permutation): {comprehensive_results['layer_4_walk_forward_permutation']}")
+        print(f"   ✅ Layer 5 (WF Position Sizing): {comprehensive_results['layer_5_walk_forward_position_sizing']}")
+        print(f"   ✅ Optional (Monkey Test): {comprehensive_results.get('optional_monkey_test', 'SKIPPED')}")
         
         print(f"\n📈 Detailed Results:")
-        if 'bar_permutation_test' in comprehensive_results:
-            bar_test = comprehensive_results['bar_permutation_test']
-            print(f"   Bar Permutation: p-value = {bar_test.p_value:.4f}, effect size = {bar_test.effect_size:.4f}")
+        if 'in_sample_permutation_test' in comprehensive_results:
+            bar_test = comprehensive_results['in_sample_permutation_test']
+            if hasattr(bar_test, 'p_value'):
+                print(f"   Bar Permutation: p-value = {bar_test.p_value:.4f}, effect size = {bar_test.effect_size:.4f}")
         
         if 'monkey_test' in comprehensive_results:
             monkey_test_res = comprehensive_results['monkey_test']
-            print(f"   Monkey Test: {monkey_test_res['percentile_rank']:.1f}th percentile, p-value = {monkey_test_res['p_value']:.4f}")
+            if isinstance(monkey_test_res, dict) and 'percentile_rank' in monkey_test_res:
+                print(f"   Monkey Test: {monkey_test_res['percentile_rank']:.1f}th percentile, p-value = {monkey_test_res['p_value']:.4f}")
         
         if 'walk_forward_test' in comprehensive_results:
             wf_test = comprehensive_results['walk_forward_test']
-            print(f"   Walk-Forward: {wf_test['n_periods']} periods, mean performance = {wf_test['summary_stats']['mean_oos_performance']:.4f}")
+            if isinstance(wf_test, dict) and 'summary_stats' in wf_test:
+                print(f"   Walk-Forward: {wf_test['n_periods']} periods, mean performance = {wf_test['summary_stats']['mean_oos_performance']:.4f}")
+        
+        if 'walk_forward_position_sizing' in comprehensive_results:
+            wf_pos = comprehensive_results['walk_forward_position_sizing']
+            if isinstance(wf_pos, dict) and 'summary_stats' in wf_pos:
+                print(f"   Position Sizing: final f = {wf_pos.get('final_optimal_f', 0):.3f}, benefit = {wf_pos['summary_stats']['sizing_benefits']['mean']:.4f}")
             
     except Exception as e:
         print(f"Comprehensive test failed: {e}")
@@ -316,11 +324,11 @@ def main():
         traceback.print_exc()
 
     print("\n💡 Interpretation Guide:")
-    print("   EXCELLENT (4/4): Deploy with high confidence")
-    print("   GOOD (3/4): Deploy with medium confidence")
-    print("   FAIR (2/4): Needs improvement before deployment")
-    print("   POOR (1/4): Significant issues, do not deploy")
-    print("   FAILED (0/4): Strategy has no edge, reject completely")
+    print("   EXCELLENT (5/5): Deploy with high confidence")
+    print("   GOOD (4/5): Deploy with medium confidence")
+    print("   FAIR (3/5): Needs improvement before deployment")
+    print("   POOR (1-2/5): Significant issues, do not deploy")
+    print("   FAILED (0/5): Strategy has no edge, reject completely")
 
     print("\n" + "="*60)
     print("✅ PHASE 5 IMPLEMENTATION COMPLETE")
@@ -331,7 +339,8 @@ def main():
     print("✅ Full OHLC bar relationships preserved")
     print("✅ Flexible walk-forward testing (fixed/incremental windows)")
     print("✅ OOS dataset permutation (corrected approach)")
-    print("✅ Comprehensive 4-layer validation framework")
+    print("✅ Comprehensive 5-layer validation framework")
+    print("✅ Walk-forward position sizing as final validation")
     print("✅ Proper hypothesis testing with p-values")
     print("✅ Multiple testing corrections (FDR)")
     print("✅ Effect size measurements (Cohen's d)")

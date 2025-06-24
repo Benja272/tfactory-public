@@ -5,40 +5,44 @@ alwaysApply: false
 ---
 # Position Sizing - Leverage Space Model (LSM) ✅ IMPLEMENTED
 
-## Repositioned as Final Validation Phase ✅ NEW
+## Walk-Forward Position Sizing as Phase 5 ✅ UPDATED
 
-### Updated Architecture - LSM as Phase 5
-- **Position**: LSM moved from early optimization to final validation step
-- **Input**: Realized trade returns from phases 1-4 (including all costs, converted from logarithmic to arithmetic)
-- **Purpose**: Position sizing applied only after strategy proves statistical robustness through phases 1-4
-- **No f Factor in Phases 1-4**: Pure geometric mean and risk metrics without position sizing
-- **Integration**: Seamless transition from traditional validation (phases 1-4) to optimal sizing
+### Updated Architecture - Walk-Forward LSM Position Sizing
+- **Position**: LSM applied during walk-forward testing as integrated phase 5 validation
+- **Input**: Accumulated percentage trade returns from walk-forward in-sample periods
+- **Purpose**: Position sizing optimization using only historical data, applied to OOS trades
+- **No Future Data Leakage**: Optimal f calculated only from past trade returns
+- **Integration**: Seamless walk-forward approach with and without position sizing comparison
 
-### Why This Approach?
-1. **Strategy First**: Validate strategy viability using individual metric functions (geometric_mean, vince_drawdown_risk) before position sizing
-2. **Cost Inclusion**: LSM operates on real trade returns including slippage and commissions from realistic backtesting
-3. **Risk Management**: Apply position sizing only to statistically validated strategies that pass 4 validation phases
-4. **Realistic Inputs**: Uses empirical trade distribution from actual cost-adjusted backtesting using logarithmic returns
+### Why Walk-Forward Position Sizing?
+1. **Realistic Validation**: Position sizing parameters derived from historical performance only
+2. **No Look-Ahead Bias**: f values never calculated using future OOS data
+3. **Performance Comparison**: Direct comparison of OOS performance with f=1 vs optimal f
+4. **True Simulation**: Mimics real trading where position sizing adapts to accumulated experience
+5. **Percentage-Based**: Direct use of percentage returns eliminates artificial dollar conversions
 
 ## Core LSM Implementation ✅ [position_sizing.py](mdc:src/position_sizing.py)
 
-### Unified Find Optimal F Function ✅ 
+### Unified Find Optimal F Function ✅ UPDATED
 ```python
 def find_optimal_f(
-    pl_matrix: np.ndarray,              # P&L matrix: rows=trades, cols=systems (from phases 1-4)
-    n_clusters: int = 10,               # K-means clusters per system for empirical distributions
-    max_dd_threshold: float = 0.15,     # Maximum drawdown constraint (15%)
-    use_car: bool = True,               # Use Vince CAR instead of MaxDD
-    car_confidence: float = 0.95,       # Confidence level for CAR calculation
-    optimization_method: str = 'genetic', # 'grid' for ≤3 systems, 'genetic' for >3
-    max_combinations: int = 10000,      # Cap scenario combinations for memory management
-    random_state: Optional[int] = None  # Reproducible results
+    percentage_returns_matrix: np.ndarray,    # Percentage returns matrix: rows=trades, cols=systems
+    n_clusters: int = 10,                     # K-means clusters per system for empirical distributions
+    max_dd_threshold: float = 0.15,           # Maximum drawdown constraint (15%)
+    use_car: bool = True,                     # Use Vince CAR instead of MaxDD
+    car_confidence: float = 0.95,             # Confidence level for CAR calculation
+    optimization_method: str = 'genetic',     # 'grid' for ≤3 systems, 'genetic' for >3
+    max_combinations: int = 10000,            # Cap scenario combinations for memory management
+    random_state: Optional[int] = None        # Reproducible results
 ) -> Dict[str, Any]:
     """
     Unified LSM optimization for single or multiple systems using empirical distributions.
     
+    Args:
+        percentage_returns_matrix: Matrix of percentage returns (e.g., 0.02 for 2% return)
+        
     Returns:
-    - optimal_f_vector: Array of optimal f values for each system
+    - optimal_f_vector: Array of optimal f values for each system (f=1 means 100% capital)
     - optimal_ghpr: Expected GHPR with empirical probability weighting
     - constraint_satisfied: Whether risk constraints are met
     - empirical_distributions: K-means cluster results for each system
@@ -46,18 +50,18 @@ def find_optimal_f(
     """
 ```
 
-### Empirical Distribution Modeling ✅ 
+### Empirical Distribution Modeling ✅ UPDATED
 ```python
 def create_empirical_distributions(
-    pl_matrix: np.ndarray,
+    percentage_returns_matrix: np.ndarray,
     n_clusters: int = 10,
     random_state: Optional[int] = None
 ) -> Dict[str, Any]:
     """
-    Create empirical P&L distributions using K-means clustering.
+    Create empirical percentage return distributions using K-means clustering.
     
     Process:
-    1. Apply K-means clustering to each system's P&L data
+    1. Apply K-means clustering to each system's percentage return data
     2. Calculate empirical probabilities: P_i = (trades in cluster i) / (total trades)
     3. Generate scenario centers representing each cluster
     4. Return cluster information for GHPR calculation
@@ -69,7 +73,7 @@ def create_empirical_distributions(
     """
 ```
 
-### Scenario-Based Optimization ✅ 
+### Scenario-Based Optimization ✅ UPDATED
 ```python
 def generate_scenario_combinations(
     empirical_distributions: Dict[str, Any],
@@ -80,25 +84,25 @@ def generate_scenario_combinations(
     
     Output format for each scenario k:
     {
-        'pl_values': [system1_pl_k, system2_pl_k, ...],  # P&L values for this scenario
-        'joint_probability': prob_k,                      # ∏ᵢ P_i (empirical probability)
-        'scenario_id': k,                                 # Unique identifier
-        'system_clusters': [cluster1, cluster2, ...]     # Source clusters
+        'percentage_returns': [system1_ret_k, system2_ret_k, ...],  # Percentage returns for this scenario
+        'joint_probability': prob_k,                                # ∏ᵢ P_i (empirical probability)
+        'scenario_id': k,                                           # Unique identifier
+        'system_clusters': [cluster1, cluster2, ...]               # Source clusters
     }
     
     Used for: GHPR = ∏ₖ HPRₖ^probₖ calculation
     """
 ```
 
-### Probability-Weighted GHPR Calculation ✅ 
+### Probability-Weighted GHPR Calculation ✅ UPDATED
 ```python
 def compute_weighted_ghpr(
     scenario_combinations: List[Dict[str, Any]],
     f_vector: np.ndarray,
-    bl_vector: np.ndarray
+    largest_percentage_loss_vector: np.ndarray
 ) -> float:
     """
-    Calculate GHPR using empirical probability weighting from trade returns.
+    Calculate GHPR using empirical probability weighting from percentage trade returns.
     
     Mathematical Formula:
     GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
@@ -106,23 +110,25 @@ def compute_weighted_ghpr(
     Where:
     - n = total number of scenario combinations
     - probₖ = joint empirical probability from K-means clustering  
-    - HPR(f₁, .., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ) for scenario k
+    - HPR(f₁, .., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (percentage_return_iₖ / largest_percentage_loss_i) for scenario k
     - Each HPR is raised to the power of its empirical probability
+    - f=1 means 100% of capital allocated to trade
     
     Key Improvement over Traditional LSM:
     - Traditional: Equal weight for all historical trades
     - Empirical: Weight by actual frequency of occurrence (P_i from clustering)
+    - Percentage-Based: Direct use of percentage returns without dollar conversion
     """
 ```
 
-## Risk Management Integration ✅ 
+## Risk Management Integration ✅ UPDATED
 
 ### Aggregate Risk Assessment ✅ 
 ```python
 def assess_portfolio_risk(
     f_vector: np.ndarray,
     scenario_combinations: List[Dict[str, Any]],
-    bl_vector: np.ndarray,
+    largest_percentage_loss_vector: np.ndarray,
     max_dd_threshold: float = 0.15,
     use_car: bool = True,
     car_confidence: float = 0.95
@@ -135,6 +141,8 @@ def assess_portfolio_risk(
     - Vince CAR: Compound Annual Return with confidence intervals
     - Vince RRR: Risk-Reward Ratio for position sizing validation
     - Ruin Probability: Chance of equity falling below threshold
+    
+    Note: All calculations based on percentage returns where f=1 means 100% capital allocation
     """
 ```
 
@@ -152,7 +160,7 @@ def apply_risk_constraints(
     Constraints:
     1. Maximum Drawdown ≤ threshold (e.g., 15%)
     2. Vince CAR confidence ≥ specified level (e.g., 95%)
-    3. No individual f > 1.0 (100% leverage limit)
+    3. No individual f > 1.0 (100% capital allocation limit)
     4. All f values ≥ 0 (no short leverage)
     
     Returns: True if all constraints satisfied, False otherwise
@@ -165,7 +173,7 @@ def apply_risk_constraints(
 ```python
 def optimize_f_grid_search(
     scenario_combinations: List[Dict[str, Any]],
-    bl_vector: np.ndarray,
+    largest_percentage_loss_vector: np.ndarray,
     grid_resolution: int = 100,
     max_dd_threshold: float = 0.15
 ) -> Dict[str, Any]:
@@ -178,7 +186,7 @@ def optimize_f_grid_search(
     - Fast for small dimension problems
     
     Grid Structure:
-    - Each f value: 0.0 to 1.0 in grid_resolution steps
+    - Each f value: 0.0 to 1.0 in grid_resolution steps (f=1 = 100% capital)
     - Total evaluations: grid_resolution^n_systems
     """
 ```
@@ -187,7 +195,7 @@ def optimize_f_grid_search(
 ```python
 def optimize_f_genetic(
     scenario_combinations: List[Dict[str, Any]],
-    bl_vector: np.ndarray,
+    largest_percentage_loss_vector: np.ndarray,
     population_size: int = 100,
     n_generations: int = 500,
     mutation_rate: float = 0.1,
@@ -202,32 +210,32 @@ def optimize_f_genetic(
     - Global optimization capability
     
     GA Configuration:
-    - Chromosome: f values for each system
+    - Chromosome: f values for each system (0.0 to 1.0, where 1.0 = 100% capital)
     - Fitness: Weighted GHPR with penalty for constraint violations
     - Selection: Tournament selection with elitism
     """
 ```
 
-## Empirical Distribution Framework ✅ 
+## Empirical Distribution Framework ✅ UPDATED
 
 ### K-Means Clustering Integration ✅ 
 ```python
 def apply_kmeans_clustering(
-    pl_data: np.ndarray,
+    percentage_returns_data: np.ndarray,
     n_clusters: int = 10,
     random_state: Optional[int] = None
 ) -> Dict[str, Any]:
     """
-    Apply K-means clustering to P&L data for empirical distribution modeling.
+    Apply K-means clustering to percentage return data for empirical distribution modeling.
     
     Process:
-    1. Cluster trade returns into K groups based on similarity
-    2. Calculate cluster centers (representative P&L values)
+    1. Cluster trade percentage returns into K groups based on similarity
+    2. Calculate cluster centers (representative percentage return values)
     3. Compute empirical probabilities: P_i = n_i / n_total
     4. Validate cluster quality (silhouette score, inertia)
     
     Output:
-    - cluster_centers: Representative P&L value for each cluster
+    - cluster_centers: Representative percentage return value for each cluster
     - empirical_probabilities: P_i for each cluster
     - cluster_assignments: Which cluster each trade belongs to
     - quality_metrics: Clustering validation statistics
@@ -256,272 +264,219 @@ def calculate_joint_probabilities(
     """
 ```
 
-## Phase 5 Integration Workflow ✅ 
+## Walk-Forward Position Sizing Workflow ✅ NEW
 
-### Input from Phases 1-4 ✅ 
+### Walk-Forward Integration ✅ 
 ```python
-def prepare_lsm_input(
-    validation_results: Dict[str, Any],
-    convert_log_to_arithmetic: bool = True
-) -> np.ndarray:
+def walk_forward_position_sizing(
+    strategy_class: type,
+    param_grid: Dict[str, List],
+    data: pd.DataFrame,
+    train_size: int = 150,
+    step_size: int = 80,
+    window_type: WindowType = WindowType.INCREMENTAL,
+    min_trades_for_sizing: int = 30,
+    n_clusters: int = 10,
+    max_dd_threshold: float = 0.15
+) -> Dict[str, Any]:
     """
-    Prepare LSM input from phases 1-4 validation results.
+    Walk-forward testing with integrated position sizing as phase 5 validation.
+    
+    Process for each OOS period:
+    1. Optimize strategy parameters on in-sample data (phases 1-4)
+    2. Collect accumulated percentage trade returns from all previous in-sample periods
+    3. Calculate optimal f using accumulated returns (never using OOS data)
+    4. Apply optimal f to OOS trades and compare with f=1 (100% capital) performance
+    5. Track both sized and unsized OOS performance
+    
+    Args:
+        min_trades_for_sizing: Minimum number of trades before applying position sizing
+        
+    Returns:
+        Dictionary with OOS results for both sized (optimal f) and unsized (f=1) performance
+    """
+```
+
+### Position Sizing Data Flow ✅ NEW
+```python
+def prepare_position_sizing_input(
+    accumulated_trade_returns: List[float],
+    min_trades_required: int = 30
+) -> Tuple[np.ndarray, float]:
+    """
+    Prepare position sizing input from accumulated walk-forward trade returns.
     
     Process:
-    1. Extract realized trade returns from validation phases
-    2. Ensure all costs (slippage, commissions) are included
-    3. Convert from logarithmic to arithmetic returns if needed
-    4. Format as P&L matrix for LSM input
+    1. Convert list of percentage returns to numpy array
+    2. Calculate largest percentage loss for normalization
+    3. Validate minimum number of trades for reliable optimization
+    4. Return formatted data for LSM optimization
     
-    Input: Results from phases 1-4 including:
-    - Trade returns with all costs applied
-    - Dynamic stepping effects included
-    - Realistic fill modeling incorporated
+    Args:
+        accumulated_trade_returns: List of percentage returns from all previous in-sample periods
+        
+    Returns:
+        - percentage_returns_array: Formatted array for find_optimal_f
+        - largest_percentage_loss: Largest absolute percentage loss for HPR calculation
     """
 ```
 
-### LSM Validation Process ✅ 
+## HPR Calculation Update ✅ NEW
+
+### Direct Percentage HPR Calculation ✅ 
 ```python
-def run_lsm_validation(
-    realized_trade_returns: np.ndarray,
-    n_clusters: int = 10,
-    max_dd_threshold: float = 0.15,
-    use_car: bool = True,
-    car_confidence: float = 0.95
+def compute_hpr(
+    percentage_returns_array: np.ndarray, 
+    f: float, 
+    largest_percentage_loss: float
+) -> np.ndarray:
+    """
+    Compute Holding Period Return (HPR) for each trade using percentage returns.
+    
+    Args:
+        percentage_returns_array: Array of trade percentage returns (e.g., 0.02 for 2%)
+        f: Fraction of capital risked (0 < f ≤ 1, where f=1 means 100% capital)
+        largest_percentage_loss: Largest single-trade percentage loss magnitude (positive value)
+        
+    Returns:
+        Array of HPR values
+        
+    Formula:
+        HPR_i(f) = 1 + f * (percentage_return_i / largest_percentage_loss)
+        
+    Example:
+        - percentage_return_i = 0.02 (2% gain)
+        - largest_percentage_loss = 0.05 (5% largest loss)
+        - f = 0.25 (25% of capital)
+        - HPR_i = 1 + 0.25 * (0.02 / 0.05) = 1 + 0.25 * 0.4 = 1.1
+    """
+```
+
+## Performance Comparison Framework ✅ NEW
+
+### Sized vs Unsized Performance ✅ 
+```python
+def compare_sized_unsized_performance(
+    oos_percentage_returns: np.ndarray,
+    optimal_f: float,
+    largest_percentage_loss: float
 ) -> Dict[str, Any]:
     """
-    Run complete LSM validation as phase 5 of robustness testing.
+    Compare OOS performance with and without position sizing.
     
-    Steps:
-    1. Create empirical distributions from realized trade returns
-    2. Generate all scenario combinations with joint probabilities
-    3. Optimize f values using weighted GHPR objective
-    4. Apply risk constraints and validate results
-    5. Generate final equity curve with optimal position sizing
-    
-    Output:
-    - optimal_f: Position size for deployment
-    - lsm_metrics: GHPR, CAR, RRR, drawdown statistics
-    - risk_assessment: Constraint satisfaction and ruin probability
-    - deployment_ready: Boolean recommendation for live trading
+    Args:
+        oos_percentage_returns: OOS trade percentage returns
+        optimal_f: Optimal position size from accumulated in-sample data
+        largest_percentage_loss: Largest percentage loss from in-sample data
+        
+    Returns:
+        Dictionary comparing:
+        - unsized_performance: Performance with f=1 (100% capital per trade)
+        - sized_performance: Performance with optimal f
+        - sizing_benefit: Improvement from position sizing
+        - risk_reduction: Risk reduction from position sizing
     """
 ```
 
-## Multi-Asset Portfolio Support ✅ 
+## Example Usage ✅ UPDATED
 
-### Portfolio-Level Optimization ✅ 
+### Walk-Forward Position Sizing Example ✅ 
 ```python
-def optimize_portfolio_allocation(
-    multi_system_pl_matrix: np.ndarray,  # Shape: (n_trades, n_systems)
-    system_names: List[str],
-    correlation_threshold: float = 0.7,
-    max_systems: int = 10
-) -> Dict[str, Any]:
-    """
-    Optimize position sizing across multiple trading systems.
+# Walk-forward position sizing with percentage returns
+from src.tests import walk_forward_position_sizing
+from src.strategies import MovingAverageCrossStrategy
+
+# Parameter grid for strategy optimization
+param_grid = {
+    'short_window': [10, 20, 30],
+    'long_window': [50, 100, 200]
+}
+
+# Run walk-forward with integrated position sizing
+results = walk_forward_position_sizing(
+    strategy_class=MovingAverageCrossStrategy,
+    param_grid=param_grid,
+    data=historical_data,
+    train_size=150,
+    step_size=80,
+    window_type=WindowType.INCREMENTAL,
+    min_trades_for_sizing=30,
+    n_clusters=10,
+    max_dd_threshold=0.15
+)
+
+# Extract performance comparison
+for period_result in results['oos_results']:
+    unsized_performance = period_result['unsized_performance']  # f=1 (100% capital)
+    sized_performance = period_result['sized_performance']      # optimal f
+    optimal_f = period_result['optimal_f']
     
-    Features:
-    1. Cross-system correlation analysis
-    2. Diversification benefits quantification
-    3. Risk contribution assessment per system
-    4. Capital allocation optimization
-    
-    Correlation Handling:
-    - Filter highly correlated systems (>0.7 correlation)
-    - Adjust position sizes based on diversification benefits
-    - Penalize concentrated risk exposures
-    """
+    print(f"Period {period_result['period']}:")
+    print(f"  Optimal f: {optimal_f:.3f} ({optimal_f*100:.1f}% of capital)")
+    print(f"  Unsized performance: {unsized_performance:.4f}")
+    print(f"  Sized performance: {sized_performance:.4f}")
+    print(f"  Sizing benefit: {sized_performance - unsized_performance:.4f}")
 ```
 
-### Risk Attribution Analysis ✅ 
+### Multi-System Portfolio ✅ UPDATED
 ```python
-def analyze_risk_attribution(
-    f_vector: np.ndarray,
-    pl_matrix: np.ndarray,
-    system_names: List[str]
-) -> Dict[str, Any]:
-    """
-    Analyze risk contribution of each system to portfolio.
-    
-    Metrics:
-    - Individual system risk (volatility, drawdown)
-    - Portfolio risk contribution (marginal risk)
-    - Diversification ratio (portfolio vs sum of individual risks)
-    - Risk-adjusted return attribution
-    
-    Used for:
-    - Position size adjustments
-    - System selection decisions  
-    - Risk budgeting
-    """
-```
-
-## Performance Considerations ✅ 
-
-### Computational Efficiency ✅ 
-```python
-def optimize_clustering_parameters(
-    pl_data: np.ndarray,
-    min_clusters: int = 5,
-    max_clusters: int = 15,
-    quality_metric: str = 'silhouette'
-) -> int:
-    """
-    Automatically determine optimal number of clusters for each system.
-    
-    Methods:
-    - Silhouette analysis for cluster quality
-    - Elbow method for inertia minimization
-    - Gap statistic for optimal K selection
-    - Cross-validation for stability assessment
-    
-    Balances:
-    - Model complexity vs computational efficiency
-    - Granularity vs statistical significance
-    - Memory usage vs accuracy
-    """
-```
-
-### Memory Management ✅ 
-```python
-def manage_scenario_combinations(
-    n_systems: int,
-    n_clusters_per_system: int,
-    max_combinations: int = 10000
-) -> Dict[str, Any]:
-    """
-    Manage memory usage for large portfolio optimization.
-    
-    Strategies:
-    1. Chunked processing for large scenario sets
-    2. Importance sampling for scenario reduction
-    3. Approximate methods for extremely large spaces
-    4. Parallel processing for independent calculations
-    
-    Memory Limits:
-    - Total scenarios: min(combinations, max_combinations)
-    - Chunk size: Adaptive based on available memory
-    - Cache strategy: Store frequently accessed results
-    """
-```
-
-## Example Usage ✅ 
-
-### Single System LSM (Phase 5) ✅ 
-```python
-# After phases 1-4 validation using individual metric functions
-from src.metrics import geometric_mean, vince_drawdown_risk  # Used in phases 1-4
-from src.position_sizing import find_optimal_f  # Phase 5 only
-from src.metrics import compute_lsm_metrics, simulate_equity_curve  # Phase 5 only
-
-# Example of phases 1-4 validation (NO f factor)
-log_returns = compute_log_returns(prices)
-pct_returns = np.exp(log_returns) - 1
-
-# Phase 1-4 metrics without position sizing
-validation_gm = geometric_mean(pct_returns)  # Pure geometric mean
-validation_vince = vince_drawdown_risk(pd.Series(pct_returns), returns=True)
-
-# ONLY proceed to phase 5 if strategy passes phases 1-4
-if strategy_passes_validation:
-    # Realized trade returns from validation phases (including all costs)
-    realized_returns = validation_results['trade_returns']  # From phases 1-4
-    
-    # Convert logarithmic to arithmetic returns for LSM
-    arithmetic_returns = np.exp(realized_returns) - 1
-    
-    # Phase 5: Run LSM optimization
-    lsm_results = find_optimal_f(
-        pl_matrix=arithmetic_returns.reshape(-1, 1),
-        n_clusters=10,
-        max_dd_threshold=0.15,
-        use_car=True,
-        optimization_method='scipy'
-    )
-    
-    # Extract optimal position size
-    optimal_f = lsm_results['optimal_f_vector'][0]
-    
-    # Generate final equity curve and metrics
-    biggest_loss = -np.min(arithmetic_returns)
-    equity_curve = simulate_equity_curve(arithmetic_returns, optimal_f, biggest_loss)
-    final_metrics = compute_lsm_metrics(
-        pl_array=arithmetic_returns,
-        equity_curve=equity_curve,
-        f=optimal_f,
-        BL=biggest_loss
-    )
-    
-    print(f"Validation GM (no f): {validation_gm:.4f}")
-    print(f"LSM GHPR (with f): {final_metrics['ghpr']:.4f}")
-    print(f"Optimal position size: {optimal_f:.3f}")
-    print(f"Deployment ready: {lsm_results['constraint_satisfied']}")
-```
-
-### Multi-System Portfolio ✅ 
-```python
-# Multi-system P&L matrix from phases 1-4 validation (NO f factors used in validation)
-# Each column = system, each row = trade, all costs included
-pl_matrix = np.array([
-    [btc_trade1_pl, eth_trade1_pl, spy_trade1_pl],  # Trade 1 returns (all systems)
-    [btc_trade2_pl, eth_trade2_pl, spy_trade2_pl],  # Trade 2 returns (all systems)
-    # ... more historical trades with all costs included from phases 1-4
+# Multi-system percentage returns matrix from walk-forward validation
+# Each column = system, each row = trade, all values are percentage returns
+percentage_returns_matrix = np.array([
+    [0.02, -0.01, 0.015],   # Trade 1 returns: BTC +2%, ETH -1%, SPY +1.5%
+    [-0.03, 0.025, -0.008], # Trade 2 returns: BTC -3%, ETH +2.5%, SPY -0.8%
+    # ... more historical trades from accumulated in-sample periods
 ])
 
-# Phase 5: Portfolio optimization (ONLY after individual systems pass phases 1-4)
+# Calculate largest percentage losses for each system
+largest_losses = np.abs(np.min(percentage_returns_matrix[percentage_returns_matrix < 0], axis=0))
+
+# Portfolio optimization
 portfolio_result = find_optimal_f(
-    pl_matrix=pl_matrix,
+    percentage_returns_matrix=percentage_returns_matrix,
     n_clusters=10,
     max_dd_threshold=0.15,
     use_car=True,
-    optimization_method='genetic'  # Required for >3 systems
+    optimization_method='genetic'
 )
 
 if portfolio_result['success']:
     f_btc, f_eth, f_spy = portfolio_result['optimal_f_vector']
     portfolio_ghpr = portfolio_result['optimal_ghpr']
     
-    print(f"BTC position size: {f_btc:.3f}")
-    print(f"ETH position size: {f_eth:.3f}")  
-    print(f"SPY position size: {f_spy:.3f}")
+    print(f"BTC position size: {f_btc:.3f} ({f_btc*100:.1f}% of capital)")
+    print(f"ETH position size: {f_eth:.3f} ({f_eth*100:.1f}% of capital)")  
+    print(f"SPY position size: {f_spy:.3f} ({f_spy*100:.1f}% of capital)")
     print(f"Portfolio GHPR: {portfolio_ghpr:.4f}")
-    print(f"Risk constraints satisfied: {portfolio_result['constraint_satisfied']}")
 ```
 
-## Key Improvements Over Traditional LSM ✅ 
+## Key Improvements Over Previous Implementation ✅ 
 
-### Traditional LSM vs LSM
-| Aspect | Traditional LSM | LSM |
-|--------|----------------|-----|
-| **Application Timing** | Early optimization | Final validation phase |
-| **Input Data** | Raw historical P&L | Cost-adjusted realized returns |
-| **Distribution Model** | Historical sequence | Empirical K-means clustering |
-| **Probability Weighting** | Equal weights | Empirical probabilities P_i |
-| **Multi-Asset** | Independent optimization | Joint scenario modeling |
-| **Risk Assessment** | Individual system MaxDD | Portfolio-level risk analysis |
-| **Validation Integration** | Standalone tool | Phase 5 of 5-layer system |
+### Previous vs New Approach
+| Aspect | Previous Implementation | New Walk-Forward Approach |
+|--------|------------------------|---------------------------|
+| **Data Input** | Dollar P&L conversion | Direct percentage returns |
+| **Timing** | Final validation step | Integrated walk-forward validation |
+| **f Calculation** | Static from all trades | Dynamic from accumulated in-sample only |
+| **Performance Comparison** | Sized only | Both sized (optimal f) and unsized (f=1) |
+| **Data Leakage** | Risk of OOS contamination | Guaranteed no future data leakage |
+| **Realism** | Post-hoc application | Real-time adaptation simulation |
 
-### Benefits of Phase 5 Positioning ✅ 
-1. **Strategy Validation First**: Only apply position sizing to statistically robust strategies
-2. **Realistic Inputs**: Uses actual trade returns including all costs and timing effects  
-3. **Empirical Modeling**: K-means clustering captures real P&L distribution patterns
-4. **Risk Integration**: Portfolio-level risk assessment with proper constraints
-5. **Deployment Ready**: Final output ready for live trading implementation
+### Benefits of Walk-Forward Position Sizing ✅ 
+1. **No Look-Ahead Bias**: Position sizing parameters derived only from historical data
+2. **Realistic Simulation**: Mimics real trading where f adapts to accumulated experience
+3. **Performance Attribution**: Clear separation of strategy alpha vs position sizing benefits
+4. **Percentage-Based**: Eliminates artificial dollar conversion and position size assumptions
+5. **Dynamic Adaptation**: Position sizing evolves with strategy performance over time
+6. **Risk Management**: Continuous risk assessment with updated trade history
 
-## Dependencies ✅ 
-- **NumPy**: Array operations and mathematical functions
-- **SciPy**: Optimization routines and statistical distributions
-- **scikit-learn**: K-means clustering for empirical distribution modeling
-- **PyGAD**: Genetic algorithm optimization (with fallback to SciPy)
-- **Pandas**: Data manipulation and time series operations
+## Current Status: UPDATED FOR WALK-FORWARD ✅ 
 
-## Current Status: FULLY IMPLEMENTED ✅ 
-
-Position sizing system provides:
-- **Phase 5 Integration**: LSM as final validation step after strategy robustness testing
-- **Empirical Distributions**: K-means clustering with probability weighting for realistic modeling
-- **Multi-System Support**: Portfolio-level optimization with risk attribution analysis
-- **Risk Management**: Comprehensive constraint application and validation
-- **Deployment Ready**: Direct integration with live trading systems
+Position sizing system now provides:
+- **Walk-Forward Integration**: Position sizing as integrated phase 5 validation
+- **Percentage-Based Returns**: Direct use of percentage returns without dollar conversion
+- **No Future Data Leakage**: Optimal f calculated only from accumulated in-sample trades
+- **Performance Comparison**: Both sized and unsized OOS performance tracking
+- **Dynamic Risk Management**: Position sizing adapts to evolving trade history
 
 Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

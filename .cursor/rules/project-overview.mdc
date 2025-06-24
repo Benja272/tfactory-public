@@ -12,22 +12,22 @@ alwaysApply: true
 - **Parameter Optimization**: A `StrategyOptimizer` for tuning strategy parameters using grid search.
 - **Backtesting**: Vectorized backtesting engine with integrated trading costs (slippage and commissions)
 - **Metrics**: Geometric mean of returns as primary metric, adjusted by maximum drawdown
-- **Position Sizing**: Advanced Leverage Space Model (LSM) with empirical distribution modeling
+- **Position Sizing**: Advanced Walk-Forward LSM with percentage-based returns and empirical distribution modeling
 - **Scenario-Based Optimization**: K-means clustering for creating empirical distributions and combinatorial scenario analysis
 - **Risk Management**: Vince Drawdown Engine (CAR & RRR) for robust risk assessment
 
-## Advanced Position Sizing Architecture
+## Advanced Walk-Forward Position Sizing Architecture
 
-### Empirical Distribution Approach
-The library implements a sophisticated position sizing methodology that goes beyond traditional LSM:
+### Empirical Distribution Approach with Walk-Forward Integration
+The library implements a sophisticated position sizing methodology that integrates with walk-forward testing:
 
-1. **K-means Clustering**: Creates empirical distributions from historical P&L data
+1. **K-means Clustering**: Creates empirical distributions from accumulated percentage returns
 2. **Empirical Probabilities**: P_i = (trades in cluster i) / (total trades) for each scenario
-3. **Scenario Combinations**: Generates all possible combinations across multiple trading systems
+3. **Walk-Forward Integration**: Position sizing calculated from in-sample data, applied to OOS trades
 4. **Weighted Optimization**: Each HPR raised to power of joint empirical probabilities in GHPR calculations
-5. **Risk Constraints**: Applies aggregate risk assessment across all scenarios
+5. **No Future Data Leakage**: Optimal f never calculated using OOS data
 
-### Mathematical Framework
+### Mathematical Framework (Updated for Percentage Returns)
 ```
 GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
 ```
@@ -35,15 +35,17 @@ Where:
 - n = ∏ᵢ₌₁ᴺ #scenariosᵢ (total scenario combinations)
 - probₖ = ∏ᵢ P_i (joint probability from empirical distributions)
 - P_i = (trades in cluster i) / (total trades) from K-means clustering
-- HPR(f₁, .., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (PLᵢₖ / BLᵢ)
+- HPR(f₁, .., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (percentage_return_iₖ / largest_percentage_loss_i)
 - **Each HPR is raised to the power of its empirical probability**
+- **f=1 means 100% of capital allocated to trade**
 
-## Validation System
-The library implements a robust 4-layer validation system:
+## Validation System (Updated)
+The library implements a robust 5-layer validation system:
 1. **In-sample optimization**: Historical data viability confirmation
 2. **Permutation tests**: Profitability evaluation vs random noise
 3. **Walk-forward testing**: Validation with periodic reoptimization
 4. **Walk-forward permutation**: Combined approach for maximum robustness
+5. **Walk-forward position sizing**: Integrated position sizing with performance comparison
 
 ## Key Dependencies
 - **Core**: Python 3.10+, pandas, NumPy, vectorbt  
@@ -58,102 +60,117 @@ The library implements a robust 4-layer validation system:
 ### Core Modules
 1. **data_fetcher** (pandas, yfinance, ccxt)  
 2. **preprocessing** (log returns, data validation)  
-3. **backtesting** (vectorbt + cost integration + LSM position sizing)  
+3. **backtesting** (vectorbt + cost integration + walk-forward position sizing)  
 4. **metrics** (EGM, GHPR, TWR, MaxDD, RoMaD, Profit Factor, Sharpe, Vince CAR)  
-5. **position_sizing** (unified empirical distribution-based LSM optimization)
+5. **position_sizing** (unified empirical distribution-based walk-forward optimization)
 6. **tests** (permutation, walk-forward validation, robustness testing)  
 7. **simulation** (Monte Carlo for ruin/drawdown) 
 8. **analysis** (seasonality, volatility regime detection)  
 
-### Position Sizing Integration
+### Walk-Forward Position Sizing Integration
 - **Unified Function**: Single `find_optimal_f()` function handles both single and multi-asset optimization
+- **Percentage-Based**: Direct use of percentage returns without dollar conversion
+- **Walk-Forward Integration**: Position sizing integrated into walk-forward testing workflow
 - **Empirical Modeling**: K-means clustering creates realistic scenario distributions with P_i probabilities
 - **Combinatorial Analysis**: Evaluates all possible scenario combinations across systems
 - **Probability Weighting**: Each HPR contributes proportionally to its empirical frequency of occurrence
-- **Risk-Aware Optimization**: Applies constraints to aggregate equity curves
-- **Scalable Architecture**: Single function handles any number of systems with proper probability weighting
+- **No Data Leakage**: Optimal f calculated only from accumulated in-sample trade returns
 
-## Usage Example with Enhanced LSM
+## Usage Example with Walk-Forward Position Sizing
 
 ```python
-from trading_factory.data_fetcher import DataFetcher
-from trading_factory.preprocessing import compute_log_returns
-from trading_factory.backtesting import Backtester
-from trading_factory.position_sizing import find_optimal_f
-from trading_factory.metrics import compute_portfolio_lsm_metrics
+from trading_factory.tests import walk_forward_position_sizing
+from trading_factory.strategies import MovingAverageCrossStrategy
 
-# 1. Load data for multiple systems
-df1 = DataFetcher().get_historical("BTC-USD", "2021-01-01", "2025-05-01")
-df2 = DataFetcher().get_historical("ETH-USD", "2021-01-01", "2025-05-01")
+# 1. Load historical data
+df = DataFetcher().get_historical("BTC-USD", "2021-01-01", "2025-05-01")
 
-# 2. Generate signals for each system
-# ... (signal generation code)
+# 2. Define parameter grid for strategy optimization
+param_grid = {
+    'short_window': [10, 20, 30],
+    'long_window': [50, 100, 200]
+}
 
-# 3. Historical P&L matrix (rows=trades, columns=systems)
-pl_matrix = np.array([
-    [btc_trade1_pl, eth_trade1_pl],
-    [btc_trade2_pl, eth_trade2_pl],
-    # ... more historical trades
+# 3. Run walk-forward position sizing with integrated optimization
+# For each OOS period:
+# - Optimize strategy parameters on in-sample data
+# - Collect accumulated percentage returns from all previous in-sample periods
+# - Calculate optimal f using accumulated returns (no OOS data leakage)
+# - Apply optimal f to OOS trades and compare with f=1 (100% capital)
+results = walk_forward_position_sizing(
+    strategy_class=MovingAverageCrossStrategy,
+    param_grid=param_grid,
+    data=df,
+    train_size=150,
+    step_size=80,
+    window_type=WindowType.INCREMENTAL,
+    min_trades_for_sizing=30,
+    n_clusters=10,
+    max_dd_threshold=0.15
+)
+
+# 4. Analyze performance comparison
+for period_result in results['oos_results']:
+    unsized_performance = period_result['unsized_performance']  # f=1 (100% capital)
+    sized_performance = period_result['sized_performance']      # optimal f
+    optimal_f = period_result['optimal_f']
+    
+    print(f"Period {period_result['period']}:")
+    print(f"  Optimal f: {optimal_f:.3f} ({optimal_f*100:.1f}% of capital)")
+    print(f"  Unsized performance: {unsized_performance:.4f}")
+    print(f"  Sized performance: {sized_performance:.4f}")
+    print(f"  Sizing benefit: {sized_performance - unsized_performance:.4f}")
+
+# 5. Multi-system portfolio example with percentage returns
+percentage_returns_matrix = np.array([
+    [0.02, -0.01],    # Trade 1: BTC +2%, ETH -1%
+    [-0.03, 0.025],   # Trade 2: BTC -3%, ETH +2.5%
+    # ... more accumulated in-sample percentage returns
 ])
 
-# 4. Find optimal position sizes using empirical distribution
-# K-means creates clusters with empirical probabilities P_i for each system
-# Joint scenarios have probₖ = P_BTC_i × P_ETH_j 
-# GHPR = ∏ₖ HPRₖ^probₖ (each HPR raised to empirical probability)
-optimization_result = find_optimal_f(
-    pl_matrix=pl_matrix,
-    n_clusters=10,                    # K-means clusters per system
-    max_dd_threshold=0.15,           # 15% max drawdown constraint
-    use_car=True,                    # Use Vince's CAR instead of MaxDD
-    car_confidence=0.95,             # 95% confidence level
-    optimization_method='genetic'     # Genetic algorithm for multi-system
+portfolio_result = find_optimal_f(
+    percentage_returns_matrix=percentage_returns_matrix,
+    n_clusters=10,
+    max_dd_threshold=0.15,
+    use_car=True,
+    optimization_method='genetic'
 )
 
-# 5. Apply optimized position sizes in backtesting
-optimal_f_vector = optimization_result['optimal_f_vector']
-print(f"Optimal f values: BTC={optimal_f_vector[0]:.3f}, ETH={optimal_f_vector[1]:.3f}")
-print(f"Expected GHPR (empirically weighted): {optimization_result['optimal_ghpr']:.4f}")
-print(f"Risk constraint satisfied: {optimization_result['constraint_satisfied']}")
-
-# 6. Portfolio-level metrics analysis
-portfolio_metrics = compute_portfolio_lsm_metrics(
-    pl_matrix=pl_matrix,
-    f_vector=optimal_f_vector,
-    n_clusters=10
-)
-
-print(f"Portfolio RoMaD: {portfolio_metrics['romad']:.4f}")
-print(f"Vince RRR: {portfolio_metrics['vince_rrr']:.4f}")
+if portfolio_result['success']:
+    f_btc, f_eth = portfolio_result['optimal_f_vector']
+    print(f"BTC position size: {f_btc:.3f} ({f_btc*100:.1f}% of capital)")
+    print(f"ETH position size: {f_eth:.3f} ({f_eth*100:.1f}% of capital)")
 ```
 
-## Key Improvements in Enhanced LSM
+## Key Improvements in Walk-Forward Position Sizing
 
-### Traditional LSM vs Enhanced LSM
+### Previous vs New Approach
 
-| Aspect | Traditional LSM | Enhanced LSM |
-|--------|----------------|--------------|
-| **Data Input** | Raw P&L sequence | K-means clustered scenarios |
-| **Optimization** | Direct sequence | Combinatorial scenarios |
-| **Risk Assessment** | Historical MaxDD | Aggregate scenario analysis |
-| **Multi-Asset** | Independent optimization | Joint scenario modeling |
-| **Probability Model** | Equal weight trades | Empirical probability weights P_i |
-| **GHPR Calculation** | [∏ HPRᵢ]^(1/n) | ∏ HPRₖ^probₖ |
+| Aspect | Previous Implementation | Walk-Forward Approach |
+|--------|------------------------|----------------------|
+| **Data Input** | Dollar P&L conversion | Direct percentage returns |
+| **Timing** | Final validation step | Integrated walk-forward process |
+| **f Calculation** | Static from all trades | Dynamic from accumulated in-sample only |
+| **Performance Comparison** | Sized only | Both sized (optimal f) and unsized (f=1) |
+| **Data Leakage** | Risk of OOS contamination | Guaranteed no future data leakage |
+| **GHPR Calculation** | ∏ HPRₖ^probₖ with dollar P&L | ∏ HPRₖ^probₖ with percentage returns |
 
-### Benefits of Empirical Distribution Approach
+### Benefits of Walk-Forward Position Sizing Approach
 
-1. **Realistic Modeling**: K-means captures actual P&L distribution patterns with empirical probabilities
-2. **Scenario Robustness**: Tests strategy performance across all possible combinations weighted by P_i
-3. **Joint Risk Assessment**: Evaluates portfolio-level risk more accurately using joint probabilities
-4. **Probability Weighting**: Each HPR contributes proportionally to its empirical frequency of occurrence
-5. **Scalable Architecture**: Single function handles any number of systems with proper probability weighting
+1. **No Look-Ahead Bias**: Position sizing parameters derived only from historical data
+2. **Realistic Simulation**: Mimics real trading where f adapts to accumulated experience
+3. **Performance Attribution**: Clear separation of strategy alpha vs position sizing benefits
+4. **Percentage-Based**: Eliminates artificial dollar conversion and position size assumptions
+5. **Dynamic Adaptation**: Position sizing evolves with strategy performance over time
+6. **Empirical Modeling**: K-means captures actual percentage return distribution patterns
 
 ## Development Approach
 The project follows an 8-phase incremental development plan, building from basic infrastructure to advanced analysis features while maintaining modularity and independent testing capabilities.
 
-### Phase Updates for Enhanced LSM
-- **Phase 3**: Now implements unified empirical distribution-based position sizing with P_i weighting
+### Phase Updates for Walk-Forward Position Sizing
+- **Phase 3**: Now implements unified empirical distribution-based position sizing with percentage returns
 - **Phase 4**: Adds a framework for strategy parameter optimization.
-- **Phase 5**: Enhanced robustness tests with scenario-based validation using empirical probabilities
+- **Phase 5**: Walk-forward position sizing with integrated validation and performance comparison
 - **Phase 6**: Monte Carlo simulations incorporate K-means scenario modeling with proper weighting
 - **Phases 7-8**: Advanced analysis integrates with empirical distribution framework
 
