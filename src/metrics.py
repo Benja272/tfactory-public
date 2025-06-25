@@ -183,98 +183,6 @@ def max_drawdown(equity_curve: Union[pd.Series, ArrayLike]) -> float:
     return float(np.max(drawdown))
 
 
-def vince_drawdown_risk(
-    pl_series: pd.Series,
-    confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
-    initial_capital: float = 10000.0,
-    returns: bool = True,
-    ruin_threshold: float = 0.5
-) -> dict:
-    """
-    Unified Vince drawdown engine with ruin risk.
-
-    Given a P/L series, this function:
-      1) Estimates required Monte Carlo runs for ±error at confidence.
-      2) Generates permuted equity curves and tracks each sim's min equity.
-      3) Computes drawdown metrics on the stacked series.
-      4) Calculates ruin risk: fraction of simulations below threshold.
-
-    Args:
-        pl_series: pd.Series of per-period P/L or returns.
-        confidence: quantile for CAR (same as percentile constraint).
-        error: ±error margin for CAR estimate.
-        periods_per_year: bars per year (e.g., 365).
-        initial_capital: starting equity per simulation.
-        returns: if True, treat pl_series as returns; else as absolute P/L.
-        ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5).
-
-    Returns:
-        {
-            'peaks': np.ndarray,       # running max of stacked equity
-            'drawdowns': np.ndarray,   # drawdown values
-            'max_dd': float,           # maximum historical drawdown
-            'car': float,              # Current Account Risk at confidence
-            'rrr': float,              # Risk-Return Ratio (CAGR/CAR)
-            'ruin_risk': float         # probability of falling below threshold
-        }
-    """
-    # 1) Determine number of simulations
-    z = norm.ppf(1 - (1 - confidence) / 2)
-    p = 0.5
-    n_sims = int((z / error) ** 2 * p * (1 - p))
-    print(f"Number of simulations needed: {n_sims}")
-
-    # 2) Generate equity curves and record minima
-    all_equity = []
-    ruin_count = 0
-    pl_vals = np.asarray(pl_series.values)  # Ensure numpy array
-    for _ in range(n_sims):
-        perm = np.random.permutation(pl_vals)
-        if returns:
-            eq = initial_capital * np.cumprod(1 + perm)
-        else:
-            eq = initial_capital + np.cumsum(perm)
-        all_equity.append(eq)
-        if np.min(eq) < initial_capital * ruin_threshold:
-            ruin_count += 1
-
-    # 3) Stack for drawdown calculation
-    big_equity = np.concatenate(all_equity)
-    equity = pd.Series(big_equity)
-
-    # 4) Compute drawdowns
-    peaks = np.asarray(equity.cummax().values)
-    equity_values = np.asarray(equity.values)
-    dd = (peaks - equity_values) / peaks
-    max_dd = float(dd.max())
-
-    # 5) CAR quantile
-    car = float(np.quantile(dd, confidence))
-
-    # 6) CAGR
-    num_periods = len(equity)
-    years = num_periods / periods_per_year
-    start_val, end_val = equity.iloc[0], equity.iloc[-1]
-    cagr = (end_val / start_val) ** (1 / years) - 1
-
-    # 7) RRR
-    rrr = float(cagr / car) if car > 0 else np.nan
-
-    # 8) Ruin risk
-    ruin_risk = ruin_count / n_sims
-
-    return {
-        'peaks': peaks,
-        'drawdowns': dd,
-        'max_dd': max_dd,
-        'car': car,
-        'rrr': rrr,
-        'ruin_risk': ruin_risk
-    }
-
-
 def romad(egm_value: float, max_dd_value: float) -> float:
     """
     Calculate Return over Maximum Drawdown (RoMaD)
@@ -451,7 +359,8 @@ def compute_portfolio_lsm_metrics(
     from .position_sizing import (
         create_empirical_distribution, 
         generate_scenario_combinations,
-        simulate_aggregate_equity
+        simulate_aggregate_equity,
+        vince_drawdown_risk
     )
     
     # Ensure 2D matrix

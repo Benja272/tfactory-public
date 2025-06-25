@@ -19,21 +19,11 @@ import pandas as pd
 import numpy as np
 from scipy import stats
 
-# Import our modules
-try:
-    from .strategies import Strategy
-    from .backtest import Backtester
-    from .optimization import StrategyOptimizer
-    from .metrics import compute_lsm_metrics, calculate_performance_metrics, simulate_equity_curve
-    from .preprocessing import compute_log_returns
-    from .position_sizing import find_optimal_f
-except ImportError:
-    from strategies import Strategy
-    from backtest import Backtester
-    from optimization import StrategyOptimizer
-    from metrics import compute_lsm_metrics, calculate_performance_metrics, simulate_equity_curve
-    from preprocessing import compute_log_returns
-    from position_sizing import find_optimal_f
+from .backtest import Backtester
+from .optimization import StrategyOptimizer
+from .metrics import calculate_performance_metrics, compute_hpr
+from .preprocessing import compute_log_returns
+from .position_sizing import find_optimal_f
 
 
 # =============================================================================
@@ -905,13 +895,22 @@ def walk_forward_position_sizing(
     car_confidence: float = 0.95,
     ruin_threshold: float = 0.5,
     f_bounds: Tuple[float, float] = (0.01, 1.0),
-    commission_type: str = 'percentage'
+    commission_type: str = 'percentage',
+    metric: str = 'romad',
+    alpha: float = 0.05,
+    min_oos_size: int = 60
 ) -> Dict[str, Any]:
     """
-    Walk-forward testing with integrated position sizing as phase 5 validation.
+    Walk-forward testing with integrated position sizing as specialized wrapper.
+    
+    This function wraps the core walk_forward_test and adds:
+    - Accumulation of log returns from in-sample periods
+    - Position sizing calculation using only historical data
+    - Dual performance tracking (sized vs unsized)
+    - Position sizing benefit analysis
     
     Process for each OOS period:
-    1. Optimize strategy parameters on in-sample data (phases 1-4)
+    1. Run walk_forward_test to get base results
     2. Collect accumulated log returns from all previous in-sample periods
     3. Calculate optimal f using accumulated returns (never using OOS data)
     4. Apply optimal f to OOS trades and compare with f=1 (100% capital) performance
@@ -932,41 +931,61 @@ def walk_forward_position_sizing(
         ruin_threshold: Ruin probability threshold
         f_bounds: (min_f, max_f) bounds for position sizes (max=1.0 means 100% capital)
         commission_type: Commission type ('percentage' or 'fixed')
+        metric: Performance metric for evaluation
+        alpha: Significance level for statistical tests
+        min_oos_size: Minimum out-of-sample size
         
     Returns:
         Dictionary with walk-forward position sizing results including:
-        - oos_results: List with both sized and unsized performance for each period
-        - accumulated_trades: Progressive accumulation of in-sample trades
-        - position_sizing_evolution: How optimal f evolves over time
+        - base_walk_forward_results: Original walk-forward test results
+        - oos_results: Enhanced results with both sized and unsized performance
+        - position_sizing_summary: Summary of position sizing effectiveness
     """
-    # Initialize enhanced backtester (no dynamic stepping for in-sample optimization)
-    backtester_train = Backtester(
-        dynamic_stepping=False,
-        commission_type=commission_type
-    )
+    print("=" * 60)
+    print("WALK-FORWARD POSITION SIZING VALIDATION")
+    print("=" * 60)
     
-    # Initialize backtester with dynamic stepping for OOS testing
-    backtester_oos = Backtester(
+    # Step 1: Run base walk-forward test to get core results
+    print("Step 1: Running base walk-forward test...")
+    base_results = walk_forward_test(
+        strategy_class=strategy_class,
+        param_grid=param_grid,
+        data=data,
+        train_size=train_size,
+        step_size=step_size,
+        window_type=window_type,
+        min_oos_size=min_oos_size,
+        metric=metric,
+        alpha=alpha,
         dynamic_stepping=True,
         commission_type=commission_type
     )
     
-    n_data = len(data)
-    oos_results = []
-    accumulated_log_returns = []  # Accumulate log returns for position sizing
+    # Step 2: Re-run optimization for each period to collect trade returns
+    print("Step 2: Collecting in-sample trade returns for position sizing...")
+    
+    # Initialize backtester for in-sample trade collection (no dynamic stepping)
+    backtester_insample = Backtester(
+        dynamic_stepping=False,
+        commission_type=commission_type
+    )
+    
+    accumulated_log_returns = []
+    enhanced_oos_results = []
     position_sizing_evolution = []
     
-    # Calculate walk-forward splits
+    n_data = len(data)
     current_pos = train_size
+    period_idx = 0
     
-    while current_pos + step_size <= n_data:
-        # Define training window
+    while current_pos + min_oos_size <= n_data and period_idx < len(base_results['oos_results']):
+        base_period = base_results['oos_results'][period_idx]
+        
+        # Define training window (same logic as base walk_forward_test)
         if window_type == WindowType.FIXED:
-            # Fixed size sliding window
             train_start = current_pos - train_size
             train_end = current_pos
         else:  # INCREMENTAL
-            # Expanding window from beginning
             train_start = 0
             train_end = current_pos
         
@@ -978,39 +997,33 @@ def walk_forward_position_sizing(
         train_data = data.iloc[train_start:train_end].copy()
         oos_data = data.iloc[oos_start:oos_end].copy()
         
-        # Optimize parameters on training data
-        optimizer = StrategyOptimizer(strategy_class, train_data, backtester_train)
-        optimization_result = optimizer.run_grid_search(param_grid, objective_metric='romad')
+        # Get best parameters from base results
+        best_params = base_period['best_params']
         
-        if 'error' in optimization_result:
-            raise RuntimeError(f"Optimization failed at position {current_pos}: {optimization_result['error']}")
-        
-        # Collect in-sample trade returns for position sizing
-        best_params = optimization_result['best_params']
+        # Collect in-sample trade returns for position sizing accumulation
         train_strategy = strategy_class(best_params)
         train_signals = train_strategy.generate_signals(train_data)
         train_log_returns = compute_log_returns(train_data['Close'])
-        train_backtest = backtester_train.run_backtest(train_signals, train_log_returns)
+        train_backtest = backtester_insample.run_backtest(train_signals, train_log_returns)
         
-        # Accumulate trade returns for position sizing (no future data leakage)
+        # Accumulate trade returns (no future data leakage)
         if 'trade_returns' in train_backtest and len(train_backtest['trade_returns']) > 0:
             period_trades = np.array(train_backtest['trade_returns'])
             accumulated_log_returns.extend(period_trades)
         
-        # Calculate optimal f if we have enough accumulated trades
+        # Step 3: Calculate optimal f if we have enough accumulated trades
         optimal_f = 1.0  # Default to no position sizing
         position_sizing_success = False
+        sizing_error = None
         
         if len(accumulated_log_returns) >= min_trades_for_sizing:
             try:
+                print(f"   Period {period_idx + 1}: Calculating optimal f from {len(accumulated_log_returns)} accumulated trades...")
+                
                 # Convert to numpy array for position sizing
                 log_returns_array = np.array(accumulated_log_returns)
                 
                 # Apply position sizing using accumulated data only
-                try:
-                    from .position_sizing import find_optimal_f
-                except ImportError:
-                    from position_sizing import find_optimal_f
                 sizing_result = find_optimal_f(
                     log_returns_matrix=log_returns_array.reshape(-1, 1),  # Single system
                     n_clusters=n_clusters,
@@ -1025,121 +1038,184 @@ def walk_forward_position_sizing(
                 if sizing_result.get('success', False) and sizing_result.get('constraint_satisfied', False):
                     optimal_f = sizing_result['optimal_f_vector'][0]
                     position_sizing_success = True
+                    print(f"   Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
+                else:
+                    sizing_error = "Position sizing optimization failed or constraints not satisfied"
+                    print(f"   Period {period_idx + 1}: Position sizing failed - using f=1.0")
                 
             except Exception as e:
-                print(f"Position sizing failed for period {len(oos_results) + 1}: {e}")
+                sizing_error = str(e)
+                print(f"   Period {period_idx + 1}: Position sizing error: {e}")
                 optimal_f = 1.0
+        else:
+            print(f"   Period {period_idx + 1}: Only {len(accumulated_log_returns)} trades, need {min_trades_for_sizing} - using f=1.0")
         
-        # Test optimized strategy on OOS data
+        # Step 4: Calculate dual OOS performance (sized vs unsized)
+        unsized_performance = base_period['oos_performance']  # From base results
+        sized_performance = unsized_performance  # Default to same as unsized
+        
+        # Get OOS trade returns for position sizing application
         oos_strategy = strategy_class(best_params)
         oos_signals = oos_strategy.generate_signals(oos_data)
         oos_log_returns = compute_log_returns(oos_data['Close'])
-        oos_backtest = backtester_oos.run_backtest(oos_signals, oos_log_returns)
+        oos_backtest = Backtester(dynamic_stepping=True, commission_type=commission_type).run_backtest(oos_signals, oos_log_returns)
         
-        # Calculate OOS performance - DUAL RESULTS
-        unsized_performance = np.nan
-        sized_performance = np.nan
-        
-        if 'trade_returns' in oos_backtest and len(oos_backtest['trade_returns']) > 0:
-            oos_trade_returns = np.array(oos_backtest['trade_returns'])
-            
-            # UNSIZED PERFORMANCE (f=1, pure returns without capital considerations)
-            unsized_performance = calculate_performance_metrics(oos_trade_returns, 'romad', 'log')
-            
-            # SIZED PERFORMANCE (with optimal f applied)
-            if position_sizing_success and optimal_f != 1.0:
+        if ('trade_returns' in oos_backtest and len(oos_backtest['trade_returns']) > 0 
+            and position_sizing_success and optimal_f != 1.0):
+            try:
+                oos_trade_returns = np.array(oos_backtest['trade_returns'])
+                
                 # Apply position sizing to OOS returns
                 largest_log_loss = float(-np.min(accumulated_log_returns)) if np.min(accumulated_log_returns) < 0 else 1.0
                 
                 # Calculate sized HPRs for OOS trades
-                try:
-                    from .metrics import compute_hpr
-                except ImportError:
-                    from metrics import compute_hpr
                 sized_hprs = compute_hpr(oos_trade_returns, optimal_f, largest_log_loss)
                 
                 # Convert HPRs back to log returns for metric calculation
                 sized_log_returns = np.log(sized_hprs)
-                sized_performance = calculate_performance_metrics(sized_log_returns, 'romad', 'log')
-            else:
-                # If no position sizing applied, sized = unsized
+                sized_performance = calculate_performance_metrics(sized_log_returns, metric, 'log')
+                
+            except Exception as e:
+                print(f"   Period {period_idx + 1}: Error applying position sizing to OOS: {e}")
                 sized_performance = unsized_performance
         
-        # Store results with dual performance metrics
-        period_result = {
-            'period': len(oos_results) + 1,
-            'train_start': train_start,
-            'train_end': train_end,
-            'oos_start': oos_start,
-            'oos_end': oos_end,
-            'train_size': train_end - train_start,
-            'oos_size': oos_end - oos_start,
-            'best_params': best_params,
-            'train_performance': optimization_result['best_metric_value'],
+        # Build enhanced period result
+        enhanced_period = {
+            # Base results from walk_forward_test
+            'period': base_period['period'],
+            'train_start': base_period['train_start'],
+            'train_end': base_period['train_end'],
+            'oos_start': base_period['oos_start'],
+            'oos_end': base_period['oos_end'],
+            'train_size': base_period['train_size'],
+            'oos_size': base_period['oos_size'],
+            'best_params': base_period['best_params'],
+            'train_performance': base_period['train_performance'],
+            
+            # Position sizing specific results
             'accumulated_trades_count': len(accumulated_log_returns),
             'position_sizing_applied': position_sizing_success,
             'optimal_f': optimal_f,
-            # DUAL RESULTS - SEPARATE SECTIONS
-            'unsized_performance': unsized_performance,  # Pure returns (f=1)
-            'sized_performance': sized_performance,      # With position sizing
-            'sizing_benefit': sized_performance - unsized_performance if np.isfinite(sized_performance) and np.isfinite(unsized_performance) else np.nan
+            'sizing_error': sizing_error,
+            
+            # Dual performance tracking
+            'unsized_performance': unsized_performance,  # Pure returns (f=1, 100% capital)
+            'sized_performance': sized_performance,      # With position sizing applied
+            'sizing_benefit': (sized_performance - unsized_performance 
+                              if np.isfinite(sized_performance) and np.isfinite(unsized_performance) 
+                              else np.nan)
         }
         
-        oos_results.append(period_result)
+        enhanced_oos_results.append(enhanced_period)
         
         # Track position sizing evolution
         position_sizing_evolution.append({
-            'period': len(oos_results),
+            'period': period_idx + 1,
             'accumulated_trades': len(accumulated_log_returns),
             'optimal_f': optimal_f,
-            'position_sizing_success': position_sizing_success
+            'position_sizing_success': position_sizing_success,
+            'sizing_error': sizing_error
         })
         
         current_pos += step_size
+        period_idx += 1
     
-    # Calculate summary statistics
-    valid_unsized = [r['unsized_performance'] for r in oos_results if np.isfinite(r['unsized_performance'])]
-    valid_sized = [r['sized_performance'] for r in oos_results if np.isfinite(r['sized_performance'])]
-    valid_benefits = [r['sizing_benefit'] for r in oos_results if np.isfinite(r['sizing_benefit'])]
+    # Step 5: Calculate position sizing summary statistics
+    print("Step 3: Calculating position sizing summary statistics...")
     
-    summary_stats = {
-        'total_periods': len(oos_results),
+    valid_unsized = [r['unsized_performance'] for r in enhanced_oos_results if np.isfinite(r['unsized_performance'])]
+    valid_sized = [r['sized_performance'] for r in enhanced_oos_results if np.isfinite(r['sized_performance'])]
+    valid_benefits = [r['sizing_benefit'] for r in enhanced_oos_results if np.isfinite(r['sizing_benefit'])]
+    
+    periods_with_sizing = sum(1 for r in enhanced_oos_results if r['position_sizing_applied'])
+    periods_improved = sum(1 for b in valid_benefits if b > 0)
+    
+    position_sizing_summary = {
+        'total_periods': len(enhanced_oos_results),
         'periods_with_trades': len(valid_unsized),
-        'periods_with_sizing': sum(1 for r in oos_results if r['position_sizing_applied']),
+        'periods_with_sizing': periods_with_sizing,
+        'periods_improved_by_sizing': periods_improved,
+        'sizing_success_rate': periods_with_sizing / len(enhanced_oos_results) if enhanced_oos_results else 0.0,
+        'improvement_rate': periods_improved / len(valid_benefits) if valid_benefits else 0.0,
+        
         'unsized_performance': {
             'mean': np.mean(valid_unsized) if valid_unsized else np.nan,
             'std': np.std(valid_unsized) if len(valid_unsized) > 1 else np.nan,
             'min': np.min(valid_unsized) if valid_unsized else np.nan,
             'max': np.max(valid_unsized) if valid_unsized else np.nan
         },
+        
         'sized_performance': {
             'mean': np.mean(valid_sized) if valid_sized else np.nan,
             'std': np.std(valid_sized) if len(valid_sized) > 1 else np.nan,
             'min': np.min(valid_sized) if valid_sized else np.nan,
             'max': np.max(valid_sized) if valid_sized else np.nan
         },
+        
         'sizing_benefits': {
             'mean': np.mean(valid_benefits) if valid_benefits else np.nan,
-            'positive_periods': sum(1 for b in valid_benefits if b > 0),
-            'negative_periods': sum(1 for b in valid_benefits if b < 0),
-            'total_benefit': np.sum(valid_benefits) if valid_benefits else np.nan
+            'std': np.std(valid_benefits) if len(valid_benefits) > 1 else np.nan,
+            'total_benefit': np.sum(valid_benefits) if valid_benefits else np.nan,
+            'best_period': np.argmax(valid_benefits) + 1 if valid_benefits else None,
+            'worst_period': np.argmin(valid_benefits) + 1 if valid_benefits else None
+        },
+        
+        'optimal_f_statistics': {
+            'mean': np.mean([r['optimal_f'] for r in enhanced_oos_results if r['position_sizing_applied']]) if periods_with_sizing > 0 else np.nan,
+            'min': np.min([r['optimal_f'] for r in enhanced_oos_results if r['position_sizing_applied']]) if periods_with_sizing > 0 else np.nan,
+            'max': np.max([r['optimal_f'] for r in enhanced_oos_results if r['position_sizing_applied']]) if periods_with_sizing > 0 else np.nan,
+            'final_f': position_sizing_evolution[-1]['optimal_f'] if position_sizing_evolution else 1.0
         }
     }
+    
+    # Determine overall recommendation
+    mean_benefit = position_sizing_summary['sizing_benefits']['mean']
+    improvement_rate = position_sizing_summary['improvement_rate']
+    
+    if np.isfinite(mean_benefit) and mean_benefit > 0 and improvement_rate > 0.5:
+        recommendation = 'PASS'
+        recommendation_reason = f"Positive mean benefit ({mean_benefit:.4f}) with {improvement_rate:.1%} improvement rate"
+    else:
+        recommendation = 'FAIL'
+        recommendation_reason = f"Poor sizing performance: mean benefit={mean_benefit:.4f}, improvement rate={improvement_rate:.1%}"
+    
+    print("=" * 60)
+    print("WALK-FORWARD POSITION SIZING SUMMARY")
+    print("=" * 60)
+    print(f"Total periods tested: {position_sizing_summary['total_periods']}")
+    print(f"Periods with position sizing: {periods_with_sizing}")
+    print(f"Periods improved by sizing: {periods_improved}")
+    print(f"Mean sizing benefit: {mean_benefit:.4f}")
+    print(f"Total accumulated trades: {len(accumulated_log_returns)}")
+    print(f"Final optimal f: {position_sizing_summary['optimal_f_statistics']['final_f']:.4f}")
+    print(f"Recommendation: {recommendation}")
+    print(f"Reason: {recommendation_reason}")
     
     return {
         'strategy_class': strategy_class.__name__,
         'param_grid': param_grid,
         'window_type': window_type.value,
         'min_trades_for_sizing': min_trades_for_sizing,
-        'n_clusters': n_clusters,
-        'max_dd_threshold': max_dd_threshold,
-        'use_car': use_car,
-        'oos_results': oos_results,
+        'position_sizing_config': {
+            'n_clusters': n_clusters,
+            'max_dd_threshold': max_dd_threshold,
+            'use_car': use_car,
+            'car_confidence': car_confidence,
+            'ruin_threshold': ruin_threshold,
+            'f_bounds': f_bounds
+        },
+        
+        # Core results
+        'base_walk_forward_results': base_results,
+        'oos_results': enhanced_oos_results,
         'position_sizing_evolution': position_sizing_evolution,
-        'summary_stats': summary_stats,
+        'position_sizing_summary': position_sizing_summary,
+        
+        # Summary metrics
         'total_accumulated_trades': len(accumulated_log_returns),
-        'final_optimal_f': position_sizing_evolution[-1]['optimal_f'] if position_sizing_evolution else 1.0,
-        'recommendation': 'PASS' if summary_stats['sizing_benefits']['mean'] > 0 else 'FAIL'
+        'final_optimal_f': position_sizing_summary['optimal_f_statistics']['final_f'],
+        'recommendation': recommendation,
+        'recommendation_reason': recommendation_reason
     }
 
 

@@ -55,10 +55,15 @@ class StrategyOptimizer:
 
         Returns:
             Dict[str, Any]: A dictionary containing the best parameters, the best metric value,
-                            and a DataFrame of all results.
+                            a DataFrame of all results, and cached signals/trade_returns for the best result.
         """
         param_combinations = self._generate_param_combinations(param_grid)
         results = []
+        
+        # Cache best result details for optimization
+        best_signals = None
+        best_backtest_result = None
+        best_log_returns = None
 
         print(f"Optimizing {self.strategy_class.__name__} over {len(param_combinations)} parameter sets...")
 
@@ -73,7 +78,7 @@ class StrategyOptimizer:
                 # 3. Run backtest using log returns (not close prices)
                 log_returns = compute_log_returns(self.data['Close'])
                 backtest_result = self.backtester.run_backtest(signals, log_returns)
-                
+                best_metric = -np.inf
                 # 4. Check for trades and calculate objective metric
                 trade_returns = backtest_result.get('trade_returns')
                 if trade_returns is None or len(trade_returns) == 0:
@@ -97,7 +102,15 @@ class StrategyOptimizer:
                         'n_trades': len(trade_returns)
                     }
                 
-                results.append({'params': params, **metrics})
+                result_entry = {'params': params, **metrics}
+                results.append(result_entry)
+                
+                # Cache the best result details (OPTIMIZATION: avoid recomputation)
+                if (metrics[objective_metric] > best_metric):
+                    best_metric = metrics[objective_metric]
+                    best_signals = signals.copy()
+                    best_backtest_result = backtest_result.copy()
+                    best_log_returns = log_returns.copy()
 
             except Exception as e:
                 print(f"   Skipping params {params} due to error: {e}")
@@ -115,5 +128,8 @@ class StrategyOptimizer:
         return {
             'best_params': best_result['params'],
             'best_metric_value': best_result[objective_metric],
-            'all_results': results_df.sort_values(by=objective_metric, ascending=False).reset_index(drop=True)
+            'all_results': results_df.sort_values(by=objective_metric, ascending=False).reset_index(drop=True),
+            'best_signals': best_signals,
+            'best_backtest_result': best_backtest_result,
+            'best_log_returns': best_log_returns
         } 

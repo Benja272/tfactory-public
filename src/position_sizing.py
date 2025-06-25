@@ -9,31 +9,105 @@ from typing import Tuple, Dict, List, Any
 import numpy as np
 import pandas as pd
 from itertools import product
+from scipy.stats import norm
 
-# Handle relative imports for both module and direct execution
-try:
-    from .metrics import vince_drawdown_risk
-except ImportError:
-    from metrics import vince_drawdown_risk
+# Direct imports - assume libraries are available
+from sklearn.cluster import KMeans
+import pygad
+from scipy.optimize import minimize
 
-try:
-    from sklearn.cluster import KMeans
-    SKLEARN_AVAILABLE = True
-except ImportError:
-    SKLEARN_AVAILABLE = False
-    print("Warning: scikit-learn not available. K-means clustering disabled.")
 
-try:
-    import pygad
-    PYGAD_AVAILABLE = True
-except ImportError:
-    PYGAD_AVAILABLE = False
-    
-try:
-    from scipy.optimize import minimize
-    SCIPY_AVAILABLE = True
-except ImportError:
-    SCIPY_AVAILABLE = False
+
+def vince_drawdown_risk(
+    pl_series: pd.Series,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    initial_capital: float = 10000.0,
+    returns: bool = True,
+    ruin_threshold: float = 0.5
+) -> dict:
+    """
+    Unified Vince drawdown engine with ruin risk.
+
+    Given a P/L series, this function:
+      1) Estimates required Monte Carlo runs for ±error at confidence.
+      2) Generates permuted equity curves and tracks each sim's min equity.
+      3) Computes drawdown metrics on the stacked series.
+      4) Calculates ruin risk: fraction of simulations below threshold.
+
+    Args:
+        pl_series: pd.Series of per-period P/L or returns.
+        confidence: quantile for CAR (same as percentile constraint).
+        error: ±error margin for CAR estimate.
+        periods_per_year: bars per year (e.g., 365).
+        initial_capital: starting equity per simulation.
+        returns: if True, treat pl_series as returns; else as absolute P/L.
+        ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5).
+
+    Returns:
+        {
+            'peaks': np.ndarray,       # running max of stacked equity
+            'drawdowns': np.ndarray,   # drawdown values
+            'max_dd': float,           # maximum historical drawdown
+            'car': float,              # Current Account Risk at confidence
+            'rrr': float,              # Risk-Return Ratio (CAGR/CAR)
+            'ruin_risk': float         # probability of falling below threshold
+        }
+    """
+    # 1) Determine number of simulations
+    z = norm.ppf(1 - (1 - confidence) / 2)
+    p = 0.5
+    n_sims = int((z / error) ** 2 * p * (1 - p))
+    print(f"Number of simulations needed: {n_sims}")
+
+    # 2) Generate equity curves and record minima
+    all_equity = []
+    ruin_count = 0
+    pl_vals = np.asarray(pl_series.values)  # Ensure numpy array
+    for _ in range(n_sims):
+        perm = np.random.permutation(pl_vals)
+        if returns:
+            eq = initial_capital * np.cumprod(1 + perm)
+        else:
+            eq = initial_capital + np.cumsum(perm)
+        all_equity.append(eq)
+        if np.min(eq) < initial_capital * ruin_threshold:
+            ruin_count += 1
+
+    # 3) Stack for drawdown calculation
+    big_equity = np.concatenate(all_equity)
+    equity = pd.Series(big_equity)
+
+    # 4) Compute drawdowns
+    peaks = np.asarray(equity.cummax().values)
+    equity_values = np.asarray(equity.values)
+    dd = (peaks - equity_values) / peaks
+    max_dd = float(dd.max())
+
+    # 5) CAR quantile
+    car = float(np.quantile(dd, confidence))
+
+    # 6) CAGR
+    num_periods = len(equity)
+    years = num_periods / periods_per_year
+    start_val, end_val = equity.iloc[0], equity.iloc[-1]
+    cagr = (end_val / start_val) ** (1 / years) - 1
+
+    # 7) RRR
+    rrr = float(cagr / car) if car > 0 else np.nan
+
+    # 8) Ruin risk
+    ruin_risk = ruin_count / n_sims
+
+    return {
+        'peaks': peaks,
+        'drawdowns': dd,
+        'max_dd': max_dd,
+        'car': car,
+        'rrr': rrr,
+        'ruin_risk': ruin_risk
+    }
 
 
 def create_empirical_distribution(
@@ -362,7 +436,7 @@ def find_optimal_f(
     success = False
     optimal_f_vector = np.zeros(n_systems)
     
-    if optimization_method == 'genetic' and PYGAD_AVAILABLE and n_systems > 1:
+    if optimization_method == 'genetic' and n_systems > 1:
         # Use genetic algorithm for multi-asset
         print("Using genetic algorithm optimization...")
         
@@ -393,7 +467,7 @@ def find_optimal_f(
         success = True
         optimization_method_used = "Genetic Algorithm (PyGAD)"
         
-    elif SCIPY_AVAILABLE:
+    else:
         # Use scipy optimization
         print("Using scipy optimization...")
         
@@ -418,9 +492,6 @@ def find_optimal_f(
         optimal_f_vector = result.x
         success = result.success
         optimization_method_used = "SciPy SLSQP"
-    
-    else:
-        raise ImportError("Neither PyGAD nor SciPy available for optimization")
     
     # Calculate final metrics
     try:

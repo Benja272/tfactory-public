@@ -37,7 +37,6 @@ from .metrics import (
     compute_weighted_ghpr,
     time_weighted_return,
     max_drawdown,
-    vince_drawdown_risk,
     romad,
     profit_factor,
     sharpe_ratio,
@@ -58,7 +57,8 @@ from .position_sizing import (
     
     # Legacy functions (backward compatibility)
     kelly_fraction,
-    confidence_weighted_f
+    confidence_weighted_f,
+    vince_drawdown_risk,
 )
 
 # Import all modules for easy access
@@ -93,7 +93,20 @@ from .position_sizing import find_optimal_f, create_empirical_distribution
 from .tests import (
     permute_bars, bar_permutation_test, monkey_test, 
     walk_forward_test, walk_forward_permutation,
+    walk_forward_position_sizing,
     comprehensive_robustness_test, WindowType, StatisticalResult
+)
+
+from .walk_forward import (
+    WalkForwardTester,
+    WalkForwardConfig,
+    PositionSizingConfig,
+    WalkForwardResults,
+    PermutationResults,
+    WalkForwardPermutationResults,
+    PositionSizingResults,
+    MonkeyTestResults,
+    ComprehensiveResults
 )
 
 __version__ = "0.3.1"
@@ -122,9 +135,16 @@ __all__ = [
     "compute_joint_hpr",
     "kelly_fraction",
     "confidence_weighted_f",
+    "vince_drawdown_risk",
     
     # Phase 5 - Testing and Validation
     "permute_bars", "bar_permutation_test", "monkey_test",
     "walk_forward_test", "walk_forward_permutation",
-    "comprehensive_robustness_test", "WindowType", "StatisticalResult"
+    "walk_forward_position_sizing",
+    "comprehensive_robustness_test", "WindowType", "StatisticalResult",
+    
+    # Walk Forward
+    "WalkForwardTester", "WalkForwardConfig", "PositionSizingConfig",
+    "WalkForwardResults", "PermutationResults", "WalkForwardPermutationResults",
+    "PositionSizingResults", "MonkeyTestResults", "ComprehensiveResults"
 ] 

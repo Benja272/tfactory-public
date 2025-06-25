@@ -24,7 +24,10 @@ from src.metrics import (
     profit_factor,
     sharpe_ratio,
     compute_lsm_metrics,
-    simulate_equity_curve,
+    simulate_equity_curve
+)
+
+from src.position_sizing import (
     vince_drawdown_risk
 )
 
@@ -171,15 +174,24 @@ def test_romad_calculation():
     
     assert abs(computed_romad - expected_romad) < 1e-10, "RoMaD calculation failed"
     
-    # Test edge case: zero drawdown (now returns finite value for statistical compatibility)
-    romad_finite = romad(1.05, 0.0)
-    assert romad_finite == 10000.0, f"RoMaD with zero drawdown should be 10000.0 (finite value), got {romad_finite}"
+    # Test valid edge case: zero drawdown with zero EGM
+    romad_zero = romad(0.0, 0.0)
+    assert romad_zero == 0.0, f"RoMaD with zero EGM and zero drawdown should be 0.0, got {romad_zero}"
     
-    # Test edge case: negative EGM with zero drawdown
-    romad_negative = romad(-0.02, 0.0)
-    assert romad_negative == -10000.0, f"RoMaD with negative EGM and zero drawdown should be -10000.0, got {romad_negative}"
+    # Test that invalid edge cases properly throw errors
+    try:
+        romad(1.05, 0.0)  # Positive EGM with zero drawdown - should throw error
+        assert False, "RoMaD should throw error for positive EGM with zero drawdown"
+    except ValueError:
+        pass  # Expected behavior
     
-    print("✅ RoMaD calculation passed (including finite edge cases for statistical compatibility)\n")
+    try:
+        romad(-0.02, 0.0)  # Negative EGM with zero drawdown - should throw error
+        assert False, "RoMaD should throw error for negative EGM with zero drawdown"
+    except ValueError:
+        pass  # Expected behavior
+    
+    print("✅ RoMaD calculation passed (including proper error handling for invalid cases)\n")
 
 
 def test_profit_factor():
