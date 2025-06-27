@@ -1,0 +1,158 @@
+"""
+Statistical Simulation Module for Trading Strategy Validation
+
+This module provides comprehensive statistical testing and simulation capabilities
+for trading strategy validation, including:
+
+Phase 6.1: Bootstrap Engine and Statistical Tests
+- Distribution-free bootstrap testing with autocorrelation detection
+- Confidence intervals (percentile, bias-corrected, BCa)
+- Statistical tests integration with SciPy
+
+Phase 6.2: Romano-Wolf FWER and Multiple Testing
+- Romano-Wolf step-down procedure for Family-Wise Error Rate control
+- Benjamini-Hochberg FDR control as alternative
+- Multiple hypothesis families (returns vs zero, pairwise, best vs rest)
+- Unified strategy validation interface
+
+Phase 6.3: Advanced Simulation Methods
+- Westfall-Young procedures for enhanced FWER control
+- Adaptive FDR methods for sequential testing
+- Bayesian multiple testing approaches
+- Performance optimization for large hypothesis sets
+- Streaming algorithms and GPU acceleration
+"""
+
+from typing import Dict, List
+
+# Phase 6.1: Bootstrap Engine and Core Testing
+from .bootstrap_engine import (
+    BootstrapEngine,
+    BootstrapResult
+)
+
+from .autocorr_detection import (
+    AutocorrelationDetector
+)
+
+# Phase 6.2: Romano-Wolf FWER and Multiple Testing
+from .romano_wolf import (
+    RomanoWolfProcedure,
+    BenjaminiHochbergFDR,
+    MultipleTestingController,
+    RomanoWolfResult,
+    FDRResult,
+    MultipleTestingResult
+)
+
+from .hypothesis_families import (
+    BootstrapNullGenerator,
+    HypothesisFamily
+)
+
+from .multiple_testing import (
+    StrategyValidator,
+    StrategyValidationResult
+)
+
+# Phase 6.3: Advanced Simulation Methods
+from .westfall_young import (
+    WestfallYoungProcedure,
+    WestfallYoungResult,
+    AdaptiveFDRProcedure,
+    AdaptiveFDRResult,
+    BayesianMultipleTesting
+)
+
+from .advanced_optimization import (
+    ParallelBootstrapEngine,
+    StreamingMultipleTesting,
+    MemoryEfficientCache,
+    GPUAcceleration,
+    OptimizationConfig,
+    PerformanceMetrics,
+    estimate_computational_complexity,
+    auto_optimize_config
+)
+
+# Convenience functions and high-level interfaces
+__all__ = [
+    # Phase 6.1: Bootstrap Engine
+    "BootstrapEngine",
+    "BootstrapResult", 
+    "AutocorrelationDetector",
+    
+    # Phase 6.2: Multiple Testing
+    "RomanoWolfProcedure",
+    "BenjaminiHochbergFDR", 
+    "MultipleTestingController",
+    "RomanoWolfResult",
+    "FDRResult",
+    "MultipleTestingResult",
+    "BootstrapNullGenerator",
+    "HypothesisFamily",
+    "StrategyValidator",
+    "StrategyValidationResult",
+    
+    # Phase 6.3: Advanced Methods
+    "WestfallYoungProcedure",
+    "WestfallYoungResult",
+    "AdaptiveFDRProcedure", 
+    "AdaptiveFDRResult",
+    "BayesianMultipleTesting",
+    "ParallelBootstrapEngine",
+    "StreamingMultipleTesting",
+    "MemoryEfficientCache",
+    "GPUAcceleration",
+    "OptimizationConfig",
+    "PerformanceMetrics",
+    "estimate_computational_complexity",
+    "auto_optimize_config"
+]
+
+# Version and metadata
+__version__ = "6.3.0"
+__author__ = "Trading Factory Development Team"
+__description__ = "Advanced statistical simulation and multiple testing for trading strategies"
+
+# Configuration and defaults
+DEFAULT_CONFIG = {
+    'alpha': 0.05,
+    'n_bootstrap': 1000,
+    'method': 'auto',
+    'random_state': None,
+    'optimization': {
+        'use_parallel': True,
+        'memory_limit_gb': 8.0,
+        'approximation_threshold': 10000
+    }
+}
+
+def get_version() -> str:
+    """Get the current module version."""
+    return __version__
+
+def list_available_methods() -> Dict[str, List[str]]:
+    """List all available statistical methods by category."""
+    return {
+        'bootstrap_methods': ['simple', 'block', 'stationary', 'moving_block'],
+        'multiple_testing': ['romano_wolf', 'fdr_bh', 'westfall_young'],
+        'adaptive_fdr': ['storey', 'bootstrap', 'two_stage'],
+        'bayesian_methods': ['beta_uniform', 'spike_slab', 'normal_mixture'],
+        'streaming_methods': ['alpha_investing', 'lord', 'addis'],
+        'optimization': ['parallel', 'gpu', 'streaming', 'approximation']
+    }
+
+def create_default_validator(
+    alpha: float = 0.05,
+    method: str = 'auto',
+    **kwargs
+) -> StrategyValidator:
+    """Create a strategy validator with sensible defaults."""
+    return StrategyValidator(
+        alpha=alpha,
+        method=method,
+        n_bootstrap=DEFAULT_CONFIG['n_bootstrap'],
+        random_state=DEFAULT_CONFIG['random_state'],
+        **kwargs
+    ) 

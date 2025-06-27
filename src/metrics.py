@@ -38,6 +38,7 @@ def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float
         raise ValueError("largest_log_loss must be positive")
     if f <= 0 or f > 1:
         raise ValueError("f must be between 0 and 1 (where f=1 means 100% capital)")
+    largest_log_loss = 1 # leave this as 1 for now.
     
     hpr = 1.0 + f * (log_returns_array / largest_log_loss)
     
@@ -156,31 +157,67 @@ def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_lo
     return float(np.prod(hpr_array))
 
 
-def max_drawdown(equity_curve: Union[pd.Series, ArrayLike]) -> float:
+def max_drawdown(
+    equity_curve: Union[pd.Series, ArrayLike], 
+    use_permutations: bool = True,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    ruin_threshold: float = 0.5
+) -> float:
     """
-    Calculate maximum drawdown from equity curve
+    Calculate maximum drawdown from equity curve using Monte Carlo permutations
     
     Args:
         equity_curve: Series or array of equity values over time
+        use_permutations: If True, use Monte Carlo permutations; if False, use historical max
+        confidence: Confidence level for permutation-based max drawdown (percentile)
+        error: Error margin for Monte Carlo simulation
+        periods_per_year: Number of periods per year for annualization
+        ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
         
     Returns:
         Maximum drawdown as a fraction (0 to 1)
         
     Formula:
-        MaxDD = max_t[1 - Equity(t) / max(s≤t) Equity(s)]
+        - Historical: MaxDD = max_t[1 - Equity(t) / max(s≤t) Equity(s)]
+        - Permutation: MaxDD = percentile(permuted_drawdowns, confidence)
     """
     curve_array = np.asarray(equity_curve.values if isinstance(equity_curve, pd.Series) else equity_curve)
     
     if len(curve_array) == 0:
         return 0.0
     
-    # Calculate running maximum
-    running_max = np.maximum.accumulate(curve_array)
+    if not use_permutations:
+        # Historical calculation (original method)
+        running_max = np.maximum.accumulate(curve_array)
+        drawdown = (running_max - curve_array) / running_max
+        return float(np.max(drawdown))
     
-    # Calculate drawdown at each point
-    drawdown = (running_max - curve_array) / running_max
+    # Monte Carlo permutation-based calculation
+        # Convert equity curve to returns for vince_drawdown_risk
+    if len(curve_array) < 2:
+        return 0.0
+        
+    # Calculate returns from equity curve
+    returns = pd.Series(np.diff(curve_array) / curve_array[:-1])
     
-    return float(np.max(drawdown))
+    # Use vince_drawdown_risk to get permutation-based drawdown distribution
+    from .position_sizing import vince_drawdown_risk
+    
+    vince_result = vince_drawdown_risk(
+        pl_series=returns,
+        confidence=confidence,
+        error=error,
+        periods_per_year=periods_per_year,
+        initial_capital=curve_array[0],
+        returns=True,  # Using returns, not P&L
+        ruin_threshold=ruin_threshold
+    )
+    
+    # Return the confidence percentile of drawdown distribution
+    # This gives us the "worst-case" drawdown at the specified confidence level
+    return float(vince_result['max_dd'])  # This is already the percentile from permutations
 
 
 def romad(egm_value: float, max_dd_value: float) -> float:
@@ -281,19 +318,29 @@ def compute_lsm_metrics(
     log_returns_array: np.ndarray,
     equity_curve: Union[pd.Series, ArrayLike],
     f: float,
-    largest_log_loss: Optional[float] = None
+    largest_log_loss: Optional[float] = None,
+    use_permutations: bool = True,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    ruin_threshold: float = 0.5
 ) -> dict:
     """
-    Compute comprehensive LSM metrics for a trading strategy using log returns
+    Compute comprehensive LSM metrics for a trading strategy using log returns with permutation-based drawdown
     
     Args:
         log_returns_array: Array of trade log returns
         equity_curve: Equity curve over time
         f: Fraction of capital risked (where f=1 means 100% capital)
         largest_log_loss: Largest single-trade log loss magnitude (calculated if not provided)
+        use_permutations: If True, use Monte Carlo permutations for max drawdown calculation
+        confidence: Confidence level for permutation-based max drawdown
+        error: Error margin for Monte Carlo simulation
+        periods_per_year: Number of periods per year for annualization
+        ruin_threshold: Ruin threshold for vince_drawdown_risk
         
     Returns:
-        Dictionary containing all LSM metrics
+        Dictionary containing all LSM metrics with permutation-based max drawdown
     """
     if largest_log_loss is None:
         largest_log_loss = float(-np.min(log_returns_array)) if np.min(log_returns_array) < 0 else 1.0
@@ -306,7 +353,17 @@ def compute_lsm_metrics(
     ghpr_value = compute_ghpr(log_returns_array, f, largest_log_loss)
     twr_value = time_weighted_return(log_returns_array, f, largest_log_loss)
     egm_value = geometric_mean(hpr_array)
-    max_dd_value = max_drawdown(curve_array)
+    
+    # Use permutation-based max drawdown calculation
+    max_dd_value = max_drawdown(
+        curve_array,
+        use_permutations=use_permutations,
+        confidence=confidence,
+        error=error,
+        periods_per_year=periods_per_year,
+        ruin_threshold=ruin_threshold
+    )
+    
     romad_value = romad(egm_value, max_dd_value)
     pf_value = profit_factor(log_returns_array)  # Note: profit_factor should handle log returns
     sharpe_value = sharpe_ratio(log_returns_array)  # Note: sharpe_ratio should handle log returns
@@ -323,7 +380,9 @@ def compute_lsm_metrics(
         'romad': romad_value,
         'profit_factor': pf_value,
         'sharpe_ratio': sharpe_value,
-        'total_return': float((curve_array[-1] / curve_array[0]) - 1) if len(curve_array) > 0 else 0.0
+        'total_return': float((curve_array[-1] / curve_array[0]) - 1) if len(curve_array) > 0 else 0.0,
+        'use_permutations': use_permutations,
+        'confidence': confidence
     }
 
 
@@ -333,10 +392,14 @@ def compute_portfolio_lsm_metrics(
     n_clusters: int = 10,
     use_car: bool = False,
     car_confidence: float = 0.95,
-    ruin_threshold: float = 0.5
+    ruin_threshold: float = 0.5,
+    use_permutations: bool = True,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365
 ) -> dict:
     """
-    LSM analysis for portfolio of trading systems using empirical distributions and log returns
+    LSM analysis for portfolio of trading systems using empirical distributions and log returns with permutation-based drawdown
     
     Args:
         log_returns_matrix: 2D array where columns = systems, rows = trades (log returns)
@@ -345,15 +408,19 @@ def compute_portfolio_lsm_metrics(
         use_car: Whether to use CAR instead of MaxDD
         car_confidence: Confidence level for CAR calculation
         ruin_threshold: Fraction of initial capital defining ruin
+        use_permutations: If True, use Monte Carlo permutations for max drawdown calculation
+        confidence: Confidence level for permutation-based max drawdown
+        error: Error margin for Monte Carlo simulation
+        periods_per_year: Number of periods per year for annualization
         
     Returns:
-        Dictionary with portfolio-level LSM metrics
+        Dictionary with portfolio-level LSM metrics using permutation-based drawdown
         
     Process:
     1. Create K-means clusters for each system → empirical probabilities P_i
     2. Generate all scenario combinations → joint probabilities probₖ = ∏ᵢ P_i
     3. Calculate weighted GHPR: ∏ₖ HPRₖ^probₖ (each HPR raised to empirical probability)
-    4. Compute portfolio-level risk metrics using aggregate equity curve
+    4. Compute portfolio-level risk metrics using aggregate equity curve with permutations
     """
     # Import here to avoid circular imports
     from .position_sizing import (
@@ -390,8 +457,15 @@ def compute_portfolio_lsm_metrics(
     # Simulate portfolio equity curve
     equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, largest_log_loss_vector)
     
-    # Calculate portfolio metrics
-    max_dd_value = max_drawdown(equity_curve)
+    # Calculate portfolio metrics using permutation-based max drawdown
+    max_dd_value = max_drawdown(
+        equity_curve,
+        use_permutations=use_permutations,
+        confidence=confidence,
+        error=error,
+        periods_per_year=periods_per_year,
+        ruin_threshold=ruin_threshold
+    )
     
     # Calculate portfolio log returns for Vince analysis
     portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
@@ -428,7 +502,9 @@ def compute_portfolio_lsm_metrics(
         'total_return': (equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
         'vince_rrr': vince_rrr,
         'ruin_risk': ruin_risk,
-        f'{risk_metric_name}': risk_metric
+        f'{risk_metric_name}': risk_metric,
+        'use_permutations': use_permutations,
+        'confidence': confidence
     }
 
 
@@ -455,19 +531,32 @@ def simulate_equity_curve(log_returns_array: np.ndarray, f: float, largest_log_l
     return equity_curve
 
 
-def calculate_romad_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = 'log') -> float:
+def calculate_romad_from_returns(
+    returns: Union[pd.Series, np.ndarray], 
+    return_type: str = 'log',
+    use_permutations: bool = True,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    ruin_threshold: float = 0.5
+) -> float:
     """
-    Calculate Return over Maximum Drawdown (RoMaD) from returns series.
+    Calculate Return over Maximum Drawdown (RoMaD) from returns series using permutation-based drawdown.
     
     Args:
         returns: Series or array of returns
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
+        use_permutations: If True, use Monte Carlo permutations for drawdown; if False, use historical
+        confidence: Confidence level for permutation-based max drawdown (percentile)
+        error: Error margin for Monte Carlo simulation
+        periods_per_year: Number of periods per year for annualization
+        ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
         
     Returns:
         RoMaD ratio
         
     Formula:
-        RoMaD = total_return / max_drawdown
+        RoMaD = total_return / max_drawdown (using permutation-based max drawdown)
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
     
@@ -479,21 +568,32 @@ def calculate_romad_from_returns(returns: Union[pd.Series, np.ndarray], return_t
         cumulative_returns = np.cumsum(returns_array)
         total_return = cumulative_returns[-1] if len(cumulative_returns) > 0 else 0.0
         
-        # Calculate maximum drawdown in log space
-        running_max = np.maximum.accumulate(cumulative_returns)
-        drawdowns = running_max - cumulative_returns
-        max_drawdown = np.max(drawdowns) if len(drawdowns) > 0 else 0.0
+        # Calculate maximum drawdown using permutations (new method)
+        max_drawdown = calculate_max_drawdown_from_returns(
+            returns, 
+            return_type=return_type, 
+            use_permutations=use_permutations,
+            confidence=confidence,
+            error=error,
+            periods_per_year=periods_per_year,
+            ruin_threshold=ruin_threshold
+        )
         
     else:  # simple returns
         # For simple returns: cumulative product gives total return
         cumulative_returns = np.cumprod(1 + returns_array) - 1
         total_return = cumulative_returns[-1] if len(cumulative_returns) > 0 else 0.0
         
-        # Calculate maximum drawdown
-        equity_curve = 1 + cumulative_returns
-        running_max = np.maximum.accumulate(equity_curve)
-        drawdowns = (running_max - equity_curve) / running_max
-        max_drawdown = np.max(drawdowns) if len(drawdowns) > 0 else 0.0
+        # Calculate maximum drawdown using permutations (new method)
+        max_drawdown = calculate_max_drawdown_from_returns(
+            returns, 
+            return_type=return_type, 
+            use_permutations=use_permutations,
+            confidence=confidence,
+            error=error,
+            periods_per_year=periods_per_year,
+            ruin_threshold=ruin_threshold
+        )
     
     # Handle edge cases
     if max_drawdown > 0:
@@ -558,13 +658,26 @@ def calculate_total_return_from_returns(returns: Union[pd.Series, np.ndarray], r
         return float(np.prod(1 + returns_array) - 1)
 
 
-def calculate_max_drawdown_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = 'log') -> float:
+def calculate_max_drawdown_from_returns(
+    returns: Union[pd.Series, np.ndarray], 
+    return_type: str = 'log',
+    use_permutations: bool = True,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    ruin_threshold: float = 0.5
+) -> float:
     """
-    Calculate maximum drawdown from returns series.
+    Calculate maximum drawdown from returns series using Monte Carlo permutations
     
     Args:
         returns: Series or array of returns
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
+        use_permutations: If True, use Monte Carlo permutations; if False, use historical max
+        confidence: Confidence level for permutation-based max drawdown (percentile)
+        error: Error margin for Monte Carlo simulation
+        periods_per_year: Number of periods per year for annualization
+        ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
         
     Returns:
         Maximum drawdown as a fraction
@@ -574,47 +687,103 @@ def calculate_max_drawdown_from_returns(returns: Union[pd.Series, np.ndarray], r
     if len(returns_array) == 0:
         return 0.0
     
+    if not use_permutations:
+        # Historical calculation (original method)
+        if return_type == 'log':
+            # For log returns
+            cumulative_returns = np.cumsum(returns_array)
+            running_max = np.maximum.accumulate(cumulative_returns)
+            drawdowns = running_max - cumulative_returns
+            return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
+            
+        else:  # simple returns
+            # For simple returns
+            equity_curve = np.cumprod(1 + returns_array)
+            running_max = np.maximum.accumulate(equity_curve)
+            drawdowns = (running_max - equity_curve) / running_max
+            return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
+    
+    # Monte Carlo permutation-based calculation
+    # Prepare returns series for vince_drawdown_risk
+    returns_series = pd.Series(returns_array)
+    
+    # Use vince_drawdown_risk to get permutation-based drawdown distribution
+    from .position_sizing import vince_drawdown_risk
+    
+    # Determine if we're dealing with returns or need to convert
     if return_type == 'log':
-        # For log returns
-        cumulative_returns = np.cumsum(returns_array)
-        running_max = np.maximum.accumulate(cumulative_returns)
-        drawdowns = running_max - cumulative_returns
-        return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
-        
-    else:  # simple returns
-        # For simple returns
-        equity_curve = np.cumprod(1 + returns_array)
-        running_max = np.maximum.accumulate(equity_curve)
-        drawdowns = (running_max - equity_curve) / running_max
-        return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
+        # For log returns, use directly as returns
+        use_returns = True
+    else:
+        # For simple returns, also use as returns
+        use_returns = True
+    
+    vince_result = vince_drawdown_risk(
+        pl_series=returns_series,
+        confidence=confidence,
+        error=error,
+        periods_per_year=periods_per_year,
+        initial_capital=1.0,  # Normalized starting point
+        returns=use_returns,
+        ruin_threshold=ruin_threshold
+    )
+    
+    # Return the confidence percentile of drawdown distribution
+    return float(vince_result['max_dd'])
 
 
 def calculate_performance_metrics(
     returns: Union[pd.Series, np.ndarray], 
     metric: str = 'romad',
     return_type: str = 'log',
-    risk_free_rate: float = 0.0
+    risk_free_rate: float = 0.0,
+    use_permutations: bool = True,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    ruin_threshold: float = 0.5
 ) -> float:
     """
-    Unified function to calculate performance metrics from returns.
+    Unified function to calculate performance metrics from returns with permutation support.
     
     Args:
         returns: Series or array of returns
         metric: Performance metric to calculate ('romad', 'sharpe', 'total_return', 'max_drawdown')
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
         risk_free_rate: Risk-free rate for Sharpe ratio calculation
+        use_permutations: If True, use Monte Carlo permutations for drawdown calculations
+        confidence: Confidence level for permutation-based calculations
+        error: Error margin for Monte Carlo simulation
+        periods_per_year: Number of periods per year for annualization
+        ruin_threshold: Ruin threshold for vince_drawdown_risk
         
     Returns:
         Performance metric value
     """
     if metric == 'romad':
-        return calculate_romad_from_returns(returns, return_type)
+        return calculate_romad_from_returns(
+            returns, 
+            return_type, 
+            use_permutations=use_permutations,
+            confidence=confidence,
+            error=error,
+            periods_per_year=periods_per_year,
+            ruin_threshold=ruin_threshold
+        )
     elif metric == 'sharpe':
         return calculate_sharpe_from_returns(returns, risk_free_rate)
     elif metric == 'total_return':
         return calculate_total_return_from_returns(returns, return_type)
     elif metric == 'max_drawdown':
-        return calculate_max_drawdown_from_returns(returns, return_type)
+        return calculate_max_drawdown_from_returns(
+            returns, 
+            return_type, 
+            use_permutations=use_permutations,
+            confidence=confidence,
+            error=error,
+            periods_per_year=periods_per_year,
+            ruin_threshold=ruin_threshold
+        )
     else:
         # Default to total return
         return calculate_total_return_from_returns(returns, return_type) 

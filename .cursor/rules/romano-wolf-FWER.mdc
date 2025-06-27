@@ -1,0 +1,104 @@
+Here’s a structured way to **integrate a Romano–Wolf FWER step-down** procedure into your Python-based trading factory, using only your existing libraries (like `numpy`, `scipy`, and `scikit-learn`, etc.). This helps you compare **many indicators or parameter sets** and retain only those **statistically robust**, avoiding false positives.
+
+---
+
+### 🧩 1. High-level Steps
+
+1. **Specify your hypothesis family**: e.g. each indicator/parameter set signals return significantly different from zero.
+2. **Compute test statistics** (e.g. t-statistics) for each hypothesis on your in-sample data.
+3. **Bootstrap or permutation resampling** to estimate null distributions of test statistics.
+4. **Step-down procedure** (Romano–Wolf style):
+
+   * Sort hypotheses by descending t-statistic (strongest first).
+   * At step j, compare the j-th best statistic to the α-quantile of the **max distribution** over the remaining hypotheses from resamples.
+   * If it survives, reject H₀;j and continue; stop when one fails. ([arxiv.org][1], [home.uchicago.edu][2], [github.com][3], [en.wikipedia.org][4])
+
+---
+
+### 🛠️ 2. Python Sketch
+
+```python
+import numpy as np
+import scipy.stats as stats
+
+def romano_wolf_stepdown(test_stats, bootstrap_stats, alpha=0.05):
+    """
+    test_stats: array, observed t-stats for S hypotheses.
+    bootstrap_stats: shape (B, S), bootstrap t-stats under H0 for each of S.
+    """
+    S = len(test_stats)
+    order = np.argsort(-test_stats)  # idx of largest to smallest
+    sorted_stats = test_stats[order]
+    sorted_boot = bootstrap_stats[:, order]
+
+    # Compute max distributions
+    max_stats = np.max(sorted_boot, axis=1)
+    quantiles = [np.quantile(max_stats, 1 - alpha)]
+
+    rejected = []
+    for j in range(S):
+        # For step j, we need quantile of max over remaining (S - j)
+        max_remain = np.max(sorted_boot[:, j:], axis=1)
+        crit = np.quantile(max_remain, 1 - alpha)
+        if sorted_stats[j] > crit:
+            rejected.append(order[j])
+        else:
+            break
+    return rejected
+```
+
+* `bootstrap_stats` can be generated via **resampling residuals**, or **permutation of returns**.
+
+---
+
+### 🧠 3. Integrate with your Trading Workflow
+
+#### Define hypotheses:
+
+Each candidate rule (or parameter set) yields a t-statistic comparing strategy returns vs zero.
+
+#### Resample under H₀:
+
+For each rule, repeatedly **shuffle or bootstrap** your return series, re-calculate t-stats—stack into `bootstrap_stats`.
+
+#### Apply Step-down:
+
+Filter `rejected` to keep only robust strategies.
+
+---
+
+### 📚 4. Tools & Libraries
+
+* **`numpy`, `scipy.stats`**: t-tests, quantiles, permutations.
+* **`sklearn.utils.resample`**: bootstrap sampling easily.
+* **`empyrical`**: compute returns, t-statistics, etc.
+* **Optional**: `statsmodels` for regression and t-tests per rule.
+
+No new dependencies required!
+
+---
+
+### 🎯 5. How It Improves Your Factory
+
+* **Controls FWER**: Ensures ≤ α probability of any false discoveries across all tested rules. ([home.uchicago.edu][2])
+* **Step-down control**: Maximizes power by testing strongest signals first, stopping early.&#x20;
+* **Resampling-based**: Accounts for correlations between rules (more powerful than Bonferroni/Holm). ([iza.org][5])
+
+---
+
+### ✅ Summary
+
+* Write a routine to collect observed t-stats across rules.
+* Generate bootstrap null distribution using permutation/bootstrap.
+* Apply `romano_wolf_stepdown()` to select rules.
+* Integrate into your walk-forward pipeline post optimization.
+
+This adds a statistically robust **multiple-testing filter** to your trading factory—ideal for validating many strategies without falling into data-snooping pitfalls.
+
+Let me know if you'd like a full implementation with synthetic data or integration into your cache/backtest flow!
+
+[1]: https://arxiv.org/pdf/2107.10017?utm_source=chatgpt.com "[PDF] arXiv:2107.10017v4 [stat.ME] 7 Feb 2023"
+[2]: https://home.uchicago.edu/~amshaikh/webfiles/multiplereview.pdf?utm_source=chatgpt.com "[PDF] Multiple Testing"
+[3]: https://github.com/damiancclarke/rwolf2?utm_source=chatgpt.com "rwolf2 - A more flexible syntax to calculate Romano-Wolf stepdown p ..."
+[4]: https://en.wikipedia.org/wiki/Family-wise_error_rate?utm_source=chatgpt.com "Family-wise error rate"
+[5]: https://www.iza.org/publications/dp/12845/the-romano-wolf-multiple-hypothesis-correction-in-stata?utm_source=chatgpt.com "The Romano-Wolf Multiple Hypothesis Correction in Stata | IZA"

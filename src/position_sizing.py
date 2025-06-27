@@ -407,13 +407,13 @@ def find_optimal_f(
                 return 1e6  # Large penalty for ruin
             
             # Validate risk constraints
-            # Use CAR constraint with portfolio P&L
-            portfolio_pl = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio P&L per trade
-            portfolio_pl_series = pd.Series(portfolio_pl)
+            # Use CAR constraint with portfolio log returns
+            portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
+            portfolio_log_returns_series = pd.Series(portfolio_log_returns)
             vince_result = vince_drawdown_risk(
-                portfolio_pl_series,
+                portfolio_log_returns_series,
                 confidence=car_confidence,
-                returns=False,  # P&L values, not returns
+                returns=True,  # Log returns, not P&L values
                 ruin_threshold=ruin_threshold
             )
             if use_car:
@@ -504,12 +504,12 @@ def find_optimal_f(
         equity_curve = simulate_aggregate_equity(optimal_f_vector, scenario_combinations, largest_log_loss_vector)
         
         # Final constraint validation
-        portfolio_pl = np.sum(log_returns_matrix * optimal_f_vector, axis=1)  # Weighted portfolio P&L per trade
-        portfolio_pl_series = pd.Series(portfolio_pl)
+        portfolio_log_returns = np.sum(log_returns_matrix * optimal_f_vector, axis=1)  # Weighted portfolio log returns per trade
+        portfolio_log_returns_series = pd.Series(portfolio_log_returns)
         vince_result = vince_drawdown_risk(
-            portfolio_pl_series,
+            portfolio_log_returns_series,
             confidence=car_confidence,
-            returns=False,  # P&L values, not returns
+            returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold
         )
         if use_car:

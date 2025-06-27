@@ -43,15 +43,25 @@ class StrategyOptimizer:
     def run_grid_search(
         self,
         param_grid: Dict[str, List[Any]],
-        objective_metric: str = 'romad'
+        objective_metric: str = 'romad',
+        use_permutations: bool = True,
+        confidence: float = 0.95,
+        error: float = 0.01,
+        periods_per_year: int = 365,
+        ruin_threshold: float = 0.5
     ) -> Dict[str, Any]:
         """
-        Performs a grid search to find the optimal parameters for the strategy.
+        Performs a grid search to find the optimal parameters for the strategy using permutation-based metrics.
 
         Args:
             param_grid (Dict[str, List[Any]]): A dictionary where keys are parameter names
                                               and values are lists of parameter values to test.
             objective_metric (str): The metric from the backtest results to optimize for (e.g., 'romad').
+            use_permutations (bool): If True, use Monte Carlo permutations for drawdown calculations
+            confidence (float): Confidence level for permutation-based calculations
+            error (float): Error margin for Monte Carlo simulation
+            periods_per_year (int): Number of periods per year for annualization
+            ruin_threshold (float): Ruin threshold for vince_drawdown_risk
 
         Returns:
             Dict[str, Any]: A dictionary containing the best parameters, the best metric value,
@@ -66,6 +76,8 @@ class StrategyOptimizer:
         best_log_returns = None
 
         print(f"Optimizing {self.strategy_class.__name__} over {len(param_combinations)} parameter sets...")
+        if use_permutations:
+            print(f"Using permutation-based metrics (confidence={confidence:.0%})")
 
         for params in param_combinations:
             try:
@@ -85,14 +97,28 @@ class StrategyOptimizer:
                     # No trades generated
                     metrics = {'romad': -np.inf, 'total_return': -np.inf, 'sharpe': -np.inf, 'n_trades': 0}
                 else:
-                    # Calculate metrics using centralized functions from metrics.py
+                    # Calculate metrics using centralized functions from metrics.py with permutations
                     trade_returns = np.array(trade_returns)
                     
-                    # Calculate all metrics using the unified function
-                    romad = calculate_performance_metrics(trade_returns, 'romad', 'log')
+                    # Calculate all metrics using the unified function with permutation support
+                    romad = calculate_performance_metrics(
+                        trade_returns, 'romad', 'log',
+                        use_permutations=use_permutations,
+                        confidence=confidence,
+                        error=error,
+                        periods_per_year=periods_per_year,
+                        ruin_threshold=ruin_threshold
+                    )
                     total_return = calculate_performance_metrics(trade_returns, 'total_return', 'log')
                     sharpe = calculate_performance_metrics(trade_returns, 'sharpe', 'log')
-                    max_drawdown = calculate_performance_metrics(trade_returns, 'max_drawdown', 'log')
+                    max_drawdown = calculate_performance_metrics(
+                        trade_returns, 'max_drawdown', 'log',
+                        use_permutations=use_permutations,
+                        confidence=confidence,
+                        error=error,
+                        periods_per_year=periods_per_year,
+                        ruin_threshold=ruin_threshold
+                    )
                     
                     metrics = {
                         'romad': float(romad),
@@ -131,5 +157,7 @@ class StrategyOptimizer:
             'all_results': results_df.sort_values(by=objective_metric, ascending=False).reset_index(drop=True),
             'best_signals': best_signals,
             'best_backtest_result': best_backtest_result,
-            'best_log_returns': best_log_returns
+            'best_log_returns': best_log_returns,
+            'use_permutations': use_permutations,
+            'confidence': confidence
         } 
