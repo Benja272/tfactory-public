@@ -66,7 +66,6 @@ from .westfall_young import (
 
 from .advanced_optimization import (
     ParallelBootstrapEngine,
-    StreamingMultipleTesting,
     MemoryEfficientCache,
     GPUAcceleration,
     OptimizationConfig,
@@ -101,7 +100,6 @@ __all__ = [
     "AdaptiveFDRResult",
     "BayesianMultipleTesting",
     "ParallelBootstrapEngine",
-    "StreamingMultipleTesting",
     "MemoryEfficientCache",
     "GPUAcceleration",
     "OptimizationConfig",

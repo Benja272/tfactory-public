@@ -1,170 +1,263 @@
 """
-Autocorrelation Detection for Bootstrap Method Selection
+Autocorrelation detection for time series data.
 
-This module provides functionality to detect autocorrelation in time series data
-to automatically choose the appropriate bootstrap resampling method.
+This module provides methods to detect autocorrelation in time series,
+which is crucial for selecting appropriate bootstrap methods.
 """
 
 import numpy as np
-from typing import Tuple, Optional
-import warnings
+from typing import Dict, Tuple, Optional, Any, Union
+import scipy.stats as stats
+import statsmodels.api as sm
+from statsmodels.stats.diagnostic import acorr_ljungbox
+from statsmodels.tsa.stattools import acf
 
 
 class AutocorrelationDetector:
-    """
-    Detects autocorrelation in time series data to guide bootstrap method selection.
+    """Detects autocorrelation in time series data."""
     
-    Uses first-order autocorrelation coefficient and Ljung-Box test to determine
-    whether simple bootstrap or block bootstrap is more appropriate.
-    """
-    
-    def __init__(self, significance_level: float = 0.05):
+    @staticmethod
+    def detect_autocorrelation(
+        data: np.ndarray,
+        max_lag: int = 10
+    ) -> Dict[str, Any]:
         """
-        Initialize the autocorrelation detector.
+        Detect autocorrelation in time series data.
         
         Args:
-            significance_level: Significance level for autocorrelation tests
-        """
-        self.significance_level = significance_level
-    
-    def detect_autocorrelation(self, data: np.ndarray, max_lag: int = 10) -> float:
-        """
-        Detect first-order autocorrelation coefficient.
-        
-        Args:
-            data: 1D array of time series data
-            max_lag: Maximum lag to consider (not used in first-order, but for future extensions)
+            data: Time series data
+            max_lag: Maximum lag to test
             
         Returns:
-            First-order autocorrelation coefficient (-1 to 1)
+            Dictionary with autocorrelation measures
         """
         if len(data) < 3:
-            warnings.warn("Data too short for reliable autocorrelation estimation")
-            return 0.0
-            
-        # Center the data
-        data_centered = data - np.mean(data)
+            raise ValueError("Need at least 3 observations for autocorrelation analysis")
         
-        # Calculate first-order autocorrelation
-        numerator = np.sum(data_centered[:-1] * data_centered[1:])
-        denominator = np.sum(data_centered ** 2)
+        n = len(data)
+        max_lag = min(max_lag, n // 4)  # Limit lag to 1/4 of series length
         
-        if denominator == 0:
-            return 0.0
-            
-        autocorr = numerator / denominator
+        # Calculate autocorrelation function using statsmodels
+        acf_result = acf(data, nlags=max_lag, alpha=0.05)
         
-        # Clip to valid range due to numerical precision
-        return np.clip(autocorr, -1.0, 1.0)
+        # Handle different return types from statsmodels
+        if isinstance(acf_result, tuple):
+            acf_values = acf_result[0]
+            confint = acf_result[1] if len(acf_result) > 1 else None
+        else:
+            acf_values = acf_result
+            confint = None
+        
+        # First-order autocorrelation
+        first_order_acf = float(acf_values[1]) if len(acf_values) > 1 else 0.0
+        
+        # Find significant lags (outside confidence interval)
+        significant_lags = []
+        if confint is not None:
+            for lag in range(1, len(acf_values)):
+                if lag < len(confint) and (acf_values[lag] < confint[lag][0] or acf_values[lag] > confint[lag][1]):
+                    significant_lags.append(lag)
+        
+        return {
+            'first_order_acf': first_order_acf,
+            'max_significant_lag': max(significant_lags) if significant_lags else 0,
+            'num_significant_lags': len(significant_lags),
+            'acf_values': acf_values.tolist()
+        }
     
-    def ljung_box_test(self, data: np.ndarray, lags: int = 10) -> Tuple[float, float]:
+    @staticmethod
+    def ljung_box_test(
+        data: np.ndarray,
+        max_lag: int = 10,
+        return_df: bool = False
+    ) -> Dict[str, Any]:
         """
-        Simplified Ljung-Box test for serial correlation.
+        Perform Ljung-Box test for autocorrelation using statsmodels.
         
         Args:
-            data: 1D array of time series data
-            lags: Number of lags to test
+            data: Time series data
+            max_lag: Maximum lag to test
+            return_df: Whether to return full dataframe
             
         Returns:
-            Tuple of (test_statistic, p_value)
+            Dictionary with test results
         """
-        n = len(data)
-        if n < lags + 1:
-            lags = max(1, n - 1)
-            
-        # Calculate autocorrelations for each lag
-        data_centered = data - np.mean(data)
-        autocorrs = []
+        if len(data) < max_lag + 1:
+            raise ValueError(f"Need at least {max_lag + 1} observations for Ljung-Box test with {max_lag} lags")
         
-        for lag in range(1, lags + 1):
-            if lag >= n:
-                break
-                
-            numerator = np.sum(data_centered[:-lag] * data_centered[lag:])
-            denominator = np.sum(data_centered ** 2)
-            
-            if denominator == 0:
-                autocorr = 0.0
-            else:
-                autocorr = numerator / denominator
-                
-            autocorrs.append(autocorr)
+        # Use statsmodels implementation
+        result = acorr_ljungbox(data, lags=max_lag, return_df=return_df)
         
-        # Ljung-Box statistic
-        lb_stat = 0.0
-        for i, autocorr in enumerate(autocorrs, 1):
-            lb_stat += (autocorr ** 2) / (n - i)
-        
-        lb_stat *= n * (n + 2)
-        
-        # Approximate p-value using chi-square distribution
-        # For simplicity, we'll use a basic approximation
-        # In a full implementation, you'd use scipy.stats.chi2
-        if lb_stat > 3.84:  # Chi-square critical value for 1 df at alpha=0.05
-            p_value = 0.01  # Significant autocorrelation
+        if return_df:
+            # Return the full dataframe
+            df = result
+            return {
+                'dataframe': df,
+                'min_p_value': float(df['lb_pvalue'].min()) if 'lb_pvalue' in df.columns else 0.0,
+                'max_statistic': float(df['lb_stat'].max()) if 'lb_stat' in df.columns else 0.0
+            }
         else:
-            p_value = 0.10  # Not significant
-            
-        return lb_stat, p_value
+            # statsmodels returns a DataFrame by default, extract values
+            if hasattr(result, 'iloc'):
+                # It's a DataFrame, extract the last row values
+                lb_stat = result['lb_stat'].iloc[-1]
+                lb_pvalue = result['lb_pvalue'].iloc[-1]
+                min_p_value = result['lb_pvalue'].min()
+                max_statistic = result['lb_stat'].max()
+            else:
+                # Handle unexpected return format
+                raise ValueError("Unexpected return format from acorr_ljungbox")
+                
+            return {
+                'statistic': float(lb_stat),
+                'p_value': float(lb_pvalue),
+                'min_p_value': float(min_p_value),
+                'max_statistic': float(max_statistic)
+            }
     
-    def recommend_method(self, data: np.ndarray, threshold: float = 0.1) -> str:
+    @staticmethod
+    def recommend_method(
+        data: np.ndarray,
+        autocorr_threshold: float = 0.1,
+        significance_level: float = 0.05
+    ) -> str:
         """
         Recommend bootstrap method based on autocorrelation analysis.
         
         Args:
-            data: 1D array of time series data
-            threshold: Autocorrelation threshold for method selection
+            data: Time series data
+            autocorr_threshold: Threshold for first-order autocorrelation
+            significance_level: Significance level for Ljung-Box test
             
         Returns:
-            Recommended method: 'simple', 'block', or 'stationary'
+            Recommended method: 'simple' or 'block'
         """
-        autocorr = abs(self.detect_autocorrelation(data))
-        
-        if autocorr < threshold:
+        if len(data) < 3:
+            # Too few observations, default to simple
             return 'simple'
-        elif autocorr < 0.3:
+        
+        try:
+            # Detect autocorrelation
+            acf_results = AutocorrelationDetector.detect_autocorrelation(data)
+            first_order_acf = abs(acf_results['first_order_acf'])
+            
+            # Ljung-Box test
+            lb_results = AutocorrelationDetector.ljung_box_test(
+                data, max_lag=min(10, len(data) // 4)
+            )
+            lb_p_value = lb_results['min_p_value']
+            
+            # Recommend based on both tests
+            if first_order_acf < autocorr_threshold and lb_p_value > significance_level:
+                return 'simple'
+            else:
+                return 'block'
+                
+        except Exception:
+            # If any test fails, default to block (more conservative)
             return 'block'
-        else:
-            return 'stationary'  # For high autocorrelation, stationary bootstrap
     
-    def analyze_autocorrelation_structure(self, data: np.ndarray, max_lag: int = 20) -> dict:
+    @staticmethod
+    def optimal_block_length(data: np.ndarray) -> int:
         """
-        Comprehensive autocorrelation analysis.
+        Estimate optimal block length for block bootstrap.
+        
+        Uses the method of Politis & White (2004) via statsmodels.
         
         Args:
-            data: 1D array of time series data
-            max_lag: Maximum lag to analyze
+            data: Time series data
             
         Returns:
-            Dictionary with autocorrelation analysis results
+            Optimal block length
         """
-        first_order_autocorr = self.detect_autocorrelation(data)
-        lb_stat, lb_pvalue = self.ljung_box_test(data, min(max_lag, len(data) // 4))
-        recommended_method = self.recommend_method(data)
+        n = len(data)
         
-        # Calculate autocorrelations for multiple lags
-        autocorr_profile = []
-        for lag in range(1, min(max_lag + 1, len(data))):
-            data_centered = data - np.mean(data)
-            if lag >= len(data):
-                break
-                
-            numerator = np.sum(data_centered[:-lag] * data_centered[lag:])
-            denominator = np.sum(data_centered ** 2)
+        if n < 10:
+            return max(2, n // 3)
+        
+        try:
+            # Use statsmodels optimal block length calculation
+            from statsmodels.tsa.stattools import acovf
             
-            if denominator == 0:
-                autocorr = 0.0
+            # Calculate autocovariances
+            c = acovf(data, fft=True)
+            
+            # Find first negative autocorrelation
+            first_negative = np.where(c < 0)[0]
+            if len(first_negative) > 0:
+                m = first_negative[0]
             else:
-                autocorr = numerator / denominator
-                
-            autocorr_profile.append(autocorr)
+                m = len(c) - 1
+            
+            # Estimate using Politis & White formula
+            # Simplified version of their method
+            g = 0
+            for k in range(1, m):
+                g += (1 - k/m) * abs(c[k])
+            
+            if c[0] > 0:
+                b_opt = int(np.ceil((2 * g / c[0])**(1/3) * n**(1/3)))
+            else:
+                b_opt = int(np.ceil(n**(1/3)))
+            
+            # Ensure reasonable bounds
+            return max(2, min(b_opt, n // 2))
+            
+        except Exception:
+            # Fallback to simple rule of thumb
+            return int(np.ceil(n**(1/3)))
+    
+    @staticmethod
+    def analyze_series(data: np.ndarray) -> Dict[str, Any]:
+        """
+        Comprehensive analysis of time series properties.
         
-        return {
-            'first_order_autocorr': first_order_autocorr,
-            'ljung_box_statistic': lb_stat,
-            'ljung_box_pvalue': lb_pvalue,
-            'recommended_method': recommended_method,
-            'autocorr_profile': autocorr_profile,
-            'significant_autocorr': lb_pvalue < self.significance_level,
-            'sample_size': len(data)
-        } 
+        Args:
+            data: Time series data
+            
+        Returns:
+            Dictionary with comprehensive analysis results
+        """
+        if len(data) < 3:
+            return {
+                'method_recommendation': 'simple',
+                'reason': 'Insufficient data for autocorrelation analysis',
+                'series_length': len(data)
+            }
+        
+        results: Dict[str, Any] = {}
+        
+        # Basic statistics
+        results['series_length'] = len(data)
+        results['mean'] = float(np.mean(data))
+        results['std'] = float(np.std(data, ddof=1))
+        
+        # Autocorrelation analysis
+        acf_results = AutocorrelationDetector.detect_autocorrelation(data)
+        results['first_order_acf'] = acf_results['first_order_acf']
+        results['num_significant_lags'] = acf_results['num_significant_lags']
+        
+        # Ljung-Box test
+        lb_results = AutocorrelationDetector.ljung_box_test(data)
+        results['ljung_box_p_value'] = lb_results['p_value']
+        results['ljung_box_statistic'] = lb_results['statistic']
+        
+        # Method recommendation
+        method = AutocorrelationDetector.recommend_method(data)
+        results['method_recommendation'] = method
+        
+        # Optimal block length (if block method recommended)
+        if method == 'block':
+            results['optimal_block_length'] = AutocorrelationDetector.optimal_block_length(data)
+        
+        # Stationarity test (ADF)
+        try:
+            from statsmodels.tsa.stattools import adfuller
+            adf_result = adfuller(data, autolag='AIC')
+            results['adf_statistic'] = float(adf_result[0])
+            results['adf_p_value'] = float(adf_result[1])
+            results['is_stationary'] = adf_result[1] < 0.05
+        except Exception:
+            results['is_stationary'] = None
+        
+        return results 

@@ -1,231 +1,285 @@
 """
-Statistical Tests for Bootstrap Analysis
+Statistical tests for bootstrap analysis.
 
-This module provides statistical test functions including t-tests, effect size calculations,
-and power analysis for bootstrap-based inference.
+This module provides common statistical tests used in bootstrap analysis,
+including t-tests, effect size calculations, and power analysis.
 """
 
 import numpy as np
-from typing import Tuple, Optional
-import warnings
+from typing import Tuple, Optional, Dict, Any
+import scipy.stats as stats
+import statsmodels.stats.power as smp
 
 
 class StatisticalTests:
-    """
-    Statistical test functions for bootstrap analysis.
-    
-    Provides t-tests, effect size calculations (Cohen's d), and power analysis.
-    """
+    """Common statistical tests for bootstrap analysis."""
     
     @staticmethod
-    def one_sample_ttest(data: np.ndarray, null_mean: float = 0.0) -> Tuple[float, float]:
+    def one_sample_ttest(
+        sample: np.ndarray, 
+        null_mean: float = 0.0,
+        alternative: str = 'two-sided'
+    ) -> Dict[str, float]:
         """
-        Perform one-sample t-test.
+        Perform one-sample t-test using scipy.
         
         Args:
-            data: 1D array of sample data
-            null_mean: Null hypothesis mean value
+            sample: Sample data
+            null_mean: Null hypothesis mean
+            alternative: 'two-sided', 'greater', or 'less'
             
         Returns:
-            Tuple of (t_statistic, p_value)
+            Dictionary with t-statistic, p-value, degrees of freedom
         """
-        if len(data) == 0:
-            raise ValueError("Data array cannot be empty")
+        if len(sample) == 0:
+            raise ValueError("Sample cannot be empty")
         
-        n = len(data)
-        sample_mean = np.mean(data)
-        sample_std = np.std(data, ddof=1)  # Sample standard deviation
-        
-        if sample_std == 0:
-            # All values are identical
-            if sample_mean == null_mean:
-                return 0.0, 1.0
-            else:
-                return np.inf if sample_mean > null_mean else -np.inf, 0.0
-        
-        # Calculate t-statistic
-        t_stat = (sample_mean - null_mean) / (sample_std / np.sqrt(n))
-        
-        # Approximate p-value for two-tailed test
-        # In production, would use scipy.stats.t.sf
-        p_value = StatisticalTests._t_test_p_value(t_stat, n - 1)
-        
-        return float(t_stat), float(p_value)
+        # Use scipy's ttest_1samp directly
+        result = stats.ttest_1samp(sample, null_mean, alternative=alternative)
+        return {
+            't_statistic': float(result.__getattribute__('statistic')),
+            'p_value': float(result.__getattribute__('pvalue')),
+            'degrees_of_freedom': len(sample) - 1,
+            'sample_mean': float(np.mean(sample)),
+            'sample_std': float(np.std(sample, ddof=1)),
+            'null_mean': null_mean
+        }
     
     @staticmethod
-    def cohens_d(data: np.ndarray, null_mean: float = 0.0) -> float:
+    def cohens_d(
+        sample1: np.ndarray, 
+        sample2: Optional[np.ndarray] = None,
+        null_mean: float = 0.0
+    ) -> float:
         """
         Calculate Cohen's d effect size.
         
+        For one sample: d = (mean - null_mean) / std
+        For two samples: d = (mean1 - mean2) / pooled_std
+        
         Args:
-            data: 1D array of sample data
-            null_mean: Reference mean for effect size calculation
+            sample1: First sample
+            sample2: Second sample (optional)
+            null_mean: Null hypothesis mean (for one-sample)
             
         Returns:
             Cohen's d effect size
         """
-        if len(data) == 0:
-            raise ValueError("Data array cannot be empty")
-        
-        sample_mean = np.mean(data)
-        sample_std = np.std(data, ddof=1)
-        
-        if sample_std == 0:
-            return 0.0 if sample_mean == null_mean else np.inf
-        
-        return float((sample_mean - null_mean) / sample_std)
+        if sample2 is None:
+            # One-sample Cohen's d
+            mean_diff = np.mean(sample1) - null_mean
+            std = np.std(sample1, ddof=1)
+            
+            if std == 0:
+                return 0.0
+            
+            return float(mean_diff / std)
+        else:
+            # Two-sample Cohen's d
+            n1, n2 = len(sample1), len(sample2)
+            mean1, mean2 = np.mean(sample1), np.mean(sample2)
+            var1, var2 = np.var(sample1, ddof=1), np.var(sample2, ddof=1)
+            
+            # Pooled standard deviation
+            pooled_var = ((n1 - 1) * var1 + (n2 - 1) * var2) / (n1 + n2 - 2)
+            pooled_std = np.sqrt(pooled_var)
+            
+            if pooled_std == 0:
+                return 0.0
+            
+            return float((mean1 - mean2) / pooled_std)
     
     @staticmethod
     def estimate_power(
-        effect_size: float, 
-        sample_size: int, 
-        alpha: float = 0.05
-    ) -> float:
+        effect_size: float,
+        alpha: float = 0.05,
+        sample_size: Optional[int] = None,
+        power: Optional[float] = None,
+        test_type: str = 'one_sample'
+    ) -> Dict[str, Any]:
         """
-        Estimate statistical power for one-sample t-test.
+        Estimate statistical power or required sample size using statsmodels.
         
         Args:
             effect_size: Cohen's d effect size
-            sample_size: Sample size
             alpha: Significance level
+            sample_size: Sample size (if calculating power)
+            power: Desired power (if calculating sample size)
+            test_type: 'one_sample' or 'two_sample'
             
         Returns:
-            Estimated statistical power (0-1)
+            Dictionary with power analysis results
         """
-        if sample_size <= 1:
-            return 0.0
+        if sample_size is None and power is None:
+            raise ValueError("Either sample_size or power must be specified")
         
-        # Critical t-value for two-tailed test
-        t_critical = StatisticalTests._t_critical(alpha / 2, sample_size - 1)
+        if test_type == 'one_sample':
+            if sample_size is not None:
+                # Calculate power given sample size
+                calculated_power = smp.ttest_power(
+                    effect_size, sample_size, alpha, alternative='two-sided'
+                )
+                return {
+                    'power': float(calculated_power),
+                    'effect_size': effect_size,
+                    'alpha': alpha,
+                    'sample_size': sample_size
+                }
+            else:
+                # Calculate required sample size given power
+                required_n = smp.tt_solve_power(
+                    effect_size=effect_size,
+                    alpha=alpha,
+                    power=power,
+                    alternative='two-sided'
+                )
+                return {
+                    'required_sample_size': int(np.ceil(required_n)),
+                    'effect_size': effect_size,
+                    'alpha': alpha,
+                    'power': float(power) if power is not None else 0.0
+                }
         
-        # Non-central parameter
-        delta = effect_size * np.sqrt(sample_size)
+        elif test_type == 'two_sample':
+            if sample_size is not None:
+                # Calculate power for two-sample test
+                calculated_power = smp.ttest_power(
+                    effect_size, sample_size/2, alpha, alternative='two-sided'
+                )
+                return {
+                    'power': float(calculated_power),
+                    'effect_size': effect_size,
+                    'alpha': alpha,
+                    'sample_size_per_group': sample_size // 2
+                }
+            else:
+                # Calculate required sample size for two-sample test
+                required_n_per_group = smp.tt_solve_power(
+                    effect_size=effect_size,
+                    alpha=alpha,
+                    power=power,
+                    alternative='two-sided'
+                )
+                return {
+                    'required_sample_size_per_group': int(np.ceil(required_n_per_group)),
+                    'total_sample_size': int(np.ceil(required_n_per_group)) * 2,
+                    'effect_size': effect_size,
+                    'alpha': alpha,
+                    'power': float(power) if power is not None else 0.0
+                }
         
-        # Approximate power calculation
-        # This is a simplified approximation; exact calculation requires non-central t-distribution
-        if abs(delta) > 5:  # Very large effect
-            return 0.99
-        elif abs(delta) < 0.1:  # Very small effect
-            return alpha  # Power approaches Type I error rate
         else:
-            # Approximate power using normal approximation
-            z_critical = StatisticalTests._normal_critical(alpha / 2)
-            power = 1 - StatisticalTests._normal_cdf(z_critical - abs(delta))
-            return min(0.99, max(alpha, float(power)))
+            raise ValueError("test_type must be 'one_sample' or 'two_sample'")
     
     @staticmethod
-    def recommend_sample_size(
-        effect_size: float, 
-        desired_power: float = 0.8, 
-        alpha: float = 0.05
-    ) -> int:
+    def confidence_interval(
+        sample: np.ndarray,
+        confidence: float = 0.95
+    ) -> Tuple[float, float]:
         """
-        Recommend sample size for desired statistical power.
+        Calculate confidence interval for mean using scipy.
         
         Args:
-            effect_size: Expected Cohen's d effect size
-            desired_power: Desired statistical power (e.g., 0.8 for 80%)
-            alpha: Significance level
+            sample: Sample data
+            confidence: Confidence level (e.g., 0.95 for 95%)
             
         Returns:
-            Recommended sample size
+            Tuple of (lower_bound, upper_bound)
         """
-        if abs(effect_size) < 0.01:  # Very small effect
-            return 10000  # Large sample needed
+        if len(sample) == 0:
+            raise ValueError("Sample cannot be empty")
         
-        # Approximate sample size calculation
-        z_alpha = StatisticalTests._normal_critical(alpha / 2)
-        z_beta = StatisticalTests._normal_critical(1 - desired_power)
+        mean = np.mean(sample)
+        sem = stats.sem(sample)  # Standard error of mean
         
-        n_approx = ((z_alpha + z_beta) / effect_size) ** 2
+        # Use t-distribution for confidence interval
+        df = len(sample) - 1
+        interval = stats.t.interval(confidence, df, loc=mean, scale=sem)
         
-        # Add some margin and ensure minimum sample size
-        n_recommended = max(10, int(n_approx * 1.1) + 5)
-        
-        return n_recommended
+        return (float(interval[0]), float(interval[1]))
     
     @staticmethod
-    def bootstrap_p_value(
-        original_statistic: float,
-        bootstrap_distribution: np.ndarray,
-        test_type: str = 'two-tailed'
-    ) -> float:
+    def normality_test(sample: np.ndarray) -> Dict[str, float]:
         """
-        Calculate p-value from bootstrap distribution.
+        Test for normality using multiple methods.
         
         Args:
-            original_statistic: Original test statistic
-            bootstrap_distribution: Bootstrap distribution under null hypothesis
-            test_type: Type of test ('two-tailed', 'greater', 'less')
+            sample: Sample data
             
         Returns:
-            Bootstrap-based p-value
+            Dictionary with test statistics and p-values
         """
-        n_bootstrap = len(bootstrap_distribution)
+        if len(sample) < 3:
+            raise ValueError("Sample size must be at least 3 for normality tests")
         
-        if test_type == 'two-tailed':
-            # Count statistics more extreme than observed (in either direction)
-            n_extreme = np.sum(np.abs(bootstrap_distribution) >= np.abs(original_statistic))
-        elif test_type == 'greater':
-            # Count statistics greater than or equal to observed
-            n_extreme = np.sum(bootstrap_distribution >= original_statistic)
-        elif test_type == 'less':
-            # Count statistics less than or equal to observed
-            n_extreme = np.sum(bootstrap_distribution <= original_statistic)
-        else:
-            raise ValueError("test_type must be 'two-tailed', 'greater', or 'less'")
+        results = {}
         
-        # Add small correction to avoid p=0
-        p_value = (n_extreme + 1) / (n_bootstrap + 1)
+        # Shapiro-Wilk test (good for small samples)
+        if len(sample) <= 5000:
+            shapiro_stat, shapiro_p = stats.shapiro(sample)
+            results['shapiro_wilk'] = {
+                'statistic': float(shapiro_stat),
+                'p_value': float(shapiro_p)
+            }
         
-        return float(p_value)
+        # Anderson-Darling test
+        anderson_result = stats.anderson(sample, dist='norm')
+        results['anderson_darling'] = {
+            'statistic': float(anderson_result.__getattribute__('statistic')),
+            'critical_values': anderson_result.__getattribute__('critical_values').tolist(),
+            'significance_levels': anderson_result.__getattribute__('significance_level').tolist()
+        }
+        
+        # Jarque-Bera test (good for large samples)
+        if len(sample) >= 20:
+            jb_result = stats.jarque_bera(sample)
+            results['jarque_bera'] = {
+                'statistic': float(jb_result.__getattribute__('statistic')),
+                'p_value': float(jb_result.__getattribute__('pvalue'))
+            }
+        
+        return results
     
     @staticmethod
-    def _t_test_p_value(t_stat: float, df: int) -> float:
-        """Approximate p-value for t-test (two-tailed)."""
-        # Simple approximation using normal distribution for large df
-        if df > 30:
-            return 2 * (1 - StatisticalTests._normal_cdf(abs(t_stat)))
-        else:
-            # More conservative for small samples
-            z_equiv = abs(t_stat) * np.sqrt(df / (df + t_stat**2))
-            return 2 * (1 - StatisticalTests._normal_cdf(z_equiv))
-    
-    @staticmethod
-    def _t_critical(alpha: float, df: int) -> float:
-        """Approximate critical t-value."""
-        # Simple approximation
-        if df > 30:
-            return StatisticalTests._normal_critical(alpha)
-        else:
-            # Add correction for small samples
-            z_crit = StatisticalTests._normal_critical(alpha)
-            return z_crit * (1 + (z_crit**2 + 1) / (4 * df))
-    
-    @staticmethod
-    def _normal_cdf(x: float) -> float:
-        """Approximate standard normal CDF."""
-        # Simple approximation for normal CDF
-        if x == 0:
-            return 0.5
-        elif x > 0:
-            return 0.5 + 0.5 * np.tanh(0.7978845608 * x)  # Approximation
-        else:
-            return 0.5 - 0.5 * np.tanh(-0.7978845608 * x)
-    
-    @staticmethod
-    def _normal_critical(alpha: float) -> float:
-        """Approximate critical z-value."""
-        # Simple approximation for normal quantiles
-        if alpha <= 0.001:
-            return 3.29
-        elif alpha <= 0.01:
-            return 2.58
-        elif alpha <= 0.025:
-            return 1.96
-        elif alpha <= 0.05:
-            return 1.645
-        elif alpha <= 0.1:
-            return 1.28
-        else:
-            return 0.674  # Approximate for alpha = 0.25 
+    def compare_distributions(
+        sample1: np.ndarray,
+        sample2: np.ndarray
+    ) -> Dict[str, Any]:
+        """
+        Compare two distributions using various tests.
+        
+        Args:
+            sample1: First sample
+            sample2: Second sample
+            
+        Returns:
+            Dictionary with various test results
+        """
+        results = {}
+        
+        # Two-sample t-test
+        t_result = stats.ttest_ind(sample1, sample2)
+        results['t_test'] = {
+            'statistic': float(t_result.__getattribute__('statistic')),
+            'p_value': float(t_result.__getattribute__('pvalue'))
+        }
+        
+        # Mann-Whitney U test (non-parametric)
+        mw_result = stats.mannwhitneyu(sample1, sample2, alternative='two-sided')
+        results['mann_whitney'] = {
+            'statistic': float(mw_result.__getattribute__('statistic')),
+            'p_value': float(mw_result.__getattribute__('pvalue'))
+        }
+        
+        # Kolmogorov-Smirnov test
+        ks_result = stats.ks_2samp(sample1, sample2)
+        results['kolmogorov_smirnov'] = {
+            'statistic': float(ks_result.__getattribute__('statistic')),
+            'p_value': float(ks_result.__getattribute__('pvalue'))
+        }
+        
+        # Effect size
+        cohens_d = StatisticalTests.cohens_d(sample1, sample2)
+        results['cohens_d'] = {'effect_size': cohens_d}
+        
+        return results 

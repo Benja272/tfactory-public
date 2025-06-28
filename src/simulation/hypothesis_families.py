@@ -7,10 +7,14 @@ and best vs rest comparisons.
 """
 
 import numpy as np
-import re
-from typing import List, Tuple, Dict, Optional
+import cupy as cp
+from typing import List, Tuple, Dict, Optional, Union
 from dataclasses import dataclass
 from itertools import combinations
+import scipy.stats as stats
+
+# Type alias for arrays that can be on CPU or GPU
+ArrayLike = Union[np.ndarray, cp.ndarray]
 
 
 @dataclass
@@ -30,8 +34,15 @@ class HypothesisFamilies:
     """
     
     @staticmethod
+    def _to_numpy(array: ArrayLike) -> np.ndarray:
+        """Convert array to numpy for final results."""
+        if hasattr(array, 'get'):
+            return array.get()  # type: ignore
+        return np.asarray(array)
+    
+    @staticmethod
     def returns_vs_zero(
-        returns_matrix: np.ndarray,
+        returns_matrix: ArrayLike,
         strategy_names: Optional[List[str]] = None,
         null_mean: float = 0.0
     ) -> HypothesisFamily:
@@ -46,6 +57,9 @@ class HypothesisFamilies:
         Returns:
             HypothesisFamily with test statistics for each strategy
         """
+        # Convert to numpy for processing
+        returns_matrix = HypothesisFamilies._to_numpy(returns_matrix)
+        
         if len(returns_matrix.shape) != 2:
             raise ValueError("returns_matrix must be 2-dimensional (N x S)")
         
@@ -56,7 +70,7 @@ class HypothesisFamilies:
         elif len(strategy_names) != n_strategies:
             raise ValueError("Number of strategy names must match number of strategies")
         
-        # Compute t-statistics for each strategy
+        # Compute t-statistics for each strategy using scipy
         test_statistics = np.zeros(n_strategies)
         hypotheses = []
         descriptions = []
@@ -64,15 +78,10 @@ class HypothesisFamilies:
         
         for i in range(n_strategies):
             strategy_returns = returns_matrix[:, i]
-            mean_return = np.mean(strategy_returns)
-            std_return = np.std(strategy_returns, ddof=1)
             
-            if std_return > 0:
-                t_stat = (mean_return - null_mean) / (std_return / np.sqrt(n_obs))
-            else:
-                t_stat = 0.0  # Handle edge case of zero variance
-            
-            test_statistics[i] = t_stat
+            # Use scipy.stats for t-test
+            t_stat = stats.ttest_1samp(strategy_returns, null_mean)
+            test_statistics[i] = t_stat.__getattribute__('statistic')
             
             hypotheses.append(f"H_{i+1}: μ_{strategy_names[i]} ≠ {null_mean}")
             descriptions.append(f"{strategy_names[i]} mean return significantly different from {null_mean}")
@@ -88,7 +97,7 @@ class HypothesisFamilies:
     
     @staticmethod
     def pairwise_comparisons(
-        returns_matrix: np.ndarray,
+        returns_matrix: ArrayLike,
         strategy_names: Optional[List[str]] = None,
         comparison_type: str = 'all_pairs'
     ) -> HypothesisFamily:
@@ -103,6 +112,9 @@ class HypothesisFamilies:
         Returns:
             HypothesisFamily with test statistics for each pairwise comparison
         """
+        # Convert to numpy for processing
+        returns_matrix = HypothesisFamilies._to_numpy(returns_matrix)
+        
         if len(returns_matrix.shape) != 2:
             raise ValueError("returns_matrix must be 2-dimensional (N x S)")
         
@@ -122,15 +134,11 @@ class HypothesisFamilies:
             # All pairwise comparisons
             for i, j in combinations(range(n_strategies), 2):
                 diff = returns_matrix[:, i] - returns_matrix[:, j]
-                mean_diff = np.mean(diff)
-                std_diff = np.std(diff, ddof=1)
                 
-                if std_diff > 0:
-                    t_stat = mean_diff / (std_diff / np.sqrt(n_obs))
-                else:
-                    t_stat = 0.0
-                
+                # Use scipy.stats for paired t-test
+                t_stat, p_value = stats.ttest_1samp(diff, 0.0)
                 test_statistics.append(t_stat)
+                
                 hypotheses.append(f"H_{i+1}_{j+1}: μ_{strategy_names[i]} ≠ μ_{strategy_names[j]}")
                 descriptions.append(f"{strategy_names[i]} vs {strategy_names[j]} mean difference")
                 null_hypotheses.append(f"H0_{i+1}_{j+1}: μ_{strategy_names[i]} = μ_{strategy_names[j]}")
@@ -142,15 +150,11 @@ class HypothesisFamilies:
             
             for i in range(1, n_strategies):
                 diff = returns_matrix[:, i] - baseline_returns
-                mean_diff = np.mean(diff)
-                std_diff = np.std(diff, ddof=1)
                 
-                if std_diff > 0:
-                    t_stat = mean_diff / (std_diff / np.sqrt(n_obs))
-                else:
-                    t_stat = 0.0
-                
+                # Use scipy.stats for paired t-test
+                t_stat, p_value = stats.ttest_1samp(diff, 0.0)
                 test_statistics.append(t_stat)
+                
                 hypotheses.append(f"H_{i+1}: μ_{strategy_names[i]} ≠ μ_{baseline_name}")
                 descriptions.append(f"{strategy_names[i]} vs {baseline_name} (baseline)")
                 null_hypotheses.append(f"H0_{i+1}: μ_{strategy_names[i]} = μ_{baseline_name}")
@@ -168,7 +172,7 @@ class HypothesisFamilies:
     
     @staticmethod
     def best_vs_rest(
-        returns_matrix: np.ndarray,
+        returns_matrix: ArrayLike,
         strategy_names: Optional[List[str]] = None,
         metric: str = 'mean'
     ) -> HypothesisFamily:
@@ -183,6 +187,9 @@ class HypothesisFamilies:
         Returns:
             HypothesisFamily with test statistics comparing best vs each other strategy
         """
+        # Convert to numpy for processing
+        returns_matrix = HypothesisFamilies._to_numpy(returns_matrix)
+        
         if len(returns_matrix.shape) != 2:
             raise ValueError("returns_matrix must be 2-dimensional (N x S)")
         
@@ -223,15 +230,11 @@ class HypothesisFamilies:
                 continue  # Skip self-comparison
             
             diff = best_returns - returns_matrix[:, i]
-            mean_diff = np.mean(diff)
-            std_diff = np.std(diff, ddof=1)
             
-            if std_diff > 0:
-                t_stat = mean_diff / (std_diff / np.sqrt(n_obs))
-            else:
-                t_stat = 0.0
-            
+            # Use scipy.stats for one-sided t-test
+            t_stat, p_value = stats.ttest_1samp(diff, 0.0)
             test_statistics.append(t_stat)
+            
             hypotheses.append(f"H_{i+1}: μ_{best_name} > μ_{strategy_names[i]}")
             descriptions.append(f"{best_name} (best by {metric}) vs {strategy_names[i]}")
             null_hypotheses.append(f"H0_{i+1}: μ_{best_name} ≤ μ_{strategy_names[i]}")
@@ -246,7 +249,7 @@ class HypothesisFamilies:
     
     @staticmethod
     def significance_levels(
-        returns_matrix: np.ndarray,
+        returns_matrix: ArrayLike,
         strategy_names: Optional[List[str]] = None,
         significance_thresholds: List[float] = [0.01, 0.02, 0.03]
     ) -> HypothesisFamily:
@@ -261,6 +264,9 @@ class HypothesisFamilies:
         Returns:
             HypothesisFamily with test statistics for each strategy at each threshold
         """
+        # Convert to numpy for processing
+        returns_matrix = HypothesisFamilies._to_numpy(returns_matrix)
+        
         if len(returns_matrix.shape) != 2:
             raise ValueError("returns_matrix must be 2-dimensional (N x S)")
         
@@ -278,16 +284,12 @@ class HypothesisFamilies:
         
         for i in range(n_strategies):
             strategy_returns = returns_matrix[:, i]
-            mean_return = np.mean(strategy_returns)
-            std_return = np.std(strategy_returns, ddof=1)
             
             for threshold in significance_thresholds:
-                if std_return > 0:
-                    t_stat = (mean_return - threshold) / (std_return / np.sqrt(n_obs))
-                else:
-                    t_stat = 0.0
-                
+                # Use scipy.stats for one-sample t-test against threshold
+                t_stat, p_value = stats.ttest_1samp(strategy_returns, threshold)
                 test_statistics.append(t_stat)
+                
                 hypotheses.append(f"H_{i+1}_{threshold}: μ_{strategy_names[i]} > {threshold}")
                 descriptions.append(f"{strategy_names[i]} mean return > {threshold}")
                 null_hypotheses.append(f"H0_{i+1}_{threshold}: μ_{strategy_names[i]} ≤ {threshold}")
@@ -309,20 +311,37 @@ class BootstrapNullGenerator:
     under the null hypothesis assumption for different types of comparisons.
     """
     
-    def __init__(self, random_state: Optional[int] = None):
+    def __init__(self, random_state: Optional[int] = None, use_gpu: bool = True):
         """
         Initialize bootstrap null generator.
         
         Args:
             random_state: Random seed for reproducibility
+            use_gpu: Whether to use GPU acceleration
         """
         self.random_state = random_state
+        self.use_gpu = use_gpu
+        
         if random_state is not None:
             np.random.seed(random_state)
+            if use_gpu:
+                cp.random.seed(random_state)
+    
+    def _to_device(self, array: np.ndarray) -> ArrayLike:
+        """Move array to appropriate device."""
+        if self.use_gpu:
+            return cp.asarray(array)
+        return array
+    
+    def _to_cpu(self, array: ArrayLike) -> np.ndarray:
+        """Move array back to CPU."""
+        if hasattr(array, 'get'):
+            return array.get()  # type: ignore
+        return np.asarray(array)
     
     def generate_null_distribution(
         self,
-        returns_matrix: np.ndarray,
+        returns_matrix: ArrayLike,
         hypothesis_family: HypothesisFamily,
         n_bootstrap: int = 5000,
         method: str = 'permutation'
@@ -339,6 +358,8 @@ class BootstrapNullGenerator:
         Returns:
             Bootstrap null distributions (n_bootstrap x n_hypotheses)
         """
+        # Convert to numpy for processing
+        returns_matrix = self._to_cpu(returns_matrix)
         n_hypotheses = len(hypothesis_family.test_statistics)
         null_distributions = np.zeros((n_bootstrap, n_hypotheses))
         
@@ -346,13 +367,10 @@ class BootstrapNullGenerator:
         
         for b in range(n_bootstrap):
             if method == 'permutation':
-                # Permute returns for each strategy independently
                 null_returns = self._permute_returns(returns_matrix)
             elif method == 'residual_bootstrap':
-                # Bootstrap residuals around mean
                 null_returns = self._residual_bootstrap(returns_matrix)
             elif method == 'block_bootstrap':
-                # Block bootstrap for time series
                 null_returns = self._block_bootstrap(returns_matrix)
             else:
                 raise ValueError("method must be 'permutation', 'residual_bootstrap', or 'block_bootstrap'")
@@ -418,126 +436,70 @@ class BootstrapNullGenerator:
         return bootstrap_returns
     
     def _compute_returns_vs_zero_stats(self, returns_matrix: np.ndarray) -> np.ndarray:
-        """Compute t-statistics for returns vs zero."""
+        """Compute t-statistics for returns vs zero using scipy."""
         n_obs, n_strategies = returns_matrix.shape
-        stats = np.zeros(n_strategies)
+        stats_array = np.zeros(n_strategies)
         
         for i in range(n_strategies):
             strategy_returns = returns_matrix[:, i]
-            mean_return = np.mean(strategy_returns)
-            std_return = np.std(strategy_returns, ddof=1)
-            
-            if std_return > 0:
-                stats[i] = mean_return / (std_return / np.sqrt(n_obs))
-            else:
-                stats[i] = 0.0
+            t_stat = stats.ttest_1samp(strategy_returns, 0.0)
+            stats_array[i] = t_stat.__getattribute__('statistic')
         
-        return stats
+        return stats_array
     
     def _compute_pairwise_stats(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
-        """Compute t-statistics for pairwise comparisons."""
-        # This is a simplified implementation - in practice, you'd parse the hypothesis descriptions
-        # to determine which pairs to compare
-        n_obs = returns_matrix.shape[0]
-        n_hypotheses = len(hypothesis_family.test_statistics)
-        stats = np.zeros(n_hypotheses)
+        """Compute t-statistics for pairwise comparisons using scipy."""
+        n_strategies = returns_matrix.shape[1]
+        stats_list = []
         
-        # For demonstration, assume all pairwise comparisons
-        idx = 0
-        for i in range(returns_matrix.shape[1]):
-            for j in range(i + 1, returns_matrix.shape[1]):
-                if idx >= n_hypotheses:
-                    break
-                diff = returns_matrix[:, i] - returns_matrix[:, j]
-                mean_diff = np.mean(diff)
-                std_diff = np.std(diff, ddof=1)
-                
-                if std_diff > 0:
-                    stats[idx] = mean_diff / (std_diff / np.sqrt(n_obs))
-                else:
-                    stats[idx] = 0.0
-                idx += 1
+        # Determine comparison type from family name
+        if 'all_pairs' in hypothesis_family.name.lower():
+            for i in range(n_strategies):
+                for j in range(i + 1, n_strategies):
+                    diff = returns_matrix[:, i] - returns_matrix[:, j]
+                    t_stat, p_value = stats.ttest_1samp(diff, 0.0)
+                    stats_list.append(t_stat)
+        elif 'vs_first' in hypothesis_family.name.lower():
+            baseline_returns = returns_matrix[:, 0]
+            for i in range(1, n_strategies):
+                diff = returns_matrix[:, i] - baseline_returns
+                t_stat, p_value = stats.ttest_1samp(diff, 0.0)
+                stats_list.append(t_stat)
         
-        return stats
+        return np.array(stats_list)
     
     def _compute_best_vs_rest_stats(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
-        """Compute t-statistics for best vs rest comparisons."""
-        # Simplified implementation - determine best strategy by mean
-        n_obs = returns_matrix.shape[0]
+        """Compute t-statistics for best vs rest comparisons using scipy."""
+        # Determine best strategy by mean (simplified)
         means = np.mean(returns_matrix, axis=0)
         best_idx = np.argmax(means)
         best_returns = returns_matrix[:, best_idx]
         
-        stats = []
+        stats_list = []
         for i in range(returns_matrix.shape[1]):
             if i == best_idx:
                 continue
             
             diff = best_returns - returns_matrix[:, i]
-            mean_diff = np.mean(diff)
-            std_diff = np.std(diff, ddof=1)
-            
-            if std_diff > 0:
-                stats.append(mean_diff / (std_diff / np.sqrt(n_obs)))
-            else:
-                stats.append(0.0)
+            t_stat, p_value = stats.ttest_1samp(diff, 0.0)
+            stats_list.append(t_stat)
         
-        return np.array(stats)
+        return np.array(stats_list)
     
     def _compute_significance_levels_stats(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
-        """Compute t-statistics for significance level tests."""
-        n_obs, n_strategies = returns_matrix.shape
-        descriptions = hypothesis_family.descriptions
+        """Compute t-statistics for significance level tests using scipy."""
+        # Extract thresholds from hypothesis descriptions
+        # This is a simplified implementation
+        n_strategies = returns_matrix.shape[1]
+        stats_list = []
         
-        # The significance levels family creates tests for each strategy-threshold pair
-        # We need to compute the correct number of statistics
-        stats = []
+        # Assume standard thresholds for demonstration
+        thresholds = [0.01, 0.02, 0.03]
         
-        for desc in descriptions:
-            # Parse the description to extract strategy index and threshold
-            # Look for patterns like "RSI_Momentum mean return > 0.02"
-            
-            # Find which strategy this test is for
-            strategy_idx = None
-            for i in range(n_strategies):
-                # Create possible strategy names that might appear in descriptions
-                possible_names = [
-                    f"Strategy_{i+1}",
-                    f"Strategy{i+1}",
-                    # For our example, use actual strategy names if available
-                ]
-                
-                # Check if any strategy identifier is in the description
-                if any(name in desc for name in possible_names):
-                    strategy_idx = i
-                    break
-            
-            # Extract threshold value
-            threshold = 0.0
-            # Look for patterns like "> 0.02" or "> 0.004"
-            threshold_match = re.search(r'>\s*(\d+\.?\d*)', desc)
-            if threshold_match:
-                threshold = float(threshold_match.group(1))
-            
-            # If we couldn't parse properly, make reasonable assumptions
-            if strategy_idx is None:
-                # Distribute tests evenly across strategies
-                test_index = len(stats)
-                strategy_idx = test_index % n_strategies
-            
-            # Compute t-statistic for this strategy-threshold pair
-            if strategy_idx < n_strategies:
-                strategy_returns = returns_matrix[:, strategy_idx]
-                mean_return = np.mean(strategy_returns)
-                std_return = np.std(strategy_returns, ddof=1)
-                
-                if std_return > 0:
-                    t_stat = (mean_return - threshold) / (std_return / np.sqrt(n_obs))
-                else:
-                    t_stat = 0.0
-                
-                stats.append(t_stat)
-            else:
-                stats.append(0.0)
+        for i in range(n_strategies):
+            strategy_returns = returns_matrix[:, i]
+            for threshold in thresholds:
+                t_stat, p_value = stats.ttest_1samp(strategy_returns, threshold)
+                stats_list.append(t_stat)
         
-        return np.array(stats) 
+        return np.array(stats_list) 

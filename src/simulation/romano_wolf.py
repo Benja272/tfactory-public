@@ -12,9 +12,11 @@ References:
 """
 
 import numpy as np
-from typing import List, Tuple, Optional, Dict, Any
+import scipy.stats as stats
+from typing import List, Tuple, Optional, Dict, Any, Union
 from dataclasses import dataclass
 import warnings
+import time
 
 
 @dataclass
@@ -26,6 +28,7 @@ class RomanoWolfResult:
     num_hypotheses: int
     alpha: float
     power_estimate: float
+    computational_time: float = 0.0
 
 
 @dataclass
@@ -37,6 +40,7 @@ class FDRResult:
     num_hypotheses: int
     alpha: float
     fdr_level: float
+    computational_time: float = 0.0
 
 
 @dataclass
@@ -101,6 +105,8 @@ class RomanoWolfProcedure:
         S = len(test_statistics)
         B = bootstrap_null_distributions.shape[0]
         
+        start_time = time.time()
+        
         # Sort hypotheses by test statistic (descending for two-sided/greater)
         if alternative in ['two-sided', 'greater']:
             order = np.argsort(-np.abs(test_statistics) if alternative == 'two-sided' else -test_statistics)
@@ -118,7 +124,7 @@ class RomanoWolfProcedure:
         else:  # 'less'
             sorted_boot = bootstrap_null_distributions[:, order]
         
-        rejected = []
+        rejected = np.zeros(S, dtype=bool)
         step_details = []
         critical_values = np.zeros(S)
         
@@ -144,7 +150,7 @@ class RomanoWolfProcedure:
             ))
             
             if reject_condition:
-                rejected.append(order[j])
+                rejected[order[j]] = True
             else:
                 # Stop at first non-rejection (step-down)
                 break
@@ -154,13 +160,16 @@ class RomanoWolfProcedure:
             test_statistics, bootstrap_null_distributions, critical_values, alternative
         )
         
+        computation_time = time.time() - start_time
+        
         return RomanoWolfResult(
-            rejected_hypotheses=rejected,
+            rejected_hypotheses=list(np.where(rejected)[0]),
             critical_values=critical_values,
             step_down_sequence=step_details,
             num_hypotheses=S,
             alpha=self.alpha,
-            power_estimate=power_estimate
+            power_estimate=power_estimate,
+            computational_time=computation_time
         )
     
     def _estimate_power(
@@ -227,44 +236,77 @@ class BenjaminiHochbergFDR:
         
         m = len(p_values)
         
-        # Sort p-values in ascending order
-        sorted_indices = np.argsort(p_values)
-        sorted_pvals = p_values[sorted_indices]
+        start_time = time.time()
         
-        # BH critical values: (i/m) * alpha
-        critical_values = np.arange(1, m + 1) / m * self.alpha
-        
-        # Find largest i such that P(i) <= (i/m) * alpha
-        rejections = sorted_pvals <= critical_values
-        
-        if np.any(rejections):
-            # Find the largest index where condition is satisfied
-            max_rejection_idx = np.max(np.where(rejections)[0])
-            rejected_indices = sorted_indices[:max_rejection_idx + 1]
-        else:
-            rejected_indices = []
-        
-        # Compute adjusted p-values (step-up method)
-        adjusted_p_values = np.zeros(m)
-        for i in range(m):
-            adjusted_p_values[sorted_indices[i]] = min(
-                1.0, 
-                min(m / (j + 1) * sorted_pvals[j] for j in range(i, m))
+        # Use SciPy's false_discovery_control (available in SciPy >= 1.9)
+        try:
+            # Try to use SciPy's implementation
+            adjusted_p_values = stats.false_discovery_control(
+                p_values, method='bh'
             )
+            # Apply our alpha threshold
+            rejected_indices = list(np.where(adjusted_p_values <= self.alpha)[0])
+        except (AttributeError, TypeError):
+            # Fallback to manual implementation
+            rejected_indices, adjusted_p_values = self._manual_bh_procedure(p_values)
         
-        # Create critical values array in original order
-        original_critical_values = np.zeros(m)
-        for i, orig_idx in enumerate(sorted_indices):
-            original_critical_values[orig_idx] = critical_values[i]
+        # Calculate critical values
+        sorted_indices = np.argsort(p_values)
+        critical_values = np.zeros(m)
+        
+        for i, idx in enumerate(sorted_indices):
+            critical_values[idx] = (i + 1) / m * self.alpha
+        
+        # Calculate actual FDR level
+        if len(rejected_indices) > 0:
+            fdr_level = float(np.mean(adjusted_p_values[rejected_indices]))
+        else:
+            fdr_level = 0.0
+        
+        computation_time = time.time() - start_time
         
         return FDRResult(
-            rejected_hypotheses=list(rejected_indices),
+            rejected_hypotheses=rejected_indices,
             adjusted_p_values=adjusted_p_values,
-            critical_values=original_critical_values,
+            critical_values=critical_values,
             num_hypotheses=m,
             alpha=self.alpha,
-            fdr_level=float(np.mean(adjusted_p_values[rejected_indices])) if len(rejected_indices) > 0 else 0.0
+            fdr_level=fdr_level,
+            computational_time=computation_time
         )
+    
+    def _manual_bh_procedure(self, p_values: np.ndarray) -> Tuple[List[int], np.ndarray]:
+        """
+        Manual implementation of Benjamini-Hochberg procedure.
+        
+        Args:
+            p_values: Array of p-values
+            
+        Returns:
+            Tuple of (rejected_indices, adjusted_p_values)
+        """
+        m = len(p_values)
+        
+        # Sort p-values
+        sorted_indices = np.argsort(p_values)
+        sorted_p_values = p_values[sorted_indices]
+        
+        # Calculate adjusted p-values (Benjamini-Hochberg)
+        adjusted_p_values = np.zeros(m)
+        
+        # Work backwards through sorted p-values
+        adjusted_p_values[sorted_indices[-1]] = sorted_p_values[-1]
+        
+        for i in range(m - 2, -1, -1):
+            idx = sorted_indices[i]
+            raw_adjusted = sorted_p_values[i] * m / (i + 1)
+            prev_adjusted = adjusted_p_values[sorted_indices[i + 1]]
+            adjusted_p_values[idx] = min(raw_adjusted, prev_adjusted)
+        
+        # Find rejections
+        rejected_indices = list(np.where(adjusted_p_values <= self.alpha)[0])
+        
+        return rejected_indices, adjusted_p_values
 
 
 class MultipleTestingController:

@@ -18,6 +18,11 @@ from .romano_wolf import (
 )
 from .hypothesis_families import HypothesisFamilies, HypothesisFamily, BootstrapNullGenerator
 from .bootstrap_engine import BootstrapEngine
+from .advanced_optimization import (
+    OptimizationConfig, 
+    ParallelBootstrapEngine, 
+    auto_optimize_config
+)
 
 
 @dataclass
@@ -32,7 +37,7 @@ class StrategyValidationResult:
 
 class StrategyValidator:
     """
-    High-level validator for multiple trading strategies.
+    High-level validator for multiple trading strategies with GPU acceleration.
     
     Provides a simple interface for validating multiple strategies with
     automatic hypothesis family creation and multiple testing correction.
@@ -42,8 +47,8 @@ class StrategyValidator:
         self,
         alpha: float = 0.05,
         method: str = 'auto',
-        bootstrap_method: str = 'auto',
         n_bootstrap: int = 5000,
+        use_gpu: bool = True,
         random_state: Optional[int] = None
     ):
         """
@@ -52,13 +57,12 @@ class StrategyValidator:
         Args:
             alpha: Significance level (default 0.05)
             method: Multiple testing method ('romano_wolf', 'fdr_bh', 'auto')
-            bootstrap_method: Bootstrap method ('simple', 'block', 'auto')
             n_bootstrap: Number of bootstrap samples
+            use_gpu: Whether to use GPU acceleration
             random_state: Random seed for reproducibility
         """
         self.alpha = alpha
         self.method = method
-        self.bootstrap_method = bootstrap_method
         self.n_bootstrap = n_bootstrap
         self.random_state = random_state
         
@@ -68,19 +72,31 @@ class StrategyValidator:
             method=method, 
             random_state=random_state
         )
+        
+        # Use new bootstrap engine with GPU support
         self.bootstrap_engine = BootstrapEngine(
-            use_scipy=True,
+            use_gpu=use_gpu,
             random_state=random_state
         )
-        self.null_generator = BootstrapNullGenerator(random_state=random_state)
+        
+        self.null_generator = BootstrapNullGenerator(
+            random_state=random_state,
+            use_gpu=use_gpu
+        )
+        
+        # Optimization engine for large-scale problems
+        self.optimization_config = OptimizationConfig(
+            use_gpu=use_gpu,
+            random_state=random_state
+        )
+        self.parallel_engine = ParallelBootstrapEngine(self.optimization_config)
     
     def validate_strategy_returns(
         self,
         returns_matrix: Union[np.ndarray, Dict[str, np.ndarray]],
         strategy_names: Optional[List[str]] = None,
         hypothesis_family: str = 'returns_vs_zero',
-        null_mean: float = 0.0,
-        confidence_level: float = 0.95
+        null_mean: float = 0.0
     ) -> StrategyValidationResult:
         """
         Validate multiple trading strategy returns.
@@ -90,7 +106,6 @@ class StrategyValidator:
             strategy_names: Optional names for strategies
             hypothesis_family: Type of hypothesis family ('returns_vs_zero', 'pairwise', 'best_vs_rest')
             null_mean: Null hypothesis mean for returns_vs_zero family
-            confidence_level: Confidence level for analysis
             
         Returns:
             StrategyValidationResult with comprehensive validation results
@@ -124,13 +139,19 @@ class StrategyValidator:
         else:
             raise ValueError(f"Unknown hypothesis family: {hypothesis_family}")
         
-        # Generate bootstrap null distributions
-        bootstrap_nulls = self.null_generator.generate_null_distribution(
-            returns_matrix=returns_matrix,
-            hypothesis_family=family,
-            n_bootstrap=self.n_bootstrap,
-            method='permutation'
-        )
+        # Use optimized bootstrap for large problems
+        if n_strategies * self.n_bootstrap > 10000:
+            bootstrap_nulls = self.parallel_engine.parallel_bootstrap_resampling(
+                returns_matrix, self.n_bootstrap
+            )
+        else:
+            # Generate bootstrap null distributions
+            bootstrap_nulls = self.null_generator.generate_null_distribution(
+                returns_matrix=returns_matrix,
+                hypothesis_family=family,
+                n_bootstrap=self.n_bootstrap,
+                method='permutation'
+            )
         
         # Apply multiple testing correction
         result = self.controller.control_error_rate(
@@ -175,173 +196,24 @@ class StrategyValidator:
             recommendations=recommendations
         )
     
-    def compare_multiple_strategies(
+    def auto_optimize_for_problem_size(
         self,
-        strategy_returns: Dict[str, np.ndarray],
-        comparison_type: str = 'all_pairs',
-        method_override: Optional[str] = None
-    ) -> StrategyValidationResult:
+        n_strategies: int,
+        n_observations: int,
+        available_memory_gb: float = 8.0
+    ) -> None:
         """
-        Compare multiple strategies using pairwise testing.
+        Automatically optimize configuration for problem size.
         
         Args:
-            strategy_returns: Dictionary of strategy name -> returns array
-            comparison_type: 'all_pairs' or 'vs_first'
-            method_override: Override default multiple testing method
-            
-        Returns:
-            StrategyValidationResult with pairwise comparison results
+            n_strategies: Number of strategies to test
+            n_observations: Number of observations per strategy
+            available_memory_gb: Available memory in GB
         """
-        strategy_names = list(strategy_returns.keys())
-        returns_matrix = np.column_stack([strategy_returns[name] for name in strategy_names])
-        
-        # Use pairwise hypothesis family
-        family = HypothesisFamilies.pairwise_comparisons(
-            returns_matrix, strategy_names, comparison_type
+        self.optimization_config = auto_optimize_config(
+            n_strategies, self.n_bootstrap, available_memory_gb
         )
-        
-        # Generate bootstrap null distributions
-        bootstrap_nulls = self.null_generator.generate_null_distribution(
-            returns_matrix=returns_matrix,
-            hypothesis_family=family,
-            n_bootstrap=self.n_bootstrap,
-            method='permutation'
-        )
-        
-        # Override method if specified
-        if method_override:
-            original_method = self.controller.method
-            self.controller.method = method_override
-        
-        try:
-            # Apply multiple testing correction
-            result = self.controller.control_error_rate(
-                test_statistics=family.test_statistics,
-                bootstrap_null_distributions=bootstrap_nulls,
-                hypothesis_descriptions=family.descriptions,
-                alternative='two-sided'
-            )
-        finally:
-            # Restore original method
-            if method_override:
-                self.controller.method = original_method
-        
-        # Extract significant pairs
-        significant_pairs = [
-            family.descriptions[i] for i in result.rejected_hypotheses
-        ]
-        
-        # For pairwise comparisons, all strategies might be involved
-        all_strategies = set(strategy_names)
-        mentioned_strategies = set()
-        for pair in significant_pairs:
-            # Extract strategy names from descriptions
-            for name in strategy_names:
-                if name in pair:
-                    mentioned_strategies.add(name)
-        
-        significant_strategies = list(mentioned_strategies)
-        insignificant_strategies = list(all_strategies - mentioned_strategies)
-        
-        # Compute summary statistics
-        summary_stats = self._compute_summary_statistics(
-            returns_matrix, strategy_names, result
-        )
-        summary_stats['significant_pairs'] = significant_pairs
-        
-        # Generate recommendations
-        recommendations = self._generate_pairwise_recommendations(
-            significant_pairs, strategy_names, summary_stats
-        )
-        
-        return StrategyValidationResult(
-            original_result=result,
-            significant_strategies=significant_strategies,
-            insignificant_strategies=insignificant_strategies,
-            summary_statistics=summary_stats,
-            recommendations=recommendations
-        )
-    
-    def validate_significance_levels(
-        self,
-        strategy_returns: Dict[str, np.ndarray],
-        significance_thresholds: List[float] = [0.01, 0.02, 0.03]
-    ) -> StrategyValidationResult:
-        """
-        Test strategies against multiple significance levels.
-        
-        Args:
-            strategy_returns: Dictionary of strategy name -> returns array
-            significance_thresholds: List of return thresholds to test
-            
-        Returns:
-            StrategyValidationResult with multi-level significance testing
-        """
-        strategy_names = list(strategy_returns.keys())
-        returns_matrix = np.column_stack([strategy_returns[name] for name in strategy_names])
-        
-        # Use significance levels hypothesis family
-        family = HypothesisFamilies.significance_levels(
-            returns_matrix, strategy_names, significance_thresholds
-        )
-        
-        # Generate bootstrap null distributions
-        bootstrap_nulls = self.null_generator.generate_null_distribution(
-            returns_matrix=returns_matrix,
-            hypothesis_family=family,
-            n_bootstrap=self.n_bootstrap,
-            method='permutation'
-        )
-        
-        # Apply multiple testing correction
-        result = self.controller.control_error_rate(
-            test_statistics=family.test_statistics,
-            bootstrap_null_distributions=bootstrap_nulls,
-            hypothesis_descriptions=family.descriptions,
-            alternative='greater'  # Testing if returns > threshold
-        )
-        
-        # Analyze which strategies meet which thresholds
-        significant_tests = [family.descriptions[i] for i in result.rejected_hypotheses]
-        
-        # Group by strategy and threshold
-        strategy_threshold_map = {}
-        for test in significant_tests:
-            for name in strategy_names:
-                if name in test:
-                    if name not in strategy_threshold_map:
-                        strategy_threshold_map[name] = []
-                    # Extract threshold from description
-                    for threshold in significance_thresholds:
-                        if str(threshold) in test:
-                            strategy_threshold_map[name].append(threshold)
-                            break
-        
-        significant_strategies = list(strategy_threshold_map.keys())
-        insignificant_strategies = [
-            name for name in strategy_names 
-            if name not in significant_strategies
-        ]
-        
-        # Compute summary statistics
-        summary_stats = self._compute_summary_statistics(
-            returns_matrix, strategy_names, result
-        )
-        summary_stats['strategy_thresholds'] = strategy_threshold_map
-        summary_stats['tested_thresholds'] = significance_thresholds
-        
-        # Generate recommendations
-        recommendations = self._generate_threshold_recommendations(
-            strategy_threshold_map, significance_thresholds, summary_stats
-        )
-        
-        return StrategyValidationResult(
-            original_result=result,
-            significant_strategies=significant_strategies,
-            insignificant_strategies=insignificant_strategies,
-            summary_statistics=summary_stats,
-            recommendations=recommendations
-        )
+        self.parallel_engine = ParallelBootstrapEngine(self.optimization_config)
     
     def _extract_significant_strategies(
         self,
@@ -392,6 +264,13 @@ class StrategyValidator:
                     if np.std(strategy_returns) > 0 else 0.0
                 )
         
+        # Add optimization metrics if available
+        if hasattr(self.parallel_engine, 'last_metrics'):
+            metrics = self.parallel_engine.last_metrics
+            stats['computation_time'] = metrics.computation_time
+            stats['device_used'] = metrics.device_used
+            stats['throughput'] = metrics.throughput_hypotheses_per_second
+        
         return stats
     
     def _generate_recommendations(
@@ -427,13 +306,24 @@ class StrategyValidator:
                 f"📊 Benjamini-Hochberg FDR control with {fdr_level:.1%} estimated FDR"
             )
         
+        # Performance recommendations
+        if 'device_used' in summary_stats:
+            device = summary_stats['device_used']
+            if device == 'gpu':
+                recommendations.append("⚡ GPU acceleration enabled for optimal performance")
+            elif 'throughput' in summary_stats:
+                throughput = summary_stats['throughput']
+                recommendations.append(
+                    f"💻 CPU processing at {throughput:.0f} hypotheses/second"
+                )
+        
         # Power recommendations
         if 'estimated_power' in summary_stats:
             power = summary_stats['estimated_power']
             if power < 0.8:
                 recommendations.append(
                     f"⚡ Low statistical power ({power:.1%}). Consider: "
-                    f"(1) Collecting more data, (2) Using FDR instead of FWER, (3) Focusing on strongest signals"
+                    f"(1) More data, (2) FDR control, (3) Focus on strongest signals"
                 )
         
         # Sample size recommendations
@@ -445,84 +335,37 @@ class StrategyValidator:
             )
         elif rejection_rate > 0.8:
             recommendations.append(
-                "🎯 High rejection rate suggests strong strategy performance. "
+                "🎯 High rejection rate suggests strong performance. "
                 "Consider out-of-sample validation to confirm robustness."
             )
         
         return recommendations
+
+def quick_validate_strategies(
+    strategy_returns: Dict[str, np.ndarray],
+    alpha: float = 0.05,
+    method: str = 'auto',
+    use_gpu: bool = True
+) -> StrategyValidationResult:
+    """
+    Quick validation function for multiple strategies.
     
-    def _generate_pairwise_recommendations(
-        self,
-        significant_pairs: List[str],
-        strategy_names: List[str],
-        summary_stats: Dict[str, Any]
-    ) -> List[str]:
-        """Generate recommendations for pairwise comparisons."""
-        recommendations = []
+    Args:
+        strategy_returns: Dictionary of strategy name -> returns array
+        alpha: Significance level
+        method: Multiple testing method
+        use_gpu: Whether to use GPU acceleration
         
-        if significant_pairs:
-            recommendations.append(
-                f"🔄 {len(significant_pairs)} strategy pairs show significant differences"
-            )
-            for pair in significant_pairs[:3]:  # Show first 3
-                recommendations.append(f"   • {pair}")
-            if len(significant_pairs) > 3:
-                recommendations.append(f"   ... and {len(significant_pairs) - 3} more")
-        else:
-            recommendations.append(
-                "⚖️ No significant differences between strategies detected"
-            )
-        
-        # Recommend focusing on best performers
-        best_strategy = None
-        best_sharpe = -np.inf
-        for name in strategy_names:
-            sharpe_key = f'{name}_sharpe'
-            if sharpe_key in summary_stats:
-                sharpe = summary_stats[sharpe_key]
-                if sharpe > best_sharpe:
-                    best_sharpe = sharpe
-                    best_strategy = name
-        
-        if best_strategy:
-            recommendations.append(
-                f"⭐ Consider focusing on {best_strategy} (Sharpe: {best_sharpe:.3f})"
-            )
-        
-        return recommendations
+    Returns:
+        StrategyValidationResult with validation results
+    """
+    validator = StrategyValidator(
+        alpha=alpha,
+        method=method,
+        use_gpu=use_gpu
+    )
     
-    def _generate_threshold_recommendations(
-        self,
-        strategy_threshold_map: Dict[str, List[float]],
-        tested_thresholds: List[float],
-        summary_stats: Dict[str, Any]
-    ) -> List[str]:
-        """Generate recommendations for threshold testing."""
-        recommendations = []
-        
-        if strategy_threshold_map:
-            for strategy, thresholds in strategy_threshold_map.items():
-                max_threshold = max(thresholds)
-                recommendations.append(
-                    f"🎯 {strategy} significantly exceeds {max_threshold:.1%} return threshold"
-                )
-        else:
-            min_threshold = min(tested_thresholds)
-            recommendations.append(
-                f"❌ No strategies significantly exceed {min_threshold:.1%} threshold"
-            )
-        
-        # Suggest threshold adjustments
-        num_significant = len(strategy_threshold_map)
-        total_strategies = summary_stats.get('num_strategies', 1)
-        
-        if num_significant / total_strategies < 0.2:
-            recommendations.append(
-                "💡 Consider lowering thresholds or extending observation period"
-            )
-        elif num_significant / total_strategies > 0.8:
-            recommendations.append(
-                "💡 Consider raising thresholds to identify truly exceptional strategies"
-            )
-        
-        return recommendations 
+    return validator.validate_strategy_returns(
+        returns_matrix=strategy_returns,
+        hypothesis_family='returns_vs_zero'
+    ) 

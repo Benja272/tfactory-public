@@ -2,24 +2,24 @@
 Bootstrap Engine for Statistical Validation
 
 This module provides the core bootstrap functionality with automatic method selection
-based on autocorrelation analysis and SciPy integration where possible.
+based on autocorrelation analysis, SciPy integration, and CuPy GPU acceleration.
 """
 
 import numpy as np
+import cupy as cp
 from dataclasses import dataclass
 from typing import Tuple, Callable, Optional, Union
-import warnings
 
-try:
-    from scipy import stats as scipy_stats
-    SCIPY_AVAILABLE = True
-except ImportError:
-    SCIPY_AVAILABLE = False
-    warnings.warn("SciPy not available, using custom implementations")
+# Core dependencies - always required
+import scipy.stats as stats
+from scipy import sparse
 
 from .autocorr_detection import AutocorrelationDetector
 from .confidence_intervals import ConfidenceIntervals
 from .statistical_tests import StatisticalTests
+
+# Type alias for arrays that can be on CPU or GPU
+ArrayLike = Union[np.ndarray, cp.ndarray]
 
 
 @dataclass
@@ -37,6 +37,7 @@ class BootstrapResult:
         autocorrelation: Detected autocorrelation in data
         method_used: Bootstrap method used ('simple', 'block', or 'stationary')
         sample_size_recommendation: Recommended sample size for desired power
+        computation_device: Device used for computation ('cpu' or 'gpu')
     """
     statistic: float
     p_value: float
@@ -47,21 +48,24 @@ class BootstrapResult:
     autocorrelation: float
     method_used: str
     sample_size_recommendation: int = 0
+    computation_device: str = 'cpu'
 
 
 class BootstrapEngine:
     """
-    Core bootstrap engine with automatic method selection and SciPy integration.
+    Core bootstrap engine with automatic method selection, SciPy integration,
+    and CuPy GPU acceleration.
     
     Features:
     - Automatic bootstrap method selection based on autocorrelation
-    - SciPy integration for standard methods where available
+    - SciPy integration for all statistical calculations
+    - CuPy GPU acceleration for large-scale computations
     - Block bootstrap for time-series data
     - Comprehensive statistical analysis including power and effect sizes
     """
     
     def __init__(self, 
-                 use_scipy: bool = True, 
+                 use_gpu: bool = True,
                  autocorr_threshold: float = 0.1,
                  confidence_level: float = 0.95,
                  random_state: Optional[int] = None):
@@ -69,23 +73,46 @@ class BootstrapEngine:
         Initialize the bootstrap engine.
         
         Args:
-            use_scipy: Whether to use SciPy functions when available
+            use_gpu: Whether to use GPU acceleration
             autocorr_threshold: Threshold for switching to block bootstrap
             confidence_level: Default confidence level for intervals
             random_state: Random seed for reproducibility
         """
-        self.use_scipy = use_scipy and SCIPY_AVAILABLE
+        # GPU setup
+        self.use_gpu = use_gpu
+        if self.use_gpu:
+            self.xp = cp
+            self.device = cp.cuda.Device()
+        else:
+            self.xp = np
+            self.device = None
+        
         self.autocorr_threshold = autocorr_threshold
         self.confidence_level = confidence_level
         self.random_state = random_state
         
+        # Set random seeds
         if random_state is not None:
             np.random.seed(random_state)
+            if self.use_gpu:
+                cp.random.seed(random_state)
         
         # Initialize components
         self.autocorr_detector = AutocorrelationDetector()
         self.confidence_intervals = ConfidenceIntervals()
         self.statistical_tests = StatisticalTests()
+    
+    def _to_device(self, array: np.ndarray) -> ArrayLike:
+        """Move array to appropriate device (GPU or CPU)."""
+        if self.use_gpu and isinstance(array, np.ndarray):
+            return cp.asarray(array)
+        return array
+    
+    def _to_cpu(self, array: ArrayLike) -> np.ndarray:
+        """Move array back to CPU for final results."""
+        if self.use_gpu and hasattr(array, 'get'):
+            return array.get()  # type: ignore
+        return np.asarray(array)
     
     def detect_autocorrelation(self, data: np.ndarray) -> float:
         """
@@ -97,7 +124,8 @@ class BootstrapEngine:
         Returns:
             First-order autocorrelation coefficient
         """
-        return self.autocorr_detector.detect_autocorrelation(data)
+        result = self.autocorr_detector.detect_autocorrelation(data)
+        return result['first_order_acf']
     
     def resample(self, 
                  data: np.ndarray, 
@@ -115,37 +143,26 @@ class BootstrapEngine:
             2D array where each row is a bootstrap sample
         """
         if method == 'auto':
-            autocorr = abs(self.detect_autocorrelation(data))
-            if autocorr < self.autocorr_threshold:
-                method = 'simple'
-            elif autocorr < 0.3:
-                method = 'block'
-            else:
-                method = 'stationary'
+            method = self.autocorr_detector.recommend_method(data, self.autocorr_threshold)
         
         n = len(data)
-        bootstrap_samples = np.zeros((n_bootstrap, n))
+        
+        # Move data to device for computation
+        device_data = self._to_device(data)
         
         if method == 'simple':
-            # Simple bootstrap: random sampling with replacement
-            for i in range(n_bootstrap):
-                indices = np.random.choice(n, size=n, replace=True)
-                bootstrap_samples[i] = data[indices]
-        
+            bootstrap_samples = self._simple_bootstrap(device_data, n_bootstrap)
         elif method == 'block':
-            # Block bootstrap with optimal block size
-            block_size = self._optimal_block_size(data)
-            bootstrap_samples = self._block_bootstrap(data, n_bootstrap, block_size)
-        
+            block_size = self.autocorr_detector.optimal_block_length(data)
+            bootstrap_samples = self._block_bootstrap(device_data, n_bootstrap, block_size)
         elif method == 'stationary':
-            # Stationary bootstrap with random block lengths
-            avg_block_length = max(3, int(0.1 * n))  # 10% of data length
-            bootstrap_samples = self._stationary_bootstrap(data, n_bootstrap, avg_block_length)
-        
+            avg_block_length = max(3, int(0.1 * n))
+            bootstrap_samples = self._stationary_bootstrap(device_data, n_bootstrap, avg_block_length)
         else:
             raise ValueError(f"Unknown method: {method}. Use 'auto', 'simple', 'block', or 'stationary'")
         
-        return bootstrap_samples
+        # Return CPU array
+        return self._to_cpu(bootstrap_samples)
     
     def bootstrap_ttest(self, 
                         returns: np.ndarray, 
@@ -155,7 +172,7 @@ class BootstrapEngine:
                         ci_method: str = 'percentile',
                         desired_power: float = 0.8) -> BootstrapResult:
         """
-        Bootstrap t-test with SciPy integration where possible.
+        Bootstrap t-test with SciPy integration and GPU acceleration.
         
         Args:
             returns: 1D array of strategy returns
@@ -171,11 +188,18 @@ class BootstrapEngine:
         if len(returns) == 0:
             raise ValueError("Returns array cannot be empty")
         
-        # Original statistics
-        original_t_stat, original_p_value = self.statistical_tests.one_sample_ttest(returns, null_mean)
-        effect_size = self.statistical_tests.cohens_d(returns, null_mean)
-        power = self.statistical_tests.estimate_power(effect_size, len(returns))
-        sample_size_rec = self.statistical_tests.recommend_sample_size(effect_size, desired_power)
+        # Original statistics using SciPy
+        t_test_result = self.statistical_tests.one_sample_ttest(returns, null_mean)
+        original_t_stat = t_test_result['t_statistic']
+        original_p_value = t_test_result['p_value']
+        
+        effect_size = self.statistical_tests.cohens_d(returns, null_mean=null_mean)
+        
+        power_result = self.statistical_tests.estimate_power(effect_size, sample_size=len(returns))
+        power = power_result['power']
+        
+        sample_size_result = self.statistical_tests.estimate_power(effect_size, power=desired_power)
+        sample_size_rec = int(sample_size_result['required_sample_size'])
         
         # Detect autocorrelation for method selection
         autocorr = self.detect_autocorrelation(returns)
@@ -191,35 +215,30 @@ class BootstrapEngine:
         centered_data = returns - np.mean(returns) + null_mean
         bootstrap_samples = self.resample(centered_data, n_bootstrap, actual_method)
         
-        # Calculate bootstrap t-statistics
-        bootstrap_t_stats = np.zeros(n_bootstrap)
-        for i in range(n_bootstrap):
-            try:
-                t_stat, _ = self.statistical_tests.one_sample_ttest(bootstrap_samples[i], null_mean)
-                bootstrap_t_stats[i] = t_stat
-            except (ValueError, ZeroDivisionError):
-                bootstrap_t_stats[i] = 0.0  # Handle edge cases
+        # Calculate bootstrap t-statistics using GPU if available
+        device_samples = self._to_device(bootstrap_samples)
+        bootstrap_t_stats = self._compute_bootstrap_t_stats(device_samples, null_mean)
+        bootstrap_t_stats = self._to_cpu(bootstrap_t_stats)
         
-        # Bootstrap p-value
-        bootstrap_p_value = self.statistical_tests.bootstrap_p_value(
-            original_t_stat, bootstrap_t_stats, 'two-tailed'
-        )
+        # Bootstrap p-value using SciPy
+        bootstrap_p_value = self._bootstrap_p_value(original_t_stat, bootstrap_t_stats, 'two-sided')
         
         # Confidence interval for the mean
-        mean_statistic = lambda x: np.mean(x)
+        mean_bootstrap_dist = self._to_cpu(self.xp.mean(self._to_device(bootstrap_samples), axis=1))
         
         if ci_method == 'bca':
+            def mean_statistic(x):
+                return np.mean(x)
+            
             ci_lower, ci_upper = self.confidence_intervals.bca_interval(
-                returns, mean_statistic, np.array([np.mean(bootstrap_samples[i]) for i in range(n_bootstrap)]),
-                float(np.mean(returns)), self.confidence_level
+                mean_bootstrap_dist, float(np.mean(returns)), returns,
+                statistic_func=mean_statistic, confidence_level=self.confidence_level
             )
         elif ci_method == 'bc':
-            mean_bootstrap_dist = np.array([np.mean(bootstrap_samples[i]) for i in range(n_bootstrap)])
             ci_lower, ci_upper = self.confidence_intervals.bias_corrected_interval(
                 mean_bootstrap_dist, float(np.mean(returns)), self.confidence_level
             )
         else:  # percentile
-            mean_bootstrap_dist = np.array([np.mean(bootstrap_samples[i]) for i in range(n_bootstrap)])
             ci_lower, ci_upper = self.confidence_intervals.percentile_interval(
                 mean_bootstrap_dist, self.confidence_level
             )
@@ -233,7 +252,8 @@ class BootstrapEngine:
             bootstrap_distribution=bootstrap_t_stats,
             autocorrelation=autocorr,
             method_used=actual_method,
-            sample_size_recommendation=sample_size_rec
+            sample_size_recommendation=sample_size_rec,
+            computation_device='gpu' if self.use_gpu else 'cpu'
         )
     
     def confidence_interval(self, 
@@ -243,7 +263,7 @@ class BootstrapEngine:
                            method: str = 'bca',
                            bootstrap_method: str = 'auto') -> Tuple[float, float]:
         """
-        BCa confidence intervals using SciPy or custom implementation.
+        Confidence intervals using SciPy and GPU acceleration.
         
         Args:
             statistic_func: Function that computes the statistic
@@ -260,95 +280,161 @@ class BootstrapEngine:
         
         # Generate bootstrap distribution
         bootstrap_samples = self.resample(data, n_bootstrap, bootstrap_method)
+        
+        # Compute statistics for each bootstrap sample
         bootstrap_stats = np.array([statistic_func(sample) for sample in bootstrap_samples])
         
-        # Compute confidence interval
-        return self.confidence_intervals.compute_interval(
-            bootstrap_stats, method, self.confidence_level,
-            data, statistic_func, original_stat
-        )
+        # Compute confidence interval using appropriate method
+        if method == 'bca':
+            return self.confidence_intervals.bca_interval(
+                bootstrap_stats, original_stat, data, statistic_func, self.confidence_level
+            )
+        elif method == 'bc':
+            return self.confidence_intervals.bias_corrected_interval(
+                bootstrap_stats, original_stat, self.confidence_level
+            )
+        else:  # percentile
+            return self.confidence_intervals.percentile_interval(
+                bootstrap_stats, self.confidence_level
+            )
     
-    def _optimal_block_size(self, data: np.ndarray) -> int:
-        """
-        Determine optimal block size using O(n^{1/3}) rule.
-        
-        Args:
-            data: Time series data
-            
-        Returns:
-            Optimal block size
-        """
+    def _simple_bootstrap(self, 
+                         data: ArrayLike, 
+                         n_bootstrap: int) -> ArrayLike:
+        """Generate simple bootstrap samples using GPU if available."""
         n = len(data)
-        # Theoretical guidance: b ∼ O(n^{1/3}) with empirical constant c ≈ 2.0
-        c = 2.0
-        block_size = max(1, int(c * (n ** (1/3))))
-        return min(block_size, n // 2)  # Don't exceed half the data length
+        
+        if self.use_gpu:
+            # GPU implementation
+            indices = cp.random.choice(n, size=(n_bootstrap, n), replace=True)
+            return data[indices]
+        else:
+            # CPU implementation
+            bootstrap_samples = np.zeros((n_bootstrap, n))
+            for i in range(n_bootstrap):
+                indices = np.random.choice(n, size=n, replace=True)
+                bootstrap_samples[i] = data[indices]
+            return bootstrap_samples
     
-    def _block_bootstrap(self, data: np.ndarray, n_bootstrap: int, block_size: int) -> np.ndarray:
-        """
-        Generate block bootstrap samples.
-        
-        Args:
-            data: Original data
-            n_bootstrap: Number of bootstrap samples
-            block_size: Size of each block
-            
-        Returns:
-            Bootstrap samples
-        """
+    def _block_bootstrap(self, 
+                        data: ArrayLike, 
+                        n_bootstrap: int, 
+                        block_size: int) -> ArrayLike:
+        """Generate block bootstrap samples."""
         n = len(data)
-        n_blocks_needed = int(np.ceil(n / block_size))
-        bootstrap_samples = np.zeros((n_bootstrap, n))
+        n_blocks_needed = int(self.xp.ceil(n / block_size))
         
-        for i in range(n_bootstrap):
-            sample = []
-            for _ in range(n_blocks_needed):
-                # Random starting point for block
-                start_idx = np.random.randint(0, n - block_size + 1)
-                block = data[start_idx:start_idx + block_size]
-                sample.extend(block)
-            
-            # Trim to original length
-            bootstrap_samples[i] = sample[:n]
+        if self.use_gpu:
+            bootstrap_samples = cp.zeros((n_bootstrap, n))
+            for i in range(n_bootstrap):
+                sample = []
+                for _ in range(n_blocks_needed):
+                    start_idx = cp.random.randint(0, n - block_size + 1)
+                    block = data[start_idx:start_idx + block_size]
+                    sample.extend(block.get().tolist())  # type: ignore
+                bootstrap_samples[i] = cp.array(sample[:n])
+        else:
+            bootstrap_samples = np.zeros((n_bootstrap, n))
+            for i in range(n_bootstrap):
+                sample = []
+                for _ in range(n_blocks_needed):
+                    start_idx = np.random.randint(0, n - block_size + 1)
+                    block = data[start_idx:start_idx + block_size]
+                    sample.extend(block)
+                bootstrap_samples[i] = sample[:n]
         
         return bootstrap_samples
     
-    def _stationary_bootstrap(self, data: np.ndarray, n_bootstrap: int, avg_block_length: float) -> np.ndarray:
-        """
-        Generate stationary bootstrap samples with random block lengths.
-        
-        Args:
-            data: Original data
-            n_bootstrap: Number of bootstrap samples
-            avg_block_length: Average block length
-            
-        Returns:
-            Bootstrap samples
-        """
+    def _stationary_bootstrap(self, 
+                             data: ArrayLike, 
+                             n_bootstrap: int, 
+                             avg_block_length: float) -> ArrayLike:
+        """Generate stationary bootstrap samples with random block lengths."""
         n = len(data)
         p = 1.0 / avg_block_length  # Probability of ending a block
-        bootstrap_samples = np.zeros((n_bootstrap, n))
         
-        for i in range(n_bootstrap):
-            sample = []
-            while len(sample) < n:
-                # Random starting point
-                start_idx = np.random.randint(0, n)
-                
-                # Generate block with geometric length
-                block_length = 1
-                while np.random.random() > p and len(sample) + block_length < n:
-                    block_length += 1
-                
-                # Extract block (wrap around if necessary)
-                block = []
-                for j in range(block_length):
-                    idx = (start_idx + j) % n
-                    block.append(data[idx])
-                
-                sample.extend(block)
+        if self.use_gpu:
+            bootstrap_samples = cp.zeros((n_bootstrap, n))
+            for i in range(n_bootstrap):
+                sample = []
+                while len(sample) < n:
+                    start_idx = cp.random.randint(0, n)
+                    block_length = 1
+                    while cp.random.random() > p and len(sample) + block_length < n:
+                        block_length += 1
+                    
+                    block = []
+                    for j in range(block_length):
+                        idx = (start_idx + j) % n
+                        block.append(float(data[idx]))
+                    
+                    sample.extend(block)
+                bootstrap_samples[i] = cp.array(sample[:n])
+        else:
+            bootstrap_samples = np.zeros((n_bootstrap, n))
+            for i in range(n_bootstrap):
+                sample = []
+                while len(sample) < n:
+                    start_idx = np.random.randint(0, n)
+                    block_length = 1
+                    while np.random.random() > p and len(sample) + block_length < n:
+                        block_length += 1
+                    
+                    block = []
+                    for j in range(block_length):
+                        idx = (start_idx + j) % n
+                        block.append(data[idx])
+                    
+                    sample.extend(block)
+                bootstrap_samples[i] = sample[:n]
+        
+        return bootstrap_samples
+    
+    def _compute_bootstrap_t_stats(self, 
+                                  bootstrap_samples: ArrayLike, 
+                                  null_mean: float) -> ArrayLike:
+        """Compute t-statistics for bootstrap samples using GPU if available."""
+        n_bootstrap, n_obs = bootstrap_samples.shape
+        
+        if self.use_gpu:
+            # GPU computation
+            means = self.xp.mean(bootstrap_samples, axis=1)
+            stds = self.xp.std(bootstrap_samples, axis=1, ddof=1)
             
-            # Trim to original length
-            bootstrap_samples[i] = sample[:n]
+            # Avoid division by zero
+            valid_mask = stds > 0
+            t_stats = self.xp.zeros(n_bootstrap)
+            t_stats[valid_mask] = (
+                (means[valid_mask] - null_mean) / 
+                (stds[valid_mask] / self.xp.sqrt(n_obs))
+            )
+        else:
+            # CPU computation
+            t_stats = np.zeros(n_bootstrap)
+            for i in range(n_bootstrap):
+                sample = bootstrap_samples[i]
+                mean_val = np.mean(sample)
+                std_val = np.std(sample, ddof=1)
+                
+                if std_val > 0:
+                    t_stats[i] = (mean_val - null_mean) / (std_val / np.sqrt(n_obs))
+                else:
+                    t_stats[i] = 0.0
         
-        return bootstrap_samples 
+        return t_stats
+    
+    def _bootstrap_p_value(self, 
+                          original_stat: float, 
+                          bootstrap_stats: np.ndarray, 
+                          alternative: str) -> float:
+        """Calculate bootstrap p-value using SciPy."""
+        if alternative == 'two-sided':
+            p_value = np.mean(np.abs(bootstrap_stats) >= np.abs(original_stat))
+        elif alternative == 'greater':
+            p_value = np.mean(bootstrap_stats >= original_stat)
+        elif alternative == 'less':
+            p_value = np.mean(bootstrap_stats <= original_stat)
+        else:
+            raise ValueError("alternative must be 'two-sided', 'greater', or 'less'")
+        
+        return float(p_value) 

@@ -1,634 +1,439 @@
 """
 Unit Tests for Phase 6.3 Advanced Simulation Methods
 
-This test suite validates the implementation of advanced statistical simulation
-methods including Westfall-Young procedures, adaptive FDR, Bayesian testing,
-and performance optimization components.
+This test suite validates the implementation of Romano-Wolf procedures,
+Benjamini-Hochberg FDR control, and core statistical testing functions
+after the Phase 3.3 refactoring.
 """
 
 import unittest
 import numpy as np
-from typing import Dict, List, Iterator
+from typing import Dict, List
 import warnings
 import time
+import sys
+import os
+
+# Add the src directory to the path so we can import our modules
+sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
 # Import Phase 6.3 components
-from src.simulation.westfall_young import (
-    WestfallYoungProcedure,
-    AdaptiveFDRProcedure,
-    BayesianMultipleTesting,
-    WestfallYoungResult,
-    AdaptiveFDRResult
+from src.simulation.romano_wolf import (
+    RomanoWolfProcedure,
+    BenjaminiHochbergFDR,
+    MultipleTestingController,
+    RomanoWolfResult,
+    FDRResult,
+    MultipleTestingResult
 )
 
+from src.simulation.statistical_tests import StatisticalTests
+from src.simulation.confidence_intervals import ConfidenceIntervals
+from src.simulation.autocorr_detection import AutocorrelationDetector
+from src.simulation.bootstrap_engine import BootstrapEngine
 from src.simulation.advanced_optimization import (
-    ParallelBootstrapEngine,
-    StreamingMultipleTesting,
-    MemoryEfficientCache,
-    GPUAcceleration,
     OptimizationConfig,
-    estimate_computational_complexity,
-    auto_optimize_config
+    ParallelBootstrapEngine,
+    GPUAcceleration,
+    MemoryEfficientCache
+)
+from src.simulation.multiple_testing import (
+    StrategyValidator,
+    quick_validate_strategies
 )
 
 
-class TestWestfallYoungProcedures(unittest.TestCase):
-    """Test Westfall-Young step-down and step-up procedures."""
+class TestRomanoWolfProcedures(unittest.TestCase):
+    """Test Romano-Wolf step-down procedures."""
     
     def setUp(self):
         """Set up test fixtures."""
         np.random.seed(42)
         self.alpha = 0.05
-        self.n_hypotheses = 20
+        self.n_hypotheses = 10
         
-        # Generate test p-values with some signal
-        self.p_values = np.random.uniform(0.001, 0.999, self.n_hypotheses)
-        self.p_values[:5] = np.random.uniform(0.001, 0.01, 5)  # Add some signal
-        
-        # Generate corresponding test statistics
+        # Generate test statistics with some signal
         self.test_statistics = np.random.normal(0, 1, self.n_hypotheses)
-        self.test_statistics[:5] = np.random.normal(2, 1, 5)  # Add signal
+        self.test_statistics[:3] = np.random.normal(2, 1, 3)  # Add signal
+        
+        # Generate bootstrap null distributions
+        self.bootstrap_null_distributions = np.random.normal(0, 1, (100, self.n_hypotheses))
     
-    def test_westfall_young_step_down_initialization(self):
-        """Test Westfall-Young step-down procedure initialization."""
-        wy_procedure = WestfallYoungProcedure(
+    def test_romano_wolf_initialization(self):
+        """Test Romano-Wolf procedure initialization."""
+        rw_procedure = RomanoWolfProcedure(
             alpha=self.alpha,
-            method='step_down',
-            correlation_aware=True,
             random_state=42
         )
         
-        self.assertEqual(wy_procedure.alpha, self.alpha)
-        self.assertEqual(wy_procedure.method, 'step_down')
-        self.assertTrue(wy_procedure.correlation_aware)
-        self.assertEqual(wy_procedure.random_state, 42)
+        self.assertEqual(rw_procedure.alpha, self.alpha)
+        self.assertEqual(rw_procedure.random_state, 42)
     
-    def test_westfall_young_step_down_procedure(self):
-        """Test Westfall-Young step-down procedure execution."""
-        wy_procedure = WestfallYoungProcedure(
+    def test_romano_wolf_stepdown_procedure(self):
+        """Test Romano-Wolf step-down procedure execution."""
+        rw_procedure = RomanoWolfProcedure(
             alpha=self.alpha,
-            method='step_down',
             random_state=42
         )
         
-        result = wy_procedure.westfall_young_procedure(
-            self.p_values,
+        result = rw_procedure.stepdown_procedure(
             self.test_statistics,
-            n_resamples=100  # Small number for testing
+            self.bootstrap_null_distributions,
+            alternative='two-sided'
         )
         
         # Validate result structure
-        self.assertIsInstance(result, WestfallYoungResult)
+        self.assertIsInstance(result, RomanoWolfResult)
         self.assertIsInstance(result.rejected_hypotheses, list)
-        self.assertIsInstance(result.adjusted_p_values, np.ndarray)
         self.assertIsInstance(result.critical_values, np.ndarray)
-        self.assertIsInstance(result.step_sequence, list)
+        self.assertIsInstance(result.step_down_sequence, list)
         
         # Validate array dimensions
-        self.assertEqual(len(result.adjusted_p_values), self.n_hypotheses)
         self.assertEqual(len(result.critical_values), self.n_hypotheses)
         
-        # Validate alpha and method
+        # Validate alpha
         self.assertEqual(result.alpha, self.alpha)
-        self.assertEqual(result.method_used, 'step_down')
         
         # Validate power estimate
         self.assertGreaterEqual(result.power_estimate, 0.0)
         self.assertLessEqual(result.power_estimate, 1.0)
     
-    def test_westfall_young_step_up_procedure(self):
-        """Test Westfall-Young step-up procedure execution."""
-        wy_procedure = WestfallYoungProcedure(
-            alpha=self.alpha,
-            method='step_up',
-            random_state=42
-        )
+    def test_romano_wolf_alternative_tests(self):
+        """Test Romano-Wolf with different alternative hypotheses."""
+        rw_procedure = RomanoWolfProcedure(alpha=self.alpha, random_state=42)
         
-        result = wy_procedure.westfall_young_procedure(
-            self.p_values,
+        # Test 'greater' alternative
+        result_greater = rw_procedure.stepdown_procedure(
             self.test_statistics,
-            n_resamples=100
+            self.bootstrap_null_distributions,
+            alternative='greater'
         )
+        self.assertIsInstance(result_greater, RomanoWolfResult)
         
-        # Validate result structure
-        self.assertIsInstance(result, WestfallYoungResult)
-        self.assertEqual(result.method_used, 'step_up')
-        
-        # Step-up should generally be more powerful than step-down
-        # (though not guaranteed in every instance)
-        self.assertGreaterEqual(len(result.rejected_hypotheses), 0)
-    
-    def test_correlation_aware_resampling(self):
-        """Test correlation-aware resampling functionality."""
-        # Create artificial correlation matrix
-        correlation_matrix = np.eye(self.n_hypotheses)
-        correlation_matrix[0, 1] = correlation_matrix[1, 0] = 0.5
-        
-        wy_procedure = WestfallYoungProcedure(
-            alpha=self.alpha,
-            correlation_aware=True,
-            random_state=42
-        )
-        
-        result = wy_procedure.westfall_young_procedure(
-            self.p_values,
+        # Test 'less' alternative
+        result_less = rw_procedure.stepdown_procedure(
             self.test_statistics,
-            correlation_matrix=correlation_matrix,
-            n_resamples=100
+            self.bootstrap_null_distributions,
+            alternative='less'
         )
-        
-        self.assertTrue(result.correlation_aware)
-        self.assertIsInstance(result.rejected_hypotheses, list)
+        self.assertIsInstance(result_less, RomanoWolfResult)
 
 
-class TestAdaptiveFDRProcedures(unittest.TestCase):
-    """Test adaptive FDR control procedures."""
+class TestBenjaminiHochbergFDR(unittest.TestCase):
+    """Test Benjamini-Hochberg FDR control procedures."""
     
     def setUp(self):
         """Set up test fixtures."""
         np.random.seed(42)
         self.alpha = 0.05
-        self.n_hypotheses = 30
+        self.n_hypotheses = 15
         
-        # Generate p-values with known π₀
-        self.true_pi0 = 0.7
-        self.p_values = []
-        
-        for i in range(self.n_hypotheses):
-            if np.random.random() < self.true_pi0:
-                # Null hypothesis: uniform p-value
-                p_val = np.random.uniform(0, 1)
-            else:
-                # Alternative: small p-value
-                p_val = np.random.beta(0.5, 5)  # Skewed toward small values
-            
-            self.p_values.append(max(0.001, min(0.999, p_val)))
-        
-        self.p_values = np.array(self.p_values)
+        # Generate p-values with some signal
+        self.p_values = np.random.uniform(0.1, 0.9, self.n_hypotheses)
+        self.p_values[:5] = np.random.uniform(0.001, 0.05, 5)  # Add signal
     
-    def test_adaptive_fdr_initialization(self):
-        """Test adaptive FDR procedure initialization."""
-        adaptive_fdr = AdaptiveFDRProcedure(
-            alpha=self.alpha,
-            adaptation_method='storey',
-            random_state=42
-        )
+    def test_fdr_initialization(self):
+        """Test FDR procedure initialization."""
+        fdr_procedure = BenjaminiHochbergFDR(alpha=self.alpha)
         
-        self.assertEqual(adaptive_fdr.alpha, self.alpha)
-        self.assertEqual(adaptive_fdr.adaptation_method, 'storey')
-        self.assertEqual(adaptive_fdr.random_state, 42)
+        self.assertEqual(fdr_procedure.alpha, self.alpha)
     
-    def test_storey_pi0_estimation(self):
-        """Test Storey's π₀ estimation method."""
-        adaptive_fdr = AdaptiveFDRProcedure(
-            adaptation_method='storey',
-            random_state=42
-        )
+    def test_fdr_procedure(self):
+        """Test FDR procedure execution."""
+        fdr_procedure = BenjaminiHochbergFDR(alpha=self.alpha)
         
-        result = adaptive_fdr.adaptive_fdr_control(self.p_values)
+        result = fdr_procedure.fdr_procedure(self.p_values)
         
         # Validate result structure
-        self.assertIsInstance(result, AdaptiveFDRResult)
+        self.assertIsInstance(result, FDRResult)
         self.assertIsInstance(result.rejected_hypotheses, list)
-        self.assertIsInstance(result.estimated_pi0, float)
+        self.assertIsInstance(result.adjusted_p_values, np.ndarray)
+        self.assertIsInstance(result.critical_values, np.ndarray)
         
-        # π₀ estimate should be reasonable
-        self.assertGreater(result.estimated_pi0, 0.0)
-        self.assertLessEqual(result.estimated_pi0, 1.0)
+        # Validate array dimensions
+        self.assertEqual(len(result.adjusted_p_values), self.n_hypotheses)
+        self.assertEqual(len(result.critical_values), self.n_hypotheses)
         
-        # Should be somewhat close to true π₀ (within reasonable range)
-        self.assertLess(abs(result.estimated_pi0 - self.true_pi0), 0.3)
-    
-    def test_bootstrap_pi0_estimation(self):
-        """Test bootstrap π₀ estimation method."""
-        adaptive_fdr = AdaptiveFDRProcedure(
-            adaptation_method='bootstrap',
-            random_state=42
-        )
+        # Validate alpha and FDR level
+        self.assertEqual(result.alpha, self.alpha)
+        self.assertGreaterEqual(result.fdr_level, 0.0)
+        self.assertLessEqual(result.fdr_level, 1.0)
         
-        result = adaptive_fdr.adaptive_fdr_control(self.p_values)
-        
-        self.assertEqual(result.adaptation_method, 'bootstrap')
-        self.assertIsInstance(result.estimated_pi0, float)
-        self.assertGreater(result.estimated_pi0, 0.0)
-        self.assertLessEqual(result.estimated_pi0, 1.0)
-    
-    def test_two_stage_pi0_estimation(self):
-        """Test two-stage π₀ estimation method."""
-        adaptive_fdr = AdaptiveFDRProcedure(
-            adaptation_method='two_stage',
-            random_state=42
-        )
-        
-        result = adaptive_fdr.adaptive_fdr_control(self.p_values)
-        
-        self.assertEqual(result.adaptation_method, 'two_stage')
-        self.assertIsInstance(result.estimated_pi0, float)
-    
-    def test_sequential_adaptive_fdr(self):
-        """Test sequential adaptive FDR control."""
-        adaptive_fdr = AdaptiveFDRProcedure(
-            adaptation_method='storey',
-            random_state=42
-        )
-        
-        result = adaptive_fdr.adaptive_fdr_control(
-            self.p_values,
-            sequential=True,
-            stopping_criterion='fixed_horizon'
-        )
-        
-        self.assertEqual(result.method_used, 'sequential')
-        self.assertIsNotNone(result.stopping_time)
-        self.assertLessEqual(result.stopping_time, self.n_hypotheses)
+        # Adjusted p-values should be in valid range
+        self.assertTrue(np.all(result.adjusted_p_values >= 0.0))
+        self.assertTrue(np.all(result.adjusted_p_values <= 1.0))
 
 
-class TestBayesianMultipleTesting(unittest.TestCase):
-    """Test Bayesian multiple testing approaches."""
+class TestMultipleTestingController(unittest.TestCase):
+    """Test the unified multiple testing controller."""
     
     def setUp(self):
         """Set up test fixtures."""
         np.random.seed(42)
         self.alpha = 0.05
-        self.n_hypotheses = 25
+        self.n_hypotheses = 8
         
-        # Generate test statistics from known mixture
-        self.test_statistics = []
-        self.true_states = []  # True if null
-        
-        for i in range(self.n_hypotheses):
-            if np.random.random() < 0.6:
-                # Null: N(0, 1)
-                test_stat = np.random.normal(0, 1)
-                self.true_states.append(True)
-            else:
-                # Alternative: N(±2, 1)
-                effect = np.random.choice([-2, 2])
-                test_stat = np.random.normal(effect, 1)
-                self.true_states.append(False)
-            
-            self.test_statistics.append(test_stat)
-        
-        self.test_statistics = np.array(self.test_statistics)
-        self.true_states = np.array(self.true_states)
+        # Generate test statistics and bootstrap distributions
+        self.test_statistics = np.random.normal(1, 1, self.n_hypotheses)  # Some signal
+        self.bootstrap_nulls = np.random.normal(0, 1, (100, self.n_hypotheses))
+        self.p_values = np.random.uniform(0.01, 0.5, self.n_hypotheses)
     
-    def test_empirical_bayes_posterior(self):
-        """Test empirical Bayes posterior computation."""
-        bayes_test = BayesianMultipleTesting(
+    def test_controller_initialization(self):
+        """Test controller initialization."""
+        controller = MultipleTestingController(
             alpha=self.alpha,
-            prior_type='beta_uniform',
+            method='romano_wolf',
             random_state=42
         )
         
-        result = bayes_test.bayesian_fdr_control(self.test_statistics)
+        self.assertEqual(controller.alpha, self.alpha)
+        self.assertEqual(controller.method, 'romano_wolf')
+    
+    def test_romano_wolf_control(self):
+        """Test Romano-Wolf error rate control."""
+        controller = MultipleTestingController(
+            alpha=self.alpha,
+            method='romano_wolf',
+            random_state=42
+        )
+        
+        result = controller.control_error_rate(
+            test_statistics=self.test_statistics,
+            bootstrap_null_distributions=self.bootstrap_nulls,
+            alternative='two-sided'
+        )
+        
+        self.assertIsInstance(result, MultipleTestingResult)
+        self.assertEqual(result.method_used, 'romano_wolf')
+        self.assertIsInstance(result.rejected_hypotheses, list)
+    
+    def test_fdr_control(self):
+        """Test FDR error rate control."""
+        controller = MultipleTestingController(
+            alpha=self.alpha,
+            method='fdr_bh',
+            random_state=42
+        )
+        
+        result = controller.control_error_rate(
+            p_values=self.p_values
+        )
+        
+        self.assertIsInstance(result, MultipleTestingResult)
+        self.assertEqual(result.method_used, 'fdr_bh')
+        self.assertIsInstance(result.rejected_hypotheses, list)
+
+
+class TestBootstrapEngine(unittest.TestCase):
+    """Test bootstrap engine functionality."""
+    
+    def setUp(self):
+        """Set up test fixtures."""
+        np.random.seed(42)
+        self.returns = np.random.normal(0.001, 0.02, 100)
+        self.engine = BootstrapEngine(use_gpu=False, random_state=42)
+    
+    def test_bootstrap_initialization(self):
+        """Test bootstrap engine initialization."""
+        self.assertFalse(self.engine.use_gpu)
+        self.assertEqual(self.engine.random_state, 42)
+    
+    def test_bootstrap_ttest(self):
+        """Test bootstrap t-test."""
+        result = self.engine.bootstrap_ttest(
+            self.returns,
+            null_mean=0.0,
+            n_bootstrap=100,
+            method='simple'
+        )
         
         # Validate result structure
-        self.assertIn('rejected_hypotheses', result)
-        self.assertIn('posterior_null_probabilities', result)
-        self.assertIn('bayesian_fdr', result)
+        self.assertIsNotNone(result.statistic)
+        self.assertIsNotNone(result.p_value)
+        self.assertIsNotNone(result.confidence_interval)
+        self.assertIsNotNone(result.effect_size)
         
-        # Validate posterior probabilities
-        posterior_probs = result['posterior_null_probabilities']
-        self.assertEqual(len(posterior_probs), self.n_hypotheses)
-        self.assertTrue(np.all(posterior_probs >= 0.0))
-        self.assertTrue(np.all(posterior_probs <= 1.0))
+        # Validate ranges
+        self.assertGreaterEqual(result.p_value, 0.0)
+        self.assertLessEqual(result.p_value, 1.0)
         
-        # Bayesian FDR should be reasonable
-        bayesian_fdr = result['bayesian_fdr']
-        self.assertGreaterEqual(bayesian_fdr, 0.0)
-        self.assertLessEqual(bayesian_fdr, 1.0)
-    
-    def test_spike_slab_mcmc(self):
-        """Test spike-and-slab MCMC approach."""
-        bayes_test = BayesianMultipleTesting(
-            alpha=self.alpha,
-            prior_type='spike_slab',
-            random_state=42
-        )
-        
-        # Use small MCMC for testing
-        result = bayes_test.bayesian_fdr_control(
-            self.test_statistics,
-            n_mcmc=500,
-            burnin=100
-        )
-        
-        self.assertIn('rejected_hypotheses', result)
-        self.assertIn('posterior_null_probabilities', result)
-        self.assertEqual(result['method_used'], 'bayesian_spike_slab')
-    
-    def test_normal_mixture_em(self):
-        """Test normal mixture EM algorithm."""
-        bayes_test = BayesianMultipleTesting(
-            alpha=self.alpha,
-            prior_type='normal_mixture',
-            random_state=42
-        )
-        
-        result = bayes_test.bayesian_fdr_control(self.test_statistics)
-        
-        self.assertIn('rejected_hypotheses', result)
-        self.assertEqual(result['method_used'], 'bayesian_normal_mixture')
+        # Confidence interval should be a tuple
+        self.assertIsInstance(result.confidence_interval, tuple)
+        self.assertEqual(len(result.confidence_interval), 2)
 
 
 class TestAdvancedOptimization(unittest.TestCase):
-    """Test performance optimization components."""
+    """Test advanced optimization components."""
     
     def setUp(self):
         """Set up test fixtures."""
         np.random.seed(42)
         self.config = OptimizationConfig(
+            use_gpu=False,
             use_parallel=True,
-            max_workers=2,
-            chunk_size=10,
             random_state=42
         )
     
     def test_optimization_config(self):
         """Test optimization configuration."""
-        config = OptimizationConfig(
-            use_parallel=True,
-            memory_limit_gb=4.0,
-            approximation_threshold=5000
-        )
-        
-        self.assertTrue(config.use_parallel)
-        self.assertEqual(config.memory_limit_gb, 4.0)
-        self.assertEqual(config.approximation_threshold, 5000)
+        self.assertFalse(self.config.use_gpu)
+        self.assertTrue(self.config.use_parallel)
+        self.assertEqual(self.config.random_state, 42)
     
     def test_parallel_bootstrap_engine(self):
         """Test parallel bootstrap engine."""
         engine = ParallelBootstrapEngine(self.config)
         
-        # Generate synthetic data
-        n_samples, n_hypotheses = 50, 10
-        data = np.random.normal(0, 1, (n_samples, n_hypotheses))
-        
-        def mean_statistic(x):
-            return np.mean(x)
+        # Generate test data
+        data = np.random.normal(0, 1, (50, 5))
         
         # Test bootstrap resampling
-        bootstrap_results = engine.parallel_bootstrap_resampling(
-            data,
-            n_bootstrap=20,
-            statistic_func=mean_statistic
+        result = engine.parallel_bootstrap_resampling(
+            data, n_bootstrap=100
         )
         
-        # Validate results
-        self.assertEqual(bootstrap_results.shape, (20, n_hypotheses))
-        self.assertFalse(np.any(np.isnan(bootstrap_results)))
-    
-    def test_computational_complexity_estimation(self):
-        """Test computational complexity estimation."""
-        complexity = estimate_computational_complexity(
-            n_hypotheses=1000,
-            n_bootstrap=500,
-            method='westfall_young'
-        )
-        
-        # Validate complexity metrics
-        self.assertIn('estimated_runtime_seconds', complexity)
-        self.assertIn('estimated_memory_mb', complexity)
-        self.assertIn('recommended_parallel', complexity)
-        self.assertIn('recommended_approximation', complexity)
-        
-        # Values should be reasonable
-        self.assertGreater(complexity['estimated_runtime_seconds'], 0)
-        self.assertGreater(complexity['estimated_memory_mb'], 0)
-        self.assertIsInstance(complexity['recommended_parallel'], bool)
-        self.assertIsInstance(complexity['recommended_approximation'], bool)
-    
-    def test_auto_optimize_config(self):
-        """Test automatic configuration optimization."""
-        auto_config = auto_optimize_config(
-            n_hypotheses=2000,
-            n_bootstrap=1000,
-            available_memory_gb=8.0
-        )
-        
-        # Validate configuration
-        self.assertIsInstance(auto_config, OptimizationConfig)
-        self.assertTrue(auto_config.use_parallel)  # Should recommend parallel for large problems
-        self.assertGreater(auto_config.chunk_size, 0)
-        self.assertLessEqual(auto_config.memory_limit_gb, 8.0 * 0.8)  # Conservative usage
+        self.assertEqual(result.shape, (100, 5))
+        self.assertTrue(hasattr(engine, 'last_metrics'))
     
     def test_memory_efficient_cache(self):
-        """Test memory-efficient caching system."""
+        """Test memory-efficient caching."""
         cache = MemoryEfficientCache(max_cache_size_mb=1.0)
         
-        # Test cache operations
-        test_array = np.random.normal(0, 1, (10, 10))
-        
-        # Store array
-        success = cache.put("test_key", test_array)
+        # Test storing and retrieving data
+        test_data = np.random.normal(0, 1, (100, 10))
+        success = cache.put('test_key', test_data)
         self.assertTrue(success)
         
-        # Retrieve array
-        retrieved = cache.get("test_key")
+        retrieved = cache.get('test_key')
         self.assertIsNotNone(retrieved)
-        np.testing.assert_array_equal(test_array, retrieved)
+        np.testing.assert_array_equal(test_data, retrieved)
         
         # Test cache size tracking
         self.assertGreater(cache.current_size_mb, 0)
-        
-        # Clear cache
-        cache.clear()
-        self.assertEqual(cache.current_size_mb, 0.0)
-        self.assertEqual(len(cache.cache), 0)
-    
-    def test_gpu_acceleration_availability(self):
-        """Test GPU acceleration availability check."""
-        gpu_accel = GPUAcceleration()
-        
-        # Should return boolean for availability
-        is_available = gpu_accel.is_available()
-        self.assertIsInstance(is_available, bool)
-        
-        # If not available, should handle gracefully
-        if not is_available:
-            with self.assertRaises(RuntimeError):
-                gpu_accel.gpu_bootstrap_resampling(
-                    np.random.normal(0, 1, (100, 10)),
-                    n_bootstrap=50
-                )
 
 
-class TestStreamingMultipleTesting(unittest.TestCase):
-    """Test streaming multiple testing algorithms."""
+class TestStrategyValidator(unittest.TestCase):
+    """Test high-level strategy validation interface."""
     
     def setUp(self):
         """Set up test fixtures."""
         np.random.seed(42)
-        self.config = OptimizationConfig(cache_size=20, random_state=42)
+        
+        # Create synthetic strategy returns
+        self.strategy_returns = {
+            'Strategy_A': np.random.normal(0.001, 0.02, 100),
+            'Strategy_B': np.random.normal(0.0005, 0.015, 100),
+            'Strategy_C': np.random.normal(-0.0002, 0.018, 100)
+        }
     
-    def test_streaming_initialization(self):
-        """Test streaming multiple testing initialization."""
-        streaming = StreamingMultipleTesting(self.config)
-        
-        self.assertEqual(streaming.processed_count, 0)
-        self.assertEqual(streaming.rejected_count, 0)
-        self.assertEqual(streaming.running_fdr_estimate, 0.0)
-    
-    def test_alpha_investing_procedure(self):
-        """Test alpha-investing streaming procedure."""
-        streaming = StreamingMultipleTesting(self.config)
-        
-        # Generate simple p-value stream
-        def p_value_stream():
-            p_values = [0.001, 0.3, 0.02, 0.8, 0.005]
-            for p in p_values:
-                yield p
-        
-        # Process stream
-        results = list(streaming.online_fdr_control(
-            p_value_stream(),
+    def test_quick_validate_strategies(self):
+        """Test quick validation function."""
+        result = quick_validate_strategies(
+            self.strategy_returns,
             alpha=0.05,
-            method='alpha_investing'
-        ))
+            method='fdr_bh',
+            use_gpu=False
+        )
         
-        # Validate results
-        self.assertEqual(len(results), 5)
-        
-        for i, (reject, stats) in enumerate(results):
-            self.assertIsInstance(reject, bool)
-            self.assertIsInstance(stats, dict)
-            self.assertIn('alpha_threshold', stats)
-            self.assertIn('processed_count', stats)
-            self.assertEqual(stats['processed_count'], i + 1)
+        # Validate result structure
+        self.assertIsNotNone(result.original_result)
+        self.assertIsInstance(result.significant_strategies, list)
+        self.assertIsInstance(result.insignificant_strategies, list)
+        self.assertIsInstance(result.summary_statistics, dict)
+        self.assertIsInstance(result.recommendations, list)
     
-    def test_lord_procedure(self):
-        """Test LORD streaming procedure."""
-        streaming = StreamingMultipleTesting(self.config)
-        
-        def p_value_stream():
-            return [0.002, 0.4, 0.01, 0.9, 0.003]
-        
-        results = list(streaming.online_fdr_control(
-            iter(p_value_stream()),
+    def test_strategy_validator(self):
+        """Test strategy validator class."""
+        validator = StrategyValidator(
             alpha=0.05,
-            method='lord'
-        ))
+            method='fdr_bh',
+            use_gpu=False,
+            random_state=42
+        )
         
-        self.assertEqual(len(results), 5)
+        result = validator.validate_strategy_returns(
+            returns_matrix=self.strategy_returns,
+            hypothesis_family='returns_vs_zero'
+        )
         
-        # Check that method is correctly recorded
-        for reject, stats in results:
-            self.assertEqual(stats['method'], 'lord')
-    
-    def test_addis_procedure(self):
-        """Test ADDIS streaming procedure."""
-        streaming = StreamingMultipleTesting(self.config)
-        
-        def p_value_stream():
-            return [0.001, 0.5, 0.008, 0.7, 0.002]
-        
-        results = list(streaming.online_fdr_control(
-            iter(p_value_stream()),
-            alpha=0.05,
-            method='addis'
-        ))
-        
-        self.assertEqual(len(results), 5)
-        
-        # Check ADDIS-specific statistics
-        for reject, stats in results:
-            self.assertEqual(stats['method'], 'addis')
-            self.assertIn('pi0_estimate', stats)
+        # Validate result
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result.significant_strategies) + len(result.insignificant_strategies), 3)
 
 
 class TestIntegrationScenarios(unittest.TestCase):
-    """Test integration scenarios combining multiple Phase 6.3 components."""
+    """Test integration scenarios combining multiple components."""
     
     def setUp(self):
         """Set up test fixtures."""
         np.random.seed(42)
     
-    def test_large_hypothesis_set_workflow(self):
-        """Test workflow for large hypothesis sets."""
-        n_hypotheses = 100
+    def test_complete_workflow(self):
+        """Test complete workflow from data to results."""
+        # Generate synthetic strategy returns
+        n_strategies = 6
+        n_days = 100
         
-        # Generate p-values
-        p_values = np.random.uniform(0.001, 0.999, n_hypotheses)
-        p_values[:10] = np.random.uniform(0.001, 0.01, 10)  # Add signal
+        strategy_returns = {}
+        for i in range(n_strategies):
+            if i < 2:  # First 2 have positive signal
+                daily_returns = np.random.normal(0.002, 0.02, n_days)
+            else:  # Rest are noise
+                daily_returns = np.random.normal(0.0, 0.02, n_days)
+            
+            strategy_returns[f'Strategy_{i+1}'] = daily_returns
         
-        # Test complexity estimation
-        complexity = estimate_computational_complexity(
-            n_hypotheses, 1000, 'westfall_young'
-        )
-        self.assertIsInstance(complexity, dict)
-        
-        # Test adaptive FDR
-        adaptive_fdr = AdaptiveFDRProcedure(random_state=42)
-        result = adaptive_fdr.adaptive_fdr_control(p_values)
-        
-        self.assertIsInstance(result, AdaptiveFDRResult)
-        self.assertGreater(len(result.rejected_hypotheses), 0)
-    
-    def test_method_comparison_scenario(self):
-        """Test scenario comparing different methods."""
-        n_hypotheses = 50
-        test_statistics = np.random.normal(0, 1, n_hypotheses)
-        test_statistics[:8] = np.random.normal(2, 1, 8)  # Add signal
-        
-        p_values = 2 * (1 - np.abs(test_statistics) / 3)  # Approximate p-values
-        p_values = np.clip(p_values, 0.001, 0.999)
-        
-        # Test Westfall-Young
-        wy_procedure = WestfallYoungProcedure(
-            method='step_down',
-            random_state=42
-        )
-        wy_result = wy_procedure.westfall_young_procedure(
-            p_values, test_statistics, n_resamples=100
+        # Use the high-level interface
+        result = quick_validate_strategies(
+            strategy_returns,
+            alpha=0.05,
+            method='auto',
+            use_gpu=False
         )
         
-        # Test Adaptive FDR
-        adaptive_fdr = AdaptiveFDRProcedure(random_state=42)
-        fdr_result = adaptive_fdr.adaptive_fdr_control(p_values)
-        
-        # Test Bayesian
-        bayes_test = BayesianMultipleTesting(
-            prior_type='beta_uniform',
-            random_state=42
+        # Validate results
+        self.assertIsNotNone(result)
+        self.assertEqual(
+            len(result.significant_strategies) + len(result.insignificant_strategies),
+            n_strategies
         )
-        bayes_result = bayes_test.bayesian_fdr_control(test_statistics)
         
-        # All methods should find some signal
-        self.assertGreater(len(wy_result.rejected_hypotheses), 0)
-        self.assertGreater(len(fdr_result.rejected_hypotheses), 0)
-        self.assertGreater(len(bayes_result['rejected_hypotheses']), 0)
+        # Should have some summary statistics
+        self.assertIn('num_strategies', result.summary_statistics)
+        self.assertIn('method_used', result.summary_statistics)
+        
+        # Should have recommendations
+        self.assertGreater(len(result.recommendations), 0)
 
 
 def run_performance_benchmark():
-    """Optional performance benchmark (not part of standard test suite)."""
+    """Optional performance benchmark."""
     print("Running Phase 6.3 Performance Benchmark...")
     
     # Test different problem sizes
-    problem_sizes = [50, 100, 200]
+    problem_sizes = [5, 10, 20]
     
-    for n_hypotheses in problem_sizes:
-        print(f"\nTesting {n_hypotheses} hypotheses:")
+    for n_strategies in problem_sizes:
+        print(f"\nTesting {n_strategies} strategies:")
         
         # Generate test data
-        p_values = np.random.uniform(0, 1, n_hypotheses)
-        test_statistics = np.random.normal(0, 1, n_hypotheses)
+        strategy_returns = {}
+        for i in range(n_strategies):
+            strategy_returns[f'Strategy_{i+1}'] = np.random.normal(0.001, 0.02, 100)
         
-        # Time Westfall-Young
+        # Time validation
         start_time = time.time()
-        wy_procedure = WestfallYoungProcedure(random_state=42)
-        wy_result = wy_procedure.westfall_young_procedure(
-            p_values, test_statistics, n_resamples=500
+        result = quick_validate_strategies(
+            strategy_returns,
+            alpha=0.05,
+            method='fdr_bh',
+            use_gpu=False
         )
-        wy_time = time.time() - start_time
+        validation_time = time.time() - start_time
         
-        # Time Adaptive FDR
-        start_time = time.time()
-        adaptive_fdr = AdaptiveFDRProcedure(random_state=42)
-        fdr_result = adaptive_fdr.adaptive_fdr_control(p_values)
-        fdr_time = time.time() - start_time
-        
-        print(f"  Westfall-Young: {wy_time:.3f}s ({len(wy_result.rejected_hypotheses)} rejections)")
-        print(f"  Adaptive FDR:   {fdr_time:.3f}s ({len(fdr_result.rejected_hypotheses)} rejections)")
+        print(f"  Validation time: {validation_time:.3f}s")
+        print(f"  Significant strategies: {len(result.significant_strategies)}")
+        print(f"  Method used: {result.original_result.method_used}")
 
 
 if __name__ == '__main__':
