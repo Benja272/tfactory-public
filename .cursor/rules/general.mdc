@@ -8,9 +8,10 @@ Make code consise.
 Read the pertinent rules before coding.
 Look after waringns and errors before assume completation of the implemented code.
 Search for statistical errors if present in the logs of any test executed.
-Look after strage values in the logs.
+Look after strange values in the logs.
 Let my know your doubts before coding, ask my for statistical problems or errors in the documentation. 
 When an error occurs try to actually fix it, not just log or handle the error only.
 i do not like the capping and error handling without throwing an error, this are horrible fixes.
 Code imports should be at the top of the file, not inside any function.
 Do not define functions inside others functions
+do not code conditionals over imports, if you have to use a lib, always assume it is installed.

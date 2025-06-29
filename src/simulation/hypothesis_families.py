@@ -8,10 +8,11 @@ and best vs rest comparisons.
 
 import numpy as np
 import cupy as cp
-from typing import List, Tuple, Dict, Optional, Union
+from typing import List, Optional, Union
 from dataclasses import dataclass
 from itertools import combinations
 import scipy.stats as stats
+import re
 
 # Type alias for arrays that can be on CPU or GPU
 ArrayLike = Union[np.ndarray, cp.ndarray]
@@ -453,26 +454,88 @@ class BootstrapNullGenerator:
         stats_list = []
         
         # Determine comparison type from family name
-        if 'all_pairs' in hypothesis_family.name.lower():
+        family_name = hypothesis_family.name.lower()
+        
+        if 'all_pairs' in family_name:
+            # All pairwise comparisons - use combinations to ensure correct order
             for i in range(n_strategies):
                 for j in range(i + 1, n_strategies):
                     diff = returns_matrix[:, i] - returns_matrix[:, j]
-                    t_stat, p_value = stats.ttest_1samp(diff, 0.0)
+                    t_stat = stats.ttest_1samp(diff, 0.0)
                     stats_list.append(t_stat)
-        elif 'vs_first' in hypothesis_family.name.lower():
+                    
+        elif 'vs_first' in family_name:
+            # Compare all strategies vs the first one
             baseline_returns = returns_matrix[:, 0]
             for i in range(1, n_strategies):
                 diff = returns_matrix[:, i] - baseline_returns
-                t_stat, p_value = stats.ttest_1samp(diff, 0.0)
+                t_stat = stats.ttest_1samp(diff, 0.0)
                 stats_list.append(t_stat)
+                
+        else:
+            # Try to infer from the number of hypotheses
+            n_hypotheses = len(hypothesis_family.test_statistics)
+            
+            # If n_hypotheses matches all pairs combination: C(n_strategies, 2)
+            expected_all_pairs = n_strategies * (n_strategies - 1) // 2
+            if n_hypotheses == expected_all_pairs:
+                # All pairwise comparisons
+                for i in range(n_strategies):
+                    for j in range(i + 1, n_strategies):
+                        diff = returns_matrix[:, i] - returns_matrix[:, j]
+                        t_stat = stats.ttest_1samp(diff, 0.0)
+                        stats_list.append(t_stat)
+                        
+            elif n_hypotheses == n_strategies - 1:
+                # Likely vs_first comparison
+                baseline_returns = returns_matrix[:, 0]
+                for i in range(1, n_strategies):
+                    diff = returns_matrix[:, i] - baseline_returns
+                    t_stat = stats.ttest_1samp(diff, 0.0)
+                    stats_list.append(t_stat)
+                    
+            else:
+                # Fallback: assume all pairs if we can't determine
+                for i in range(n_strategies):
+                    for j in range(i + 1, n_strategies):
+                        diff = returns_matrix[:, i] - returns_matrix[:, j]
+                        t_stat = stats.ttest_1samp(diff, 0.0)
+                        stats_list.append(t_stat)
+                        if len(stats_list) >= n_hypotheses:
+                            break
+                    if len(stats_list) >= n_hypotheses:
+                        break
         
         return np.array(stats_list)
     
     def _compute_best_vs_rest_stats(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
         """Compute t-statistics for best vs rest comparisons using scipy."""
-        # Determine best strategy by mean (simplified)
-        means = np.mean(returns_matrix, axis=0)
-        best_idx = np.argmax(means)
+        # Extract metric from hypothesis family name
+        family_name = hypothesis_family.name.lower()
+        if 'mean' in family_name:
+            metric = 'mean'
+        elif 'sharpe' in family_name:
+            metric = 'sharpe'
+        elif 'sortino' in family_name:
+            metric = 'sortino'
+        else:
+            # Default to mean if not specified
+            metric = 'mean'
+        
+        # Determine best strategy using the same logic as HypothesisFamilies.best_vs_rest
+        if metric == 'mean':
+            strategy_scores = np.mean(returns_matrix, axis=0)
+        elif metric == 'sharpe':
+            means = np.mean(returns_matrix, axis=0)
+            stds = np.std(returns_matrix, axis=0, ddof=1)
+            strategy_scores = np.where(stds > 0, means / stds, 0)
+        elif metric == 'sortino':
+            means = np.mean(returns_matrix, axis=0)
+            downside_returns = np.minimum(returns_matrix, 0)
+            downside_stds = np.std(downside_returns, axis=0, ddof=1)
+            strategy_scores = np.where(downside_stds > 0, means / downside_stds, 0)
+        
+        best_idx = np.argmax(strategy_scores)
         best_returns = returns_matrix[:, best_idx]
         
         stats_list = []
@@ -481,7 +544,7 @@ class BootstrapNullGenerator:
                 continue
             
             diff = best_returns - returns_matrix[:, i]
-            t_stat, p_value = stats.ttest_1samp(diff, 0.0)
+            t_stat = stats.ttest_1samp(diff, 0.0)
             stats_list.append(t_stat)
         
         return np.array(stats_list)
@@ -489,17 +552,53 @@ class BootstrapNullGenerator:
     def _compute_significance_levels_stats(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
         """Compute t-statistics for significance level tests using scipy."""
         # Extract thresholds from hypothesis descriptions
-        # This is a simplified implementation
         n_strategies = returns_matrix.shape[1]
         stats_list = []
         
-        # Assume standard thresholds for demonstration
-        thresholds = [0.01, 0.02, 0.03]
+        # Parse thresholds from hypothesis descriptions
+        # Format: "H_i_threshold: μ_Strategy_i > threshold"
+        thresholds_per_strategy = {}
+        for i, hypothesis in enumerate(hypothesis_family.hypotheses):
+            # Extract strategy index and threshold from hypothesis string
+            # Example: "H_1_0.01: μ_Strategy_1 > 0.01"
+            try:
+                parts = hypothesis.split(':')[0].split('_')  # Get "H_1_0.01" part
+                if len(parts) >= 3:
+                    strategy_idx = int(parts[1]) - 1  # Convert to 0-based index
+                    threshold = float(parts[2])
+                    
+                    if strategy_idx not in thresholds_per_strategy:
+                        thresholds_per_strategy[strategy_idx] = []
+                    thresholds_per_strategy[strategy_idx].append(threshold)
+            except (ValueError, IndexError):
+                # If parsing fails, fall back to extracting from description
+                desc = hypothesis_family.descriptions[i]
+                # Look for pattern like "return > 0.01"
+                match = re.search(r'> ([\d.]+)', desc)
+                if match:
+                    threshold = float(match.group(1))
+                    # Assume sequential ordering for strategy index
+                    strategy_idx = i // len(set(re.findall(r'> ([\d.]+)', ' '.join(hypothesis_family.descriptions))))
+                    
+                    if strategy_idx not in thresholds_per_strategy:
+                        thresholds_per_strategy[strategy_idx] = []
+                    thresholds_per_strategy[strategy_idx].append(threshold)
         
-        for i in range(n_strategies):
-            strategy_returns = returns_matrix[:, i]
-            for threshold in thresholds:
-                t_stat, p_value = stats.ttest_1samp(strategy_returns, threshold)
-                stats_list.append(t_stat)
+        # If parsing failed completely, fall back to standard thresholds
+        if not thresholds_per_strategy:
+            thresholds = [0.01, 0.02, 0.03]
+            for i in range(n_strategies):
+                strategy_returns = returns_matrix[:, i]
+                for threshold in thresholds:
+                    t_stat = stats.ttest_1samp(strategy_returns, threshold)
+                    stats_list.append(t_stat)
+        else:
+            # Use extracted thresholds
+            for strategy_idx in sorted(thresholds_per_strategy.keys()):
+                if strategy_idx < n_strategies:
+                    strategy_returns = returns_matrix[:, strategy_idx]
+                    for threshold in sorted(thresholds_per_strategy[strategy_idx]):
+                        t_stat = stats.ttest_1samp(strategy_returns, threshold)
+                        stats_list.append(t_stat)
         
         return np.array(stats_list) 

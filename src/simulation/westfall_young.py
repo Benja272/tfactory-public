@@ -84,7 +84,6 @@ class WestfallYoungProcedure:
         
         # Initialize bootstrap engine for advanced resampling
         self.bootstrap_engine = BootstrapEngine(
-            use_scipy=True,
             random_state=random_state
         )
     

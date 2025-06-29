@@ -7,7 +7,7 @@ and bias-corrected and accelerated (BCa) methods.
 """
 
 import numpy as np
-from typing import Tuple, Optional, Callable, Dict
+from typing import Tuple, Optional, Callable
 import scipy.stats as stats
 
 
@@ -18,7 +18,6 @@ class ConfidenceIntervals:
     def percentile_interval(
         bootstrap_distribution: np.ndarray,
         confidence_level: float = 0.95,
-        original_statistic: Optional[float] = None
     ) -> Tuple[float, float]:
         """
         Calculate percentile confidence interval.
@@ -72,9 +71,9 @@ class ConfidenceIntervals:
         
         # Handle edge cases
         if p_less == 0:
-            p_less = 0.5 / len(bootstrap_distribution)
+            p_less = 1e-10
         elif p_less == 1:
-            p_less = 1 - 0.5 / len(bootstrap_distribution)
+            p_less = 1 - 1e-10
         
         # Use scipy for inverse normal CDF
         z0 = stats.norm.ppf(p_less)
@@ -134,9 +133,9 @@ class ConfidenceIntervals:
         
         # Handle edge cases
         if p_less == 0:
-            p_less = 0.5 / len(bootstrap_distribution)
+            p_less = 1e-10
         elif p_less == 1:
-            p_less = 1 - 0.5 / len(bootstrap_distribution)
+            p_less = 1 - 1e-10
         
         z0 = stats.norm.ppf(p_less)
         

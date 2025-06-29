@@ -6,9 +6,7 @@ which is crucial for selecting appropriate bootstrap methods.
 """
 
 import numpy as np
-from typing import Dict, Tuple, Optional, Any, Union
-import scipy.stats as stats
-import statsmodels.api as sm
+from typing import Dict, Any
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tsa.stattools import acf
 

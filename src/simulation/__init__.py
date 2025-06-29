@@ -35,6 +35,12 @@ from .autocorr_detection import (
     AutocorrelationDetector
 )
 
+# Phase 6.1.5: Monte Carlo Engine for Trading-Specific Permutation Testing
+from .monte_carlo_engine import (
+    MonteCarloEngine,
+    MonteCarloResult
+)
+
 # Phase 6.2: Romano-Wolf FWER and Multiple Testing
 from .romano_wolf import (
     RomanoWolfProcedure,
@@ -80,6 +86,10 @@ __all__ = [
     "BootstrapEngine",
     "BootstrapResult", 
     "AutocorrelationDetector",
+    
+    # Phase 6.1.5: Monte Carlo Engine
+    "MonteCarloEngine",
+    "MonteCarloResult",
     
     # Phase 6.2: Multiple Testing
     "RomanoWolfProcedure",

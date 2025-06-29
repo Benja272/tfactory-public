@@ -140,7 +140,7 @@ class StrategyValidator:
             raise ValueError(f"Unknown hypothesis family: {hypothesis_family}")
         
         # Use optimized bootstrap for large problems
-        if n_strategies * self.n_bootstrap > 10000:
+        if n_strategies * self.n_bootstrap > 5000:
             bootstrap_nulls = self.parallel_engine.parallel_bootstrap_resampling(
                 returns_matrix, self.n_bootstrap
             )

@@ -69,6 +69,9 @@ from . import optimization
 from . import position_sizing
 from . import metrics
 from . import backtest
+from . import tests
+from . import walk_forward
+from . import simulation
 
 # Import key classes and functions
 from .data_fetcher import DataFetcher
@@ -94,7 +97,8 @@ from .tests import (
     permute_bars, bar_permutation_test, monkey_test, 
     walk_forward_test, walk_forward_permutation,
     walk_forward_position_sizing,
-    comprehensive_robustness_test, WindowType, StatisticalResult
+    comprehensive_robustness_test, WindowType, StatisticalResult,
+    SimulationConfig, EnhancedStatisticalResult
 )
 
 from .walk_forward import (
@@ -113,13 +117,30 @@ __version__ = "0.3.1"
 __author__ = "Trading Factory"
 
 __all__ = [
-    # Modules
-    'data_fetcher', 'preprocessing', 'strategies', 'optimization', 
-    'position_sizing', 'metrics', 'backtest',
+    # Core data and preprocessing
+    'data_fetcher',
+    'preprocessing',
     
-    # Classes
-    'DataFetcher', 'Strategy', 'MovingAverageCrossStrategy', 'BreakoutStrategy',
-    'StrategyOptimizer', 'Backtester',
+    # Strategy development
+    'strategies',
+    'backtest',
+    'metrics',
+    'optimization',
+    
+    # Advanced features
+    'position_sizing',
+    'tests',
+    'walk_forward',
+    'simulation',
+    
+    # Key classes for direct import
+    'DataFetcher',
+    'Backtester',
+    'StrategyOptimizer',
+    'MovingAverageCrossStrategy',
+    'MeanReversionStrategy',
+    'BollingerBandsStrategy',
+    'RSIStrategy',
     
     # Key Functions
     'compute_log_returns', 'align_signals_and_prices', 'validate_data_quality',
@@ -137,11 +158,12 @@ __all__ = [
     "confidence_weighted_f",
     "vince_drawdown_risk",
     
-    # Phase 5 - Testing and Validation
+    # Phase 5 - Testing and Validation (Enhanced)
     "permute_bars", "bar_permutation_test", "monkey_test",
     "walk_forward_test", "walk_forward_permutation",
     "walk_forward_position_sizing",
     "comprehensive_robustness_test", "WindowType", "StatisticalResult",
+    "SimulationConfig", "EnhancedStatisticalResult",
     
     # Walk Forward
     "WalkForwardTester", "WalkForwardConfig", "PositionSizingConfig",

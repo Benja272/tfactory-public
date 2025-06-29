@@ -14,9 +14,7 @@ from dataclasses import dataclass
 import warnings
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import multiprocessing as mp
-from functools import partial
 import time
-import gc
 
 
 @dataclass
@@ -263,8 +261,8 @@ class ParallelBootstrapEngine:
         """Sequential bootstrap implementation."""
         if statistic_func is None:
             def default_t_stat(x: np.ndarray) -> float:
-                t_stat, _ = stats.ttest_1samp(x, 0.0)
-                return float(t_stat)
+                t_stat = stats.ttest_1samp(x, 0.0)
+                return float(t_stat.__getattribute__('statistic'))
             statistic_func = default_t_stat
         
         n_samples, n_hypotheses = data.shape
@@ -348,8 +346,8 @@ def _bootstrap_worker(args: Tuple) -> np.ndarray:
     
     if statistic_func is None:
         def default_t_stat(x: np.ndarray) -> float:
-            t_stat, _ = stats.ttest_1samp(x, 0.0)
-            return float(t_stat)
+            t_stat = stats.ttest_1samp(x, 0.0)
+            return float(t_stat.__getattribute__('statistic'))
         statistic_func = default_t_stat
     
     n_samples, n_hypotheses_chunk = data_chunk.shape
