@@ -17,7 +17,7 @@ import numpy as np
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
 from src.data_fetcher import DataFetcher
-from src.preprocessing import compute_log_returns, align_signals_and_prices
+from src.preprocessing import OHLCData, compute_log_returns, align_signals_and_prices
 from src.backtest import Backtester
 from src.strategies import MovingAverageCrossStrategy
 from src.walk_forward import WalkForwardTester, WalkForwardConfig, PositionSizingConfig

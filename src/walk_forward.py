@@ -21,13 +21,15 @@ import pandas as pd
 
 # Import from existing modules
 from .tests import (
-    WindowType, permute_bars, monkey_test, multipletests
+    bar_permutation_test, 
+    WindowType, monkey_test, multipletests
 )
 from .backtest import Backtester
 from .optimization import StrategyOptimizer
 from .metrics import calculate_performance_metrics, compute_hpr
-from .preprocessing import compute_log_returns
+from .preprocessing import compute_log_returns, create_ohlc_data, OHLCData, MultiMarketOHLC
 from .position_sizing import find_optimal_f
+from .simulation import MonteCarloEngine
 
 
 # =============================================================================
@@ -557,18 +559,24 @@ class WalkForwardTester:
                 print(f"   Progress: {i}/{n_permutations} permutations completed")
             
             try:
-                # Use sophisticated bar permutation from tests.py
-                permuted_data = permute_bars(
-                    self.data,
+                # Convert DataFrame to OHLCData for permutation
+                ohlc_data = create_ohlc_data(self.data, "UNKNOWN", "1d", log_space=True)
+                
+                # Convert to MultiMarketOHLC for MonteCarloEngine
+                multi_market_data = MultiMarketOHLC([ohlc_data])
+                
+                # Use sophisticated bar permutation from MonteCarloEngine
+                mc_engine = MonteCarloEngine(use_gpu=False)
+                permuted_data = mc_engine._permute_ohlc_bars(
+                    multi_market_data=multi_market_data,
                     preserve_trend=preserve_trend,
                     seed=self.random_state + i if self.random_state else None
                 )
                 
-                # Handle the return type of permute_bars (can be DataFrame or List[DataFrame])
-                if isinstance(permuted_data, list):
-                    permuted_df = permuted_data[0]  # Take first DataFrame if list
-                else:
-                    permuted_df = permuted_data
+                # Convert back to DataFrame for strategy compatibility
+                # Extract first market from MultiMarketOHLC
+                first_market = permuted_data.markets[0]
+                permuted_df = first_market.to_price_space().data
                 
                 # Run optimization on permuted data
                 optimizer = StrategyOptimizer(self.strategy_class, permuted_df, self._backtester_insample)
@@ -738,18 +746,24 @@ class WalkForwardTester:
             
             for perm_idx in range(n_permutations):
                 try:
+                    # Convert OOS DataFrame to OHLCData for permutation
+                    oos_ohlc_data = create_ohlc_data(oos_data, "UNKNOWN", "1d", log_space=True)
+                    
+                    # Convert to MultiMarketOHLC for MonteCarloEngine
+                    oos_multi_market = MultiMarketOHLC([oos_ohlc_data])
+                    
                     # Permute OOS data only (PERFORMANCE GAIN: Smaller data set!)
-                    permuted_oos_data = permute_bars(
-                        oos_data,
+                    mc_engine = MonteCarloEngine(use_gpu=False)
+                    permuted_oos_data = mc_engine._permute_ohlc_bars(
+                        multi_market_data=oos_multi_market,
                         preserve_trend=preserve_trend,
                         seed=perm_idx if self.random_state is None else self.random_state + perm_idx
                     )
                     
-                    # Handle return type
-                    if isinstance(permuted_oos_data, list):
-                        permuted_df = permuted_oos_data[0]
-                    else:
-                        permuted_df = permuted_oos_data
+                    # Convert back to DataFrame for strategy compatibility
+                    # Extract first market from MultiMarketOHLC
+                    first_market = permuted_oos_data.markets[0]
+                    permuted_df = first_market.to_price_space().data
                     
                     # Test strategy on permuted OOS data using cached optimal parameters (PERFORMANCE GAIN!)
                     strategy = self.strategy_class(best_params)

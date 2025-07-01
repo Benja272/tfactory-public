@@ -22,6 +22,7 @@ Phase 3: Enhanced LSM Position Sizing ✅
 # Phase 1 - Basic Infrastructure
 from .data_fetcher import DataFetcher
 from .preprocessing import (
+    OHLCData, MultiMarketOHLC, create_ohlc_data, create_multi_market_ohlc,
     compute_log_returns,
     align_signals_and_prices,
     validate_data_quality,
@@ -76,7 +77,7 @@ from . import simulation
 # Import key classes and functions
 from .data_fetcher import DataFetcher
 from .preprocessing import compute_log_returns, align_signals_and_prices, validate_data_quality
-from .strategies import Strategy, MovingAverageCrossStrategy, BreakoutStrategy
+from .strategies import Strategy, MovingAverageCrossStrategy, BreakoutStrategy, MeanReversionStrategy
 from .optimization import StrategyOptimizer
 from .position_sizing import find_optimal_f, create_empirical_distribution
 from .metrics import (
@@ -94,11 +95,11 @@ from .position_sizing import find_optimal_f, create_empirical_distribution
 
 # Import all testing and validation functions (Phase 5)
 from .tests import (
-    permute_bars, bar_permutation_test, monkey_test, 
-    walk_forward_test, walk_forward_permutation,
-    walk_forward_position_sizing,
-    comprehensive_robustness_test, WindowType, StatisticalResult,
-    SimulationConfig, EnhancedStatisticalResult
+    bar_permutation_test, monkey_test,
+    walk_forward_test, walk_forward_permutation, walk_forward_position_sizing,
+    comprehensive_robustness_test, WindowType,
+    EnhancedStatisticalResult, StatisticalResult,
+    SimulationConfig, multipletests
 )
 
 from .walk_forward import (
@@ -113,60 +114,75 @@ from .walk_forward import (
     ComprehensiveResults
 )
 
+# Core data types (NEW - Enhanced log space architecture)
+from .preprocessing import (
+    OHLCData, MultiMarketOHLC, create_ohlc_data, create_multi_market_ohlc,
+    compute_log_returns, align_signals_and_prices, validate_data_quality, fill_missing_data
+)
+
+# Data fetching (ENHANCED with OHLCData support)
+from .data_fetcher import DataFetcher
+
+# Backtesting (Enhanced with dynamic stepping and commissions)
+from .backtest import Backtester
+
+# Strategy framework (ENHANCED for log space)
+from .strategies import Strategy, MovingAverageCrossStrategy, BreakoutStrategy, MeanReversionStrategy
+
+# Optimization
+from .optimization import StrategyOptimizer
+
+# Metrics and position sizing (Comprehensive LSM)
+from .metrics import (
+    geometric_mean, compute_hpr, compute_ghpr, compute_weighted_ghpr,
+    time_weighted_return, max_drawdown, romad, profit_factor, sharpe_ratio,
+    calculate_performance_metrics,
+    compute_lsm_metrics, compute_portfolio_lsm_metrics, simulate_equity_curve
+)
+
+from .position_sizing import (
+    find_optimal_f, create_empirical_distribution, generate_scenario_combinations,
+    compute_empirical_ghpr, simulate_aggregate_equity, compute_joint_hpr,
+    vince_drawdown_risk
+)
+
 __version__ = "0.3.1"
 __author__ = "Trading Factory"
 
 __all__ = [
-    # Core data and preprocessing
-    'data_fetcher',
-    'preprocessing',
+    # Enhanced data types
+    "OHLCData", "MultiMarketOHLC", "create_ohlc_data", "create_multi_market_ohlc",
     
-    # Strategy development
-    'strategies',
-    'backtest',
-    'metrics',
-    'optimization',
+    # Data handling
+    "DataFetcher", "compute_log_returns", "align_signals_and_prices", 
+    "validate_data_quality", "fill_missing_data",
     
-    # Advanced features
-    'position_sizing',
-    'tests',
-    'walk_forward',
-    'simulation',
+    # Backtesting
+    "Backtester",
     
-    # Key classes for direct import
-    'DataFetcher',
-    'Backtester',
-    'StrategyOptimizer',
-    'MovingAverageCrossStrategy',
-    'MeanReversionStrategy',
-    'BollingerBandsStrategy',
-    'RSIStrategy',
+    # Strategies (Enhanced for log space)
+    "Strategy", "MovingAverageCrossStrategy", "BreakoutStrategy", "MeanReversionStrategy",
     
-    # Key Functions
-    'compute_log_returns', 'align_signals_and_prices', 'validate_data_quality',
-    'find_optimal_f', 'create_empirical_distribution',
-    'compute_hpr', 'geometric_mean', 'compute_ghpr', 'time_weighted_return',
-    'max_drawdown', 'romad', 'profit_factor', 'sharpe_ratio',
-    'compute_lsm_metrics', 'simulate_equity_curve', 'compute_portfolio_lsm_metrics',
+    # Optimization
+    "StrategyOptimizer",
     
-    # Phase 3 - Enhanced LSM Position Sizing
-    "generate_scenario_combinations", 
-    "compute_empirical_ghpr",
-    "simulate_aggregate_equity",
-    "compute_joint_hpr",
-    "kelly_fraction",
-    "confidence_weighted_f",
+    # Metrics
+    "geometric_mean", "compute_hpr", "compute_ghpr", "compute_weighted_ghpr",
+    "time_weighted_return", "max_drawdown", "romad", "profit_factor", "sharpe_ratio",
+    "calculate_performance_metrics", "compute_lsm_metrics", "compute_portfolio_lsm_metrics", 
+    "simulate_equity_curve",
+    
+    # Position Sizing
+    "find_optimal_f", "create_empirical_distribution", "generate_scenario_combinations",
+    "compute_empirical_ghpr", "simulate_aggregate_equity", "compute_joint_hpr",
     "vince_drawdown_risk",
     
-    # Phase 5 - Testing and Validation (Enhanced)
-    "permute_bars", "bar_permutation_test", "monkey_test",
-    "walk_forward_test", "walk_forward_permutation",
-    "walk_forward_position_sizing",
+    # Testing and Validation (Enhanced framework)
+    "bar_permutation_test", "monkey_test",
+    "walk_forward_test", "walk_forward_permutation", "walk_forward_position_sizing",
     "comprehensive_robustness_test", "WindowType", "StatisticalResult",
-    "SimulationConfig", "EnhancedStatisticalResult",
     
-    # Walk Forward
-    "WalkForwardTester", "WalkForwardConfig", "PositionSizingConfig",
-    "WalkForwardResults", "PermutationResults", "WalkForwardPermutationResults",
-    "PositionSizingResults", "MonkeyTestResults", "ComprehensiveResults"
+    # Walk-forward framework (Enhanced OOP)
+    "WalkForwardTester", "WalkForwardConfig", "PositionSizingConfig", 
+    "ComprehensiveResults"
 ] 

@@ -2,18 +2,21 @@
 Data Fetcher Module
 
 Handles historical and real-time data download using yfinance and ccxt.
+Enhanced to return OHLCData objects in log space by default for optimal performance.
 Trading costs and slippage are applied during backtesting.
 """
 
 from datetime import date
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Union
 import pandas as pd
 import yfinance as yf
 import ccxt
 
+from .preprocessing import OHLCData, create_ohlc_data
+
 
 class DataFetcher:
-    """Handles historical and real-time data download"""
+    """Handles historical and real-time data download with enhanced OHLCData support"""
 
     columns = ['Open', 'High', 'Low', 'Close', 'Volume']
     
@@ -26,19 +29,23 @@ class DataFetcher:
         symbol: str, 
         start: date, 
         end: date,
-        interval: str = "1d"
-    ) -> pd.DataFrame:
+        interval: str = "1d",
+        return_ohlc_data: bool = True,
+        log_space: bool = True
+    ) -> Union[OHLCData, pd.DataFrame]:
         """
-        Downloads historical data with yfinance
+        Downloads historical data with enhanced OHLCData support
         
         Args:
             symbol: Trading symbol (e.g., 'AAPL', 'BTC-USD')
             start: Start date for data
             end: End date for data
             interval: Data interval ('1d', '1h', etc.)
+            return_ohlc_data: If True, return OHLCData object; if False, return DataFrame (legacy)
+            log_space: If True and return_ohlc_data=True, return data in log space (default)
             
         Returns:
-            DataFrame with OHLCV data with standard column names
+            OHLCData object (default, optimized for performance) or DataFrame (legacy compatibility)
         """
         try:
             data = yf.download(symbol, start=start, end=end, interval=interval)
@@ -72,29 +79,69 @@ class DataFetcher:
             if data.empty:
                 raise ValueError(f"No valid data remaining for {symbol} after cleaning")
             
-            return data
+            # Return appropriate format based on parameters
+            if return_ohlc_data:
+                # Return modern OHLCData object (default)
+                return create_ohlc_data(
+                    dataframe=data,
+                    symbol=symbol,
+                    timeframe=interval,
+                    log_space=log_space
+                )
+            else:
+                # Return legacy DataFrame for backward compatibility
+                return data
             
         except Exception as e:
             raise ValueError(f"Error downloading data for {symbol}: {e}")
+    
+    def get_historical_legacy(
+        self, 
+        symbol: str, 
+        start: date, 
+        end: date,
+        interval: str = "1d"
+    ) -> pd.DataFrame:
+        """
+        Legacy method that returns DataFrame (for backward compatibility)
+        
+        Note: New code should use get_historical() with return_ohlc_data=True (default)
+        for better performance and type safety.
+        """
+        result = self.get_historical(
+            symbol=symbol,
+            start=start,
+            end=end,
+            interval=interval,
+            return_ohlc_data=False,
+            log_space=False
+        )
+        # Type assertion for legacy compatibility
+        assert isinstance(result, pd.DataFrame)
+        return result
     
     def get_live(
         self, 
         symbol: str, 
         exchange: str,
         timeframe: str = "1d",
-        limit: int = 100
-    ) -> pd.DataFrame:
+        limit: int = 100,
+        return_ohlc_data: bool = True,
+        log_space: bool = True
+    ) -> Union[OHLCData, pd.DataFrame]:
         """
-        Gets live data with ccxt
+        Gets live data with ccxt with enhanced OHLCData support
         
         Args:
             symbol: Trading pair (e.g., 'BTC/USDT')
             exchange: Exchange name (e.g., 'binance')
             timeframe: Timeframe ('1d', '1h', etc.)
             limit: Number of candles to fetch
+            return_ohlc_data: If True, return OHLCData object; if False, return DataFrame
+            log_space: If True and return_ohlc_data=True, return data in log space
             
         Returns:
-            DataFrame with OHLCV data
+            OHLCData object (default) or DataFrame (legacy compatibility)
         """
         try:
             if exchange not in self.exchanges:
@@ -106,12 +153,23 @@ class DataFetcher:
             
             df = pd.DataFrame(
                 ohlcv, 
-                columns=['timestamp', 'open', 'high', 'low', 'close', 'volume']
+                columns=['timestamp', 'Open', 'High', 'Low', 'Close', 'Volume']
             )
             df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
             df.set_index('timestamp', inplace=True)
             
-            return df
+            # Return appropriate format based on parameters
+            if return_ohlc_data:
+                # Return modern OHLCData object (default)
+                return create_ohlc_data(
+                    dataframe=df,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    log_space=log_space
+                )
+            else:
+                # Return legacy DataFrame for backward compatibility
+                return df
             
         except Exception as e:
-            raise ValueError(f"Error fetching live data for {symbol} on {exchange}: {e}") 
+            raise ValueError(f"Error fetching live data for {symbol} on {exchange}: {e}")

@@ -15,3 +15,4 @@ i do not like the capping and error handling without throwing an error, this are
 Code imports should be at the top of the file, not inside any function.
 Do not define functions inside others functions
 do not code conditionals over imports, if you have to use a lib, always assume it is installed.
+Before implementing a function make sure of looking at the right files if not implemented, if not think about where does make sense to implementa that function.

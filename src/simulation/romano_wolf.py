@@ -221,16 +221,19 @@ class BenjaminiHochbergFDR:
         """
         self.alpha = alpha
     
-    def fdr_procedure(self, p_values: np.ndarray) -> FDRResult:
+    def fdr_procedure(self, p_values: Union[List[float], np.ndarray]) -> FDRResult:
         """
         Apply Benjamini-Hochberg FDR procedure.
         
         Args:
-            p_values: P-values for each hypothesis
+            p_values: P-values for each hypothesis (list or numpy array)
             
         Returns:
             FDRResult with rejected hypotheses and adjusted p-values
         """
+        # Convert to numpy array if needed
+        p_values = np.asarray(p_values)
+        
         if len(p_values.shape) != 1:
             raise ValueError("p_values must be 1-dimensional")
         
