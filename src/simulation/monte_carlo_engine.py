@@ -13,20 +13,19 @@ import numpy as np
 import pandas as pd
 
 # Conditional imports for type checking to avoid circular imports
-from ..preprocessing import OHLCData, MultiMarketOHLC
+from ..preprocessing import OHLCData
 
 # Try to import CuPy for GPU acceleration
-import cupy as cp
-
+try:
+    import cupy as cp
+except ImportError:
+    cp = None
 
 # Import simulation module components
 from .bootstrap_engine import BootstrapResult
 from .autocorr_detection import AutocorrelationDetector
 from .confidence_intervals import ConfidenceIntervals
 from .statistical_tests import StatisticalTests
-
-# Import at module level to avoid NameError issues
-from ..preprocessing import OHLCData, MultiMarketOHLC
 
 
 @dataclass
@@ -62,14 +61,13 @@ class MonteCarloResult:
 
 class MonteCarloEngine:
     """
-    Monte Carlo engine for trading strategy permutation testing.
+    Simplified Monte Carlo engine for trading strategy permutation testing.
     
-    Provides sophisticated permutation testing for trading strategies with:
-    - OHLC bar permutation with realistic price movements
-    - Multi-market correlation preservation
-    - Strategy re-optimization on permuted data
-    - GPU acceleration for large-scale testing
-    - Integration with simulation module statistical framework
+    Provides efficient OHLC bar permutation with:
+    - Direct OHLCData integration for optimal performance
+    - GPU-accelerated batch permutation generation
+    - Simplified API without complex MultiMarketOHLC overhead
+    - Efficient relative movement calculation reuse
     """
     
     def __init__(self, 
@@ -117,10 +115,6 @@ class MonteCarloEngine:
         """
         Determine if GPU should be used for permutation operations.
         
-        Based on performance analysis:
-        - Bootstrap operations: GPU is 5x faster
-        - Bar permutation operations: GPU is 10-15x slower due to complex OHLC reconstruction
-        
         Args:
             n_permutations: Number of permutations
             data_size: Size of data being permuted
@@ -128,367 +122,209 @@ class MonteCarloEngine:
         Returns:
             True if GPU should be used, False otherwise
         """
-        # FORCE CPU for bar permutation based on performance analysis
-        # Complex OHLC data structures and reconstruction loops perform poorly on GPU
-        return False  # Always use CPU for bar permutation
+        # GPU is now efficient for batch operations with the new architecture
+        return (self.gpu_available and cp is not None and 
+                n_permutations >= 100 and data_size >= 100)
     
-    def _permute_ohlc_bars(
+    def generate_permutation_batch(
         self,
-        multi_market_data: 'MultiMarketOHLC',
+        ohlc_data: 'OHLCData',
+        n_permutations: int,
         preserve_trend: bool = False,
         block_size: Optional[int] = None,
         start_index: int = 0,
         seed: Optional[int] = None
-    ) -> 'MultiMarketOHLC':
+    ) -> List['OHLCData']:
         """
-        Enhanced OHLC bar permutation using MultiMarketOHLC architecture.
+        Generate multiple OHLC permutations efficiently using batch operations.
         
-        PERFORMANCE OPTIMIZED:
-        - Works directly with log space data (no conversion overhead)
-        - Simplified API using only MultiMarketOHLC (single markets wrapped)
-        - Maintains OHLC relationships efficiently
-        - Volume data stays untouched
-        - GPU acceleration available for suitable data sizes
+        NEW SIMPLIFIED APPROACH:
+        1. Calculate relative movements once using OHLCData.compute_relative_movements()
+        2. Generate all permutation indices at once (GPU friendly!)
+        3. Apply all permutations in vectorized batch operations
+        4. Return list of permuted OHLCData objects
         
         Args:
-            multi_market_data: MultiMarketOHLC object (already in log space)
+            ohlc_data: OHLCData object to permute
+            n_permutations: Number of permutations to generate
             preserve_trend: Whether to use block permutation for trend preservation
             block_size: Block size for trend-preserving permutation (auto if None)
             start_index: Index to start permutation from
             seed: Random seed for reproducibility
             
         Returns:
-            Permuted MultiMarketOHLC object
+            List of permuted OHLCData objects
         """
         if seed is not None:
             np.random.seed(seed)
             if self.gpu_available and cp is not None:
                 cp.random.seed(seed)
         
-        # Extract markets and ensure log space
-        markets = [market.to_log_space() for market in multi_market_data.markets]
-        n_markets = len(markets)
-        n_bars = len(markets[0])
+        # Step 1: Calculate relative movements once (MAJOR OPTIMIZATION!)
+        movements = ohlc_data.compute_relative_movements(start_index=start_index)
+        n_movements = len(movements['high'])
         
-        # Validate start_index
-        if start_index >= n_bars - 1:
-            raise ValueError("start_index must be less than n_bars - 1")
+        if n_movements == 0:
+            raise ValueError("No movements available for permutation")
         
-        perm_index = start_index + 1
-        perm_n = n_bars - perm_index
+        print(f"   Calculated relative movements once: {n_movements} bars to permute")
         
-        if perm_n <= 0:
-            raise ValueError("No bars available for permutation after start_index")
+        # Step 2: Determine if we should use GPU for batch operations
+        use_gpu = self._should_use_gpu_for_permutation(n_permutations, n_movements)
+        device_name = 'gpu' if use_gpu else 'cpu'
+        print(f"   Using {device_name} for batch permutation generation")
         
-        # Determine if we should use GPU
-        use_gpu = (self.use_gpu and self.gpu_available and cp is not None and
-                  self._should_use_gpu_for_permutation(1, n_bars * n_markets))
-        
-        # Extract OHLC data efficiently (already in log space!)
-        OHLC_COLS = ['Open', 'High', 'Low', 'Close']
-        
-        # Calculate relative movements for all markets
-        relative_movements = []
-        for market in markets:
-            log_bars = market.data[OHLC_COLS].values
-            
-            if use_gpu and cp is not None:
-                log_bars = cp.asarray(log_bars)
-            
-            # Calculate relative movements (efficient vectorized operations)
-            # Gap movements: open[i] - close[i-1]
-
-            r_o = log_bars[1:, 0] - log_bars[:-1, 3]
-            r_h = log_bars[:, 1] - log_bars[:, 0]
-            r_l = log_bars[:, 2] - log_bars[:, 0]
-            r_c = log_bars[:, 3] - log_bars[:, 0]
-            
-            relative_movements.append({
-                'open': r_o[perm_index-1:],    # Gap movements
-                'high': r_h[perm_index:],      # Intrabar movements
-                'low': r_l[perm_index:],
-                'close': r_c[perm_index:]
-            })
-        
-        # Generate permutation indices
-        if use_gpu and cp is not None:
-            idx = cp.arange(perm_n)
-        else:
-            idx = np.arange(perm_n)
-        
+        # Step 3: Generate all permutation indices at once (VECTORIZED!)
         if preserve_trend:
-            # Block permutation to preserve local correlations
             if block_size is None:
-                block_size = max(5, int(np.sqrt(perm_n)))
+                block_size = max(5, int(np.sqrt(n_movements)))
             
-            # Create block indices
-            n_blocks = int(np.ceil(perm_n / block_size))
-            if use_gpu and cp is not None:
-                block_indices = cp.random.permutation(n_blocks)
-            else:
-                block_indices = np.random.permutation(n_blocks)
-            
-            # Generate permuted indices for intrabar and gap movements
-            if use_gpu and cp is not None:
-                intrabar_perm = cp.zeros(perm_n, dtype=int)
-                gap_perm = cp.zeros(perm_n, dtype=int)
-            else:
-                intrabar_perm = np.zeros(perm_n, dtype=int)
-                gap_perm = np.zeros(perm_n, dtype=int)
-            
-            pos = 0
-            for block_idx in block_indices:
-                start_idx = block_idx * block_size
-                end_idx = min(start_idx + block_size, perm_n)
-                block_size_actual = end_idx - start_idx
-                
-                if pos + block_size_actual <= perm_n:
-                    if use_gpu and cp is not None:
-                        intrabar_perm[pos:pos+block_size_actual] = cp.arange(start_idx, end_idx)
-                        gap_perm[pos:pos+block_size_actual] = cp.arange(start_idx, end_idx)
-                    else:
-                        intrabar_perm[pos:pos+block_size_actual] = np.arange(start_idx, end_idx)
-                        gap_perm[pos:pos+block_size_actual] = np.arange(start_idx, end_idx)
-                    pos += block_size_actual
-        else:
-            # Full shuffle with separate permutations for gaps vs intrabar
-            if use_gpu and cp is not None:
-                intrabar_perm = cp.random.permutation(idx)
-                gap_perm = cp.random.permutation(idx)
-            else:
-                intrabar_perm = np.random.permutation(idx)
-                gap_perm = np.random.permutation(idx)
-        
-        # Reconstruct permuted OHLC data
-        permuted_markets = []
-        
-        for market_idx, market in enumerate(markets):
-            movements = relative_movements[market_idx]
-            
-            # Start with original data
-            permuted_data = market.data.copy()
-            log_bars = permuted_data[OHLC_COLS].values
-            
-            if use_gpu and cp is not None:
-                log_bars = cp.asarray(log_bars)
-            
-            # Apply permuted movements
-            for i in range(perm_index, n_bars):
-                k = i - perm_index
-                if k < len(movements['open']):
-                    # Reconstruct bar using permuted movements
-                    log_bars[i, 0] = log_bars[i-1, 3] + movements['open'][gap_perm[k]]     # Open
-                    log_bars[i, 1] = log_bars[i, 0] + movements['high'][intrabar_perm[k]]  # High
-                    log_bars[i, 2] = log_bars[i, 0] + movements['low'][intrabar_perm[k]]   # Low
-                    log_bars[i, 3] = log_bars[i, 0] + movements['close'][intrabar_perm[k]] # Close
-            
-            # Convert back to CPU if needed
-            if use_gpu and cp is not None:
-                log_bars = cp.asnumpy(log_bars)
-            
-            # Update the DataFrame with permuted log values
-            permuted_data[OHLC_COLS] = log_bars
-            
-            # Create new OHLCData object (still in log space)
-            permuted_market = OHLCData(
-                data=permuted_data,
-                symbol=market.symbol,
-                timeframe=market.timeframe,
-                is_log_space=True  # Explicitly maintain log space
+            all_indices = self._generate_block_permutation_indices(
+                n_movements, n_permutations, block_size, use_gpu
             )
-            
-            permuted_markets.append(permuted_market)
+        else:
+            all_indices = self._generate_random_permutation_indices(
+                n_movements, n_permutations, use_gpu
+            )
         
-        return MultiMarketOHLC(permuted_markets)
+        print(f"   Generated {n_permutations} permutation index sets")
+        
+        # Step 4: Apply all permutations in batch (VECTORIZED RECONSTRUCTION!)
+        return self._apply_permutation_batch(
+            ohlc_data, movements, all_indices, start_index, use_gpu
+        )
     
-    def _generate_batch_permutations(
-        self,
-        multi_market_data: 'MultiMarketOHLC',
-        n_permutations: int,
-        preserve_trend: bool = False,
-        block_size: Optional[int] = None,
-        start_index: int = 0,
-        seed: Optional[int] = None
-    ) -> List['MultiMarketOHLC']:
-        """
-        Generate multiple permutations at once for better performance.
-        
-        This is significantly faster than calling _permute_ohlc_bars multiple times
-        because it:
-        - Calculates relative movements once
-        - Generates all permutation indices at once
-        - Vectorizes the reconstruction process
-        - Avoids repeated setup overhead
-        - Supports GPU acceleration for suitable workloads
-        
-        Args:
-            multi_market_data: MultiMarketOHLC object
-            n_permutations: Number of permutations to generate
-            preserve_trend: Whether to use block permutation
-            block_size: Block size for trend-preserving permutation
-            start_index: Index to start permutation from
-            seed: Random seed for reproducibility
-            
-        Returns:
-            List of permuted MultiMarketOHLC objects
-        """
-        if seed is not None:
-            np.random.seed(seed)
-            if self.gpu_available and cp is not None:
-                cp.random.seed(seed)
-        
-        # Extract markets and ensure log space
-        markets = [market.to_log_space() for market in multi_market_data.markets]
-        n_markets = len(markets)
-        n_bars = len(markets[0])
-        
-        # Validate parameters
-        if start_index >= n_bars - 1:
-            raise ValueError("start_index must be less than n_bars - 1")
-        
-        perm_index = start_index + 1
-        perm_n = n_bars - perm_index
-        
-        if perm_n <= 0:
-            raise ValueError("No bars available for permutation after start_index")
-        
-        # Determine if we should use GPU for batch operations
-        use_gpu = (self.use_gpu and self.gpu_available and cp is not None and
-                  self._should_use_gpu_for_permutation(n_permutations, n_bars * n_markets))
-        
-        # Extract OHLC data and calculate relative movements (once for all permutations)
-        OHLC_COLS = ['Open', 'High', 'Low', 'Close']
-        
-        all_relative_movements = []
-        for market in markets:
-            log_bars = market.data[OHLC_COLS].values
-            
-            if use_gpu and cp is not None:
-                log_bars = cp.asarray(log_bars)
-            
-            # Calculate relative movements
-            if use_gpu and cp is not None:
-                r_o = log_bars[1:, 0] - log_bars[:-1, 3]  # Gap movements
-                r_h = log_bars[:, 1] - log_bars[:, 0]     # Intrabar movements
-                r_l = log_bars[:, 2] - log_bars[:, 0]
-                r_c = log_bars[:, 3] - log_bars[:, 0]
-            else:
-                r_o = log_bars[1:, 0] - log_bars[:-1, 3]
-                r_h = log_bars[:, 1] - log_bars[:, 0]
-                r_l = log_bars[:, 2] - log_bars[:, 0]
-                r_c = log_bars[:, 3] - log_bars[:, 0]
-            
-            all_relative_movements.append({
-                'open': r_o[perm_index-1:],
-                'high': r_h[perm_index:],
-                'low': r_l[perm_index:],
-                'close': r_c[perm_index:]
-            })
-        
-        # Generate all permutation indices at once
-        print(f"   Generating {n_permutations} permutation index sets...")
-        
-        all_permutations = []
+    def _generate_random_permutation_indices(
+        self, 
+        n_movements: int, 
+        n_permutations: int, 
+        use_gpu: bool
+    ) -> np.ndarray:
+        """Generate random permutation indices for all permutations at once."""
         if use_gpu and cp is not None:
-            idx = cp.arange(perm_n)
+            # GPU: Generate all permutations simultaneously
+            indices = cp.random.rand(n_permutations, n_movements).argsort(axis=1)
+            return cp.asnumpy(indices)
         else:
-            idx = np.arange(perm_n)
+            # CPU: Generate all permutations
+            indices = np.zeros((n_permutations, n_movements), dtype=int)
+            for i in range(n_permutations):
+                indices[i] = np.random.permutation(n_movements)
+            return indices
+    
+    def _generate_block_permutation_indices(
+        self, 
+        n_movements: int, 
+        n_permutations: int, 
+        block_size: int, 
+        use_gpu: bool
+    ) -> np.ndarray:
+        """Generate block permutation indices for trend preservation."""
+        n_blocks = int(np.ceil(n_movements / block_size))
+        indices = np.zeros((n_permutations, n_movements), dtype=int)
         
-        if preserve_trend:
-            if block_size is None:
-                block_size = max(5, int(np.sqrt(perm_n)))
+        for perm_i in range(n_permutations):
+            if use_gpu and cp is not None:
+                block_order = cp.random.permutation(n_blocks)
+                block_order = cp.asnumpy(block_order)
+            else:
+                block_order = np.random.permutation(n_blocks)
             
-            n_blocks = int(np.ceil(perm_n / block_size))
-            
-            for perm_i in range(n_permutations):
-                # Generate block permutation
-                if use_gpu and cp is not None:
-                    block_indices = cp.random.permutation(n_blocks)
-                    intrabar_perm = cp.zeros(perm_n, dtype=int)
-                    gap_perm = cp.zeros(perm_n, dtype=int)
-                else:
-                    block_indices = np.random.permutation(n_blocks)
-                    intrabar_perm = np.zeros(perm_n, dtype=int)
-                    gap_perm = np.zeros(perm_n, dtype=int)
+            # Reconstruct indices from block order
+            pos = 0
+            for block_idx in block_order:
+                start_idx = block_idx * block_size
+                end_idx = min(start_idx + block_size, n_movements)
+                block_length = end_idx - start_idx
                 
-                pos = 0
-                for block_idx in block_indices:
-                    start_idx = block_idx * block_size
-                    end_idx = min(start_idx + block_size, perm_n)
-                    block_size_actual = end_idx - start_idx
-                    
-                    if pos + block_size_actual <= perm_n:
-                        if use_gpu and cp is not None:
-                            intrabar_perm[pos:pos+block_size_actual] = cp.arange(start_idx, end_idx)
-                            gap_perm[pos:pos+block_size_actual] = cp.arange(start_idx, end_idx)
-                        else:
-                            intrabar_perm[pos:pos+block_size_actual] = np.arange(start_idx, end_idx)
-                            gap_perm[pos:pos+block_size_actual] = np.arange(start_idx, end_idx)
-                        pos += block_size_actual
-                
-                all_permutations.append((intrabar_perm, gap_perm))
+                if pos + block_length <= n_movements:
+                    indices[perm_i, pos:pos+block_length] = np.arange(start_idx, end_idx)
+                    pos += block_length
+        
+        return indices
+    
+    def _apply_permutation_batch(
+        self,
+        ohlc_data: 'OHLCData',
+        movements: dict,
+        all_indices: np.ndarray,
+        start_index: int,
+        use_gpu: bool
+    ) -> List['OHLCData']:
+        """Apply all permutations in an efficient batch operation."""
+        n_permutations = len(all_indices)
+        n_bars = len(ohlc_data)
+        perm_index = start_index + 1
+        
+        print(f"   Applying {n_permutations} permutations in batch...")
+        
+        # Get original OHLC data in log space for reconstruction
+        if not ohlc_data.is_log_space:
+            log_data = ohlc_data.to_log_space()
         else:
-            # Generate all random permutations at once
-            for perm_i in range(n_permutations):
+            log_data = ohlc_data
+        
+        original_bars = log_data.data[log_data._OHLC_COLS].values
+        
+        # Move to GPU if beneficial
+        if use_gpu and cp is not None:
+            original_bars = cp.asarray(original_bars)
+            movements_gpu = {k: cp.asarray(v) for k, v in movements.items()}
+            all_indices_gpu = cp.asarray(all_indices)
+        else:
+            movements_gpu = movements
+            all_indices_gpu = all_indices
+        
+        permuted_datasets = []
+        
+        # Process in batches to manage memory
+        batch_size = min(100, n_permutations)
+        for batch_start in range(0, n_permutations, batch_size):
+            batch_end = min(batch_start + batch_size, n_permutations)
+            batch_indices = all_indices_gpu[batch_start:batch_end]
+            
+            # Vectorized reconstruction for this batch
+            for i, perm_indices in enumerate(batch_indices):
+                # Create new bars array
                 if use_gpu and cp is not None:
-                    intrabar_perm = cp.random.permutation(idx)
-                    gap_perm = cp.random.permutation(idx)
+                    new_bars = original_bars.copy()
                 else:
-                    intrabar_perm = np.random.permutation(idx)
-                    gap_perm = np.random.permutation(idx)
-                all_permutations.append((intrabar_perm, gap_perm))
-        
-        # Reconstruct all permuted datasets
-        print(f"   Reconstructing {n_permutations} permuted datasets...")
-        
-        batch_results = []
-        
-        for perm_i, (intrabar_perm, gap_perm) in enumerate(all_permutations):
-            if perm_i > 0 and perm_i % 100 == 0:
-                print(f"   Batch progress: {perm_i}/{n_permutations} permutations reconstructed")
-            
-            permuted_markets = []
-            
-            for market_idx, market in enumerate(markets):
-                movements = all_relative_movements[market_idx]
+                    new_bars = original_bars.copy()
                 
-                # Start with original data
-                permuted_data = market.data.copy()
-                log_bars = permuted_data[OHLC_COLS].values
-                
-                if use_gpu and cp is not None:
-                    log_bars = cp.asarray(log_bars)
-                
-                # Apply permuted movements efficiently
-                for i in range(perm_index, n_bars):
-                    k = i - perm_index
-                    if k < len(movements['open']):
-                        log_bars[i, 0] = log_bars[i-1, 3] + movements['open'][gap_perm[k]]
-                        log_bars[i, 1] = log_bars[i, 0] + movements['high'][intrabar_perm[k]]
-                        log_bars[i, 2] = log_bars[i, 0] + movements['low'][intrabar_perm[k]]
-                        log_bars[i, 3] = log_bars[i, 0] + movements['close'][intrabar_perm[k]]
+                # Apply permuted movements vectorized
+                for bar_idx in range(perm_index, n_bars):
+                    movement_idx = bar_idx - perm_index
+                    if movement_idx < len(perm_indices):
+                        perm_movement_idx = perm_indices[movement_idx]
+                        
+                        # Reconstruct bar using permuted movements
+                        new_bars[bar_idx, 0] = new_bars[bar_idx-1, 3] + movements_gpu['gap'][perm_movement_idx]  # Open
+                        new_bars[bar_idx, 1] = new_bars[bar_idx, 0] + movements_gpu['high'][perm_movement_idx]   # High
+                        new_bars[bar_idx, 2] = new_bars[bar_idx, 0] + movements_gpu['low'][perm_movement_idx]    # Low
+                        new_bars[bar_idx, 3] = new_bars[bar_idx, 0] + movements_gpu['close'][perm_movement_idx]  # Close
                 
                 # Convert back to CPU if needed
                 if use_gpu and cp is not None:
-                    log_bars = cp.asnumpy(log_bars)
+                    new_bars = cp.asnumpy(new_bars)
                 
-                # Update DataFrame
-                permuted_data[OHLC_COLS] = log_bars
+                # Create new DataFrame with permuted data
+                new_data = log_data.data.copy()
+                new_data[log_data._OHLC_COLS] = new_bars
                 
-                # Create new OHLCData object
-                permuted_market = OHLCData(
-                    data=permuted_data,
-                    symbol=market.symbol,
-                    timeframe=market.timeframe,
+                # Create new OHLCData object (in log space)
+                permuted_ohlc = OHLCData(
+                    data=new_data,
+                    symbol=ohlc_data.symbol,
+                    timeframe=ohlc_data.timeframe,
                     is_log_space=True
                 )
                 
-                permuted_markets.append(permuted_market)
+                permuted_datasets.append(permuted_ohlc)
             
-            # Create result as MultiMarketOHLC
-            batch_results.append(MultiMarketOHLC(permuted_markets))
+            if batch_end % 50 == 0:
+                print(f"   Batch progress: {batch_end}/{n_permutations} permutations completed")
         
-        return batch_results
+        return permuted_datasets
     
     def _calculate_permutation_p_value(
         self,

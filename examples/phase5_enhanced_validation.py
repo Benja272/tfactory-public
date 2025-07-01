@@ -5,13 +5,14 @@ Demonstrates the complete 5-layer validation system with:
 1. Dynamic stepping for lookahead prevention
 2. Both percentage-based and fixed-cost commission modeling
 3. Walk-forward position sizing as final validation layer
-4. Comprehensive robustness testing using the new WalkForwardTester class
+4. Comprehensive robustness testing using the new Tester class
 """
 
 import sys
 import os
 from datetime import date, datetime, timedelta
 import numpy as np
+import pandas as pd
 
 # Add src to path for imports
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
@@ -20,8 +21,7 @@ from src.data_fetcher import DataFetcher
 from src.preprocessing import OHLCData, compute_log_returns, align_signals_and_prices
 from src.backtest import Backtester
 from src.strategies import MovingAverageCrossStrategy
-from src.walk_forward import WalkForwardTester, WalkForwardConfig, PositionSizingConfig
-from src.tests import comprehensive_robustness_test, walk_forward_position_sizing
+from src.tester import Tester, WalkForwardConfig, PositionSizingConfig, WindowType
 
 
 def main():
@@ -30,7 +30,7 @@ def main():
     print("🚀 PHASE 5 ENHANCED VALIDATION FRAMEWORK (OBJECT-ORIENTED) 🚀")
     print("=" * 70)
     print("Features demonstrated:")
-    print("✅ New WalkForwardTester class with intelligent caching")
+    print("✅ New Tester class with intelligent caching")
     print("✅ Dynamic stepping for lookahead prevention")
     print("✅ Fixed-cost and percentage-based commissions")
     print("✅ 5-layer validation system with walk-forward position sizing")
@@ -48,7 +48,8 @@ def main():
     start_date = end_date - timedelta(days=800)  # ~2.2 years of data
     
     try:
-        data = fetcher.get_historical('BTC-USD', start_date, end_date)
+        data = fetcher.get_historical('BTC-USD', start_date, end_date, return_ohlc_data=False)
+        assert isinstance(data, pd.DataFrame), "Expected DataFrame from get_historical with return_ohlc_data=False"
         print(f"   Downloaded {len(data)} days of BTC-USD data")
         print(f"   Date range: {data.index[0].date()} to {data.index[-1].date()}")
         
@@ -117,8 +118,8 @@ def main():
     print(f"     Percentage commission: {pct_commission_pct*100:.3f}% per side")
     print(f"     Fixed commission: {fixed_commission_pct*100:.3f}% per side (${backtester_fixed.fixed_cost_per_trade:.0f} / ${backtester_fixed.initial_capital * backtester_fixed.estimated_trade_size_pct:,.0f})")
     
-    # 3. Test Walk-Forward Position Sizing with New WalkForwardTester Class
-    print("\n3. Testing Walk-Forward Position Sizing with New WalkForwardTester Class...")
+    # 3. Test Walk-Forward Position Sizing with New Tester Class
+    print("\n3. Testing Walk-Forward Position Sizing with New Tester Class...")
     
     # Define more comprehensive parameter grid for better results
     param_grid = {
@@ -147,18 +148,21 @@ def main():
         optimization_method='genetic'
     )
     
-    # Create the new WalkForwardTester
-    print("   Creating WalkForwardTester with intelligent caching...")
-    tester = WalkForwardTester(
+    # Create the new Tester
+    print("   Creating Tester with intelligent caching...")
+    tester = Tester.from_dataframe(
         strategy_class=MovingAverageCrossStrategy,
         param_grid=param_grid,
-        data=data,
+        data=data,  # Type: ignore - we know this is a DataFrame from get_historical()
+        symbol="BTC-USD",
+        timeframe="1d",
         config=wf_config,
         sizing_config=sizing_config,
         random_state=42
     )
     
     # Run walk-forward position sizing validation with the new class
+    wf_position_sizing_result = None  # Initialize to avoid UnboundLocalError
     try:
         print("   Running walk-forward position sizing (with caching optimization)...")
         wf_position_sizing_result = tester.run_position_sizing_validation()
@@ -189,11 +193,12 @@ def main():
         import traceback
         traceback.print_exc()
     
-    # 4. Comprehensive 5-Layer Robustness Testing with New WalkForwardTester
+    # 4. Comprehensive 5-Layer Robustness Testing with New Tester
     print("\n4. Running Comprehensive 5-Layer Robustness Testing with New Class...")
     print("   (Intelligent caching provides ~50% performance boost)")
     
-    # Run comprehensive robustness test with the new WalkForwardTester class
+    # Run comprehensive robustness test with the new Tester class
+    comprehensive_results = None  # Initialize to avoid UnboundLocalError
     try:
         comprehensive_results = tester.run_comprehensive_validation(
             apply_position_sizing=True,
@@ -286,14 +291,26 @@ def main():
     print("=" * 70)
     print("📊 KEY RESULTS SUMMARY:")
     print(f"🔹 Strategy Performance: {(np.exp(result_pct['total_return']) - 1)*100:.1f}% total return with {result_pct['num_trades']} trades")
-    print(f"🔹 Position Sizing Success: {wf_position_sizing_result.position_sizing_summary['periods_with_sizing']}/{len(wf_position_sizing_result.oos_results)} periods used position sizing")
-    print(f"🔹 Final Optimal f: {wf_position_sizing_result.final_optimal_f:.3f} ({wf_position_sizing_result.final_optimal_f*100:.1f}% of capital)")
-    print(f"🔹 Sizing Benefit: {wf_position_sizing_result.position_sizing_summary['sizing_benefits']['mean']:.4f} average improvement")
-    print(f"🔹 Validation Layers: {comprehensive_results.layers_passed}/{comprehensive_results.total_layers} passed ({comprehensive_results.robustness_rating} rating)")
+    
+    # Handle case where position sizing failed
+    if wf_position_sizing_result is not None:
+        print(f"🔹 Position Sizing Success: {wf_position_sizing_result.position_sizing_summary['periods_with_sizing']}/{len(wf_position_sizing_result.oos_results)} periods used position sizing")
+        print(f"🔹 Final Optimal f: {wf_position_sizing_result.final_optimal_f:.3f} ({wf_position_sizing_result.final_optimal_f*100:.1f}% of capital)")
+        print(f"🔹 Sizing Benefit: {wf_position_sizing_result.position_sizing_summary['sizing_benefits']['mean']:.4f} average improvement")
+    else:
+        print("🔹 Position Sizing: FAILED - see error details above")
+    
+    # Handle case where comprehensive results failed
+    if comprehensive_results is not None:
+        print(f"🔹 Validation Layers: {comprehensive_results.layers_passed}/{comprehensive_results.total_layers} passed ({comprehensive_results.robustness_rating} rating)")
+        final_cache_stats = tester.get_cache_stats()
+        print(f"🔹 Caching Efficiency: {final_cache_stats['optimization_cache_size']} optimizations cached (~50% performance boost)")
+    else:
+        print("🔹 Validation Layers: FAILED - see error details above")
+    
     print(f"🔹 Commission Impact: {abs(fixed_cost - pct_cost)*100:.1f}% difference between commission types")
-    print(f"🔹 Caching Efficiency: {final_cache_stats['optimization_cache_size']} optimizations cached (~50% performance boost)")
     print("\n🎯 NEW OBJECT-ORIENTED FRAMEWORK CAPABILITIES:")
-    print("✅ WalkForwardTester class with intelligent caching")
+    print("✅ Tester class with intelligent caching")
     print("✅ ~50% performance improvement through cache optimization")
     print("✅ ~30% memory reduction via result sharing")
     print("✅ Single-pass optimization for all validation layers")

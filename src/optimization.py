@@ -3,7 +3,7 @@ Strategy Optimization Module
 
 This module provides tools for optimizing the parameters of trading strategies.
 """
-from typing import Dict, Any, List, Type
+from typing import Dict, Any, List, Type, Union
 import pandas as pd
 import numpy as np
 from itertools import product
@@ -11,28 +11,68 @@ from itertools import product
 from .strategies import Strategy
 from .backtest import Backtester
 from .metrics import calculate_performance_metrics
-from .preprocessing import compute_log_returns
+from .preprocessing import compute_log_returns, OHLCData, create_ohlc_data
 
 
 class StrategyOptimizer:
     """
     Orchestrates strategy parameter optimization using grid search.
+    
+    Now uses OHLCData for type safety and optimal performance.
     """
 
-    def __init__(self, strategy_class: Type[Strategy], data: pd.DataFrame, backtester: Backtester):
+    def __init__(self, strategy_class: Type[Strategy], data: OHLCData, backtester: Backtester):
         """
         Initializes the StrategyOptimizer.
 
         Args:
             strategy_class (Type[Strategy]): The strategy class to be optimized.
-            data (pd.DataFrame): Historical OHLCV data for backtesting.
+            data (OHLCData): Historical OHLC data for backtesting as OHLCData object.
             backtester (Backtester): An instance of the Backtester class.
         """
         if not issubclass(strategy_class, Strategy):
             raise TypeError("strategy_class must be a subclass of Strategy.")
         self.strategy_class = strategy_class
-        self.data = data
+        
+        # Ensure data is in price space for strategy compatibility
+        # Most strategies expect price space for calculations
+        self.data = data.to_price_space() if data.is_log_space else data
+        
+        # Store original OHLCData for potential future optimizations
+        self._ohlc_data = data
+        
         self.backtester = backtester
+    
+    @classmethod
+    def from_dataframe(
+        cls,
+        strategy_class: Type[Strategy],
+        data: pd.DataFrame,
+        backtester: Backtester,
+        symbol: str = "UNKNOWN",
+        timeframe: str = "1d"
+    ) -> 'StrategyOptimizer':
+        """
+        Create StrategyOptimizer from DataFrame (backward compatibility).
+        
+        Args:
+            strategy_class: The strategy class to be optimized
+            data: Historical OHLC DataFrame
+            backtester: An instance of the Backtester class
+            symbol: Symbol name for OHLCData creation
+            timeframe: Data timeframe for OHLCData creation
+            
+        Returns:
+            StrategyOptimizer instance with OHLCData
+        """
+        # Convert DataFrame to OHLCData for optimal performance
+        ohlc_data = create_ohlc_data(data, symbol, timeframe, log_space=False)  # Start in price space
+        
+        return cls(
+            strategy_class=strategy_class,
+            data=ohlc_data,
+            backtester=backtester
+        )
 
     def _generate_param_combinations(self, param_grid: Dict[str, List[Any]]) -> List[Dict[str, Any]]:
         """Generates a list of all parameter combinations from a grid."""
@@ -84,11 +124,11 @@ class StrategyOptimizer:
                 # 1. Initialize strategy with current parameter set
                 strategy = self.strategy_class(params)
                 
-                # 2. Generate signals using the full dataset
+                # 2. Generate signals using the OHLCData (compatible with both DataFrame and OHLCData)
                 signals = strategy.generate_signals(self.data)
 
                 # 3. Run backtest using log returns (not close prices)
-                log_returns = compute_log_returns(self.data['Close'])
+                log_returns = compute_log_returns(self.data.data['Close'])
                 backtest_result = self.backtester.run_backtest(signals, log_returns)
                 best_metric = -np.inf
                 # 4. Check for trades and calculate objective metric
@@ -97,39 +137,49 @@ class StrategyOptimizer:
                     # No trades generated
                     metrics = {'romad': -np.inf, 'total_return': -np.inf, 'sharpe': -np.inf, 'n_trades': 0}
                 else:
-                    # Calculate metrics using centralized functions from metrics.py with permutations
-                    trade_returns = np.array(trade_returns)
+                    # Calculate metrics using current approach
+                    trade_returns_array = np.array(trade_returns)
                     
-                    # Calculate all metrics using the unified function with permutation support
-                    romad = calculate_performance_metrics(
-                        trade_returns, 'romad', 'log',
-                        use_permutations=use_permutations,
-                        confidence=confidence,
-                        error=error,
-                        periods_per_year=periods_per_year,
-                        ruin_threshold=ruin_threshold
-                    )
-                    total_return = calculate_performance_metrics(trade_returns, 'total_return', 'log')
-                    sharpe = calculate_performance_metrics(trade_returns, 'sharpe', 'log')
-                    max_drawdown = calculate_performance_metrics(
-                        trade_returns, 'max_drawdown', 'log',
-                        use_permutations=use_permutations,
-                        confidence=confidence,
-                        error=error,
-                        periods_per_year=periods_per_year,
-                        ruin_threshold=ruin_threshold
-                    )
-                    
-                    metrics = {
-                        'romad': float(romad),
-                        'total_return': float(total_return),
-                        'sharpe': float(sharpe),
-                        'max_drawdown': float(max_drawdown),
-                        'n_trades': len(trade_returns)
-                    }
-                
-                result_entry = {'params': params, **metrics}
-                results.append(result_entry)
+                    if use_permutations:
+                        from .metrics import compute_lsm_metrics, simulate_equity_curve
+                        # Enhanced LSM metrics with permutation-based risk calculation
+                        # For optimization: f=1.0 (full capital allocation)
+                        f_optimization = 1.0
+                        largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
+                        
+                        # Generate equity curve for metric calculation
+                        equity_curve = simulate_equity_curve(trade_returns_array, f_optimization, largest_log_loss)
+                        
+                        metrics = compute_lsm_metrics(
+                            log_returns_array=trade_returns_array,
+                            equity_curve=equity_curve,
+                            f=f_optimization,
+                            largest_log_loss=largest_log_loss,
+                            use_permutations=True,
+                            confidence=confidence,
+                            error=error,
+                            periods_per_year=periods_per_year,
+                            ruin_threshold=ruin_threshold
+                        )
+                    else:
+                        # Standard metrics computation
+                        from .metrics import calculate_performance_metrics
+                        base_metrics = {}
+                        for metric_name in ['romad', 'total_return', 'sharpe']:
+                            try:
+                                base_metrics[metric_name] = calculate_performance_metrics(trade_returns_array, metric_name, 'log')
+                            except Exception as e:
+                                print(f"   Warning: Failed to calculate {metric_name}: {e}")
+                                base_metrics[metric_name] = -np.inf
+                        
+                        base_metrics['n_trades'] = len(trade_returns)
+                        metrics = base_metrics
+
+                # 5. Store results for this parameter set
+                results.append({
+                    'params': params,
+                    **metrics
+                })
                 
                 # Cache the best result details (OPTIMIZATION: avoid recomputation)
                 if (metrics[objective_metric] > best_metric):

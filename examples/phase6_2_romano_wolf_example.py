@@ -12,13 +12,21 @@ import numpy as np
 import pandas as pd
 from typing import Dict, Optional
 import time
+from datetime import date, timedelta
 
-# Add the src directory to the path so we can import our modules
+# Add src to path for imports
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
-from src.simulation.romano_wolf import (
-    RomanoWolfProcedure,
-    BenjaminiHochbergFDR
+from src.data_fetcher import DataFetcher
+from src.strategies import MovingAverageCrossStrategy, MeanReversionStrategy, BreakoutStrategy
+from src.preprocessing import compute_log_returns
+from src.backtest import Backtester
+from src.optimization import StrategyOptimizer
+
+# Import simulation components
+from src.simulation import (
+    RomanoWolfProcedure, BenjaminiHochbergFDR, StrategyValidator,
+    HypothesisFamily, BootstrapNullGenerator
 )
 from src.simulation.statistical_tests import StatisticalTests
 

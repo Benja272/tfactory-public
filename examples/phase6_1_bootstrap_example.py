@@ -14,7 +14,8 @@ import pandas as pd
 # Add the src directory to the path so we can import our modules
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from simulation import BootstrapEngine, AutocorrelationDetector, StatisticalTests
+from src.simulation import BootstrapEngine, AutocorrelationDetector
+from src.simulation.statistical_tests import StatisticalTests
 
 
 def generate_synthetic_returns(n_days: int = 252, annual_return: float = 0.05, 

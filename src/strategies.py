@@ -1,10 +1,10 @@
 """
 Trading Strategies Module
 
-Enhanced to work with OHLCData objects in log space for:
-- Better numerical stability in moving averages
-- More efficient calculations 
-- Optimal performance with permutation testing
+Enhanced to work with OHLCData objects using simple unscaled prices for:
+- Direct price-based calculations
+- Simpler strategy logic
+- Traditional technical analysis approach
 
 Maintains backward compatibility with DataFrame inputs.
 """
@@ -21,10 +21,10 @@ class Strategy(ABC):
     """
     Enhanced base class for trading strategies with OHLCData support.
     
-    Strategies now work natively with log space data for:
-    - Better numerical stability (moving averages in log space = geometric means)
-    - Improved trend detection
-    - Optimal performance with permutation testing
+    Strategies work with regular price data for:
+    - Traditional technical analysis calculations
+    - Direct price-based comparisons
+    - Simpler strategy logic
     """
     
     def __init__(self, parameters: Dict[str, Any]):
@@ -57,24 +57,24 @@ class Strategy(ABC):
     
     def _ensure_ohlc_data(self, data: Union[OHLCData, pd.DataFrame]) -> OHLCData:
         """
-        Convert input data to OHLCData in log space if needed.
+        Convert input data to OHLCData in price space if needed.
         
         Args:
             data: Input data (OHLCData or DataFrame)
             
         Returns:
-            OHLCData object in log space
+            OHLCData object in price space
         """
         if isinstance(data, OHLCData):
-            return data.to_log_space()
+            return data.to_price_space()  # Ensure we're in price space
         elif isinstance(data, pd.DataFrame):
-            # Legacy DataFrame support - create OHLCData and convert to log space
+            # Legacy DataFrame support - create OHLCData in price space
             from .preprocessing import create_ohlc_data
             return create_ohlc_data(
                 dataframe=data,
                 symbol="UNKNOWN",  # Fallback for legacy data
                 timeframe="1d",
-                log_space=True  # Convert to log space for optimal performance
+                log_space=False  # Use price space for simple calculations
             )
         else:
             raise ValueError(f"Unsupported data type: {type(data)}")
@@ -82,12 +82,12 @@ class Strategy(ABC):
 
 class MovingAverageCrossStrategy(Strategy):
     """
-    Enhanced Moving Average Cross strategy optimized for log space.
+    Moving Average Cross strategy using simple price data.
     
-    In log space:
-    - Moving averages represent geometric means in price space
-    - More stable trend detection
-    - Better numerical properties for long time series
+    Uses regular arithmetic moving averages on price data for:
+    - Traditional technical analysis approach
+    - Direct price comparisons
+    - Simpler calculations
     """
     
     def _validate_parameters(self) -> None:
@@ -111,12 +111,12 @@ class MovingAverageCrossStrategy(Strategy):
     
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
-        Generate signals using moving average crossover in log space.
+        Generate signals using moving average crossover on price data.
         
-        Log space moving averages have superior properties:
-        - MA(log(price)) = log(geometric_mean(price))
-        - More stable for trending markets
-        - Less susceptible to outliers
+        Uses simple arithmetic moving averages on closing prices for:
+        - Traditional technical analysis
+        - Direct price-based signals
+        - Clear crossover detection
         
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
@@ -124,23 +124,22 @@ class MovingAverageCrossStrategy(Strategy):
         Returns:
             Series of signals: 1 (fast MA > slow MA), -1 (fast MA < slow MA), 0 (otherwise)
         """
-        # Ensure we have OHLCData in log space
+        # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
         
         # Extract parameters
         fast_window = self.parameters['fast_window']
         slow_window = self.parameters['slow_window']
         
-        # Work with log close prices (already in log space!)
-        log_close = ohlc_data['Close']
+        # Work with closing prices (in price space)
+        close_prices = ohlc_data['Close']
         
-        # Calculate moving averages in log space
-        # This is equivalent to geometric means in price space
-        fast_ma = log_close.rolling(window=fast_window, min_periods=fast_window).mean()
-        slow_ma = log_close.rolling(window=slow_window, min_periods=slow_window).mean()
+        # Calculate simple moving averages on prices
+        fast_ma = close_prices.rolling(window=fast_window, min_periods=fast_window).mean()
+        slow_ma = close_prices.rolling(window=slow_window, min_periods=slow_window).mean()
         
         # Generate signals based on crossover
-        signals = pd.Series(0, index=log_close.index, dtype=int)
+        signals = pd.Series(0, index=close_prices.index, dtype=int)
         
         # Buy signal: fast MA crosses above slow MA
         buy_condition = (fast_ma > slow_ma) & (fast_ma.shift(1) <= slow_ma.shift(1))
@@ -159,12 +158,12 @@ class MovingAverageCrossStrategy(Strategy):
 
 class BreakoutStrategy(Strategy):
     """
-    Enhanced Breakout strategy optimized for log space.
+    Breakout strategy using simple price data.
     
-    In log space:
-    - Percentage-based breakouts (more meaningful than absolute price levels)
-    - Better handling of different price ranges
-    - More robust volatility estimation
+    Uses direct price comparisons for:
+    - Traditional breakout detection
+    - Absolute price level analysis
+    - Clear support/resistance levels
     """
     
     def _validate_parameters(self) -> None:
@@ -185,12 +184,12 @@ class BreakoutStrategy(Strategy):
     
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
-        Generate signals using breakout detection in log space.
+        Generate signals using breakout detection on price data.
         
-        Log space breakouts have better properties:
-        - Percentage-based breakouts (e.g., 2% above/below)
-        - Scale-invariant across different price levels
-        - More meaningful volatility normalization
+        Uses direct price comparisons for:
+        - Traditional breakout analysis
+        - Absolute price levels
+        - Support and resistance detection
         
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
@@ -198,39 +197,39 @@ class BreakoutStrategy(Strategy):
         Returns:
             Series of signals: 1 (upward breakout), -1 (downward breakout), 0 (no breakout)
         """
-        # Ensure we have OHLCData in log space
+        # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
         
         # Extract parameters
         lookback_window = self.parameters['lookback_window']
         breakout_threshold = self.parameters['breakout_threshold']
         
-        # Work with log prices (already in log space!)
-        log_high = ohlc_data['High']
-        log_low = ohlc_data['Low']
-        log_close = ohlc_data['Close']
+        # Work with price data
+        high_prices = ohlc_data['High']
+        low_prices = ohlc_data['Low']
+        close_prices = ohlc_data['Close']
         
-        # Calculate rolling max/min in log space
-        rolling_max = log_high.rolling(window=lookback_window, min_periods=lookback_window).max()
-        rolling_min = log_low.rolling(window=lookback_window, min_periods=lookback_window).min()
+        # Calculate rolling max/min on prices
+        rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max()
+        rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min()
         
-        # Calculate log space volatility for dynamic thresholding
-        log_returns = log_close.diff()
-        rolling_vol = log_returns.rolling(window=lookback_window, min_periods=lookback_window).std()
+        # Calculate price-based volatility for dynamic thresholding
+        price_returns = close_prices.pct_change()
+        rolling_vol = price_returns.rolling(window=lookback_window, min_periods=lookback_window).std()
         
-        # Adaptive threshold based on volatility (in log space)
-        # This represents percentage breakouts in price space
-        adaptive_threshold = breakout_threshold * rolling_vol
+        # Adaptive threshold based on percentage volatility
+        # Convert percentage threshold to absolute price threshold
+        adaptive_threshold = breakout_threshold * rolling_vol * close_prices
         
         # Initialize signals
-        signals = pd.Series(0, index=log_close.index, dtype=int)
+        signals = pd.Series(0, index=close_prices.index, dtype=int)
         
         # Upward breakout: price exceeds rolling max by threshold
-        upward_breakout = log_close > (rolling_max + adaptive_threshold)
+        upward_breakout = close_prices > (rolling_max + adaptive_threshold)
         signals[upward_breakout] = 1
         
         # Downward breakout: price falls below rolling min by threshold
-        downward_breakout = log_close < (rolling_min - adaptive_threshold)
+        downward_breakout = close_prices < (rolling_min - adaptive_threshold)
         signals[downward_breakout] = -1
         
         return signals
@@ -238,12 +237,12 @@ class BreakoutStrategy(Strategy):
 
 class MeanReversionStrategy(Strategy):
     """
-    Enhanced Mean Reversion strategy optimized for log space.
+    Mean Reversion strategy using simple price data.
     
-    In log space:
-    - Z-scores based on log returns (more stable)
-    - Better capture of relative deviations
-    - Improved mean estimation over time
+    Uses direct price-based calculations for:
+    - Traditional mean reversion analysis
+    - Price-based Z-scores
+    - Clear price level signals
     """
     
     def _validate_parameters(self) -> None:
@@ -271,12 +270,12 @@ class MeanReversionStrategy(Strategy):
     
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
-        Generate signals using mean reversion in log space.
+        Generate signals using mean reversion on price data.
         
-        Log space mean reversion has better properties:
-        - Z-scores based on log returns (more stable)
-        - Scale-invariant across price levels
-        - Better capture of relative price deviations
+        Uses price-based calculations for:
+        - Traditional mean reversion analysis
+        - Price Z-scores relative to moving average
+        - Direct price level comparisons
         
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
@@ -284,7 +283,7 @@ class MeanReversionStrategy(Strategy):
         Returns:
             Series of signals: 1 (mean reversion buy), -1 (mean reversion sell), 0 (hold)
         """
-        # Ensure we have OHLCData in log space
+        # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
         
         # Extract parameters
@@ -292,18 +291,18 @@ class MeanReversionStrategy(Strategy):
         entry_threshold = self.parameters['entry_threshold']
         exit_threshold = self.parameters['exit_threshold']
         
-        # Work with log close prices (already in log space!)
-        log_close = ohlc_data['Close']
+        # Work with closing prices
+        close_prices = ohlc_data['Close']
         
-        # Calculate rolling statistics in log space
-        rolling_mean = log_close.rolling(window=lookback_window, min_periods=lookback_window).mean()
-        rolling_std = log_close.rolling(window=lookback_window, min_periods=lookback_window).std()
+        # Calculate rolling statistics on prices
+        rolling_mean = close_prices.rolling(window=lookback_window, min_periods=lookback_window).mean()
+        rolling_std = close_prices.rolling(window=lookback_window, min_periods=lookback_window).std()
         
-        # Z-score in log space (represents relative deviations)
-        z_score = (log_close - rolling_mean) / rolling_std
+        # Z-score based on price deviation from moving average
+        z_score = (close_prices - rolling_mean) / rolling_std
         
         # Initialize signals
-        signals = pd.Series(0, index=log_close.index, dtype=int)
+        signals = pd.Series(0, index=close_prices.index, dtype=int)
         current_position = 0
         
         for i in range(len(z_score)):

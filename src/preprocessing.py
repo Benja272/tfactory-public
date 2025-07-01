@@ -94,6 +94,58 @@ class OHLCData:
         
         return OHLCData(price_data, self.symbol, self.timeframe, is_log_space=False)
     
+    def compute_relative_movements(self, start_index: int = 0) -> dict:
+        """
+        Calculate relative movements for efficient permutation testing.
+        
+        This method calculates the movements used in bar permutation:
+        - Gap movements: open[i] - close[i-1] (overnight gaps)
+        - Intrabar movements: high/low/close relative to open
+        
+        All calculations are done in log space for numerical stability,
+        representing percentage changes in price space.
+        
+        Args:
+            start_index: Index to start calculating movements from
+            
+        Returns:
+            Dictionary with movement arrays:
+            - 'gap': Gap movements for opens (length: n_bars - 1 - start_index)
+            - 'high': High movements relative to open (length: n_bars - start_index)  
+            - 'low': Low movements relative to open (length: n_bars - start_index)
+            - 'close': Close movements relative to open (length: n_bars - start_index)
+        """
+        # Ensure we work in log space for calculations
+        if not self.is_log_space:
+            log_bars = np.log(self.data[self._OHLC_COLS].values)
+        else:
+            log_bars = self.data[self._OHLC_COLS].values
+        
+        n_bars = len(log_bars)
+        
+        if start_index >= n_bars - 1:
+            raise ValueError("start_index must be less than n_bars - 1")
+        
+        # Calculate permutation index and length
+        perm_index = start_index + 1
+        perm_n = n_bars - perm_index
+        
+        if perm_n <= 0:
+            raise ValueError("No bars available for permutation after start_index")
+        
+        # Calculate movements efficiently
+        movements = {
+            # Gap movements: open[i] - close[i-1] (for bars from perm_index onward)
+            'gap': log_bars[perm_index:, 0] - log_bars[perm_index-1:-1, 3],
+            
+            # Intrabar movements relative to open (for bars from perm_index onward)  
+            'high': log_bars[perm_index:, 1] - log_bars[perm_index:, 0],
+            'low': log_bars[perm_index:, 2] - log_bars[perm_index:, 0], 
+            'close': log_bars[perm_index:, 3] - log_bars[perm_index:, 0]
+        }
+        
+        return movements
+    
     def compute_log_returns(self, price_col: str = 'Close') -> pd.Series:
         """
         Compute log returns efficiently.
