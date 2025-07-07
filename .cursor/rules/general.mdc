@@ -16,3 +16,7 @@ Code imports should be at the top of the file, not inside any function.
 Do not define functions inside others functions
 do not code conditionals over imports, if you have to use a lib, always assume it is installed.
 Before implementing a function make sure of looking at the right files if not implemented, if not think about where does make sense to implementa that function.
+Everywhere when we use bars we should use the [preprocessing.py](mdc:src/preprocessing.py) definition of OHLCData.
+Avoid functions wrapper. Keep the code shortest possible.
+Do not use relative imports.
+Do not simplify complex statistical implementation to pass over errors, if you find a complex error needing for bigger changes ask me.

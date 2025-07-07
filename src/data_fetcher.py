@@ -12,7 +12,9 @@ import pandas as pd
 import yfinance as yf
 import ccxt
 
+# Import OHLCData from preprocessing
 from .preprocessing import OHLCData, create_ohlc_data
+
 
 
 class DataFetcher:

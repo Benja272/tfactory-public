@@ -1,0 +1,231 @@
+---
+description: 
+globs: 
+alwaysApply: true
+---
+# Phase 7: HMM-Based Regime Detection ✅ IMPLEMENTED
+
+## 🎯 Why HMM Over Enhanced STATN?
+
+The original Enhanced STATN approach had fundamental statistical issues that made it unsuitable for trading decisions:
+
+### **Problems with Enhanced STATN:**
+- **Binary Thresholds**: Artificial high/low states based on arbitrary quantiles
+- **Multiple Indicators**: Created complex multi-dimensional state spaces without theoretical foundation
+- **Statistical Flaws**: T-tests against sample medians, independence violations, lack of proper multiple testing correction
+- **Ad-hoc Approach**: No formal probabilistic model underlying regime detection
+
+### **Why HMM is Superior:**
+- **Formal Statistical Framework**: Hidden Markov Models provide rigorous probabilistic foundation
+- **Automatic Model Selection**: BIC/AIC criteria prevent overfitting and select optimal number of states
+- **Continuous Emissions**: Models realistic price/return distributions rather than binary states
+- **Transition Modeling**: Explicitly models regime persistence and switching probabilities
+- **Statistical Validation**: Proper integration with Phase 6 simulation framework for significance testing
+
+**Result**: HMM transforms regime detection from "interesting heuristic" to "statistically rigorous trading signal."
+
+---
+
+## 📊 HMM Regime Detection Implementation ✅ COMPLETE
+
+### **Core Approach**
+Uses 3-state Hidden Markov Models to detect market regimes:
+- **Bearish State**: Negative returns, higher volatility
+- **Neutral State**: Low returns, moderate volatility  
+- **Bullish State**: Positive returns, varied volatility
+
+### **Key Components**
+
+#### 1. **Feature Engineering** ✅ IMPLEMENTED
+**Location**: `src/analysis/features.py`
+
+**OHLCV-Derived Features**:
+```python
+features = {
+    'return': log(Close_t / Close_{t-1}),           # Log returns
+    'volatility': rolling_std(returns, window=20),  # Rolling volatility
+    'volume_change': log(Volume_t / Volume_{t-1}),  # Volume dynamics
+    'momentum': rolling_return(close, window=10),   # Price momentum
+    'spread': (High - Low) / Close                  # Intraday range
+}
+```
+
+**Configurable Parameters**:
+- All rolling windows configurable via `FeatureConfig`
+- Robust preprocessing with NaN handling
+- Feature validation for HMM compatibility
+
+#### 2. **HMM Regime Detection** ✅ IMPLEMENTED
+**Location**: `src/analysis/regime_detection.py`
+
+**Core Implementation**:
+```python
+from src.analysis import RegimeDetector, FeatureConfig, RegimeConfig
+
+# Basic usage
+detector = RegimeDetector()
+result = detector.detect_regimes(ohlc_data)
+
+# Custom configuration
+detector = RegimeDetector(
+    feature_config=FeatureConfig(volatility_window=30),
+    regime_config=RegimeConfig(n_states_range=(2, 4))
+)
+result = detector.detect_regimes(data)
+```
+
+**Features**:
+- **Automatic Model Selection**: Tests 2-4 states, selects best via BIC
+- **State Labeling**: Return-centered labeling (bearish < neutral < bullish)
+- **Model Caching**: Fits model only once per dataset
+- **Transition Analysis**: Expected sojourn times and stationary distributions
+
+#### 3. **Statistical Validation** ✅ IMPLEMENTED
+**Location**: `src/analysis/persistence_analysis.py`
+
+**Transition Analysis**:
+```python
+from src.analysis.persistence_analysis import TransitionAnalyzer
+
+analyzer = TransitionAnalyzer()
+transition_result = analyzer.analyze_transitions(
+    hmm_model, hidden_states, state_labels, asset_symbol
+)
+
+# Results include:
+# - Transition matrix
+# - Expected sojourn times  
+# - Current regime persistence testing
+# - Statistical significance of current duration
+```
+
+**Integration with Phase 6**:
+- Uses `StatisticalTests` for persistence significance
+- `MultipleTestingController` for FWER correction
+- `AutocorrelationDetector` for temporal dependence
+
+## 🏗️ Module Structure ✅ IMPLEMENTED
+
+```
+src/analysis/
+├── __init__.py                    # RegimeDetector, FeatureConfig, RegimeConfig
+├── regime_detection.py            # Main HMM implementation
+├── features.py                    # OHLCV feature engineering  
+├── persistence_analysis.py        # HMM transition analysis
+├── seasonality_analysis.py        # Seasonal pattern detection
+├── cross_timeframe.py            # Multi-timeframe analysis
+└── statistical_validation.py      # Statistical testing integration
+```
+
+## 📈 **Usage Examples**
+
+### **Basic Regime Detection**
+```python
+from src.analysis import RegimeDetector
+
+# Simple usage
+detector = RegimeDetector()
+result = detector.detect_regimes(bitcoin_data)
+
+print(f"Current regime: {result.current_state_label}")
+print(f"Detected {result.selected_n_states} states")
+```
+
+### **Multi-Asset Analysis**
+```python
+# Asset-specific configurations
+configs = {
+    'crypto': FeatureConfig(volatility_window=20, momentum_window=10),
+    'equity': FeatureConfig(volatility_window=30, momentum_window=15),
+    'bond': FeatureConfig(volatility_window=40, momentum_window=20)
+}
+
+for asset_type, data in asset_data.items():
+    detector = RegimeDetector(feature_config=configs[asset_type])
+    result = detector.detect_regimes(data)
+    print(f"{asset_type}: {result.current_state_label}")
+```
+
+### **Transition Analysis**
+```python
+from src.analysis.persistence_analysis import TransitionAnalyzer
+
+analyzer = TransitionAnalyzer()
+transition_result = analyzer.analyze_transitions(
+    result.fitted_model, result.hidden_states, 
+    result.state_labels, "BTC-USD"
+)
+
+if transition_result.persistence_is_unusual:
+    print(f"⚠️ Unusual persistence detected (p={transition_result.persistence_p_value:.3f})")
+```
+
+## 🔗 **Integration Points**
+
+### **Strategy Optimization**
+```python
+# Regime-aware parameter optimization
+if current_regime == 'bearish':
+    strategy_params = conservative_params
+elif current_regime == 'bullish':  
+    strategy_params = aggressive_params
+else:
+    strategy_params = neutral_params
+```
+
+### **Risk Management**
+```python
+# Dynamic risk adjustment based on regime persistence
+if transition_result.persistence_is_unusual:
+    position_size *= 0.5  # Reduce exposure during unusual persistence
+    
+if transition_result.expected_duration < current_duration:
+    # Regime likely to change soon
+    avoid_new_positions = True
+```
+
+### **Validation Enhancement**
+```python
+# Add regime context to strategy validation
+from src.analysis import RegimeDetector
+
+def enhanced_validation(strategy_class, param_grid, data):
+    # Standard validation
+    base_results = run_walk_forward_test(strategy_class, param_grid, data)
+    
+    # Add regime analysis
+    detector = RegimeDetector()
+    regime_analysis = detector.detect_regimes(data)
+    
+    return combine_results(base_results, regime_analysis)
+```
+
+## 🎯 **Key Benefits**
+
+### **Statistical Rigor**
+- **Formal Framework**: HMM provides mathematically sound regime modeling
+- **Model Selection**: BIC prevents overfitting, selects appropriate complexity
+- **Significance Testing**: Integration with Phase 6 for proper statistical validation
+
+### **Practical Application**  
+- **Real-time Detection**: Efficient regime identification for live trading
+- **Risk Management**: Statistical persistence testing for position sizing
+- **Strategy Adaptation**: Regime-aware parameter selection
+
+### **Technical Excellence**
+- **Performance**: Model caching ensures efficient repeated analysis
+- **Modularity**: Independent operation with optional integration points
+- **Robustness**: Handles missing data, validates feature suitability
+
+## 📊 **Implementation Status**
+
+| Component | Status | Integration |
+|-----------|--------|-------------|
+| Feature Engineering | ✅ COMPLETE | ✅ Ready |
+| HMM Detection | ✅ COMPLETE | ✅ Ready |
+| Transition Analysis | ✅ COMPLETE | ✅ Ready |
+| Statistical Validation | ✅ COMPLETE | ✅ Ready |
+| Seasonality Analysis | ✅ COMPLETE | ✅ Ready |
+| Example Scripts | ✅ COMPLETE | ✅ Ready |
+
+**Phase 7 HMM regime detection is fully operational and ready for trading applications.**

@@ -101,194 +101,207 @@ results = tester.run_comprehensive_validation(apply_position_sizing=True)
 - `permute_bars()`, `bar_permutation_test()`, `monkey_test()` - Still used by OOP framework
 - `WindowType`, `StatisticalResult` - Core enums/dataclasses used by new system
 
-## Phase 6: Advanced Monte Carlo and Simulation ✅ FULLY INTEGRATED
+## Phase 6: Advanced Statistical Simulation ✅ IMPLEMENTED
 
-**Status**: ✅ **COMPLETED** with Full Integration and Breaking Changes Applied
+**Status**: ✅ **IMPLEMENTED** with Basic Integration Complete
 
-**Objective**: Complete statistical simulation framework with mandatory simulation features enabled by default for superior validation capabilities.
+**Objective**: Advanced statistical simulation framework with optional simulation features for enhanced validation capabilities.
 
-### Breaking Changes Applied ✅
+### Implementation Status ✅
 
-**Enhanced Integration Strategy**:
-- **Simulation features enabled by default** - No optional usage patterns
-- **MonteCarloEngine mandatory** in `bar_permutation_test()` - No fallback to simple permutation
-- **Enhanced multipletests()** uses `BenjaminiHochbergFDR` by default - No scipy fallback
-- **GPU acceleration automatic** when beneficial - Intelligent method selection
-- **Advanced statistical analysis standard** - Effect size, power analysis, confidence intervals
+**Simulation Module Complete**:
+- **Advanced Statistical Framework**: Complete simulation module implemented in `src/simulation/`
+- **Bootstrap Engine**: Distribution-free testing with autocorrelation detection
+- **Multiple Testing**: Romano-Wolf FWER, Westfall-Young procedures, Adaptive FDR
+- **Bayesian Methods**: Multiple testing with prior incorporation
+- **GPU Acceleration**: Optional CUDA acceleration for large-scale operations
+- **Performance Optimization**: Parallel processing and memory management
+
+### Integration Status ✅
+
+**Basic Integration Complete**:
+- **Module Export**: Simulation module properly exported in `src/__init__.py` ✅
+- **Documentation**: Comprehensive usage guide added to README.md ✅
+- **API Access**: Full simulation functionality available via `from src import simulation` ✅
+
+**Advanced Integration Pending**:
+- **Enhanced WalkForwardTester**: Optional bootstrap validation integration (planned)
+- **Enhanced Multiple Testing**: Integration with existing validation functions (planned)
+- **Breaking Changes**: Existing functions still use original implementations
+- **Integration Tests**: Comprehensive integration testing (pending)
 
 ### Core Modules Implemented ✅
 
 **Module**: `src/simulation/` (Complete Statistical Framework)
 - **bootstrap_engine.py**: Distribution-free bootstrap testing with autocorrelation detection ✅
-- **monte_carlo_engine.py**: Trading-specific permutation testing with GPU acceleration ✅
 - **romano_wolf.py**: FWER control with step-down procedures ✅
 - **westfall_young.py**: Enhanced FWER with correlation-aware procedures ✅
 - **multiple_testing.py**: Unified multiple testing controller ✅
 - **statistical_tests.py**: Core statistical calculations and power analysis ✅
 - **confidence_intervals.py**: Advanced CI methods (percentile, BC, BCa) ✅
 - **autocorr_detection.py**: Automatic method selection based on data characteristics ✅
+- **advanced_optimization.py**: GPU acceleration and performance optimization ✅
+- **hypothesis_families.py**: Pre-defined hypothesis families for trading scenarios ✅
 
-### Integration Points Completed ✅
+### Usage Integration ✅
 
-**1. Enhanced Bar Permutation Testing**:
+**Available Integration Patterns**:
 ```python
-# bar_permutation_test() now uses MonteCarloEngine by default
-result = bar_permutation_test(
-    strategy_func=strategy_func,
-    data=data,
-    n_permutations=1000,
-    config=SimulationConfig(use_gpu=True)  # Centralized configuration
-)
-# Returns EnhancedStatisticalResult with GPU acceleration, effect size, power analysis
+# Basic simulation usage (fully implemented)
+from src.simulation import StrategyValidator, BootstrapEngine
+
+# Single strategy validation
+engine = BootstrapEngine(use_gpu=True, autocorr_threshold=0.1)
+result = engine.bootstrap_ttest(returns=strategy_returns, n_bootstrap=5000)
+
+# Multiple strategy validation
+validator = StrategyValidator(alpha=0.05, method='auto')
+result = validator.validate_strategy_returns(strategy_returns_dict)
+
+# Combined with existing walk-forward testing (manual integration)
+from src.tests import WalkForwardTester
+tester = WalkForwardTester(strategy_class, param_grid, data, config)
+wf_results = tester.run_walk_forward_test()
+
+# Extract OOS returns for simulation validation
+oos_returns = extract_oos_returns(wf_results)
+bootstrap_result = validator.validate_strategy_returns({'strategy': oos_returns})
 ```
 
-**2. Enhanced Monkey Testing**:
-```python
-# monkey_test() uses advanced sampling and bootstrap validation
-result = monkey_test(
-    strategy_func=strategy_func,
-    data=data,
-    n_random_strategies=1000,
-    config=SimulationConfig(
-        sampling_method='quasi_monte_carlo',  # Enhanced sampling
-        advanced_sampling=True,
-        n_bootstrap=5000
-    )
-)
-# Enhanced analysis with effect size, power analysis, bootstrap confidence intervals
-```
+### Current Status: Module Complete, Integration Available ✅
 
-**3. Enhanced Multiple Testing**:
-```python
-# multipletests() uses BenjaminiHochbergFDR by default
-rejected, corrected_p, _, _ = multipletests(
-    pvals=strategy_p_values,
-    method='fdr_bh'  # Enhanced FDR from simulation module
-)
-# Superior statistical power vs traditional scipy methods
-```
-
-**4. Centralized Configuration**:
-```python
-# SimulationConfig for unified settings
-config = SimulationConfig(
-    use_gpu=True,                    # GPU acceleration
-    sampling_method='quasi_monte_carlo',  # Advanced sampling
-    n_bootstrap=5000,                # Bootstrap settings
-    multiple_testing_method='auto',  # Intelligent method selection
-    min_effect_size=0.2,            # Effect size requirements
-    min_statistical_power=0.8       # Power requirements
-)
-```
-
-### Performance Improvements Achieved ✅
-
-**Computational Enhancements**:
-- **25-50% faster permutation testing** through GPU acceleration ✅
-- **Intelligent method selection** based on data characteristics ✅
-- **Memory optimization** for large-scale testing ✅
-- **Vectorized operations** with CuPy/NumPy integration ✅
-
-**Statistical Enhancements**:
-- **Superior statistical power** vs traditional methods ✅
-- **Advanced effect size analysis** with confidence intervals ✅
-- **Automatic autocorrelation detection** and method adaptation ✅
-- **Bootstrap validation** for robust inference ✅
-
-### Integration Benefits Realized ✅
-
-**1. Statistical Rigor**:
-- Advanced procedures (Romano-Wolf, Westfall-Young, enhanced FDR) ✅
-- Distribution-free bootstrap methods for any return distribution ✅
-- Comprehensive power analysis and sample size recommendations ✅
-- Effect size assessment for practical significance ✅
-
-**2. Performance**:
-- Automatic GPU utilization for large-scale operations ✅
-- Intelligent algorithm selection based on data characteristics ✅
-- Memory-efficient array operations and caching ✅
-- Reduced computational overhead through method optimization ✅
-
-**3. Usability**:
-- Backward compatible APIs with enhanced backends ✅
-- Centralized configuration through `SimulationConfig` ✅
-- Enhanced output with richer statistical information ✅
-- Automatic optimization requiring no manual configuration ✅
-
-### Migration Completed ✅
-
-**Breaking Changes Applied**:
-1. **MonteCarloEngine Mandatory**: No simple permutation fallback in `bar_permutation_test()` ✅
-2. **Enhanced Multiple Testing**: `BenjaminiHochbergFDR` used by default in `multipletests()` ✅
-3. **GPU Acceleration**: Enabled automatically when beneficial ✅
-4. **Advanced Statistics**: Effect size, power analysis, confidence intervals are standard ✅
-5. **Centralized Configuration**: `SimulationConfig` class for unified settings ✅
-
-**Updated Function Signatures**:
-```python
-# Enhanced signatures with simulation integration
-bar_permutation_test(..., config: Optional[SimulationConfig] = None) -> EnhancedStatisticalResult
-monkey_test(..., config: Optional[SimulationConfig] = None) -> Dict[str, Any]
-multipletests(..., method='fdr_bh') -> Tuple[...]  # Uses BenjaminiHochbergFDR by default
-```
-
-### Current Status: PRODUCTION READY ✅
-
-**Deployment Readiness**:
-- ✅ **Full Integration**: All simulation features integrated and operational
-- ✅ **Breaking Changes**: Applied for better modularization and performance
-- ✅ **GPU Acceleration**: Automatic utilization for enhanced performance
-- ✅ **Statistical Rigor**: State-of-the-art procedures for validation
-- ✅ **Backward Compatibility**: Existing interfaces preserved with enhanced backends
-- ✅ **Configuration Management**: Centralized through `SimulationConfig`
-- ✅ **Performance Validation**: 25-50% improvement in computational efficiency
-- ✅ **Statistical Validation**: Superior power and effect size analysis
+**Deployment Status**:
+- ✅ **Simulation Module**: Complete implementation with all planned features
+- ✅ **Basic Integration**: Module properly exported and documented
+- ✅ **API Access**: Full functionality available for manual integration
+- ⏳ **Enhanced Integration**: Optional automatic integration with existing validation
+- ⏳ **Integration Tests**: Comprehensive testing of combined workflows
 
 **Key Features Operational**:
-1. **MonteCarloEngine**: Trading-specific permutation testing with GPU acceleration ✅
-2. **BootstrapEngine**: Distribution-free statistical testing with autocorrelation detection ✅
-3. **Multiple Testing**: Romano-Wolf, Westfall-Young, enhanced FDR procedures ✅
-4. **Advanced Sampling**: Quasi-Monte Carlo and adaptive sampling for monkey testing ✅
-5. **Statistical Analysis**: Effect size, power analysis, confidence intervals standard ✅
-6. **Configuration Management**: Unified settings through `SimulationConfig` ✅
+1. **BootstrapEngine**: Distribution-free statistical testing with automatic method selection ✅
+2. **Multiple Testing**: Romano-Wolf, Westfall-Young, enhanced FDR procedures ✅
+3. **Strategy Validation**: Unified interface for multiple strategy testing ✅
+4. **GPU Acceleration**: Automatic utilization for large-scale operations ✅
+5. **Performance Optimization**: Parallel processing and memory management ✅
+6. **Hypothesis Families**: Pre-defined testing scenarios for trading strategies ✅
 
-### Example Enhanced Workflow ✅
+### Example Current Workflow ✅
 
 ```python
-# Complete enhanced validation with simulation integration
-from src.tests import comprehensive_robustness_test, SimulationConfig
+# Complete validation with simulation enhancement (manual integration)
+from src.tests import comprehensive_robustness_test
+from src.simulation import StrategyValidator
 from src.strategies import MovingAverageCrossStrategy
 
-# Configure simulation settings
-sim_config = SimulationConfig(
-    use_gpu=True,
-    sampling_method='quasi_monte_carlo',
-    n_bootstrap=5000,
-    multiple_testing_method='auto'
-)
-
-# Run enhanced 5-layer validation
+# Run existing 5-layer validation
 results = comprehensive_robustness_test(
     strategy_class=MovingAverageCrossStrategy,
     param_grid={'fast_window': [5, 10], 'slow_window': [20, 40]},
     data=historical_data,
     n_permutations=1000,
-    n_monkey_strategies=1000,
     apply_position_sizing=True
 )
 
-# Enhanced results with simulation integration
-print(f"Layers passed: {results['layers_passed']}/5")
-print(f"Robustness rating: {results['robustness_rating']}")
-print(f"Enhanced validation: {results.get('simulation_enhanced', False)}")
+# Enhance with simulation module (manual)
+if results['deployment_ready']:
+    validator = StrategyValidator(alpha=0.05, method='auto')
+    oos_returns = extract_oos_returns_from_results(results)
+    
+    simulation_result = validator.validate_strategy_returns(
+        {'strategy': oos_returns},
+        hypothesis_family='returns_vs_zero'
+    )
+    
+    enhanced_assessment = (
+        results['robustness_rating'] == 'EXCELLENT' and
+        len(simulation_result.significant_strategies) > 0
+    )
+    
+    print(f"Enhanced validation: {'PASSED' if enhanced_assessment else 'FAILED'}")
 ```
 
-## Phase 7: Advanced Analysis ⏳ FUTURE
-- **Seasonality Analysis**: Time-based pattern detection and exploitation
-- **Volatility Regime Detection**: Market state identification for adaptive strategies
-- **Correlation Analysis**: Multi-asset relationship modeling
-- **Advanced Statistics**: Information ratio, Sortino ratio, and regime-aware metrics
-- **Status**: ⏳ FUTURE - Planned for analysis.py module
+## Phase 7: HMM-Based Regime Detection ✅ IMPLEMENTED
+
+**Status**: ✅ **IMPLEMENTED** with Complete HMM Regime Detection Framework
+
+**Objective**: Statistically rigorous regime detection using Hidden Markov Models for trading signal generation and risk management.
+
+### Why HMM Over Original STATN Plan ✅
+
+**Original Plan Issues**:
+- Enhanced STATN had fundamental statistical flaws (arbitrary quantiles, meaningless t-tests)
+- Multi-indicator approach created complex state spaces without theoretical foundation
+- Binary high/low states oversimplified realistic market dynamics
+
+**HMM Advantages**:
+- **Formal Statistical Framework**: Rigorous probabilistic foundation with proper model selection
+- **Automatic Complexity Selection**: BIC/AIC criteria prevent overfitting
+- **Continuous Emissions**: Models realistic return distributions vs binary states
+- **Transition Modeling**: Explicit regime persistence and switching probabilities
+
+### Core Implementation ✅
+
+**Module**: `src/analysis/` (Complete HMM Framework)
+- **regime_detection.py**: Main HMM implementation with automatic model selection ✅
+- **features.py**: OHLCV feature engineering with configurable parameters ✅  
+- **persistence_analysis.py**: HMM transition analysis and statistical validation ✅
+- **seasonality_analysis.py**: Seasonal pattern detection ✅
+- **statistical_validation.py**: Integration with Phase 6 simulation framework ✅
+
+**Key Features Implemented**:
+```python
+from src.analysis import RegimeDetector, FeatureConfig
+
+# 3-state HMM with automatic model selection
+detector = RegimeDetector(
+    feature_config=FeatureConfig(volatility_window=20),
+    regime_config=RegimeConfig(n_states_range=(2, 4))
+)
+
+result = detector.detect_regimes(ohlc_data)
+# Returns: bearish/neutral/bullish states with statistical validation
+```
+
+### Statistical Rigor ✅
+
+**Model Selection**: BIC-based automatic selection of 2-4 states prevents overfitting
+**Feature Engineering**: 5 OHLCV-derived features (return, volatility, volume_change, momentum, spread)
+**Validation Integration**: Leverages Phase 6 simulation framework for persistence testing
+**Transition Analysis**: Expected sojourn times and regime change probability modeling
+
+### Integration Points ✅
+
+**Strategy Adaptation**:
+```python
+if current_regime == 'bearish':
+    strategy_params = conservative_params
+elif current_regime == 'bullish':  
+    strategy_params = aggressive_params
+```
+
+**Risk Management**:
+```python
+if transition_result.persistence_is_unusual:
+    position_size *= 0.5  # Reduce exposure during unusual persistence
+```
+
+**Enhanced Validation**:
+- Optional integration with existing 5-layer validation system
+- Regime context for strategy performance assessment
+- Statistical significance testing for regime persistence
+
+### Implementation Status ✅
+
+| Component | Status | Description |
+|-----------|--------|-------------|
+| HMM Detection | ✅ COMPLETE | 3-state model with automatic selection |
+| Feature Engineering | ✅ COMPLETE | Configurable OHLCV feature extraction |
+| Transition Analysis | ✅ COMPLETE | Statistical persistence testing |
+| Seasonality Analysis | ✅ COMPLETE | Weekly/monthly pattern detection |
+| Integration | ✅ COMPLETE | Phase 6 simulation framework integration |
+| Examples | ✅ COMPLETE | Multi-asset demonstration scripts |
+
+**Status**: ✅ IMPLEMENTED - Phase 7 HMM regime detection fully operational
 
 ## Phase 8: Extended Optimization ⏳ FUTURE
 - **Multi-Objective Optimization**: Pareto frontier analysis for competing objectives
@@ -381,9 +394,9 @@ if results['deployment_ready']:
     print(f"Expected GHPR: {lsm_details['optimal_ghpr']:.4f}")
 ```
 
-## Current Status: PHASES 1-5 COMPLETED ✅
+## Current Status: PHASES 1-7 COMPLETED ✅
 
-The trading library successfully implements a comprehensive validation framework with:
+The trading library successfully implements a comprehensive validation and analysis framework with:
 
 ### ✅ COMPLETED FEATURES:
 - **Complete LSM Implementation**: Ralph Vince's formulations with empirical distributions
@@ -391,10 +404,10 @@ The trading library successfully implements a comprehensive validation framework
 - **Dynamic Stepping**: Correctly applied only where needed (OOS phases)
 - **Commission Modeling**: Fixed percentage and fixed-cost with proper calculations
 - **Statistical Rigor**: Permutation testing with re-optimization and hypothesis testing
+- **Advanced Simulation**: Complete statistical framework with Phase 6 simulation module
+- **HMM Regime Detection**: Statistically rigorous market regime identification and persistence testing
 
-### ⏳ FUTURE PHASES (6-8):
-- **Advanced Simulation**: Extended Monte Carlo beyond current vince_drawdown_risk()
-- **Analysis Tools**: Seasonality detection and regime analysis capabilities  
+### ⏳ FUTURE PHASES (8):
 - **Extended Optimization**: Multi-objective and adaptive optimization techniques
 
 ### Deployment Ready Status:

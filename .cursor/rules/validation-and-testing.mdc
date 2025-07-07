@@ -3,24 +3,24 @@ description: Validation and Robustness Testing Framework
 globs: 
 alwaysApply: false
 ---
-# Validation and Robustness Testing Framework ✅ UPDATED FOR OOP + SIMULATION INTEGRATION
+# Validation and Robustness Testing Framework ✅ UPDATED FOR OOP + SIMULATION AVAILABLE
 
-## 5-Layer Validation System ✅ UPDATED - OBJECT-ORIENTED IMPLEMENTATION + SIMULATION ENHANCEMENT
+## 5-Layer Validation System ✅ UPDATED - OBJECT-ORIENTED IMPLEMENTATION + SIMULATION AVAILABLE
 
 ### New Architecture: WalkForwardTester Class ✅ IMPLEMENTED + SIMULATION READY
 
 **Location**: `src/walk_forward.py` - Comprehensive walk-forward testing infrastructure
-**Enhancement**: `src/simulation/` - Advanced statistical validation capabilities
+**Enhancement**: `src/simulation/` - Advanced statistical validation capabilities available for manual integration
 
 **Design Philosophy**: 
 - **Single comprehensive class** handling all validation layers
 - **Intelligent caching** to eliminate computational redundancy
 - **Configuration objects** for flexible parameter management
-- **Simulation integration** for enhanced statistical rigor
+- **Simulation module available** for manual integration with enhanced statistical rigor
 - **Breaking change** from functional to OOP approach for better performance
 
 ```python
-# ENHANCED: Object-oriented approach with simulation integration
+# Object-oriented approach with simulation module available for manual integration
 from src.walk_forward import WalkForwardTester, WalkForwardConfig, PositionSizingConfig
 from src.simulation import StrategyValidator, MultipleTestingController
 
@@ -42,49 +42,51 @@ sizing_config = PositionSizingConfig(
     car_confidence=0.95
 )
 
-# Initialize tester with caching and optional simulation enhancement
+# Initialize tester with caching
 tester = WalkForwardTester(
     strategy_class=MovingAverageCrossStrategy,
     param_grid=param_grid,
     data=historical_data,
     config=config,
     sizing_config=sizing_config,
-    enable_caching=True,  # Cache optimization results, backtests, trade returns
-    enable_bootstrap_validation=True  # NEW: Optional simulation enhancement
+    enable_caching=True  # Cache optimization results, backtests, trade returns
 )
 
-# Run all validation layers with shared computation + simulation
+# Run standard validation layers
 results = tester.run_comprehensive_validation(
     apply_position_sizing=True,
     run_permutation_tests=True,
-    n_permutations=1000,
-    use_simulation_testing=True  # NEW: Enhanced statistical validation
+    n_permutations=1000
 )
+
+# Manual simulation enhancement (available)
+if results['deployment_ready']:
+    validator = StrategyValidator(alpha=0.05, method='auto')
+    oos_returns = extract_oos_returns_from_results(results)
+    simulation_result = validator.validate_strategy_returns(
+        {'strategy': oos_returns},
+        hypothesis_family='returns_vs_zero'
+    )
 ```
 
-### Performance Optimizations ✅ IMPLEMENTED + SIMULATION READY
+### Performance Optimizations ✅ IMPLEMENTED + SIMULATION AVAILABLE
 
 **Computational Efficiency Gains**:
 - **~50% faster** execution by eliminating redundant backtests ✅
 - **~30% memory reduction** through intelligent result sharing ✅
 - **Single-pass optimization** for all validation layers ✅
 - **Cached trade returns** reused across permutation and position sizing tests ✅
-- **Optional simulation enhancement** with < 5% overhead when disabled ✅
+- **Simulation module available** for enhanced statistical validation (manual integration) ✅
 
 **Enhanced Caching Strategy**:
 ```python
 class WalkForwardTester:
-    def __init__(self, ..., enable_bootstrap_validation: bool = False):
-        # Existing cached data for reuse across validation layers
+    def __init__(self, ...):
+        # Cached data for reuse across validation layers
         self._optimization_cache = {}      # Period -> OptimizationResult
         self._backtest_cache = {}          # (Period, Params) -> BacktestResult  
         self._trade_returns_cache = {}     # Period -> List[float]
         self._accumulated_returns = []     # Progressive accumulation
-        
-        # NEW: Optional simulation enhancement
-        self.enable_bootstrap_validation = enable_bootstrap_validation
-        if enable_bootstrap_validation:
-            self.validator = StrategyValidator(alpha=0.05, method='auto')
         
     def _run_period_optimization(self, period_idx):
         """Run optimization once, cache results for reuse"""
@@ -94,14 +96,6 @@ class WalkForwardTester:
         
     def _collect_trade_returns(self, period_idx):
         """Collect trade returns once, reuse for position sizing"""
-        
-    def _enhance_with_simulation(self, results):
-        """NEW: Optional simulation enhancement"""
-        if self.enable_bootstrap_validation:
-            oos_returns = self._extract_oos_returns(results)
-            bootstrap_result = self.validator.validate_returns(oos_returns)
-            results.bootstrap_validation = bootstrap_result
-        return results
 ```
 
 ### 1. In-Sample Optimization ✅ 
@@ -110,39 +104,39 @@ class WalkForwardTester:
 - **Caching**: Optimization results cached for reuse in later validation layers
 - **Method**: Grid search with logarithmic returns, no dynamic stepping
 - **Enhancement**: Results stored in `._optimization_cache` for efficiency
-- **Simulation Ready**: Can be enhanced with bootstrap confidence intervals
+- **Simulation Available**: Can be enhanced manually with bootstrap confidence intervals
 
 ### 2. In-Sample Permutation Test ✅ (Phase 1 Filter)
 - **Implementation**: `tester.run_bar_permutation_test()` method
 - **Caching**: Reuses cached optimization results, caches permuted optimizations
 - **Re-optimization**: For each permuted dataset, re-run optimization using cached baseline
 - **Enhancement**: Sophisticated bar permutation with trend preservation options
-- **Simulation Ready**: Can use simulation module's permutation testing enhancements
+- **Simulation Available**: Can use simulation module's permutation testing enhancements manually
 
 ### 3. Walk-Forward Testing ✅ 
 - **Implementation**: `tester.run_walk_forward_test()` method
 - **Caching**: Core method that populates all caches for subsequent validation layers
 - **Dynamic Stepping**: Enabled for OOS testing phases
 - **Enhancement**: Single-pass execution that prepares data for all subsequent tests
-- **Simulation Integration**: Bootstrap validation of OOS returns available
+- **Simulation Available**: Bootstrap validation of OOS returns can be applied manually
 
 ### 4. Walk-Forward Permutation ✅ (Phase 2 Robustness)
 - **Implementation**: `tester.run_walk_forward_permutation()` method
 - **Caching**: Reuses cached OOS data, signals, and optimization results
 - **Efficiency**: No redundant signal generation or parameter optimization
 - **Enhancement**: Direct permutation of cached OOS data
-- **Simulation Ready**: Enhanced with Romano-Wolf/Westfall-Young multiple testing
+- **Simulation Available**: Enhanced with Romano-Wolf/Westfall-Young multiple testing (manual)
 
 ### 5. Walk-Forward Position Sizing ✅ ENHANCED
 - **Implementation**: `tester.run_position_sizing_validation()` method
 - **Caching**: Reuses accumulated trade returns from walk-forward cache
 - **Integration**: Seamless integration with cached walk-forward results
 - **Enhancement**: No redundant trade return collection or backtest execution
-- **Simulation Integration**: Bootstrap validation of position sizing effectiveness
+- **Simulation Available**: Bootstrap validation of position sizing effectiveness (manual)
 
-## Enhanced Configuration Management ✅ IMPLEMENTED + SIMULATION OPTIONS
+## Enhanced Configuration Management ✅ IMPLEMENTED
 
-### WalkForwardConfig Dataclass ✅ ENHANCED
+### WalkForwardConfig Dataclass ✅ IMPLEMENTED
 ```python
 @dataclass
 class WalkForwardConfig:
@@ -164,12 +158,6 @@ class WalkForwardConfig:
     n_permutations: int = 1000
     preserve_trend: bool = False
     
-    # NEW: Simulation integration options
-    enable_bootstrap_validation: bool = False
-    bootstrap_n_resamples: int = 5000
-    bootstrap_method: str = 'auto'  # 'auto', 'simple', 'block', 'stationary'
-    multiple_testing_method: str = 'auto'  # 'romano_wolf', 'westfall_young', 'fdr_bh'
-    
     def update(self, **kwargs):
         """Allow runtime configuration updates"""
         for key, value in kwargs.items():
@@ -177,7 +165,7 @@ class WalkForwardConfig:
                 setattr(self, key, value)
 ```
 
-### PositionSizingConfig Dataclass ✅
+### PositionSizingConfig Dataclass ✅ IMPLEMENTED
 ```python
 @dataclass  
 class PositionSizingConfig:
@@ -199,73 +187,63 @@ class PositionSizingConfig:
         """Allow runtime configuration updates"""
 ```
 
-## Enhanced WalkForwardTester Methods ✅ IMPLEMENTED + SIMULATION INTEGRATION
+### Manual Simulation Integration Available ✅
 
-### Comprehensive Validation ✅ ENHANCED
+The simulation module can be used manually alongside the existing validation framework:
+
+```python
+# Standard validation
+tester = WalkForwardTester(strategy_class, param_grid, data, config, sizing_config)
+results = tester.run_comprehensive_validation()
+
+# Manual simulation enhancement
+from src.simulation import StrategyValidator, BootstrapEngine
+
+# Bootstrap validation of strategy returns
+engine = BootstrapEngine(use_gpu=True, autocorr_threshold=0.1)
+oos_returns = extract_oos_returns_from_results(results)
+bootstrap_result = engine.bootstrap_ttest(returns=oos_returns, n_bootstrap=5000)
+
+# Multiple strategy testing
+validator = StrategyValidator(alpha=0.05, method='romano_wolf')
+strategy_results = {'strategy': oos_returns}
+validation_result = validator.validate_strategy_returns(strategy_results)
+```
+
+## Enhanced WalkForwardTester Methods ✅ IMPLEMENTED
+
+### Comprehensive Validation ✅ IMPLEMENTED
 ```python
 def run_comprehensive_validation(
     self,
     apply_position_sizing: bool = True,
     run_permutation_tests: bool = True,
-    use_simulation_testing: bool = False,  # NEW: Optional simulation enhancement
     **test_overrides
 ) -> ComprehensiveResults:
     """
-    Run all 5 validation layers with optimal computational efficiency + simulation.
+    Run all 5 validation layers with optimal computational efficiency.
     
     Process:
     1. Single-pass walk-forward execution with full caching
     2. Reuse cached results for permutation tests
     3. Apply position sizing to cached trade returns
-    4. Optional: Enhance with simulation module statistical testing
-    5. Generate comprehensive robustness assessment
+    4. Generate comprehensive robustness assessment
     
     Returns:
-        ComprehensiveResults with all validation layers + optional simulation
+        ComprehensiveResults with all validation layers
     """
     
-    # Run core validation layers
+    # Run core validation layers with caching
     results = self._run_core_validation_layers(
         apply_position_sizing=apply_position_sizing,
         run_permutation_tests=run_permutation_tests,
         **test_overrides
     )
     
-    # NEW: Optional simulation enhancement
-    if use_simulation_testing:
-        results = self._enhance_with_simulation_testing(results)
-    
-    return results
-
-def _enhance_with_simulation_testing(self, results: ComprehensiveResults) -> ComprehensiveResults:
-    """Enhance validation results with simulation module testing."""
-    
-    # Bootstrap validation of OOS returns
-    if self.enable_bootstrap_validation:
-        oos_returns = self._extract_oos_returns(results.walk_forward_results)
-        bootstrap_result = self.validator.validate_returns(
-            returns=oos_returns,
-            n_bootstrap=self.config.bootstrap_n_resamples,
-            method=self.config.bootstrap_method
-        )
-        results.bootstrap_validation = bootstrap_result
-    
-    # Multiple testing enhancement for strategy comparisons
-    if hasattr(results, 'multiple_strategies') and len(results.multiple_strategies) > 1:
-        controller = MultipleTestingController(
-            alpha=self.config.alpha,
-            method=self.config.multiple_testing_method
-        )
-        mt_result = controller.control_error_rate(
-            test_statistics=None,  # Will compute from strategy returns
-            hypothesis_descriptions=[f"Strategy_{i}" for i in range(len(results.multiple_strategies))]
-        )
-        results.multiple_testing_result = mt_result
-    
     return results
 ```
 
-### Individual Validation Methods ✅ ENHANCED
+### Individual Validation Methods ✅ IMPLEMENTED
 ```python
 def run_walk_forward_test(self) -> WalkForwardResults:
     """Core walk-forward testing with caching for subsequent tests"""
@@ -281,16 +259,9 @@ def run_position_sizing_validation(self, **overrides) -> PositionSizingResults:
     
 def run_monkey_test(self, **overrides) -> MonkeyTestResults:
     """Optional monkey test using cached baseline performance"""
-
-# NEW: Simulation-enhanced methods
-def run_bootstrap_validation(self, **overrides) -> BootstrapValidationResults:
-    """Bootstrap validation using simulation module"""
-    
-def run_multiple_testing_correction(self, strategy_results: List, **overrides) -> MultipleTestingResults:
-    """Multiple testing correction for strategy comparisons"""
 ```
 
-### Cache Management ✅ ENHANCED
+### Cache Management ✅ IMPLEMENTED
 ```python
 def clear_cache(self):
     """Clear all cached results to free memory"""
@@ -301,18 +272,6 @@ def get_cache_stats(self) -> Dict[str, Any]:
 @property
 def accumulated_trade_returns(self) -> List[float]:
     """Access accumulated trade returns from cache"""
-    
-@property
-def period_results(self) -> List[PeriodResult]:
-    """Access detailed period-by-period results"""
-
-# NEW: Simulation cache management
-@property 
-def bootstrap_cache(self) -> Dict[str, Any]:
-    """Access bootstrap validation cache"""
-    
-def clear_simulation_cache(self):
-    """Clear simulation-specific cached results"""
 ```
 
 ## Enhanced Statistical Tests ✅ UPDATED + SIMULATION INTEGRATION

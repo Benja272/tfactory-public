@@ -12,7 +12,6 @@ import warnings
 import numpy as np
 import pandas as pd
 
-# Conditional imports for type checking to avoid circular imports
 from ..preprocessing import OHLCData
 
 # Try to import CuPy for GPU acceleration

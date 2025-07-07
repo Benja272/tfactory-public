@@ -20,9 +20,28 @@ Phase 3: Enhanced LSM Position Sizing ✅
 
 Phase 5: Comprehensive Testing Framework ✅
 - Unified Tester class with intelligent caching
-- Walk-forward testing with permutation validation
-- Position sizing validation with empirical distributions
-- Statistical robustness testing framework
+- Walk-forward testing with position sizing integration
+- Enhanced permutation testing (bar and block permutation)
+- Comprehensive validation with automated assessment
+- Configuration-driven testing pipeline
+
+Phase 6: Advanced Statistical Simulation ✅
+- Bootstrap engine with autocorrelation detection and GPU acceleration
+- Romano-Wolf FWER control and Benjamini-Hochberg FDR procedures
+- Westfall-Young enhanced FWER with correlation-aware resampling
+- Bayesian multiple testing with prior incorporation
+- Adaptive FDR procedures and hypothesis family management
+- Statistical power analysis and confidence interval methods
+
+Phase 7.1: Core STATN Implementation ✅
+- Enhanced STATN (Stationarity Analysis) for regime detection
+- Multi-indicator analysis: trend, volatility, momentum, mean-reversion
+- Binary state classification with quantile thresholds
+- Regime change detection and persistence distribution analysis
+- Integration with existing OHLC data pipeline
+
+Current Status: Phase 7.1 Complete
+Next: Phase 7.2 (Statistical Validation), Phase 7.3 (Seasonality Analysis)
 """
 
 # Core Infrastructure
@@ -61,7 +80,7 @@ from .tester import (
 
 # Module imports for easy access
 from . import data_fetcher, preprocessing, strategies, optimization
-from . import position_sizing, metrics, backtest, tester, simulation
+from . import position_sizing, metrics, backtest, tester, simulation, analysis
 
 __version__ = "0.3.1"
 __author__ = "Trading Factory"
@@ -96,5 +115,11 @@ __all__ = [
     "WalkForwardResults", "PermutationResults", "WalkForwardPermutationResults",
     "PositionSizingResults", "MonkeyTestResults", "ComprehensiveResults",
     "monkey_test", "multipletests", "SimulationConfig",
-    "StatisticalResult", "EnhancedStatisticalResult"
+    "StatisticalResult", "EnhancedStatisticalResult",
+    
+    # Advanced statistical simulation (Phase 6)
+    "simulation",
+    
+    # Advanced analysis framework - Phase 7.1
+    "analysis",
 ] 

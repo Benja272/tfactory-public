@@ -1,0 +1,72 @@
+---
+description: 
+globs: 
+alwaysApply: false
+---
+Great — I’ll evaluate whether the statistical tests in your regime and seasonality modules are conceptually and practically appropriate for real-time trading decisions (e.g., filtering or disabling strategies), especially on daily and weekly timeframes. I’ll focus on robustness, bias reduction, and interpretability under live trading constraints.
+
+I’ll let you know once the evaluation is complete.
+
+
+# Persistence Analysis (Regime Durations)
+
+The persistence module computes summary statistics and runs multiple tests on regime-duration sequences (e.g. up/down trend lengths).  It fits linear trends and conducts a Shapiro–Wilk normality test, a one-sample *t*-test (mean vs. median), and a two-sample Mann–Whitney *U* test (recent vs. historical durations).  **Strengths:** using nonparametric tests (Mann–Whitney) and bootstrapped effect sizes provides some robustness.  They record effect sizes (Z/√N for the U-test) and use percentile changes for recent vs. historical.  Also, the anomaly rules (e.g. high σ/mean or 3σ outliers) flag extreme cases.  **Weaknesses & Assumptions:** The *t*-test against the sample’s own median is conceptually questionable (mean vs. median of the same data) and not a standard test; it assumes normality (or large *n* by CLT) which is unlikely with small regime counts (often only a few dozen).  In fact, Shapiro–Wilk is recommended only for small sample sizes (<50); using it at *n*≥8 may lack power or mislead with skewed data.  The Mann–Whitney U test requires independent samples, an assumption that may fail if regimes cluster or persistence is autocorrelated.  Likewise, the linear-trend regression on durations assumes uncorrelated residuals.  None of these tests account for intra-series dependence, so serial correlation (common in time series) could invalidate the *p*-values.
+
+In practice, regime durations are few and may not be i.i.d., so *p*-values should be interpreted cautiously.  The code does not apply any multiple-test correction when comparing many indicators or states, so false positives can accumulate.  (The separate statistical validation module later does use Romano–Wolf for multiplicity, but the persistence analyzer itself flags each test individually.)  **Recommendation:** Replace or supplement the one-sample *t*-test with a more meaningful baseline (e.g. test against an external target or theoretical expectation). Ensure independence or use time-series resampling (e.g. block bootstrap) when autocorrelation is present.  Emphasize effect sizes and confidence intervals over raw *p*-values.  Consider applying corrections (e.g. Bonferroni or Holm) if testing many states to control false alarms.
+
+# Seasonality Analysis
+
+The seasonality module groups regime data by time-of-week or month and applies Kruskal–Wallis tests to detect differences.  For example, it tests if the distribution of regime durations (or change counts) differs by weekday or month.  **Strengths:** Kruskal–Wallis is a nonparametric ANOVA equivalent that does not assume normality.  The code collects at least 10 observations per season and computes eta-squared effect sizes for H-statistics.  This is a reasonable approach to find seasonality without assuming normal errors.
+
+**Weaknesses & Assumptions:** Kruskal–Wallis assumes *independent* groups and similar distributional shapes.  In a time-series, “week” or “day-of-week” groups are not strictly independent – returns and regime events today are correlated with yesterday/tomorrow.  Serial dependence or calendar clustering (e.g. volatility holidays) can bias KW results.  Also, KW requires ≈5–10 samples per group for validity; weekly data may have \~50–250 points per weekday, but monthly or week-of-month bins may be small.  If some days have far fewer data (e.g. short months), results can be unstable.  No multiple-test correction is applied for examining many season types or for testing multiple indicators.
+
+For regime-change counts, the code normalizes by season length (changes per day), which is good, but still tests raw counts.  The seasonal quantile tests (comparing indicator distributions by season) again use KW.  This avoids parametric assumptions but inherits the same caveats.  If applied to crypto (24/7), “day-of-week” effects may be weak; for stocks (weekdays only), market closures introduce irregular sampling.
+
+**Recommendation:** Ensure sufficiently large, independent samples per season. Use block or circular bootstraps to simulate season-to-season variability under the null (to preserve temporal structure).  Interpret *p*-values and *H*-statistics with care: small differences can be statistically significant on long histories, even if economically negligible.  Continue to report effect sizes (eta²), and consider adjusting thresholds (or using FDR control) when scanning many seasonality features.
+
+# Statistical Validation and Bootstrapping
+
+The validation module uses bootstrapping to assess whether the *current* regime duration is unusually long.  It compares the current duration to the historical distribution of durations via a bootstrap of maximum-sample values.  The **p-value** is the fraction of bootstrap maxima exceeding the current duration – effectively a one-tailed test for extremes.  It also computes a bootstrap confidence interval for the maximum expected duration.  **Strengths:** Bootstrapping sidesteps normality assumptions and can accommodate skewed or heavy-tailed duration distributions. The module returns confidence intervals and “percentile rank” to quantify extremeness.  The effect-size (current duration in SD units) and a simple power estimate are provided, helping gauge practical significance.
+
+Multiple testing across indicators is handled via Romano–Wolf correction.  This is a sophisticated approach: it takes all test statistics and their bootstrap null draws, and adjusts rejection thresholds to control family-wise error.  By defaulting to a stepwise method, it mitigates the high false positive rate that plagues multip le hypothesis testing in finance.
+
+**Weaknesses & Caveats:** The bootstrap relies on i.i.d. resampling (`method='auto'`), which may not preserve serial dependence in regime lengths. If regime lengths are autocorrelated, a block bootstrap (stationary bootstrap) would be more appropriate.  The test uses “maximum of a bootstrap sample” which is a valid extreme-value test but may be conservative (since maxima are quite variable).  Confidence intervals for the median are computed at the highest α-level only; if multiple confidence levels were needed they could be stored too.  The hard cutoff of at least 10 historical durations is prudent, but small sample tests still have low power. The power estimation is a rough rule-of-thumb (not a formal calculation).
+
+**Recommendation:** Verify that the bootstrap engine uses block resampling when necessary (the code hints at an autocorr threshold). Report when assumptions (like i.i.d.) are dubious. Continue using Romano–Wolf (or other FWER/FDR methods) when validating many signals. Provide clear guidance on interpreting a “significant” persistence: e.g. a small *p*-value means the current trend is unusually long relative to history, but it is not a guarantee the trend will end. Emphasize confidence intervals and effect sizes (σ-units) over *p*-values for operational decision-making.
+
+# Suitability for Live Trading
+
+Overall, the statistical tests chosen are standard and can detect many interesting patterns (trends, persistence shifts, seasonality). However, in a **live trading** context, beware of these risks:
+
+* **False Positives / Data Snooping:** Without careful correction, many innocuous signals can appear significant by chance. Even with Romano–Wolf, the strategy factory must limit how many hypotheses are tested (e.g. avoid endlessly tuning indicators on the same historical data).
+* **Dependence and Regime Shifts:** Tests assume stationarity or at least exchangeability of samples. In reality, market regimes change, so historical durations or seasonality might not predict current behavior. Continual re-calibration and short lookbacks can help, but also increase variance.
+* **Sample Size Limits:** Daily or weekly analyses may have limited data (e.g. only \~250 trading days/year, \~52 weeks). Seasonal bins (week-of-month) can be very small. Interpretation should be conservative when sample sizes approach the minimum.
+* **Out-of-Sample Performance:** Any detected regime pattern is in-sample; forward-testing is needed. Bootstrap *p*-values may *underestimate* true uncertainty if the future distribution changes (e.g. a volatility shift).
+
+# Strengths and Improvements
+
+**Strengths:**
+
+* Use of nonparametric tests (Mann–Whitney, Kruskal-Wallis) handles non-normal data.
+* Bootstrapping adds robustness against distributional assumptions.
+* Effect sizes (e.g. Z/√N and eta²) are computed, aiding practical judgment beyond *p*-values.
+* Multiple-testing correction (Romano–Wolf) addresses a major source of false findings.
+
+**Weaknesses & Gaps:**
+
+* **Independence assumptions** are often violated. Persistence durations and daily returns have memory. This may inflate type I errors.
+* **Odd or redundant tests:** The one-sample *t*-test against the sample median has no clear null hypothesis. Consider dropping or redefining it.
+* **Multiple comparisons in analysis:** The persistence and seasonality modules output many *p*-values (across states and seasons) without correction. This can mislead users who expect a global significance level.
+* **Interpretation Clarity:** Users must avoid “black box” p-value decisions. For example, “is\_significant=True” doesn’t mean a guaranteed regime switch, just that a statistic passed α=5%.
+
+**Recommendations:**
+
+* Replace the self-test (*t* vs own median) with a more meaningful test (e.g. durations vs. an external benchmark or a prior regime length).
+* Where possible, use block bootstrap or permutation tests to respect time dependence. For example, test seasonality by shuffling year labels rather than days of week, preserving autocorrelation within each day-of-week series.
+* Continue reporting *p*-values, but emphasize confidence intervals and effect sizes. For decision rules, use thresholds on effect sizes (e.g. Z-score) rather than raw *p*.
+* When screening many indicators, apply false discovery control uniformly. Extend Romano–Wolf usage to the persistence/seasonality pipeline, or flag the family of tests being considered.
+* Validate the entire signal pipeline with out-of-sample or cross-validation to ensure regime filters reduce risk rather than overfitting.
+
+By bolstering assumptions (e.g. via robust resampling) and contextualizing statistical outputs, the framework can remain statistically sound while being practical for real-time use.  In a live crypto/stock system, always balance these statistical signals with market realism and risk management overlays.
+
+**Sources:** Technical references on nonparametric tests and bootstrapping.
