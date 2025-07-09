@@ -12,6 +12,7 @@ from .strategies import Strategy
 from .backtest import Backtester
 from .metrics import calculate_performance_metrics
 from .preprocessing import compute_log_returns, OHLCData, create_ohlc_data
+from .result_types.optimization_results import GridSearchResult
 
 
 class StrategyOptimizer:
@@ -89,7 +90,7 @@ class StrategyOptimizer:
         error: float = 0.01,
         periods_per_year: int = 365,
         ruin_threshold: float = 0.5
-    ) -> Dict[str, Any]:
+    ) -> GridSearchResult:
         """
         Performs a grid search to find the optimal parameters for the strategy using permutation-based metrics.
 
@@ -104,8 +105,8 @@ class StrategyOptimizer:
             ruin_threshold (float): Ruin threshold for vince_drawdown_risk
 
         Returns:
-            Dict[str, Any]: A dictionary containing the best parameters, the best metric value,
-                            a DataFrame of all results, and cached signals/trade_returns for the best result.
+            GridSearchResult: Results containing the best parameters, the best metric value,
+                             a DataFrame of all results, and cached signals/trade_returns for the best result.
         """
         param_combinations = self._generate_param_combinations(param_grid)
         results = []
@@ -114,6 +115,7 @@ class StrategyOptimizer:
         best_signals = None
         best_backtest_result = None
         best_log_returns = None
+        best_metric = -np.inf
 
         print(f"Optimizing {self.strategy_class.__name__} over {len(param_combinations)} parameter sets...")
         if use_permutations:
@@ -130,12 +132,12 @@ class StrategyOptimizer:
                 # 3. Run backtest using log returns (not close prices)
                 log_returns = compute_log_returns(self.data.data['Close'])
                 backtest_result = self.backtester.run_backtest(signals, log_returns)
-                best_metric = -np.inf
+                
                 # 4. Check for trades and calculate objective metric
-                trade_returns = backtest_result.get('trade_returns')
+                trade_returns = backtest_result.trade_returns
                 if trade_returns is None or len(trade_returns) == 0:
                     # No trades generated
-                    metrics = {'romad': -np.inf, 'total_return': -np.inf, 'sharpe': -np.inf, 'n_trades': 0}
+                    metrics_dict = {'romad': -np.inf, 'total_return': -np.inf, 'sharpe_ratio': -np.inf, 'n_trades': 0}
                 else:
                     # Calculate metrics using current approach
                     trade_returns_array = np.array(trade_returns)
@@ -150,7 +152,7 @@ class StrategyOptimizer:
                         # Generate equity curve for metric calculation
                         equity_curve = simulate_equity_curve(trade_returns_array, f_optimization, largest_log_loss)
                         
-                        metrics = compute_lsm_metrics(
+                        metrics_result = compute_lsm_metrics(
                             log_returns_array=trade_returns_array,
                             equity_curve=equity_curve,
                             f=f_optimization,
@@ -161,6 +163,22 @@ class StrategyOptimizer:
                             periods_per_year=periods_per_year,
                             ruin_threshold=ruin_threshold
                         )
+                        
+                        # Convert LSMMetricsResult to dictionary for storage
+                        metrics_dict = {
+                            'f_fraction': metrics_result.f_fraction,
+                            'largest_log_loss': metrics_result.largest_log_loss,
+                            'n_trades': metrics_result.n_trades,
+                            'hpr_mean': metrics_result.hpr_mean,
+                            'ghpr': metrics_result.ghpr,
+                            'twr': metrics_result.twr,
+                            'egm': metrics_result.egm,
+                            'max_drawdown': metrics_result.max_drawdown,
+                            'romad': metrics_result.romad,
+                            'profit_factor': metrics_result.profit_factor,
+                            'sharpe_ratio': metrics_result.sharpe_ratio,
+                            'total_return': metrics_result.total_return
+                        }
                     else:
                         # Standard metrics computation
                         from .metrics import calculate_performance_metrics
@@ -173,17 +191,21 @@ class StrategyOptimizer:
                                 base_metrics[metric_name] = -np.inf
                         
                         base_metrics['n_trades'] = len(trade_returns)
-                        metrics = base_metrics
+                        # Map 'sharpe' to 'sharpe_ratio' for consistency
+                        if 'sharpe' in base_metrics:
+                            base_metrics['sharpe_ratio'] = base_metrics.pop('sharpe')
+                        metrics_dict = base_metrics
 
                 # 5. Store results for this parameter set
                 results.append({
                     'params': params,
-                    **metrics
+                    **metrics_dict
                 })
                 
                 # Cache the best result details (OPTIMIZATION: avoid recomputation)
-                if (metrics[objective_metric] > best_metric):
-                    best_metric = metrics[objective_metric]
+                current_metric_value = metrics_dict.get(objective_metric, -np.inf)
+                if current_metric_value > best_metric:
+                    best_metric = current_metric_value
                     best_signals = signals.copy()
                     best_backtest_result = backtest_result.copy()
                     best_log_returns = log_returns.copy()
@@ -193,21 +215,49 @@ class StrategyOptimizer:
                 continue
 
         if not results:
-            return {'error': 'No valid results were generated for any parameter set.'}
+            return GridSearchResult(
+                best_params={},
+                best_metric_value=-np.inf,
+                best_signals=None,
+                best_backtest_result=None,
+                best_log_returns=None,
+                all_results=pd.DataFrame(),
+                use_permutations=use_permutations,
+                confidence=confidence,
+                objective_metric=objective_metric,
+                error='No valid results were generated for any parameter set.'
+            )
 
         results_df = pd.DataFrame(results)
         if objective_metric not in results_df.columns:
-            raise ValueError(f"Objective metric '{objective_metric}' not found in results. Available metrics: {list(results_df.columns)}")
+            return GridSearchResult(
+                best_params={},
+                best_metric_value=-np.inf,
+                best_signals=None,
+                best_backtest_result=None,
+                best_log_returns=None,
+                all_results=results_df,
+                use_permutations=use_permutations,
+                confidence=confidence,
+                objective_metric=objective_metric,
+                error=f"Objective metric '{objective_metric}' not found in results. Available metrics: {list(results_df.columns)}"
+            )
 
         best_result = results_df.loc[results_df[objective_metric].idxmax()]
+        
+        # Extract values with explicit type conversion
+        best_params_value = best_result['params']
+        best_metric_value_raw = best_result[objective_metric]
 
-        return {
-            'best_params': best_result['params'],
-            'best_metric_value': best_result[objective_metric],
-            'all_results': results_df.sort_values(by=objective_metric, ascending=False).reset_index(drop=True),
-            'best_signals': best_signals,
-            'best_backtest_result': best_backtest_result,
-            'best_log_returns': best_log_returns,
-            'use_permutations': use_permutations,
-            'confidence': confidence
-        } 
+        return GridSearchResult(
+            best_params=best_params_value if isinstance(best_params_value, dict) else dict(best_params_value),
+            best_metric_value=np.float64(best_metric_value_raw).item(),  # Convert to Python float
+            best_signals=best_signals,
+            best_backtest_result=best_backtest_result,
+            best_log_returns=best_log_returns,
+            all_results=results_df.sort_values(by=objective_metric, ascending=False).reset_index(drop=True),
+            use_permutations=use_permutations,
+            confidence=confidence,
+            objective_metric=objective_metric,
+            error=None
+        ) 

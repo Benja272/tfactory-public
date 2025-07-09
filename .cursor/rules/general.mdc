@@ -20,3 +20,13 @@ Everywhere when we use bars we should use the [preprocessing.py](mdc:src/preproc
 Avoid functions wrapper. Keep the code shortest possible.
 Do not use relative imports.
 Do not simplify complex statistical implementation to pass over errors, if you find a complex error needing for bigger changes ask me.
+Do not maintain or create functions for backward compatibility.
+Do not return dicts, return objects with clear interfaces instead.
+Do not use typing Any for an interface
+
+Testing:
+  Should be strict, do not rely in warning, expect errors for real problems.
+  Avoid obvious testing of mocked data.
+  Prioritize the critical errors, not the ones related to types. If types tests are possible could be needed to add more typed interfaces over functions returns.
+  Make sure the problems on new test are not related to error in the main code or aspects to improve.
+  In case of finding some issue or area of improvement in the code, ask me for each particular case.

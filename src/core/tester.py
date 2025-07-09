@@ -25,14 +25,37 @@ import pandas as pd
 from .backtest import Backtester
 from .optimization import StrategyOptimizer
 from .metrics import calculate_performance_metrics, compute_hpr
-from .preprocessing import compute_log_returns, create_ohlc_data, OHLCData
+from .preprocessing import create_ohlc_data, OHLCData, compute_log_returns
 from .position_sizing import find_optimal_f
-from .simulation import (
+from ..simulation import (
     BenjaminiHochbergFDR,
     MonteCarloEngine,
     BootstrapEngine
 )
-from .simulation.statistical_tests import StatisticalTests
+from ..simulation.statistical_tests import StatisticalTests
+from .result_types.tester_results import (
+    StatisticalTestResult,
+    StatisticalResult,
+    EnhancedStatisticalResult,
+    OOSPeriodResult, 
+    WalkForwardSummaryStats,
+    WalkForwardStatisticalTests,
+    WalkForwardResults,
+    PermutationResults,
+    PermutationPeriodResult,
+    AggregateAnalysis,
+    PermutationInterpretation,
+    WalkForwardPermutationResults,
+    PositionSizingEvolution,
+    PerformanceStatistics,
+    SizingBenefitStatistics,
+    OptimalFStatistics,
+    PositionSizingSummary,
+    PositionSizingResults,
+    RandomDistributionStats,
+    MonkeyTestResults,
+    ComprehensiveResults
+)
 
 
 # =============================================================================
@@ -144,131 +167,7 @@ class PositionSizingConfig:
                 raise ValueError(f"Unknown position sizing parameter: {key}")
 
 
-# =============================================================================
-# STATISTICAL RESULT DATACLASSES
-# =============================================================================
 
-@dataclass
-class StatisticalResult:
-    """Container for statistical test results"""
-    test_statistic: float
-    p_value: float
-    confidence_interval: Tuple[float, float]
-    effect_size: float
-    is_significant: bool
-    n_samples: int
-    method: str
-
-
-@dataclass
-class EnhancedStatisticalResult(StatisticalResult):
-    """Enhanced statistical result with simulation module features"""
-    statistical_power: float = 0.0
-    sample_size_recommendation: int = 0
-    bootstrap_confidence_interval: Optional[Tuple[float, float]] = None
-    effect_size_confidence_interval: Optional[Tuple[float, float]] = None
-    autocorrelation: float = 0.0
-    computation_device: str = 'cpu'
-
-
-@dataclass
-class WalkForwardResults:
-    """Results from walk-forward testing."""
-    oos_results: List[Dict[str, Any]]
-    n_periods: int
-    window_type: str
-    summary_stats: Dict[str, Any]
-    statistical_tests: Dict[str, Any]
-    parameter_stability: List[Dict[str, Any]]
-    recommendation: str
-
-
-@dataclass
-class PermutationResults:
-    """Results from permutation testing."""
-    test_statistic: float
-    p_value: float
-    confidence_interval: Tuple[float, float]
-    effect_size: float
-    is_significant: bool
-    n_samples: int
-    method: str
-
-
-@dataclass
-class WalkForwardPermutationResults:
-    """Results from walk-forward permutation testing."""
-    original_walk_forward: WalkForwardResults
-    permutation_results: List[Dict[str, Any]]
-    aggregate_analysis: Dict[str, Any]
-    interpretation: Dict[str, Any]
-
-
-@dataclass
-class PositionSizingResults:
-    """Results from position sizing validation."""
-    strategy_class: str
-    param_grid: Dict[str, List]
-    window_type: str
-    min_trades_for_sizing: int
-    position_sizing_config: Dict[str, Any]
-    base_walk_forward_results: WalkForwardResults
-    oos_results: List[Dict[str, Any]]
-    position_sizing_evolution: List[Dict[str, Any]]
-    position_sizing_summary: Dict[str, Any]
-    total_accumulated_trades: int
-    final_optimal_f: float
-    recommendation: str
-    recommendation_reason: str
-
-
-@dataclass
-class MonkeyTestResults:
-    """Results from monkey testing."""
-    original_performance: float
-    percentile_rank: float
-    p_value: float
-    is_significant: bool
-    random_distribution: Dict[str, float]
-    n_random_strategies: int
-    recommendation: str
-
-
-@dataclass
-class ComprehensiveResults:
-    """Comprehensive results from all validation layers."""
-    
-    # Core results from each validation layer
-    in_sample_optimization: Dict[str, Any]
-    in_sample_permutation_test: Optional[PermutationResults] = None
-    walk_forward_test: Optional[WalkForwardResults] = None
-    walk_forward_permutation_test: Optional[WalkForwardPermutationResults] = None
-    position_sizing_results: Optional[PositionSizingResults] = None
-    monkey_test: Optional[MonkeyTestResults] = None
-    
-    # Overall assessment
-    layers_passed: int = 0
-    total_layers: int = 5
-    robustness_rating: str = "FAILED"
-    deployment_ready: bool = False
-    
-    # Individual layer results
-    layer_1_in_sample_optimization: str = "FAIL"
-    layer_2_in_sample_permutation: str = "FAIL"
-    layer_3_walk_forward: str = "FAIL"
-    layer_4_walk_forward_permutation: str = "FAIL"
-    layer_5_walk_forward_position_sizing: str = "FAIL"
-    optional_monkey_test: str = "SKIPPED"
-    
-    # Configuration used
-    strategy_class: str = ""
-    param_grid: Dict[str, List] = field(default_factory=dict)
-    best_parameters_used: Dict[str, Any] = field(default_factory=dict)
-
-
-# =============================================================================
-# HELPER FUNCTIONS FOR CODE REUSE
-# =============================================================================
 
 def _calculate_random_strategy_performance(df: pd.DataFrame, random_signals: np.ndarray, metric: str) -> float:
     """
@@ -763,11 +662,11 @@ class Tester:
             )
             optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
             
-            if 'error' in optimization_result:
-                raise RuntimeError(f"Optimization failed at period {period_idx + 1}: {optimization_result['error']}")
+            if optimization_result.error is not None:
+                raise RuntimeError(f"Optimization failed at period {period_idx + 1}: {optimization_result.error}")
             
-            best_params = optimization_result['best_params']
-            train_performance = optimization_result['best_metric_value']
+            best_params = optimization_result.best_params
+            train_performance = optimization_result.best_metric_value
             
             # CACHE: Store optimization result
             self._optimization_cache[period_idx] = {
@@ -781,9 +680,9 @@ class Tester:
             }
             
             # STEP 2: Use cached signals and backtest results from optimization (OPTIMIZATION!)
-            train_signals = optimization_result['best_signals']
-            train_backtest = optimization_result['best_backtest_result']
-            train_log_returns = optimization_result['best_log_returns']
+            train_signals = optimization_result.best_signals
+            train_backtest = optimization_result.best_backtest_result
+            train_log_returns = optimization_result.best_log_returns
                 
             print(f"   Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)")
             
@@ -810,8 +709,8 @@ class Tester:
             oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
             
             # Calculate OOS performance
-            if 'trade_returns' in oos_backtest and len(oos_backtest['trade_returns']) > 0:
-                trade_returns = np.array(oos_backtest['trade_returns'])
+            if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
+                trade_returns = oos_backtest.trade_returns
                 oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, 'log')
             else:
                 warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
@@ -825,18 +724,18 @@ class Tester:
             self._signals_cache[signals_key] = oos_signals
             
             # Store results
-            oos_results.append({
-                'period': period_idx + 1,
-                'train_start': train_start,
-                'train_end': train_end,
-                'oos_start': oos_start,
-                'oos_end': oos_end,
-                'train_size': train_end - train_start,
-                'oos_size': oos_end - oos_start,
-                'best_params': best_params,
-                'oos_performance': oos_performance,
-                'train_performance': train_performance
-            })
+            oos_results.append(OOSPeriodResult(
+                period=period_idx + 1,
+                train_start=train_start,
+                train_end=train_end,
+                oos_start=oos_start,
+                oos_end=oos_end,
+                train_size=train_end - train_start,
+                oos_size=oos_end - oos_start,
+                best_params=best_params,
+                oos_performance=oos_performance,
+                train_performance=train_performance
+            ))
             
             parameter_stability.append(best_params)
             current_pos += self.config.step_size
@@ -846,32 +745,34 @@ class Tester:
         self._base_walk_forward_complete = True
         
         # Calculate summary statistics
-        oos_performances = [r['oos_performance'] for r in oos_results]
+        oos_performances = [r.oos_performance for r in oos_results]
         valid_performances = [x for x in oos_performances if np.isfinite(x)]
         
-        summary_stats = {
-            'mean_oos_performance': np.mean(valid_performances) if valid_performances else np.nan,
-            'std_oos_performance': np.std(valid_performances) if len(valid_performances) > 1 else np.nan,
-            'min_oos_performance': np.min(valid_performances) if valid_performances else np.nan,
-            'max_oos_performance': np.max(valid_performances) if valid_performances else np.nan,
-            'positive_periods': sum(1 for x in valid_performances if x > 0),
-            'total_periods': len(oos_results),
-            'valid_periods': len(valid_performances),
-            'nan_periods': len(oos_performances) - len(valid_performances)
-        }
+        summary_stats = WalkForwardSummaryStats(
+            mean_oos_performance=float(np.mean(valid_performances)) if valid_performances else np.nan,
+            std_oos_performance=float(np.std(valid_performances)) if len(valid_performances) > 1 else np.nan,
+            min_oos_performance=float(np.min(valid_performances)) if valid_performances else np.nan,
+            max_oos_performance=float(np.max(valid_performances)) if valid_performances else np.nan,
+            positive_periods=sum(1 for x in valid_performances if x > 0),
+            total_periods=len(oos_results),
+            valid_periods=len(valid_performances),
+            nan_periods=len(oos_performances) - len(valid_performances)
+        )
         
         # Statistical tests
-        statistical_tests = {}
+        consistency_test = None
+        stability_test = None
+        trend_test = None
+        
         if len(valid_performances) > 1:
-            
             # Consistency test: H₀: Mean OOS return ≤ 0
-            consistency_test = stats.ttest_1samp(valid_performances, 0)
-            statistical_tests['consistency_test'] = {
-                'statistic': getattr(consistency_test, 'statistic', None),
-                'p_value': getattr(consistency_test, 'pvalue', None),
-                'is_significant': getattr(consistency_test, 'pvalue', 1.0) < self.config.alpha,
-                'interpretation': 'Mean OOS performance significantly > 0' if consistency_test and getattr(consistency_test, 'pvalue', 1.0) < self.config.alpha else 'No significant positive performance'
-            }
+            consistency_test_result = stats.ttest_1samp(valid_performances, 0)
+            consistency_test = StatisticalTestResult(
+                statistic=getattr(consistency_test_result, 'statistic', None),
+                p_value=getattr(consistency_test_result, 'pvalue', None),
+                is_significant=getattr(consistency_test_result, 'pvalue', 1.0) < self.config.alpha,
+                interpretation='Mean OOS performance significantly > 0' if consistency_test_result and getattr(consistency_test_result, 'pvalue', 1.0) < self.config.alpha else 'No significant positive performance'
+            )
             
             # Stability test
             mid_point = len(valid_performances) // 2
@@ -879,31 +780,37 @@ class Tester:
             late_results = valid_performances[mid_point:]
             
             if len(early_results) > 1 and len(late_results) > 1:
-                stability_test = stats.levene(early_results, late_results)
-                statistical_tests['stability_test'] = {
-                    'statistic': getattr(stability_test, 'statistic', None),
-                    'p_value': getattr(stability_test, 'pvalue', None),
-                    'is_significant': getattr(stability_test, 'pvalue', 1.0) < self.config.alpha,
-                    'interpretation': 'Performance variance is stable over time' if stability_test and getattr(stability_test, 'pvalue', 1.0) >= self.config.alpha else 'Performance variance changes over time'
-                }
+                stability_test_result = stats.levene(early_results, late_results)
+                stability_test = StatisticalTestResult(
+                    statistic=getattr(stability_test_result, 'statistic', None),
+                    p_value=getattr(stability_test_result, 'pvalue', None),
+                    is_significant=getattr(stability_test_result, 'pvalue', 1.0) < self.config.alpha,
+                    interpretation='Performance variance is stable over time' if stability_test_result and getattr(stability_test_result, 'pvalue', 1.0) >= self.config.alpha else 'Performance variance changes over time'
+                )
             
             # Trend test
             if len(valid_performances) > 2:
                 periods = list(range(1, len(valid_performances) + 1))
-                trend_test = stats.spearmanr(periods, valid_performances)
-                statistical_tests['trend_test'] = {
-                    'correlation': getattr(trend_test, 'statistic', None) if trend_test else None,
-                    'p_value': getattr(trend_test, 'pvalue', None),
-                    'is_significant': getattr(trend_test, 'pvalue', 1.0) < self.config.alpha,
-                    'interpretation': f"{'Positive' if trend_test and getattr(trend_test, 'statistic', 0) > 0 else 'Negative'} trend in performance over time" if trend_test and getattr(trend_test, 'pvalue', 1.0) < self.config.alpha else 'No significant trend'
-                }
+                trend_test_result = stats.spearmanr(periods, valid_performances)
+                trend_test = StatisticalTestResult(
+                    statistic=getattr(trend_test_result, 'statistic', None) if trend_test_result else None,
+                    p_value=getattr(trend_test_result, 'pvalue', None),
+                    is_significant=getattr(trend_test_result, 'pvalue', 1.0) < self.config.alpha,
+                    interpretation=f"{'Positive' if trend_test_result and getattr(trend_test_result, 'statistic', 0) > 0 else 'Negative'} trend in performance over time" if trend_test_result and getattr(trend_test_result, 'pvalue', 1.0) < self.config.alpha else 'No significant trend'
+                )
+        
+        statistical_tests = WalkForwardStatisticalTests(
+            consistency_test=consistency_test,
+            stability_test=stability_test,
+            trend_test=trend_test
+        )
         
         # Overall recommendation
-        consistency_significant = statistical_tests.get('consistency_test', {}).get('is_significant', False)
+        consistency_significant = consistency_test.is_significant if consistency_test else False
         recommendation = 'PASS' if consistency_significant else 'FAIL'
         
         print(f"Walk-forward test complete: {len(oos_results)} periods, {len(valid_performances)} valid")
-        print(f"Mean OOS performance: {summary_stats['mean_oos_performance']:.4f}")
+        print(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
         print(f"Recommendation: {recommendation}")
         
         return WalkForwardResults(
@@ -959,10 +866,10 @@ class Tester:
             )
             optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=metric)
             
-            if 'error' in optimization_result:
-                raise RuntimeError(f"Baseline optimization failed: {optimization_result['error']}")
+            if optimization_result.error is not None:
+                raise RuntimeError(f"Baseline optimization failed: {optimization_result.error}")
             
-            original_performance = optimization_result['best_metric_value']
+            original_performance = optimization_result.best_metric_value
             print(f"   Fresh baseline performance: {original_performance:.4f}")
         
         # Set random seed for reproducibility
@@ -1006,11 +913,11 @@ class Tester:
                 )
                 optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=metric)
                 
-                if 'error' in optimization_result:
+                if optimization_result.error is not None:
                     perf = 0.0
                     failed_permutations += 1
                 else:
-                    perf = optimization_result['best_metric_value']
+                    perf = optimization_result.best_metric_value
                 
                 # Handle non-finite results
                 if np.isfinite(perf):
@@ -1127,8 +1034,8 @@ class Tester:
                 oos_results=oos_results,
                 n_periods=len(oos_results),
                 window_type=self.config.window_type.value,
-                summary_stats={},
-                statistical_tests={},
+                summary_stats=WalkForwardSummaryStats(),
+                statistical_tests=WalkForwardStatisticalTests(),
                 parameter_stability=[],
                 recommendation=""
             )
@@ -1146,21 +1053,21 @@ class Tester:
         all_p_values = []
         
         for oos_result in original_walk_forward.oos_results:
-            period_idx = oos_result['period'] - 1  # Convert back to 0-based index
-            print(f"   Processing period {oos_result['period']}...")
+            period_idx = oos_result.period - 1  # Convert back to 0-based index
+            print(f"   Processing period {oos_result.period}...")
             
             # Use OOS performance from original walk-forward results (SIMPLE!)
-            original_oos_performance = oos_result['oos_performance']
+            original_oos_performance = oos_result.oos_performance
             
             if not np.isfinite(original_oos_performance):
-                print(f"   Period {oos_result['period']}: No valid original performance, skipping...")
+                print(f"   Period {oos_result.period}: No valid original performance, skipping...")
                 continue
             
             # Get OOS data for permutation
-            oos_start = oos_result['oos_start']
-            oos_end = oos_result['oos_end']
+            oos_start = oos_result.oos_start
+            oos_end = oos_result.oos_end
             oos_data = self.data.data.iloc[oos_start:oos_end].copy()
-            best_params = oos_result['best_params']
+            best_params = oos_result.best_params
             
             # Generate permutation distribution for this OOS period
             permuted_performances = []
@@ -1196,9 +1103,9 @@ class Tester:
                     permuted_backtest = self._backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
                     
                     # Calculate permuted performance
-                    if 'trade_returns' in permuted_backtest and len(permuted_backtest['trade_returns']) > 0:
+                    if permuted_backtest.trade_returns is not None and len(permuted_backtest.trade_returns) > 0:
                         permuted_performance = calculate_performance_metrics(
-                            np.array(permuted_backtest['trade_returns']), metric, 'log'
+                            permuted_backtest.trade_returns, metric, 'log'
                         )
                     else:
                         permuted_performance = np.nan
@@ -1230,7 +1137,7 @@ class Tester:
                     effect_size = 0.0
                 
                 period_result = {
-                    'period': oos_result['period'],
+                    'period': oos_result.period,
                     'original_oos_performance': original_oos_performance,
                     'permuted_performances': permuted_performances,
                     'permuted_mean': float(np.mean(permuted_array)),
@@ -1245,9 +1152,9 @@ class Tester:
                 permutation_results.append(period_result)
                 all_p_values.append(p_value)
                 
-                print(f"   Period {oos_result['period']}: p-value = {p_value:.4f}, effect size = {effect_size:.4f}")
+                print(f"   Period {oos_result.period}: p-value = {p_value:.4f}, effect size = {effect_size:.4f}")
             else:
-                print(f"   Period {oos_result['period']}: No valid permutation results")
+                print(f"   Period {oos_result.period}: No valid permutation results")
         
         # Aggregate analysis across all periods
         print("   Calculating aggregate permutation statistics...")
@@ -1277,23 +1184,23 @@ class Tester:
             overall_recommendation = 'FAIL'
             interpretation_text = f"Strategy lacks robustness: only {n_significant_periods}/{total_periods} periods significant"
         
-        aggregate_analysis = {
-            'total_periods_tested': total_periods,
-            'significant_periods': n_significant_periods,
-            'significance_rate': significance_rate,
-            'mean_p_value': mean_p_value,
-            'corrected_p_values': corrected_p_values,
-            'recommendation': overall_recommendation,
-            'alpha_level': alpha,
-            'n_permutations_per_period': n_permutations
-        }
+        aggregate_analysis = AggregateAnalysis(
+            total_periods_tested =total_periods,
+            significant_periods=n_significant_periods,
+            significance_rate=significance_rate,
+            mean_p_value=mean_p_value,
+            corrected_p_values=list(corrected_p_values),
+            recommendation=overall_recommendation,
+            alpha_level=alpha,
+            n_permutations_per_period=n_permutations
+        )
         
-        interpretation = {
-            'recommendation': overall_recommendation,
-            'interpretation': interpretation_text,
-            'robustness_score': significance_rate,
-            'statistical_confidence': 1.0 - mean_p_value if mean_p_value < 1.0 else 0.0
-        }
+        interpretation = PermutationInterpretation(
+            recommendation=overall_recommendation,
+            interpretation=interpretation_text,
+            robustness_score=significance_rate,
+            statistical_confidence=1.0 - mean_p_value if mean_p_value < 1.0 else 0.0
+        )
         
         print(f"   Walk-forward permutation test complete: {overall_recommendation}")
         print(f"   Significant periods: {n_significant_periods}/{total_periods}")
@@ -1334,8 +1241,8 @@ class Tester:
                 oos_results=[],
                 n_periods=len(self._optimization_cache),
                 window_type=self.config.window_type.value,
-                summary_stats={},
-                statistical_tests={},
+                summary_stats=WalkForwardSummaryStats(),
+                statistical_tests=WalkForwardStatisticalTests(),
                 parameter_stability=[],
                 recommendation=""
             )
@@ -1395,8 +1302,8 @@ class Tester:
                         optimization_method='scipy'  # Single system, use scipy
                     )
                     
-                    if sizing_result.get('success', False) and sizing_result.get('constraint_satisfied', False):
-                        optimal_f = sizing_result['optimal_f_vector'][0]
+                    if sizing_result.success and sizing_result.constraint_satisfied:
+                        optimal_f = sizing_result.optimal_f_vector[0]
                         position_sizing_success = True
                         print(f"   Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
                     else:
@@ -1435,8 +1342,8 @@ class Tester:
                 self._backtest_cache[cache_key] = oos_backtest
             
             # Calculate unsized performance (f=1, 100% capital)
-            if 'trade_returns' in oos_backtest and len(oos_backtest['trade_returns']) > 0:
-                oos_trade_returns = np.array(oos_backtest['trade_returns'])
+            if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
+                oos_trade_returns = oos_backtest.trade_returns
                 unsized_performance = calculate_performance_metrics(oos_trade_returns, self.config.metric, 'log')
             else:
                 unsized_performance = np.nan
@@ -1581,7 +1488,7 @@ class Tester:
             base_walk_forward_results=base_wf_results,
             oos_results=enhanced_oos_results,
             position_sizing_evolution=position_sizing_evolution,
-            position_sizing_summary=position_sizing_summary,
+            position_sizing_summary=PositionSizingSummary(**position_sizing_summary),
             total_accumulated_trades=len(self._accumulated_returns),
             final_optimal_f=position_sizing_summary['optimal_f_statistics']['final_f'],
             recommendation=recommendation,
@@ -1606,7 +1513,7 @@ class Tester:
                 timeframe=self._ohlc_data.timeframe
             )
             optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
-            best_params = optimization_result['best_params']
+            best_params = optimization_result.best_params
         
         # Create monkey strategy function
         def monkey_strategy_func(df):
@@ -1617,8 +1524,8 @@ class Tester:
                 log_returns = compute_log_returns(df['Close'])
                 backtest_result = self._backtester_insample.run_backtest(signals, log_returns)
                 
-                if 'trade_returns' in backtest_result and len(backtest_result['trade_returns']) > 0:
-                    return calculate_performance_metrics(np.array(backtest_result['trade_returns']), self.config.metric, 'log')
+                if backtest_result.trade_returns is not None and len(backtest_result.trade_returns) > 0:
+                    return calculate_performance_metrics(backtest_result.trade_returns, self.config.metric, 'log')
                 else:
                     return np.nan
             except Exception:
@@ -1695,17 +1602,17 @@ class Tester:
             )
             optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
             
-            if 'error' in optimization_result:
-                raise RuntimeError(f"In-sample optimization failed: {optimization_result['error']}")
+            if optimization_result.error is not None:
+                raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
             
-            best_in_sample_params = optimization_result['best_params']
-            best_in_sample_performance = optimization_result['best_metric_value']
+            best_in_sample_params = optimization_result.best_params
+            best_in_sample_performance = optimization_result.best_metric_value
             
             results.in_sample_optimization = {
                 'best_params': best_in_sample_params,
                 'best_performance': best_in_sample_performance,
                 'optimization_success': True,
-                'n_parameter_combinations': len(optimization_result.get('all_results', [])),
+                'n_parameter_combinations': len(optimization_result.all_results),
                 'metric_used': self.config.metric
             }
             
@@ -1770,7 +1677,7 @@ class Tester:
                 wf_perm_result = self.run_walk_forward_permutation(**test_overrides)
                 results.walk_forward_permutation_test = wf_perm_result
                 
-                layer_4_pass = wf_perm_result.interpretation.get('recommendation') == 'PASS'
+                layer_4_pass = wf_perm_result.interpretation.recommendation == 'PASS'
                 layer_passes.append(layer_4_pass)
                 
             except Exception as e:

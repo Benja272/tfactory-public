@@ -80,7 +80,7 @@ from .tester import (
 
 # Module imports for easy access
 from . import data_fetcher, preprocessing, strategies, optimization
-from . import position_sizing, metrics, backtest, tester, simulation, analysis
+from . import position_sizing, metrics, backtest, tester
 
 __version__ = "0.3.1"
 __author__ = "Trading Factory"
@@ -116,10 +116,4 @@ __all__ = [
     "PositionSizingResults", "MonkeyTestResults", "ComprehensiveResults",
     "monkey_test", "multipletests", "SimulationConfig",
     "StatisticalResult", "EnhancedStatisticalResult",
-    
-    # Advanced statistical simulation (Phase 6)
-    "simulation",
-    
-    # Advanced analysis framework - Phase 7.1
-    "analysis",
 ] 

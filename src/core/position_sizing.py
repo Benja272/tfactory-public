@@ -5,7 +5,7 @@ Implements Ralph Vince's Leverage Space Model (LSM) with empirical distribution 
 Uses K-means clustering to create scenario distributions and combinatorial optimization.
 """
 
-from typing import Tuple, Dict, List, Any
+from typing import Tuple, Dict, List, Any, Union
 import numpy as np
 import pandas as pd
 from itertools import product
@@ -16,6 +16,13 @@ from sklearn.cluster import KMeans
 import pygad
 from scipy.optimize import minimize
 
+# Import result objects for type safety
+from .result_types.position_sizing_results import (
+    VinceDrawdownRiskResult,
+    EmpiricalDistributionResult,
+    OptimalFResult,
+    ScenarioCombination
+)
 
 
 def vince_drawdown_risk(
@@ -26,7 +33,7 @@ def vince_drawdown_risk(
     initial_capital: float = 10000.0,
     returns: bool = True,
     ruin_threshold: float = 0.5
-) -> dict:
+) -> VinceDrawdownRiskResult:
     """
     Unified Vince drawdown engine with ruin risk.
 
@@ -46,14 +53,7 @@ def vince_drawdown_risk(
         ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5).
 
     Returns:
-        {
-            'peaks': np.ndarray,       # running max of stacked equity
-            'drawdowns': np.ndarray,   # drawdown values
-            'max_dd': float,           # maximum historical drawdown
-            'car': float,              # Current Account Risk at confidence
-            'rrr': float,              # Risk-Return Ratio (CAGR/CAR)
-            'ruin_risk': float         # probability of falling below threshold
-        }
+        VinceDrawdownRiskResult with comprehensive drawdown analysis
     """
     # 1) Determine number of simulations
     z = norm.ppf(1 - (1 - confidence) / 2)
@@ -100,21 +100,26 @@ def vince_drawdown_risk(
     # 8) Ruin risk
     ruin_risk = ruin_count / n_sims
 
-    return {
-        'peaks': peaks,
-        'drawdowns': dd,
-        'max_dd': max_dd,
-        'car': car,
-        'rrr': rrr,
-        'ruin_risk': ruin_risk
-    }
+    return VinceDrawdownRiskResult(
+        peaks=peaks,
+        drawdowns=dd,
+        max_dd=max_dd,
+        car=car,
+        rrr=rrr,
+        ruin_risk=ruin_risk,
+        confidence_level=confidence,
+        n_simulations=n_sims,
+        initial_capital=initial_capital,
+        ruin_threshold=ruin_threshold,
+        returns_mode=returns
+    )
 
 
 def create_empirical_distribution(
     log_returns_series: np.ndarray,
     n_clusters: int = 10,
     random_state: int = 42
-) -> Dict[str, Any]:
+) -> EmpiricalDistributionResult:
     """
     Create empirical distribution using K-means clustering on log returns
     
@@ -124,11 +129,7 @@ def create_empirical_distribution(
         random_state: Random state for K-means clustering
         
     Returns:
-        Dictionary containing:
-        - 'centers': Cluster centers (representative log return values)
-        - 'probabilities': Empirical probabilities P_i for each cluster
-        - 'labels': Cluster assignments for each trade
-        - 'n_clusters_used': Actual number of clusters used
+        EmpiricalDistributionResult containing clustering information
         
     Process:
     1. Apply K-means clustering to log returns
@@ -153,18 +154,20 @@ def create_empirical_distribution(
     unique_labels, counts = np.unique(cluster_labels, return_counts=True)
     probabilities = counts / len(log_returns_series)
     
-    return {
-        'centers': cluster_centers,
-        'probabilities': probabilities,
-        'labels': cluster_labels,
-        'n_clusters_used': n_clusters_used
-    }
+    return EmpiricalDistributionResult(
+        centers=cluster_centers,
+        probabilities=probabilities,
+        labels=cluster_labels,
+        n_clusters_used=n_clusters_used,
+        n_data_points=len(log_returns_series),
+        random_state=random_state
+    )
 
 
 def generate_scenario_combinations(
-    distributions: List[Dict],
+    distributions: List[EmpiricalDistributionResult],
     max_combinations: int = 10000
-) -> List[Dict]:
+) -> List[ScenarioCombination]:
     """
     Generate all possible scenario combinations across systems
     
@@ -173,17 +176,12 @@ def generate_scenario_combinations(
         max_combinations: Maximum number of combinations to generate
         
     Returns:
-        List of dictionaries with scenario combinations:
-        {
-            'scenario_values': [value1, value2, ...],  # One per system
-            'joint_probability': ∏ᵢ P_i,              # Product of empirical probabilities
-            'system_indices': [idx1, idx2, ...]       # Scenario indices per system
-        }
+        List of ScenarioCombination objects with scenario information
     """
     n_systems = len(distributions)
     
     # Get cluster counts for each system
-    cluster_counts = [len(dist['centers']) for dist in distributions]
+    cluster_counts = [len(dist.centers) for dist in distributions]
     total_combinations = np.prod(cluster_counts)
     
     if total_combinations > max_combinations:
@@ -201,17 +199,17 @@ def generate_scenario_combinations(
         
         for sys_idx, cluster_idx in enumerate(combo_indices):
             # Get centroid value and probability for this cluster
-            centroid = distributions[sys_idx]['centers'][cluster_idx]
-            prob = distributions[sys_idx]['probabilities'][cluster_idx]
+            centroid = distributions[sys_idx].centers[cluster_idx]
+            prob = distributions[sys_idx].probabilities[cluster_idx]
             
             scenario_values.append(centroid)
             joint_probability *= prob
         
-        combinations.append({
-            'scenario_values': np.array(scenario_values),
-            'joint_probability': joint_probability,
-            'system_indices': list(combo_indices)
-        })
+        combinations.append(ScenarioCombination(
+            scenario_values=np.array(scenario_values),
+            joint_probability=joint_probability,
+            system_indices=list(combo_indices)
+        ))
     
     return combinations
 
@@ -239,7 +237,7 @@ def compute_joint_hpr(
 
 
 def compute_empirical_ghpr(
-    scenario_combinations: List[Dict],
+    scenario_combinations: List[ScenarioCombination],
     f_vector: np.ndarray,
     largest_log_loss_vector: np.ndarray
 ) -> float:
@@ -247,7 +245,7 @@ def compute_empirical_ghpr(
     Calculate empirical GHPR using probability-weighted scenarios with log returns
     
     Args:
-        scenario_combinations: List of scenario dictionaries with joint probabilities
+        scenario_combinations: List of ScenarioCombination objects with joint probabilities
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         largest_log_loss_vector: Largest log loss magnitudes for each system
         
@@ -263,11 +261,11 @@ def compute_empirical_ghpr(
     
     for combo in scenario_combinations:
         # Calculate joint HPR for this scenario using log returns
-        hpr = compute_joint_hpr(f_vector, combo['scenario_values'], largest_log_loss_vector)
+        hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
         
         # Weight by empirical probability
         if hpr > 0:
-            ghpr *= (hpr ** combo['joint_probability'])
+            ghpr *= (hpr ** combo.joint_probability)
         else:
             return 0.0  # Ruin scenario
     
@@ -276,7 +274,7 @@ def compute_empirical_ghpr(
 
 def simulate_aggregate_equity(
     f_vector: np.ndarray,
-    scenario_combinations: List[Dict],
+    scenario_combinations: List[ScenarioCombination],
     largest_log_loss_vector: np.ndarray,
     initial_capital: float = 10000
 ) -> np.ndarray:
@@ -285,7 +283,7 @@ def simulate_aggregate_equity(
     
     Args:
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
-        scenario_combinations: List of scenario dictionaries with joint probabilities
+        scenario_combinations: List of ScenarioCombination objects with joint probabilities
         largest_log_loss_vector: Largest log loss magnitudes for each system
         initial_capital: Starting capital
         
@@ -303,7 +301,7 @@ def simulate_aggregate_equity(
     
     for i, combo in enumerate(scenario_combinations):
         # Calculate HPR for this scenario using log returns
-        hpr = compute_joint_hpr(f_vector, combo['scenario_values'], largest_log_loss_vector)
+        hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
         
         # Update equity (weighted by probability for realistic simulation)
         equity_curve[i + 1] = equity_curve[i] * hpr
@@ -321,7 +319,7 @@ def find_optimal_f(
     ruin_threshold: float = 0.5,
     optimization_method: str = 'genetic',
     random_state: int = 42
-) -> Dict[str, Any]:
+) -> OptimalFResult:
     """
     Unified position sizing function for single or multi-asset optimization using log returns
     
@@ -337,7 +335,7 @@ def find_optimal_f(
         random_state: Random state for K-means clustering
         
     Returns:
-        Dictionary with optimization results
+        OptimalFResult with optimization results
     """
     # Ensure 2D matrix
     if log_returns_matrix.ndim == 1:
@@ -356,14 +354,25 @@ def find_optimal_f(
         
         # Reject if system has negative mean AND no positive trades
         if mean_log_return <= 0 and max_log_return <= 0:
-            return {
-                'optimal_f_vector': np.zeros(n_systems),
-                'success': False,
-                'error': f'System {k+1} has negative expectancy (mean={mean_log_return:.4f}, max={max_log_return:.4f}). No optimization possible.',
-                'n_systems': n_systems,
-                'n_scenarios_total': 0,
-                'constraint_satisfied': False
-            }
+            return OptimalFResult(
+                optimal_f_vector=np.zeros(n_systems),
+                optimal_ghpr=0.0,
+                success=False,
+                n_systems=n_systems,
+                n_scenarios_total=0,
+                constraint_satisfied=False,
+                constraint_value=0.0,
+                constraint_threshold=max_dd_threshold,
+                constraint_type='MaxDD',
+                ruin_risk=None,
+                total_return=0.0,
+                f_sum=0.0,
+                empirical_distributions=[],
+                largest_log_loss_vector=np.zeros(n_systems),
+                aggregate_equity_curve=np.array([]),
+                optimization_method=optimization_method,
+                error=f'System {k+1} has negative expectancy (mean={mean_log_return:.4f}, max={max_log_return:.4f}). No optimization possible.'
+            )
     
     # Calculate largest log loss vector (largest loss per system)
     largest_log_loss_vector = np.array([
@@ -381,7 +390,7 @@ def find_optimal_f(
         empirical_distributions.append(dist)
         # Only show details for first system to reduce logging
         if k == 0:
-            print(f"System {k+1}: {len(np.nonzero(dist['probabilities'])[0])} active clusters")
+            print(f"System {k+1}: {len(np.nonzero(dist.probabilities)[0])} active clusters")
     
     # Generate scenario combinations
     print("Generating scenario combinations...")
@@ -417,10 +426,10 @@ def find_optimal_f(
                 ruin_threshold=ruin_threshold
             )
             if use_car:
-                constraint_violation = max(0, vince_result['car'] - max_dd_threshold)
+                constraint_violation = max(0, vince_result.car - max_dd_threshold)
             else:
                 # Use max drawdown constraint
-                constraint_violation = max(0, vince_result['max_dd'] - max_dd_threshold)
+                constraint_violation = max(0, vince_result.max_dd - max_dd_threshold)
             
             # Penalty for constraint violation
             penalty = 1000 * constraint_violation
@@ -513,48 +522,60 @@ def find_optimal_f(
             ruin_threshold=ruin_threshold
         )
         if use_car:
-            final_constraint = vince_result['car']
+            final_constraint = vince_result.car
             constraint_type = f'CAR({car_confidence:.0%})'
-            final_ruin_risk = vince_result['ruin_risk']
+            final_ruin_risk = vince_result.ruin_risk
         else:
-            final_constraint = vince_result['max_dd']
+            final_constraint = vince_result.max_dd
             constraint_type = 'MaxDD'
-            final_ruin_risk = np.nan
+            final_ruin_risk = None
         
-        return {
-            'optimal_f_vector': optimal_f_vector,
-            'optimal_ghpr': final_ghpr,
-            'n_scenarios_total': len(scenario_combinations),
-            'n_systems': n_systems,
-            'empirical_distributions': empirical_distributions,
-            'constraint_satisfied': final_constraint <= max_dd_threshold,
-            'constraint_value': final_constraint,
-            'constraint_threshold': max_dd_threshold,
-            'constraint_type': constraint_type,
-            'ruin_risk': final_ruin_risk,
-            'aggregate_equity_curve': equity_curve,
-            'optimization_method': optimization_method_used,
-            'success': success,
-            'total_return': (equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
-            'f_sum': np.sum(optimal_f_vector),
-            'largest_log_loss_vector': largest_log_loss_vector
-        }
+        return OptimalFResult(
+            optimal_f_vector=optimal_f_vector,
+            optimal_ghpr=final_ghpr,
+            success=success,
+            n_systems=n_systems,
+            n_scenarios_total=len(scenario_combinations),
+            constraint_satisfied=final_constraint <= max_dd_threshold,
+            constraint_value=final_constraint,
+            constraint_threshold=max_dd_threshold,
+            constraint_type=constraint_type,
+            ruin_risk=final_ruin_risk,
+            total_return=(equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
+            f_sum=np.sum(optimal_f_vector),
+            empirical_distributions=empirical_distributions,
+            largest_log_loss_vector=largest_log_loss_vector,
+            aggregate_equity_curve=equity_curve,
+            optimization_method=optimization_method_used,
+            error=None
+        )
         
     except Exception as e:
-        return {
-            'optimal_f_vector': optimal_f_vector,
-            'success': False,
-            'error': str(e),
-            'optimization_method': optimization_method_used,
-            'n_systems': n_systems,
-            'n_scenarios_total': len(scenario_combinations)
-        }
+        return OptimalFResult(
+            optimal_f_vector=optimal_f_vector,
+            optimal_ghpr=0.0,
+            success=False,
+            n_systems=n_systems,
+            n_scenarios_total=len(scenario_combinations),
+            constraint_satisfied=False,
+            constraint_value=0.0,
+            constraint_threshold=max_dd_threshold,
+            constraint_type='MaxDD',
+            ruin_risk=None,
+            total_return=0.0,
+            f_sum=np.sum(optimal_f_vector),
+            empirical_distributions=empirical_distributions,
+            largest_log_loss_vector=largest_log_loss_vector,
+            aggregate_equity_curve=np.array([]),
+            optimization_method=optimization_method_used,
+            error=str(e)
+        )
 
 
-# Legacy functions for backward compatibility
+# Simple helper functions for backward compatibility (no dict returns)
 def kelly_fraction(win_prob: float, avg_win: float, avg_loss: float) -> float:
     """
-    Calculate Kelly fraction for position sizing (legacy function)
+    Calculate Kelly fraction for position sizing
     """
     if avg_loss <= 0:
         raise ValueError("Average loss must be positive")
@@ -567,7 +588,7 @@ def kelly_fraction(win_prob: float, avg_win: float, avg_loss: float) -> float:
 
 def confidence_weighted_f(base_f: float, confidence: float, max_f: float = 1.0) -> float:
     """
-    Apply confidence weighting to base position size (legacy function)
+    Apply confidence weighting to base position size
     """
     if not 0 <= confidence <= 1:
         raise ValueError("Confidence must be between 0 and 1")

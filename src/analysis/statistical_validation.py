@@ -11,15 +11,17 @@ from typing import Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass
 
 # Import OHLCData from preprocessing
-from ..preprocessing import OHLCData
+from src.core.preprocessing import OHLCData
 # Use Phase 6 simulation module components instead of reimplementing
-from ..simulation import (
+from src.simulation import (
     BootstrapEngine, 
-    BootstrapResult, 
     MultipleTestingController,
     AutocorrelationDetector
 )
-from ..simulation.statistical_tests import StatisticalTests
+from src.simulation.statistical_tests import StatisticalTests
+
+# Import RegimeAnalysisResult for direct integration
+from .regime_detection import RegimeAnalysisResult
 
 
 @dataclass
@@ -450,4 +452,193 @@ class RegimeValidator:
         if total_significant > 0:
             risk_factors.append(f'{total_significant}/{total_tests} indicators statistically significant')
         
-        return risk_level, risk_factors 
+        return risk_level, risk_factors
+    
+    def validate_regime_result(
+        self,
+        regime_result: RegimeAnalysisResult,
+        ohlc_data: OHLCData
+    ) -> RegimeValidationResult:
+        """
+        Validate regime persistence directly from RegimeAnalysisResult.
+        
+        Args:
+            regime_result: Results from RegimeDetector.detect_regimes()
+            ohlc_data: Original OHLC data used for regime detection
+            
+        Returns:
+            RegimeValidationResult with comprehensive validation
+        """
+        # Convert RegimeAnalysisResult to format expected by validation
+        current_regimes, historical_regimes = self._convert_regime_result_for_validation(
+            regime_result, ohlc_data
+        )
+        
+        # Run validation
+        validation_result = self.validate_multiple_indicators(current_regimes, historical_regimes)
+        
+        # Set proper metadata
+        validation_result.asset_symbol = regime_result.asset_symbol
+        
+        return validation_result
+    
+    def test_current_regime_persistence(
+        self,
+        regime_result: RegimeAnalysisResult,
+        ohlc_data: OHLCData,
+        test_state: Optional[int] = None
+    ) -> PersistenceTestResult:
+        """
+        Test current regime persistence directly from RegimeAnalysisResult.
+        
+        Args:
+            regime_result: Results from RegimeDetector.detect_regimes()
+            ohlc_data: Original OHLC data used for regime detection
+            test_state: Specific state to test (default: current state)
+            
+        Returns:
+            PersistenceTestResult for the specified or current state
+        """
+        if test_state is None:
+            test_state = regime_result.current_state
+        
+        # Extract current and historical durations for the state
+        current_duration, historical_durations = self._extract_state_durations(
+            regime_result, test_state
+        )
+        
+        if len(historical_durations) < 10:
+            raise ValueError(f"Insufficient historical data for state {test_state}: "
+                           f"need at least 10 durations, got {len(historical_durations)}")
+        
+        # Run persistence test
+        state_label = regime_result.state_labels.get(test_state, f"state_{test_state}")
+        return self.test_current_persistence(
+            current_duration, 
+            historical_durations, 
+            f"regime_{state_label}"
+        )
+    
+    def _convert_regime_result_for_validation(
+        self,
+        regime_result: RegimeAnalysisResult,
+        ohlc_data: OHLCData
+    ) -> Tuple[Dict[str, Dict[str, int]], Dict[str, Dict[str, List[int]]]]:
+        """
+        Convert RegimeAnalysisResult to format expected by validation methods.
+        
+        Args:
+            regime_result: HMM regime analysis results
+            ohlc_data: Original OHLC data
+            
+        Returns:
+            Tuple of (current_regimes, historical_regimes) in expected format
+        """
+        # Extract all regime episodes
+        regime_episodes = self._extract_regime_episodes(regime_result.hidden_states)
+        
+        # Current regimes (last episode for each state)
+        current_regimes = {"regime": {}}
+        
+        # Historical regimes (all previous episodes for each state)
+        historical_regimes = {"regime": {}}
+        
+        # Group episodes by state
+        for state in regime_result.state_labels.keys():
+            state_label = regime_result.state_labels[state]
+            state_episodes = [ep for ep in regime_episodes if ep['state'] == state]
+            
+            if state_episodes:
+                # Current duration is the last episode if it's ongoing
+                last_episode = state_episodes[-1]
+                if last_episode['end_idx'] == len(regime_result.hidden_states) - 1:
+                    # Last episode is still ongoing
+                    current_regimes["regime"][state_label] = last_episode['duration']
+                    # Historical episodes exclude the current one
+                    historical_durations = [ep['duration'] for ep in state_episodes[:-1]]
+                else:
+                    # No current episode for this state
+                    historical_durations = [ep['duration'] for ep in state_episodes]
+                
+                if historical_durations:
+                    historical_regimes["regime"][state_label] = historical_durations
+        
+        return current_regimes, historical_regimes
+    
+    def _extract_state_durations(
+        self,
+        regime_result: RegimeAnalysisResult,
+        target_state: int
+    ) -> Tuple[int, List[int]]:
+        """
+        Extract current and historical durations for a specific state.
+        
+        Args:
+            regime_result: HMM regime analysis results
+            target_state: State to extract durations for
+            
+        Returns:
+            Tuple of (current_duration, historical_durations)
+        """
+        regime_episodes = self._extract_regime_episodes(regime_result.hidden_states)
+        
+        # Find episodes for target state
+        state_episodes = [ep for ep in regime_episodes if ep['state'] == target_state]
+        
+        if not state_episodes:
+            raise ValueError(f"No episodes found for state {target_state}")
+        
+        # Check if last episode is current (still ongoing)
+        last_episode = state_episodes[-1]
+        if last_episode['end_idx'] == len(regime_result.hidden_states) - 1:
+            # Last episode is current
+            current_duration = last_episode['duration']
+            historical_durations = [ep['duration'] for ep in state_episodes[:-1]]
+        else:
+            # No current episode, use last as current
+            current_duration = last_episode['duration']
+            historical_durations = [ep['duration'] for ep in state_episodes[:-1]]
+        
+        return current_duration, historical_durations
+    
+    def _extract_regime_episodes(self, hidden_states: np.ndarray) -> List[Dict[str, int]]:
+        """
+        Extract all regime episodes from hidden state sequence.
+        
+        Args:
+            hidden_states: Array of hidden states
+            
+        Returns:
+            List of episode dictionaries with state, start_idx, end_idx, duration
+        """
+        episodes = []
+        
+        if len(hidden_states) == 0:
+            return episodes
+        
+        current_state = int(hidden_states[0])
+        start_idx = 0
+        
+        for i in range(1, len(hidden_states)):
+            if int(hidden_states[i]) != current_state:
+                # End of current episode
+                episodes.append({
+                    'state': current_state,
+                    'start_idx': start_idx,
+                    'end_idx': i - 1,
+                    'duration': i - start_idx
+                })
+                
+                # Start new episode
+                current_state = int(hidden_states[i])
+                start_idx = i
+        
+        # Add final episode
+        episodes.append({
+            'state': current_state,
+            'start_idx': start_idx,
+            'end_idx': len(hidden_states) - 1,
+            'duration': len(hidden_states) - start_idx
+        })
+        
+        return episodes 

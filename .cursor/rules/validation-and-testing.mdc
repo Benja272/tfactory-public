@@ -3,25 +3,24 @@ description: Validation and Robustness Testing Framework
 globs: 
 alwaysApply: false
 ---
-# Validation and Robustness Testing Framework ✅ UPDATED FOR OOP + SIMULATION AVAILABLE
+# Validation and Robustness Testing Framework ✅ UPDATED FOR ACTUAL IMPLEMENTATION
 
-## 5-Layer Validation System ✅ UPDATED - OBJECT-ORIENTED IMPLEMENTATION + SIMULATION AVAILABLE
+## 5-Layer Validation System ✅ UPDATED - FUNCTIONAL + OOP HYBRID IMPLEMENTATION + SIMULATION AVAILABLE
 
-### New Architecture: WalkForwardTester Class ✅ IMPLEMENTED + SIMULATION READY
+### Actual Architecture: Tester Class ✅ IMPLEMENTED + SIMULATION READY
 
-**Location**: `src/walk_forward.py` - Comprehensive walk-forward testing infrastructure
+**Location**: `src/tester.py` - Comprehensive testing infrastructure
 **Enhancement**: `src/simulation/` - Advanced statistical validation capabilities available for manual integration
 
 **Design Philosophy**: 
-- **Single comprehensive class** handling all validation layers
-- **Intelligent caching** to eliminate computational redundancy
-- **Configuration objects** for flexible parameter management
+- **Comprehensive testing class** handling all validation layers
+- **Configuration objects** for flexible parameter management  
 - **Simulation module available** for manual integration with enhanced statistical rigor
-- **Breaking change** from functional to OOP approach for better performance
+- **Functional + OOP hybrid** approach for flexibility
 
 ```python
-# Object-oriented approach with simulation module available for manual integration
-from src.walk_forward import WalkForwardTester, WalkForwardConfig, PositionSizingConfig
+# Actual implementation using Tester class with simulation module available for manual integration
+from src.tester import Tester, WalkForwardConfig, PositionSizingConfig
 from src.simulation import StrategyValidator, MultipleTestingController
 
 # Configure testing parameters
@@ -42,14 +41,13 @@ sizing_config = PositionSizingConfig(
     car_confidence=0.95
 )
 
-# Initialize tester with caching
-tester = WalkForwardTester(
+# Initialize tester 
+tester = Tester(
     strategy_class=MovingAverageCrossStrategy,
     param_grid=param_grid,
     data=historical_data,
     config=config,
-    sizing_config=sizing_config,
-    enable_caching=True  # Cache optimization results, backtests, trade returns
+    sizing_config=sizing_config
 )
 
 # Run standard validation layers
@@ -60,7 +58,7 @@ results = tester.run_comprehensive_validation(
 )
 
 # Manual simulation enhancement (available)
-if results['deployment_ready']:
+if results.deployment_ready:
     validator = StrategyValidator(alpha=0.05, method='auto')
     oos_returns = extract_oos_returns_from_results(results)
     simulation_result = validator.validate_strategy_returns(

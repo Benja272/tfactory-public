@@ -31,7 +31,7 @@ class BootstrapResult:
         statistical_power: Estimated statistical power
         bootstrap_distribution: Array of bootstrap statistics
         autocorrelation: Detected autocorrelation in data
-        method_used: Bootstrap method used ('simple', 'block', or 'stationary')
+        method_used: Bootstrap method used ('simple', 'block', 'stationary', or 'garch_bootstrap')
         sample_size_recommendation: Recommended sample size for desired power
         computation_device: Device used for computation ('cpu' or 'gpu')
     """
@@ -57,6 +57,7 @@ class BootstrapEngine:
     - SciPy integration for all statistical calculations
     - Intelligent GPU acceleration (only for large-scale parallel operations)
     - Block bootstrap for time-series data
+    - Financial-specific bootstrap methods (GARCH-aware)
     - Comprehensive statistical analysis including power and effect sizes
     """
     
@@ -64,7 +65,8 @@ class BootstrapEngine:
                  use_gpu: bool = True,
                  autocorr_threshold: float = 0.1,
                  confidence_level: float = 0.95,
-                 random_state: Optional[int] = None):
+                 random_state: Optional[int] = None,
+                 financial_mode: bool = False):
         """
         Initialize the bootstrap engine.
         
@@ -73,11 +75,13 @@ class BootstrapEngine:
             autocorr_threshold: Threshold for switching to block bootstrap
             confidence_level: Default confidence level for intervals
             random_state: Random seed for reproducibility
+            financial_mode: Whether to use financial-specific bootstrap methods
         """
         self.use_gpu = use_gpu
         self.autocorr_threshold = autocorr_threshold
         self.confidence_level = confidence_level
         self.random_state = random_state
+        self.financial_mode = financial_mode
         
         # Initialize GPU if available
         if self.use_gpu:
@@ -113,7 +117,7 @@ class BootstrapEngine:
     
     def _to_cpu(self, array: ArrayLike) -> np.ndarray:
         """Move array back to CPU for final results."""
-        if hasattr(array, 'get') and callable(getattr(array, 'get')):
+        if hasattr(array, 'get') and callable(getattr(array, 'get', None)):
             return array.get()  # type: ignore
         return np.asarray(array)
     
@@ -133,21 +137,30 @@ class BootstrapEngine:
     def resample(self, 
                  data: np.ndarray, 
                  n_bootstrap: int, 
-                 method: str = 'auto') -> np.ndarray:
+                 method: str = 'auto',
+                 financial_mode: Optional[bool] = None) -> np.ndarray:
         """
         Auto-select between simple and block bootstrap based on autocorrelation.
         Uses GPU only for simple bootstrap with large n_bootstrap.
+        Enhanced with financial-specific bootstrap methods.
         
         Args:
             data: 1D array of data to resample
             n_bootstrap: Number of bootstrap samples
-            method: Bootstrap method ('auto', 'simple', 'block', 'stationary')
+            method: Bootstrap method ('auto', 'simple', 'block', 'stationary', 'garch_bootstrap')
+            financial_mode: Override class financial_mode setting for this call
             
         Returns:
             2D array where each row is a bootstrap sample
         """
+        # Use provided financial_mode or fall back to class setting
+        use_financial_mode = financial_mode if financial_mode is not None else self.financial_mode
+        
         if method == 'auto':
-            method = self.autocorr_detector.recommend_method(data, self.autocorr_threshold)
+            if use_financial_mode:
+                method = self.autocorr_detector.recommend_method(data, self.autocorr_threshold, financial_mode=True)
+            else:
+                method = self.autocorr_detector.recommend_method(data, self.autocorr_threshold, financial_mode=False)
         
         if method == 'simple':
             # Use GPU for simple bootstrap if beneficial
@@ -159,10 +172,131 @@ class BootstrapEngine:
         elif method == 'stationary':
             avg_block_length = max(3, int(0.1 * len(data)))
             bootstrap_samples = self._stationary_bootstrap(data, n_bootstrap, avg_block_length)
+        elif method == 'garch_bootstrap':
+            # GARCH-aware bootstrap for financial data with volatility clustering
+            bootstrap_samples = self._garch_bootstrap(data, n_bootstrap)
         else:
-            raise ValueError(f"Unknown method: {method}. Use 'auto', 'simple', 'block', or 'stationary'")
+            raise ValueError(f"Unknown method: {method}. Use 'auto', 'simple', 'block', 'stationary', or 'garch_bootstrap'")
         
         return bootstrap_samples
+    
+    def _garch_bootstrap(self, 
+                        data: np.ndarray, 
+                        n_bootstrap: int) -> np.ndarray:
+        """
+        GARCH-aware bootstrap for financial returns with volatility clustering.
+        
+        This method preserves both the autocorrelation structure and the 
+        volatility clustering present in financial time series.
+        
+        Args:
+            data: Financial returns data
+            n_bootstrap: Number of bootstrap samples
+            
+        Returns:
+            2D array where each row is a bootstrap sample
+        """
+        n = len(data)
+        bootstrap_samples = np.zeros((n_bootstrap, n))
+        
+        try:
+            # Estimate a simple GARCH(1,1)-like model for volatility
+            residuals = data - np.mean(data)
+            
+            # Estimate time-varying volatility using rolling window
+            window_size = min(20, n // 4)
+            volatilities = np.zeros(n)
+            
+            for i in range(n):
+                start_idx = max(0, i - window_size + 1)
+                end_idx = i + 1
+                volatilities[i] = np.std(residuals[start_idx:end_idx])
+            
+            # Standardized residuals
+            standardized_residuals = residuals / (volatilities + 1e-8)  # Avoid division by zero
+            
+            # Bootstrap procedure
+            for i in range(n_bootstrap):
+                # Resample standardized residuals using block bootstrap to preserve dependence
+                block_size = max(3, int(np.sqrt(n)))
+                resampled_std_residuals = self._block_bootstrap_residuals(
+                    standardized_residuals, block_size
+                )
+                
+                # Generate new volatility series (simple persistence model)
+                new_volatilities = self._bootstrap_volatilities(volatilities)
+                
+                # Reconstruct returns
+                new_returns = resampled_std_residuals * new_volatilities + np.mean(data)
+                bootstrap_samples[i] = new_returns
+                
+        except Exception:
+            # Fallback to stationary bootstrap if GARCH bootstrap fails
+            bootstrap_samples = self._stationary_bootstrap(
+                data, n_bootstrap, max(3, int(0.1 * n))
+            )
+        
+        return bootstrap_samples
+    
+    def _block_bootstrap_residuals(self, 
+                                  residuals: np.ndarray, 
+                                  block_size: int) -> np.ndarray:
+        """
+        Block bootstrap for residuals to preserve temporal dependence.
+        
+        Args:
+            residuals: Standardized residuals
+            block_size: Size of blocks
+            
+        Returns:
+            Resampled residuals of same length
+        """
+        n = len(residuals)
+        n_blocks_needed = int(np.ceil(n / block_size))
+        
+        resampled = []
+        for _ in range(n_blocks_needed):
+            start_idx = np.random.randint(0, n - block_size + 1)
+            block = residuals[start_idx:start_idx + block_size]
+            resampled.extend(block)
+        
+        return np.array(resampled[:n])
+    
+    def _bootstrap_volatilities(self, volatilities: np.ndarray) -> np.ndarray:
+        """
+        Bootstrap volatility series preserving persistence.
+        
+        Args:
+            volatilities: Original volatility series
+            
+        Returns:
+            Bootstrapped volatility series
+        """
+        n = len(volatilities)
+        
+        # Simple approach: resample volatilities with some persistence
+        # More sophisticated: fit GARCH model and simulate
+        
+        # Calculate persistence parameter
+        vol_changes = np.diff(np.log(volatilities + 1e-8))
+        persistence = np.corrcoef(vol_changes[:-1], vol_changes[1:])[0, 1]
+        persistence = max(0, min(0.95, persistence))  # Bound persistence
+        
+        # Generate new volatility series
+        new_volatilities = np.zeros(n)
+        new_volatilities[0] = np.random.choice(volatilities)
+        
+        for i in range(1, n):
+            # AR(1) process for log volatilities
+            log_vol_prev = np.log(new_volatilities[i-1] + 1e-8)
+            log_vol_mean = np.mean(np.log(volatilities + 1e-8))
+            
+            innovation = np.random.choice(vol_changes)
+            log_vol_new = log_vol_mean + persistence * (log_vol_prev - log_vol_mean) + innovation
+            
+            new_volatilities[i] = np.exp(log_vol_new)
+        
+        return new_volatilities
     
     def bootstrap_ttest(self, 
                         returns: np.ndarray, 
@@ -170,7 +304,8 @@ class BootstrapEngine:
                         n_bootstrap: int = 5000,
                         method: str = 'auto',
                         ci_method: str = 'percentile',
-                        desired_power: float = 0.8) -> BootstrapResult:
+                        desired_power: float = 0.8,
+                        financial_mode: Optional[bool] = None) -> BootstrapResult:
         """
         Bootstrap t-test with SciPy integration and simple GPU acceleration.
         
@@ -181,12 +316,16 @@ class BootstrapEngine:
             method: Bootstrap method ('auto', 'simple', 'block', 'stationary')
             ci_method: Confidence interval method ('percentile', 'bc', 'bca')
             desired_power: Desired statistical power for sample size recommendation
+            financial_mode: Override class financial_mode setting for this call
             
         Returns:
             BootstrapResult with comprehensive test results
         """
         if len(returns) == 0:
             raise ValueError("Returns array cannot be empty")
+        
+        # Use provided financial_mode or fall back to class setting
+        use_financial_mode = financial_mode if financial_mode is not None else self.financial_mode
         
         # Original statistics using SciPy (CPU)
         t_test_result = self.statistical_tests.one_sample_ttest(returns, null_mean)
@@ -206,13 +345,16 @@ class BootstrapEngine:
         
         # Determine actual method used
         if method == 'auto':
-            actual_method = self.autocorr_detector.recommend_method(returns, self.autocorr_threshold)
+            if use_financial_mode:
+                actual_method = self.autocorr_detector.recommend_method(returns, self.autocorr_threshold, financial_mode=True)
+            else:
+                actual_method = self.autocorr_detector.recommend_method(returns, self.autocorr_threshold, financial_mode=False)
         else:
             actual_method = method
         
         # Generate bootstrap distribution under null hypothesis (CPU)
         centered_data = returns - np.mean(returns) + null_mean
-        bootstrap_samples = self.resample(centered_data, n_bootstrap, actual_method)
+        bootstrap_samples = self.resample(centered_data, n_bootstrap, actual_method, use_financial_mode)
         
         # Calculate bootstrap t-statistics (GPU if large operation)
         use_gpu_for_stats = self._should_use_gpu(n_bootstrap, len(returns))
@@ -263,7 +405,8 @@ class BootstrapEngine:
                            data: np.ndarray,
                            n_bootstrap: int = 5000,
                            method: str = 'bca',
-                           bootstrap_method: str = 'auto') -> Tuple[float, float]:
+                           bootstrap_method: str = 'auto',
+                           financial_mode: Optional[bool] = None) -> Tuple[float, float]:
         """
         Confidence intervals using SciPy and intelligent GPU acceleration.
         
@@ -273,15 +416,19 @@ class BootstrapEngine:
             n_bootstrap: Number of bootstrap samples
             method: CI method ('percentile', 'bc', 'bca')
             bootstrap_method: Bootstrap resampling method
+            financial_mode: Override class financial_mode setting for this call
             
         Returns:
             Tuple of (lower_bound, upper_bound)
         """
+        # Use provided financial_mode or fall back to class setting
+        use_financial_mode = financial_mode if financial_mode is not None else self.financial_mode
+        
         # Original statistic (CPU)
         original_stat = statistic_func(data)
         
         # Generate bootstrap distribution (GPU if beneficial)
-        bootstrap_samples = self.resample(data, n_bootstrap, bootstrap_method)
+        bootstrap_samples = self.resample(data, n_bootstrap, bootstrap_method, use_financial_mode)
         
         # Compute statistics for each bootstrap sample (CPU for custom functions)
         bootstrap_stats = np.array([statistic_func(sample) for sample in bootstrap_samples])

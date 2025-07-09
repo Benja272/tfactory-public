@@ -2,7 +2,7 @@
 Persistence Analysis Module - HMM Adaptation
 
 Transition probability analysis and regime persistence for HMM-based regime detection.
-Simplified version focused on HMM state transitions and sojourn times.
+Enhanced version with empirical bootstrap testing using existing bootstrap engine.
 """
 
 import numpy as np
@@ -14,6 +14,7 @@ from hmmlearn import hmm
 
 from src.simulation.statistical_tests import StatisticalTests
 from src.simulation import MultipleTestingController
+from src.simulation.bootstrap_engine import BootstrapEngine
 
 
 @dataclass
@@ -35,17 +36,21 @@ class TransitionAnalysisResult:
     expected_duration: float
     persistence_percentile: float
     
-    # Statistical tests
+    # Enhanced statistical tests (empirical bootstrap)
     persistence_is_unusual: bool
     persistence_p_value: float
+    empirical_duration_distribution: np.ndarray
+    historical_durations_count: int
+    bootstrap_method_used: str
 
 
 class TransitionAnalyzer:
     """
-    Simplified transition analyzer for HMM regime persistence.
+    Enhanced transition analyzer for HMM regime persistence with empirical bootstrap testing.
     
     Analyzes HMM transition matrices and tests if current regime persistence
-    is statistically unusual based on expected sojourn times.
+    is statistically unusual using empirical bootstrap methods that account
+    for temporal dependence in financial time series via the bootstrap engine.
     """
     
     def __init__(self, significance_level: float = 0.05):
@@ -57,6 +62,7 @@ class TransitionAnalyzer:
         """
         self.significance_level = significance_level
         self.statistical_tests = StatisticalTests()
+        self.bootstrap_engine = BootstrapEngine(use_gpu=False)  # Use CPU for duration analysis
     
     def analyze_transitions(
         self,
@@ -67,7 +73,7 @@ class TransitionAnalyzer:
         timeframe: str = "daily"
     ) -> TransitionAnalysisResult:
         """
-        Analyze HMM transitions and test regime persistence.
+        Analyze HMM transitions and test regime persistence using empirical methods.
         
         Args:
             fitted_model: Fitted HMM model
@@ -77,7 +83,7 @@ class TransitionAnalyzer:
             timeframe: Timeframe for context
             
         Returns:
-            TransitionAnalysisResult with analysis
+            TransitionAnalysisResult with empirical bootstrap analysis
         """
         # Get transition matrix
         transition_matrix = fitted_model.transmat_
@@ -94,9 +100,10 @@ class TransitionAnalyzer:
         current_duration = self._calculate_current_duration(hidden_states, current_state)
         expected_duration = expected_sojourn_times[current_state]
         
-        # Test if current persistence is unusual
-        persistence_percentile, persistence_p_value, persistence_is_unusual = self._test_persistence_significance(
-            current_duration, expected_duration
+        # Enhanced empirical persistence testing using bootstrap engine
+        (persistence_percentile, persistence_p_value, persistence_is_unusual, 
+         empirical_distribution, historical_count, method_used) = self._test_persistence_empirical(
+            hidden_states, current_state, current_duration
         )
         
         # Create analysis period
@@ -115,7 +122,10 @@ class TransitionAnalyzer:
             expected_duration=expected_duration,
             persistence_percentile=persistence_percentile,
             persistence_is_unusual=persistence_is_unusual,
-            persistence_p_value=persistence_p_value
+            persistence_p_value=persistence_p_value,
+            empirical_duration_distribution=empirical_distribution,
+            historical_durations_count=historical_count,
+            bootstrap_method_used=method_used
         )
     
     def _calculate_stationary_distribution(self, transition_matrix: np.ndarray) -> np.ndarray:
@@ -173,48 +183,119 @@ class TransitionAnalyzer:
         
         return duration
     
-    def _test_persistence_significance(
-        self, 
-        current_duration: int, 
-        expected_duration: float
-    ) -> Tuple[float, float, bool]:
+    def _extract_historical_durations(self, hidden_states: np.ndarray, target_state: int) -> List[int]:
         """
-        Test if current persistence is statistically unusual.
-        
-        Uses geometric distribution (discrete analog of exponential)
-        since sojourn times in HMM follow geometric distribution.
+        Extract all historical durations for a specific state from the sequence.
         
         Args:
-            current_duration: Observed duration in current state
-            expected_duration: Expected duration from transition matrix
+            hidden_states: Complete state sequence
+            target_state: State to analyze durations for
             
         Returns:
-            Tuple of (percentile, p_value, is_unusual)
+            List of historical durations for the target state
         """
-        if np.isinf(expected_duration) or expected_duration <= 1.0:
-            return 0.5, 1.0, False
+        durations = []
+        current_duration = 0
+        current_state = None
         
-        # For geometric distribution with mean = expected_duration:
-        # p = 1 / expected_duration (probability of leaving state)
-        p_leave = 1.0 / expected_duration
+        for state in hidden_states:
+            if state == target_state:
+                if current_state == target_state:
+                    current_duration += 1
+                else:
+                    current_duration = 1
+                    current_state = target_state
+            else:
+                if current_state == target_state and current_duration > 0:
+                    durations.append(current_duration)
+                current_state = state
+                current_duration = 0
         
-        # P(duration >= current_duration) = (1 - p_leave)^(current_duration - 1)
-        # This is the survival function of geometric distribution
-        survival_prob = (1 - p_leave) ** (current_duration - 1)
+        # Don't include the final ongoing duration if we're still in the target state
+        # This avoids look-ahead bias in the testing
         
-        # Percentile in the distribution
-        percentile = 1.0 - survival_prob
+        return durations
+    
+    def _test_persistence_empirical(
+        self, 
+        hidden_states: np.ndarray,
+        current_state: int, 
+        current_duration: int
+    ) -> Tuple[float, float, bool, np.ndarray, int, str]:
+        """
+        Test if current persistence is statistically unusual using empirical bootstrap
+        via the existing bootstrap engine.
         
-        # P-value for two-tailed test (is duration unusually long or short?)
-        # For geometric distribution, test against expected value
-        if current_duration > expected_duration:
-            p_value = survival_prob  # Upper tail
+        This method addresses the temporal dependence violations by:
+        1. Using historical durations instead of theoretical geometric distribution
+        2. Applying bootstrap engine's auto-method selection (simple vs block)
+        3. Creating empirical null distribution from actual data
+        
+        Args:
+            hidden_states: Complete state sequence for extracting historical patterns
+            current_state: Current state being analyzed
+            current_duration: Observed duration in current state
+            
+        Returns:
+            Tuple of (percentile, p_value, is_unusual, empirical_distribution, 
+                     historical_count, method_used)
+        """
+        # Extract historical durations for this state
+        historical_durations = self._extract_historical_durations(hidden_states, current_state)
+        
+        if len(historical_durations) < 3:
+            # Insufficient historical data - use conservative approach
+            return 0.5, 1.0, False, np.array([current_duration]), len(historical_durations), "insufficient_data"
+        
+        # Convert to numpy array for bootstrap engine
+        durations_array = np.array(historical_durations, dtype=float)
+        
+        # Determine bootstrap sample size based on available data
+        if len(historical_durations) >= 10:
+            n_bootstrap = min(2000, len(historical_durations) * 100)
         else:
-            p_value = 1.0 - survival_prob  # Lower tail
+            n_bootstrap = 1000
+        
+        # Use bootstrap engine with auto-method selection
+        # The engine will automatically choose between simple and block bootstrap
+        # based on autocorrelation detection
+        bootstrap_samples_2d = self.bootstrap_engine.resample(
+            durations_array, 
+            n_bootstrap=n_bootstrap, 
+            method='auto'  # Let engine decide based on autocorrelation
+        )
+        
+        # Extract one duration from each bootstrap sample
+        # (since we're testing individual durations, not series means)
+        bootstrap_samples = np.array([
+            np.random.choice(sample) for sample in bootstrap_samples_2d
+        ])
+        
+        # Determine which method was used
+        autocorr = self.bootstrap_engine.detect_autocorrelation(durations_array)
+        if abs(autocorr) >= self.bootstrap_engine.autocorr_threshold:
+            method_used = "block_bootstrap"
+        else:
+            method_used = "simple_bootstrap"
+        
+        # Calculate empirical percentile
+        percentile = float(np.mean(bootstrap_samples <= current_duration))
+        
+        # Two-tailed p-value: test if duration is unusually long or short
+        if current_duration >= np.median(bootstrap_samples):
+            # Test for unusually long duration (upper tail)
+            p_value_upper = np.mean(bootstrap_samples >= current_duration)
+            p_value = float(p_value_upper)
+        else:
+            # Test for unusually short duration (lower tail) 
+            p_value_lower = np.mean(bootstrap_samples <= current_duration)
+            p_value = float(p_value_lower)
         
         # Two-tailed test
-        p_value = 2 * min(p_value, 1 - p_value)
+        p_value = 2 * min(p_value, 1.0 - p_value)
+        p_value = min(p_value, 1.0)  # Cap at 1.0
         
         is_unusual = p_value < self.significance_level
         
-        return float(percentile), float(p_value), is_unusual 
+        return (float(percentile), float(p_value), is_unusual, 
+                bootstrap_samples, len(historical_durations), method_used) 

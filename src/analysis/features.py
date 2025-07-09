@@ -10,7 +10,7 @@ import pandas as pd
 from typing import Union, Optional
 from dataclasses import dataclass
 
-from src.preprocessing import OHLCData
+from src.core.preprocessing import OHLCData
 
 
 @dataclass

@@ -97,7 +97,6 @@ def main():
     print("-" * 40)
     
     engine = BootstrapEngine(
-        use_scipy=True,
         autocorr_threshold=0.1,
         confidence_level=0.95,
         random_state=42

@@ -12,7 +12,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from ..preprocessing import OHLCData
+from ..core.preprocessing import OHLCData
 
 # Try to import CuPy for GPU acceleration
 try:

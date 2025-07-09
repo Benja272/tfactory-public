@@ -11,6 +11,10 @@ from numpy.typing import ArrayLike
 from scipy.stats import norm
 from typing import Union, Optional, List, Dict
 
+# Import result objects for type safety
+from .result_types.metrics_results import LSMMetricsResult, PortfolioLSMMetricsResult
+from .result_types.position_sizing_results import ScenarioCombination
+
 # Note: position_sizing imports moved inside functions to avoid circular imports
 
 def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> np.ndarray:
@@ -38,7 +42,6 @@ def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float
         raise ValueError("largest_log_loss must be positive")
     if f <= 0 or f > 1:
         raise ValueError("f must be between 0 and 1 (where f=1 means 100% capital)")
-    largest_log_loss = 1 # leave this as 1 for now.
     
     hpr = 1.0 + f * (log_returns_array / largest_log_loss)
     
@@ -99,7 +102,7 @@ def compute_ghpr(log_returns_array: np.ndarray, f: float, largest_log_loss: floa
 
 
 def compute_weighted_ghpr(
-    scenario_combinations: List[Dict],
+    scenario_combinations: List[ScenarioCombination],
     f_vector: np.ndarray,
     largest_log_loss_vector: np.ndarray
 ) -> float:
@@ -108,7 +111,7 @@ def compute_weighted_ghpr(
     GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
     
     Args:
-        scenario_combinations: List of scenario dictionaries with joint probabilities
+        scenario_combinations: List of ScenarioCombination objects with joint probabilities
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         largest_log_loss_vector: Largest log loss magnitudes for each system
         
@@ -127,11 +130,11 @@ def compute_weighted_ghpr(
     
     for combo in scenario_combinations:
         # Calculate HPR for this joint scenario using log returns
-        hpr = 1.0 + np.sum(f_vector * (combo['scenario_values'] / largest_log_loss_vector))
+        hpr = 1.0 + np.sum(f_vector * (combo.scenario_values / largest_log_loss_vector))
         
         # Each HPR raised to the power of its empirical probability
         if hpr > 0:
-            ghpr *= (hpr ** combo['joint_probability'])
+            ghpr *= (hpr ** combo.joint_probability)
         else:
             return 0.0  # Ruin scenario
     
@@ -217,7 +220,7 @@ def max_drawdown(
     
     # Return the confidence percentile of drawdown distribution
     # This gives us the "worst-case" drawdown at the specified confidence level
-    return float(vince_result['max_dd'])  # This is already the percentile from permutations
+    return float(vince_result.max_dd)  # Access as attribute, not dict key
 
 
 def romad(egm_value: float, max_dd_value: float) -> float:
@@ -324,7 +327,7 @@ def compute_lsm_metrics(
     error: float = 0.01,
     periods_per_year: int = 365,
     ruin_threshold: float = 0.5
-) -> dict:
+) -> LSMMetricsResult:
     """
     Compute comprehensive LSM metrics for a trading strategy using log returns with permutation-based drawdown
     
@@ -340,7 +343,7 @@ def compute_lsm_metrics(
         ruin_threshold: Ruin threshold for vince_drawdown_risk
         
     Returns:
-        Dictionary containing all LSM metrics with permutation-based max drawdown
+        LSMMetricsResult containing all LSM metrics with permutation-based max drawdown
     """
     if largest_log_loss is None:
         largest_log_loss = float(-np.min(log_returns_array)) if np.min(log_returns_array) < 0 else 1.0
@@ -368,22 +371,22 @@ def compute_lsm_metrics(
     pf_value = profit_factor(log_returns_array)  # Note: profit_factor should handle log returns
     sharpe_value = sharpe_ratio(log_returns_array)  # Note: sharpe_ratio should handle log returns
     
-    return {
-        'f_fraction': f,
-        'largest_log_loss': largest_log_loss,
-        'n_trades': len(log_returns_array),
-        'hpr_mean': float(np.mean(hpr_array)),
-        'ghpr': ghpr_value,
-        'twr': twr_value,
-        'egm': egm_value,
-        'max_drawdown': max_dd_value,
-        'romad': romad_value,
-        'profit_factor': pf_value,
-        'sharpe_ratio': sharpe_value,
-        'total_return': float((curve_array[-1] / curve_array[0]) - 1) if len(curve_array) > 0 else 0.0,
-        'use_permutations': use_permutations,
-        'confidence': confidence
-    }
+    return LSMMetricsResult(
+        f_fraction=f,
+        largest_log_loss=largest_log_loss,
+        n_trades=len(log_returns_array),
+        hpr_mean=float(np.mean(hpr_array)),
+        ghpr=ghpr_value,
+        twr=twr_value,
+        egm=egm_value,
+        max_drawdown=max_dd_value,
+        romad=romad_value,
+        profit_factor=pf_value,
+        sharpe_ratio=sharpe_value,
+        total_return=float((curve_array[-1] / curve_array[0]) - 1) if len(curve_array) > 0 else 0.0,
+        use_permutations=use_permutations,
+        confidence=confidence
+    )
 
 
 def compute_portfolio_lsm_metrics(
@@ -397,7 +400,7 @@ def compute_portfolio_lsm_metrics(
     confidence: float = 0.95,
     error: float = 0.01,
     periods_per_year: int = 365
-) -> dict:
+) -> PortfolioLSMMetricsResult:
     """
     LSM analysis for portfolio of trading systems using empirical distributions and log returns with permutation-based drawdown
     
@@ -414,7 +417,7 @@ def compute_portfolio_lsm_metrics(
         periods_per_year: Number of periods per year for annualization
         
     Returns:
-        Dictionary with portfolio-level LSM metrics using permutation-based drawdown
+        PortfolioLSMMetricsResult with portfolio-level LSM metrics using permutation-based drawdown
         
     Process:
     1. Create K-means clusters for each system → empirical probabilities P_i
@@ -478,10 +481,10 @@ def compute_portfolio_lsm_metrics(
             returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold
         )
-        risk_metric = vince_result['car']
+        risk_metric = vince_result.car  # Access as attribute, not dict key
         risk_metric_name = 'car'
-        vince_rrr = vince_result['rrr']
-        ruin_risk = vince_result['ruin_risk']
+        vince_rrr = vince_result.rrr  # Access as attribute, not dict key
+        ruin_risk = vince_result.ruin_risk  # Access as attribute, not dict key
     else:
         risk_metric = max_dd_value
         risk_metric_name = 'max_dd'
@@ -491,21 +494,22 @@ def compute_portfolio_lsm_metrics(
     # RoMaD calculation
     romad_value = romad(weighted_ghpr - 1.0, risk_metric)
     
-    return {
-        'weighted_ghpr': weighted_ghpr,
-        'max_drawdown': max_dd_value,
-        'romad': romad_value,
-        'n_scenarios': len(scenario_combinations),
-        'n_systems': n_systems,
-        'f_vector': f_vector,
-        'largest_log_loss_vector': largest_log_loss_vector,
-        'total_return': (equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
-        'vince_rrr': vince_rrr,
-        'ruin_risk': ruin_risk,
-        f'{risk_metric_name}': risk_metric,
-        'use_permutations': use_permutations,
-        'confidence': confidence
-    }
+    return PortfolioLSMMetricsResult(
+        weighted_ghpr=weighted_ghpr,
+        max_drawdown=max_dd_value,
+        romad=romad_value,
+        total_return=(equity_curve[-1] / equity_curve[0]) - 1 if len(equity_curve) > 0 else 0.0,
+        n_scenarios=len(scenario_combinations),
+        n_systems=n_systems,
+        f_vector=f_vector,
+        largest_log_loss_vector=largest_log_loss_vector,
+        vince_rrr=vince_rrr,
+        ruin_risk=ruin_risk,
+        risk_metric_value=risk_metric,
+        risk_metric_name=risk_metric_name,
+        use_permutations=use_permutations,
+        confidence=confidence
+    )
 
 
 def simulate_equity_curve(log_returns_array: np.ndarray, f: float, largest_log_loss: float, initial_capital: float = 10000) -> np.ndarray:
@@ -729,7 +733,7 @@ def calculate_max_drawdown_from_returns(
     )
     
     # Return the confidence percentile of drawdown distribution
-    return float(vince_result['max_dd'])
+    return float(vince_result.max_dd)  # Access as attribute, not dict key
 
 
 def calculate_performance_metrics(

@@ -11,6 +11,10 @@ from typing import Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass
 from scipy import stats
 
+# Import RegimeAnalysisResult for direct integration
+from .regime_detection import RegimeAnalysisResult
+from src.core.preprocessing import OHLCData
+
 
 @dataclass
 class SeasonalPattern:
@@ -258,115 +262,6 @@ class SeasonalityAnalyzer:
                 
         return seasonal_quantiles
     
-    def test_seasonality_significance(
-        self,
-        regime_data: pd.DataFrame,
-        season_type: str = 'weekly'
-    ) -> SeasonalityTestResult:
-        """
-        Test if seasonal regime patterns are statistically significant.
-        Using Kruskal-Wallis test for non-parametric seasonal differences.
-        
-        Args:
-            regime_data: DataFrame with duration column
-            season_type: 'weekly' or 'monthly'
-            
-        Returns:
-            SeasonalityTestResult with test statistics
-        """
-        # Ensure datetime index
-        if not isinstance(regime_data.index, pd.DatetimeIndex):
-            regime_data.index = pd.to_datetime(regime_data.index)
-            
-        # Add season column
-        if season_type == 'weekly':
-            regime_data['season'] = regime_data.index.dayofweek
-        elif season_type == 'monthly':
-            regime_data['season'] = regime_data.index.month
-        else:
-            raise ValueError(f"Unknown season type: {season_type}")
-            
-        # Group durations by season
-        seasonal_groups = []
-        seasonal_means = {}
-        
-        for season in sorted(regime_data['season'].unique()):
-            season_durations = regime_data[regime_data['season'] == season]['duration'].values
-            if len(season_durations) >= self.min_observations_per_season:
-                seasonal_groups.append(season_durations)
-                seasonal_means[int(season)] = float(np.mean(season_durations))
-                
-        if len(seasonal_groups) < 2:
-            return SeasonalityTestResult(
-                season_type=season_type,
-                h_statistic=0.0,
-                p_value=1.0,
-                is_seasonal=False,
-                seasonal_patterns={},
-                effect_size=0.0
-            )
-            
-        # Kruskal-Wallis test
-        h_statistic, p_value = stats.kruskal(*seasonal_groups)
-        
-        # Calculate effect size (eta squared)
-        n_total = sum(len(group) for group in seasonal_groups)
-        eta_squared = (h_statistic - len(seasonal_groups) + 1) / (n_total - len(seasonal_groups))
-        eta_squared = max(0, min(1, eta_squared))  # Bound between 0 and 1
-        
-        return SeasonalityTestResult(
-            season_type=season_type,
-            h_statistic=float(h_statistic),
-            p_value=float(p_value),
-            is_seasonal=(p_value < self.significance_level),
-            seasonal_patterns=seasonal_means,
-            effect_size=float(eta_squared)
-        )
-    
-    def analyze_cross_asset_seasonality(
-        self,
-        multi_asset_regimes: Dict[str, pd.DataFrame],
-        season_type: str = 'weekly'
-    ) -> Dict[Tuple[str, str], float]:
-        """
-        Analyze seasonal pattern correlations across different assets.
-        
-        Args:
-            multi_asset_regimes: Dict mapping asset symbol to regime data
-            season_type: Type of seasonality to analyze
-            
-        Returns:
-            Dict mapping asset pairs to seasonal correlation
-        """
-        seasonal_patterns = {}
-        
-        # Calculate seasonal patterns for each asset
-        for asset, regime_data in multi_asset_regimes.items():
-            test_result = self.test_seasonality_significance(regime_data, season_type)
-            if test_result.is_seasonal:
-                seasonal_patterns[asset] = test_result.seasonal_patterns
-                
-        # Calculate correlations between seasonal patterns
-        correlations = {}
-        assets = list(seasonal_patterns.keys())
-        
-        for i in range(len(assets)):
-            for j in range(i + 1, len(assets)):
-                asset1, asset2 = assets[i], assets[j]
-                
-                # Get common seasons
-                seasons1 = set(seasonal_patterns[asset1].keys())
-                seasons2 = set(seasonal_patterns[asset2].keys())
-                common_seasons = sorted(seasons1 & seasons2)
-                
-                if len(common_seasons) >= 3:  # Need at least 3 points for correlation
-                    values1 = [seasonal_patterns[asset1][s] for s in common_seasons]
-                    values2 = [seasonal_patterns[asset2][s] for s in common_seasons]
-                    
-                    corr_result = stats.pearsonr(values1, values2)  # type: ignore
-                    correlations[(asset1, asset2)] = float(corr_result[0])
-                    
-        return correlations
     
     def _analyze_regime_change_seasonality(
         self,
@@ -498,4 +393,96 @@ class SeasonalityAnalyzer:
                 'p_value': float(p_value)
             }
         except:
-            return {'is_significant': False, 'effect_size': 0.0} 
+            return {'is_significant': False, 'effect_size': 0.0}
+    
+    def analyze_regime_seasonality(
+        self,
+        regime_result: RegimeAnalysisResult,
+        ohlc_data: OHLCData,
+        pattern_types: Optional[List[str]] = None
+    ) -> Dict[str, Dict[str, SeasonalPattern]]:
+        """
+        Analyze seasonal patterns directly from RegimeAnalysisResult.
+        
+        Args:
+            regime_result: Results from RegimeDetector.detect_regimes()
+            ohlc_data: Original OHLC data used for regime detection
+            pattern_types: Types of patterns to analyze ('weekly', 'monthly')
+            
+        Returns:
+            Dict mapping pattern type to seasonal analysis results
+        """
+        if pattern_types is None:
+            pattern_types = ['weekly', 'monthly']
+        
+        # Convert RegimeAnalysisResult to analysis DataFrame
+        regime_data = self._convert_regime_result_to_dataframe(regime_result, ohlc_data)
+        
+        results = {}
+        
+        if 'weekly' in pattern_types:
+            results['weekly'] = self.analyze_weekly_patterns(regime_data)
+            
+        if 'monthly' in pattern_types:
+            results['monthly'] = self.analyze_monthly_patterns(regime_data)
+        
+        return results
+    
+    
+    def _convert_regime_result_to_dataframe(
+        self,
+        regime_result: RegimeAnalysisResult,
+        ohlc_data: OHLCData
+    ) -> pd.DataFrame:
+        """
+        Convert RegimeAnalysisResult to DataFrame format expected by analysis methods.
+        
+        Args:
+            regime_result: HMM regime analysis results
+            ohlc_data: Original OHLC data
+            
+        Returns:
+            DataFrame with regime information in expected format
+        """
+        # Create base DataFrame with datetime index
+        dates = ohlc_data.index
+        regime_data = pd.DataFrame(index=dates)
+        
+        # Add regime states and labels
+        regime_data['regime_state'] = regime_result.hidden_states
+        regime_data['regime_label'] = [
+            regime_result.state_labels[state] for state in regime_result.hidden_states
+        ]
+        
+        # Calculate regime changes
+        regime_data['regime_change'] = (regime_data['regime_state'].diff() != 0).astype(int)
+        regime_data.loc[regime_data.index[0], 'regime_change'] = 0  # First observation is not a change
+        
+        # Calculate regime durations
+        regime_data['duration'] = self._calculate_regime_durations(regime_result.hidden_states)
+        
+        # Add transition matrix information
+        transition_matrix = regime_result.fitted_model.transmat_
+        regime_data['expected_duration'] = [
+            1.0 / (1.0 - transition_matrix[state, state]) if transition_matrix[state, state] < 1.0 else np.inf
+            for state in regime_result.hidden_states
+        ]
+        
+        return regime_data
+    
+    def _calculate_regime_durations(self, hidden_states: np.ndarray) -> List[int]:
+        """Calculate how long each regime state has persisted up to each point"""
+        durations = []
+        current_duration = 1
+        
+        for i in range(len(hidden_states)):
+            if i == 0:
+                durations.append(1)
+            elif int(hidden_states[i]) == int(hidden_states[i-1]):
+                current_duration += 1
+                durations.append(current_duration)
+            else:
+                current_duration = 1
+                durations.append(current_duration)
+        
+        return durations 

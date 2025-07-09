@@ -15,6 +15,7 @@ alwaysApply: true
 - **Position Sizing**: Advanced Walk-Forward LSM with percentage-based returns and empirical distribution modeling
 - **Scenario-Based Optimization**: K-means clustering for creating empirical distributions and combinatorial scenario analysis
 - **Risk Management**: Vince Drawdown Engine (CAR & RRR) for robust risk assessment
+- **HMM Regime Detection**: Statistically rigorous market regime identification using Hidden Markov Models with automatic model selection
 
 ## Advanced Walk-Forward Position Sizing Architecture
 
@@ -64,8 +65,8 @@ The library implements a robust 5-layer validation system:
 4. **metrics** (EGM, GHPR, TWR, MaxDD, RoMaD, Profit Factor, Sharpe, Vince CAR)  
 5. **position_sizing** (unified empirical distribution-based walk-forward optimization)
 6. **tests** (permutation, walk-forward validation, robustness testing)  
-7. **simulation** (Monte Carlo for ruin/drawdown) 
-8. **analysis** (seasonality, volatility regime detection)  
+7. **simulation** (advanced statistical framework with bootstrap testing and multiple testing correction) 
+8. **analysis** (HMM-based regime detection with statistical validation and transition analysis)  
 
 ### Walk-Forward Position Sizing Integration
 - **Unified Function**: Single `find_optimal_f()` function handles both single and multi-asset optimization
@@ -76,11 +77,11 @@ The library implements a robust 5-layer validation system:
 - **Probability Weighting**: Each HPR contributes proportionally to its empirical frequency of occurrence
 - **No Data Leakage**: Optimal f calculated only from accumulated in-sample trade returns
 
-## Usage Example with Walk-Forward Position Sizing
+## Usage Example with Comprehensive Validation
 
 ```python
-from trading_factory.tests import walk_forward_position_sizing
-from trading_factory.strategies import MovingAverageCrossStrategy
+from src.tester import Tester, WalkForwardConfig, PositionSizingConfig
+from src.strategies import MovingAverageCrossStrategy
 
 # 1. Load historical data
 df = DataFetcher().get_historical("BTC-USD", "2021-01-01", "2025-05-01")
@@ -91,41 +92,45 @@ param_grid = {
     'long_window': [50, 100, 200]
 }
 
-# 3. Run walk-forward position sizing with integrated optimization
-# For each OOS period:
-# - Optimize strategy parameters on in-sample data
-# - Collect accumulated percentage returns from all previous in-sample periods
-# - Calculate optimal f using accumulated returns (no OOS data leakage)
-# - Apply optimal f to OOS trades and compare with f=1 (100% capital)
-results = walk_forward_position_sizing(
-    strategy_class=MovingAverageCrossStrategy,
-    param_grid=param_grid,
-    data=df,
+# 3. Configure comprehensive validation with position sizing
+config = WalkForwardConfig(
     train_size=150,
     step_size=80,
-    window_type=WindowType.INCREMENTAL,
+    window_type=WindowType.INCREMENTAL
+)
+
+sizing_config = PositionSizingConfig(
     min_trades_for_sizing=30,
     n_clusters=10,
     max_dd_threshold=0.15
 )
 
-# 4. Analyze performance comparison
-for period_result in results['oos_results']:
-    unsized_performance = period_result['unsized_performance']  # f=1 (100% capital)
-    sized_performance = period_result['sized_performance']      # optimal f
-    optimal_f = period_result['optimal_f']
-    
-    print(f"Period {period_result['period']}:")
-    print(f"  Optimal f: {optimal_f:.3f} ({optimal_f*100:.1f}% of capital)")
-    print(f"  Unsized performance: {unsized_performance:.4f}")
-    print(f"  Sized performance: {sized_performance:.4f}")
-    print(f"  Sizing benefit: {sized_performance - unsized_performance:.4f}")
+# 4. Run comprehensive validation including position sizing
+tester = Tester(
+    strategy_class=MovingAverageCrossStrategy,
+    param_grid=param_grid,
+    data=df,
+    config=config,
+    sizing_config=sizing_config
+)
 
-# 5. Multi-system portfolio example with percentage returns
+results = tester.run_comprehensive_validation(apply_position_sizing=True)
+
+# 5. Analyze validation results
+print(f"Validation Layers Passed: {results.layers_passed}/5")
+print(f"Robustness Rating: {results.robustness_rating}")
+print(f"Deployment Ready: {results.deployment_ready}")
+
+if results.deployment_ready:
+    position_sizing = results.position_sizing_results
+    print(f"Optimal Position Size: {position_sizing.optimal_f:.3f}")
+    print(f"Expected Performance: {position_sizing.optimal_performance:.4f}")
+
+# 6. Multi-system portfolio example with percentage returns
 percentage_returns_matrix = np.array([
     [0.02, -0.01],    # Trade 1: BTC +2%, ETH -1%
     [-0.03, 0.025],   # Trade 2: BTC -3%, ETH +2.5%
-    # ... more accumulated in-sample percentage returns
+    # ... more trades
 ])
 
 portfolio_result = find_optimal_f(
@@ -140,6 +145,47 @@ if portfolio_result['success']:
     f_btc, f_eth = portfolio_result['optimal_f_vector']
     print(f"BTC position size: {f_btc:.3f} ({f_btc*100:.1f}% of capital)")
     print(f"ETH position size: {f_eth:.3f} ({f_eth*100:.1f}% of capital)")
+```
+
+## HMM Regime Detection Usage Example
+
+```python
+from src.analysis import RegimeDetector, FeatureConfig, RegimeConfig
+from src.analysis.persistence_analysis import TransitionAnalyzer
+
+# 1. Basic regime detection with automatic model selection
+detector = RegimeDetector()
+result = detector.detect_regimes(bitcoin_data)
+
+print(f"Current regime: {result.current_state_label}")  # bearish/neutral/bullish
+print(f"Selected {result.selected_n_states} states via BIC model selection")
+
+# 2. Custom feature configuration for different asset classes
+crypto_config = FeatureConfig(volatility_window=20, momentum_window=10)
+equity_config = FeatureConfig(volatility_window=30, momentum_window=15)
+
+crypto_detector = RegimeDetector(feature_config=crypto_config)
+equity_detector = RegimeDetector(feature_config=equity_config)
+
+# 3. Statistical transition analysis
+analyzer = TransitionAnalyzer()
+transition_result = analyzer.analyze_transitions(
+    result.fitted_model, result.hidden_states, 
+    result.state_labels, "BTC-USD"
+)
+
+# Risk management based on regime persistence
+if transition_result.persistence_is_unusual:
+    print(f"⚠️ Unusual persistence detected (p={transition_result.persistence_p_value:.3f})")
+    position_size_multiplier = 0.5  # Reduce risk during unusual periods
+
+# Strategy adaptation based on current regime
+if result.current_state_label == 'bearish':
+    strategy_mode = 'conservative'
+elif result.current_state_label == 'bullish':
+    strategy_mode = 'aggressive'
+else:
+    strategy_mode = 'neutral'
 ```
 
 ## Key Improvements in Walk-Forward Position Sizing
@@ -167,12 +213,13 @@ if portfolio_result['success']:
 ## Development Approach
 The project follows an 8-phase incremental development plan, building from basic infrastructure to advanced analysis features while maintaining modularity and independent testing capabilities.
 
-### Phase Updates for Walk-Forward Position Sizing
-- **Phase 3**: Now implements unified empirical distribution-based position sizing with percentage returns
-- **Phase 4**: Adds a framework for strategy parameter optimization.
+### Phase Updates for Enhanced Trading System
+- **Phase 3**: Unified empirical distribution-based position sizing with percentage returns
+- **Phase 4**: Strategy parameter optimization framework
 - **Phase 5**: Walk-forward position sizing with integrated validation and performance comparison
-- **Phase 6**: Monte Carlo simulations incorporate K-means scenario modeling with proper weighting
-- **Phases 7-8**: Advanced analysis integrates with empirical distribution framework
+- **Phase 6**: Advanced statistical simulation framework with bootstrap testing and multiple testing correction
+- **Phase 7**: HMM-based regime detection with statistical validation and transition analysis (✅ COMPLETE)
+- **Phase 8**: Extended optimization with multi-objective and adaptive techniques (⏳ FUTURE)
 
 ## Performance Considerations
 

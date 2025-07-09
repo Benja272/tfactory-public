@@ -263,10 +263,6 @@ class MultiMarketOHLC:
         return [market.symbol for market in self.markets]
 
 
-# ============================================================================= 
-# EXISTING FUNCTIONS (Maintained for backward compatibility)
-# =============================================================================
-
 def compute_log_returns(prices: pd.Series) -> pd.Series:
     """
     Calculates logarithmic price differences (LEGACY FUNCTION)

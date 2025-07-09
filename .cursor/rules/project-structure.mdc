@@ -5,12 +5,12 @@ alwaysApply: false
 ---
 # Project Structure Guidelines
 
-## Current Project Structure (Updated for Phase 5 Implementation)
+## Current Project Structure (Updated for Actual Implementation)
 
 ```
 tfactory/
 ├── src/
-│   ├── __init__.py                # Phase 1-5 exports, comprehensive module interface
+│   ├── __init__.py                # Phase 1-7 exports, comprehensive module interface with simulation and analysis
 │   ├── data_fetcher.py           # IMPLEMENTED: yfinance/ccxt data with slippage adjustments
 │   ├── preprocessing.py          # IMPLEMENTED: log returns, signal alignment, data validation
 │   ├── backtest.py              # IMPLEMENTED: Enhanced backtester with dynamic stepping & commissions
@@ -18,22 +18,41 @@ tfactory/
 │   ├── optimization.py          # IMPLEMENTED: StrategyOptimizer with grid search
 │   ├── metrics.py               # IMPLEMENTED: Complete LSM metrics with Vince drawdown engine
 │   ├── position_sizing.py       # IMPLEMENTED: Enhanced LSM with empirical distributions & K-means
-│   ├── tests.py                 # IMPLEMENTED: Complete 5-layer validation framework
-│   ├── simulation.py            # NOT IMPLEMENTED: Monte Carlo integrated into metrics.py (vince_drawdown_risk)
-│   ├── analysis.py              # NOT IMPLEMENTED: Seasonality analysis (future Phase 7-8)
-│   ├── walk_forward.py          # IMPLEMENTED: New OOP validation framework
+│   ├── tester.py                # IMPLEMENTED: Complete 5-layer validation framework (main file)
+│   ├── simulation/              # IMPLEMENTED: Advanced statistical simulation module (Phase 6)
+│   │   ├── __init__.py          # Module exports for simulation framework
+│   │   ├── bootstrap_engine.py  # Bootstrap testing with autocorrelation detection
+│   │   ├── romano_wolf.py       # Romano-Wolf FWER and multiple testing
+│   │   ├── westfall_young.py    # Enhanced FWER procedures
+│   │   ├── multiple_testing.py  # Unified multiple testing controller
+│   │   ├── hypothesis_families.py # Pre-defined hypothesis families
+│   │   ├── statistical_tests.py # Core statistical calculations
+│   │   ├── confidence_intervals.py # Advanced confidence intervals
+│   │   ├── autocorr_detection.py # Automatic method selection
+│   │   ├── advanced_optimization.py # GPU acceleration and optimization
+│   │   └── monte_carlo_engine.py # Monte Carlo simulation engine
+│   ├── analysis/               # IMPLEMENTED: HMM-based regime detection (Phase 7)
+│   │   ├── __init__.py         # Analysis module exports
+│   │   ├── regime_detection.py # HMM regime detection implementation
+│   │   ├── features.py         # OHLCV feature engineering
+│   │   ├── persistence_analysis.py # Transition analysis and persistence testing
+│   │   ├── seasonality_analysis.py # Seasonal pattern detection
+│   │   ├── cross_timeframe.py  # Multi-timeframe analysis
+│   │   └── statistical_validation.py # Statistical testing integration
 │   └── utils.py                 # NOT IMPLEMENTED: Helper utilities (not needed yet)
-├── examples/                     # EXTENSIVE: Phase 1-5 examples with comprehensive validation
+├── examples/                     # EXTENSIVE: Phase 1-6 examples with comprehensive validation
 │   ├── phase1_basic_example.py
 │   ├── phase2_lsm_validation.py
 │   ├── phase3_usage_example.py
 │   ├── phase3_position_sizing_validation.py
 │   ├── phase4_optimization_example.py
 │   ├── phase5_enhanced_validation.py
-│   └── phase5_robustness_validation.py
+│   ├── phase5_robustness_validation.py
+│   ├── phase6_1_bootstrap_example.py
+│   └── phase6_2_romano_wolf_example.py
 ├── tests/                        # EMPTY: Unit tests moved to examples/ for integration testing
-├── requirements.txt              # COMPLETE: All dependencies including PyGAD, scipy, scikit-learn
-├── README.md                     # Updated with Phase 1-5 features
+├── requirements.txt              # COMPLETE: All dependencies including PyGAD, scipy, scikit-learn, cupy (optional)
+├── README.md                     # Updated with Phase 1-6 features including simulation guide
 ├── development-phases.mdc        # Phase tracking documentation
 ├── trading_library_spec.md       # Main specification document
 └── .cursor/
@@ -43,6 +62,8 @@ tfactory/
         ├── position-sizing.mdc
         ├── validation-and-testing.mdc
         ├── development-phases.mdc
+        ├── phase6-simulation.mdc
+        ├── romano-wolf-FWER.mdc
         ├── data-and-preprocessing.mdc
         ├── project-overview.mdc
         └── general.mdc
@@ -111,7 +132,7 @@ Revolutionary LSM Implementation:
 - Genetic algorithm optimization for multi-asset portfolios
 - Advanced risk constraints (CAR and MaxDD)
 
-**src/tests.py** - Phase 5 ✅ (DEPRECATED - REPLACED BY WALK_FORWARD.PY)
+**src/tester.py** - Phase 5 ✅ (DEPRECATED - REPLACED BY WALK_FORWARD.PY)
 Legacy Functional Validation System (maintained for backward compatibility):
 - `permute_bars()` - **Sophisticated OHLC bar permutation** with trend preservation
 - `bar_permutation_test()` - Statistical permutation testing with full re-optimization
@@ -141,12 +162,28 @@ Object-Oriented Walk-Forward Testing Infrastructure:
   - `run_position_sizing_validation()` - LSM validation with cached trade returns
   - `clear_cache()`, `get_cache_stats()` - Cache management utilities
 
-### ❌ NOT IMPLEMENTED MODULES
+**src/simulation/** - Phase 6 ✅ (ADVANCED STATISTICAL SIMULATION MODULE)
+Complete Statistical Simulation Framework:
+- `bootstrap_engine.py` - **Bootstrap testing with autocorrelation detection and GPU acceleration**
+- `romano_wolf.py` - **Romano-Wolf FWER control and Benjamini-Hochberg FDR**
+- `westfall_young.py` - **Enhanced FWER procedures with correlation-aware resampling**
+- `multiple_testing.py` - **Unified multiple testing controller with StrategyValidator**
+- `hypothesis_families.py` - **Pre-defined hypothesis families for trading scenarios**
+- `statistical_tests.py` - **Core statistical calculations and power analysis**
+- `confidence_intervals.py` - **Advanced confidence intervals (percentile, BC, BCa)**
+- `autocorr_detection.py` - **Automatic method selection based on data characteristics**
+- `advanced_optimization.py` - **GPU acceleration and performance optimization**
+- `monte_carlo_engine.py` - **Monte Carlo simulation engine for trading-specific permutation testing**
 
-**src/simulation.py** - Partially integrated into metrics.py
-- Monte Carlo functionality exists in `vince_drawdown_risk()`
-- Dedicated simulation module not needed yet
-- Future implementation for Phase 6 if needed
+**Key Features**:
+- **Bootstrap Engine**: Distribution-free testing with automatic simple/block/stationary bootstrap selection
+- **Multiple Testing**: Romano-Wolf step-down, Westfall-Young enhanced procedures, Adaptive FDR
+- **Strategy Validation**: Unified interface for validating multiple trading strategies
+- **GPU Acceleration**: Optional CUDA acceleration for large-scale operations
+- **Performance Optimization**: Parallel processing and memory management for large hypothesis sets
+- **Hypothesis Families**: Returns vs zero, pairwise comparisons, best vs rest testing scenarios
+
+### ❌ NOT IMPLEMENTED MODULES
 
 **src/analysis.py** - Future Phase 7-8
 - Seasonality analysis placeholder
@@ -158,6 +195,14 @@ Object-Oriented Walk-Forward Testing Infrastructure:
 - Current implementation doesn't require separate utilities
 
 ## Enhanced Features Implemented
+
+### 🧪 Advanced Statistical Simulation (Phase 6)
+- **Bootstrap testing** with automatic method selection based on autocorrelation
+- **Multiple testing** with Romano-Wolf FWER and enhanced Westfall-Young procedures
+- **Strategy validation** with unified interface for testing multiple strategies
+- **GPU acceleration** for large-scale bootstrap and permutation operations
+- **Advanced confidence intervals** with bias-corrected and accelerated methods
+- **Hypothesis families** for common trading strategy testing scenarios
 
 ### 🚀 Dynamic Stepping (Phase 5)
 - **Lookahead bias prevention** in out-of-sample testing
@@ -192,7 +237,7 @@ Object-Oriented Walk-Forward Testing Infrastructure:
 - **Ruin risk assessment** with configurable thresholds
 - Full integration with LSM position sizing optimization
 
-## Current Example Files (Phase 1-5)
+## Current Example Files (Phase 1-6)
 
 **examples/phase1_basic_example.py**
 - Basic data fetching and preprocessing
@@ -230,19 +275,30 @@ Object-Oriented Walk-Forward Testing Infrastructure:
 - Statistical significance testing  
 - Walk-forward permutation analysis
 
+**examples/phase6_1_bootstrap_example.py**
+- Bootstrap testing with autocorrelation detection
+- Automatic method selection demonstration
+- Statistical significance testing with power analysis
+
+**examples/phase6_2_romano_wolf_example.py**
+- Romano-Wolf FWER control demonstration
+- Multiple strategy testing with enhanced statistical rigor
+- Comparison of FWER vs FDR approaches
+
 ## Dependencies (Current requirements.txt)
 
 ```
-pandas>=2.0.0
-numpy>=1.24.0
-yfinance>=0.2.0
-ccxt>=4.0.0
-scipy>=1.10.0
-scikit-learn>=1.3.0    # For K-means clustering in empirical distributions
-pygad>=3.0.0           # For genetic algorithm optimization
-statsmodels>=0.14.0    # For statistical analysis
+pandas>=1.3.0
+numpy>=1.21.0
+scipy>=1.7.0
+scikit-learn>=1.0.0
+yfinance>=0.1.74
+ccxt>=2.0.0
+vectorbt>=0.25.0
+PyGAD>=3.0.0
 empyrical>=0.5.0       # For financial metrics (optional)
 pytest>=7.0.0          # For testing framework
+cupy>=12.0.0           # For GPU acceleration (optional)
 ```
 
 ## Key Architectural Decisions
@@ -265,7 +321,13 @@ pytest>=7.0.0          # For testing framework
 - Statistical significance testing at each layer
 - LSM position sizing as final validation gate
 
-### 4. Modular Design Principles
+### 4. Advanced Statistical Simulation (Phase 6)
+- Bootstrap testing with automatic method selection
+- Multiple testing procedures for strategy comparison
+- GPU acceleration for large-scale operations
+- Unified strategy validation interface
+
+### 5. Modular Design Principles
 - Clean separation of concerns between modules
 - Strategy pattern for pluggable trading strategies
 - Comprehensive metrics integration
@@ -278,7 +340,7 @@ pytest>=7.0.0          # For testing framework
 - **Phase 3** ✅ Complete - Enhanced position sizing with empirical distributions
 - **Phase 4** ✅ Complete - Parameter optimization framework
 - **Phase 5** ✅ Complete - 5-layer validation system with LSM integration
-- **Phase 6** ⏳ Future - Advanced Monte Carlo (partially in vince_drawdown_risk)
+- **Phase 6** ✅ Complete - Advanced statistical simulation with bootstrap testing and multiple testing procedures
 - **Phase 7-8** ⏳ Future - Seasonality and advanced analysis
 
-The project has successfully implemented a comprehensive algorithmic trading framework with state-of-the-art LSM position sizing, empirical distribution modeling, and rigorous 5-layer validation system.
+The project has successfully implemented a comprehensive algorithmic trading framework with state-of-the-art LSM position sizing, empirical distribution modeling, rigorous 5-layer validation system, and advanced statistical simulation capabilities for enhanced strategy validation.

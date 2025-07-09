@@ -1,0 +1,168 @@
+"""
+Backtest Result Objects
+
+This module defines proper typed result objects to replace dictionary returns
+from backtest functions, providing type safety and clear interfaces.
+"""
+
+from dataclasses import dataclass
+from typing import List, Dict, Optional, Union
+import numpy as np
+import pandas as pd
+from datetime import datetime, date
+
+
+@dataclass
+class Trade:
+    """Individual trade result with entry and exit details."""
+    
+    # Trade timing - Support timestamp-convertible types
+    entry_date: Union[pd.Timestamp, str, datetime, date, int, float]
+    exit_date: Union[pd.Timestamp, str, datetime, date, int, float]
+    
+    # Trade performance
+    gross_trade_return: float
+    net_trade_return: float
+    
+    # Cost breakdown
+    commission_cost_pct: float
+    slippage_cost: float
+    
+    def __post_init__(self):
+        """Validate trade fields after initialization."""
+        # Convert dates to pd.Timestamp if they aren't already
+        if not isinstance(self.entry_date, pd.Timestamp):
+            try:
+                self.entry_date = pd.Timestamp(self.entry_date)
+            except (ValueError, TypeError) as e:
+                raise ValueError(f"Could not convert entry_date to pd.Timestamp: {e}")
+        
+        if not isinstance(self.exit_date, pd.Timestamp):
+            try:
+                self.exit_date = pd.Timestamp(self.exit_date)
+            except (ValueError, TypeError) as e:
+                raise ValueError(f"Could not convert exit_date to pd.Timestamp: {e}")
+            
+        if self.exit_date < self.entry_date:
+            raise ValueError("Exit date must be after entry date")
+        if self.commission_cost_pct < 0:
+            raise ValueError("Commission cost must be non-negative")
+        if self.slippage_cost < 0:
+            raise ValueError("Slippage cost must be non-negative")
+    
+    @property
+    def duration_days(self) -> int:
+        """Trade duration in days."""
+        # After __post_init__, these are guaranteed to be pd.Timestamp
+        entry_ts = self.entry_date if isinstance(self.entry_date, pd.Timestamp) else pd.Timestamp(self.entry_date)
+        exit_ts = self.exit_date if isinstance(self.exit_date, pd.Timestamp) else pd.Timestamp(self.exit_date)
+        return (exit_ts - entry_ts).days
+    
+    @property
+    def total_costs(self) -> float:
+        """Total trading costs (commission + slippage)."""
+        return self.commission_cost_pct + self.slippage_cost
+    
+    @property
+    def is_profitable(self) -> bool:
+        """Check if the trade was profitable."""
+        return self.net_trade_return > 0
+
+
+@dataclass
+class BacktestResult:
+    """Results from backtesting execution."""
+    
+    # Performance metrics
+    total_return: float
+    trade_returns: np.ndarray
+    cumulative_returns: np.ndarray
+    
+    # Trade details
+    trades: List[Trade]
+    num_trades: int
+    
+    # Cost analysis
+    total_commission_costs: float
+    total_slippage_costs: float
+    commission_cost_per_trade_pct: float
+    slippage_cost_per_trade: float
+    
+    # Configuration metadata
+    commission_type: str
+    dynamic_stepping_used: bool
+    
+    # Legacy compatibility
+    pl_array: np.ndarray  # For LSM compatibility
+    
+    def __post_init__(self):
+        """Validate result fields after initialization."""
+        if self.num_trades != len(self.trades):
+            raise ValueError("num_trades must match length of trades list")
+        if len(self.trade_returns) != len(self.trades):
+            raise ValueError("trade_returns length must match number of trades")
+        if self.num_trades > 0 and len(self.cumulative_returns) != len(self.trades):
+            raise ValueError("cumulative_returns length must match number of trades")
+        if self.total_commission_costs < 0:
+            raise ValueError("total_commission_costs must be non-negative")
+        if self.total_slippage_costs < 0:
+            raise ValueError("total_slippage_costs must be non-negative")
+        if self.commission_type not in ['percentage', 'fixed']:
+            raise ValueError("commission_type must be 'percentage' or 'fixed'")
+    
+    @property
+    def winning_trades(self) -> List[Trade]:
+        """List of profitable trades."""
+        return [trade for trade in self.trades if trade.is_profitable]
+    
+    @property
+    def losing_trades(self) -> List[Trade]:
+        """List of unprofitable trades."""
+        return [trade for trade in self.trades if not trade.is_profitable]
+    
+    @property
+    def win_rate(self) -> float:
+        """Percentage of winning trades."""
+        if self.num_trades == 0:
+            return 0.0
+        return len(self.winning_trades) / self.num_trades
+    
+    @property
+    def average_trade_return(self) -> float:
+        """Average return per trade."""
+        if self.num_trades == 0:
+            return 0.0
+        return float(np.mean(self.trade_returns))
+    
+    @property
+    def best_trade_return(self) -> float:
+        """Best single trade return."""
+        if self.num_trades == 0:
+            return 0.0
+        return float(np.max(self.trade_returns))
+    
+    @property
+    def worst_trade_return(self) -> float:
+        """Worst single trade return."""
+        if self.num_trades == 0:
+            return 0.0
+        return float(np.min(self.trade_returns))
+    
+    @property
+    def total_costs(self) -> float:
+        """Total trading costs (commission + slippage)."""
+        return self.total_commission_costs + self.total_slippage_costs
+    
+    @property
+    def performance_summary(self) -> Dict[str, Union[float, int]]:
+        """Summary of key performance metrics."""
+        return {
+            'total_return': self.total_return,
+            'num_trades': self.num_trades,
+            'win_rate': self.win_rate,
+            'average_trade_return': self.average_trade_return,
+            'best_trade': self.best_trade_return,
+            'worst_trade': self.worst_trade_return,
+            'total_costs': self.total_costs,
+            'net_return_after_costs': self.total_return - self.total_costs
+        } 
