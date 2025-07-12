@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional, Tuple
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tsa.stattools import acf
 from scipy.stats import ttest_ind
+import warnings
 
 
 
@@ -43,8 +44,14 @@ class AutocorrelationDetector:
         Returns:
             Dictionary with autocorrelation measures
         """
-        if len(data) < 3:
-            raise ValueError("Need at least 3 observations for autocorrelation analysis")
+        if len(data) < 10:
+            raise ValueError(f"Autocorrelation analysis requires minimum 10 observations for reliable estimates, "
+                           f"got {len(data)}. Fewer observations produce unstable autocorrelation coefficients.")
+        
+        if len(data) < 20:
+            warnings.warn(f"Autocorrelation analysis with {len(data)} observations may be unreliable. "
+                         f"Autocorrelation function stabilizes with larger samples (recommended minimum: 20).",
+                         UserWarning, stacklevel=2)
         
         n = len(data)
         
@@ -309,6 +316,11 @@ class AutocorrelationDetector:
         Returns:
             Dictionary with test results
         """
+        if len(data) < max_lag + 5:
+            raise ValueError(f"Ljung-Box test requires minimum {max_lag + 5} observations for {max_lag} lags "
+                           f"to ensure reliable test statistics, got {len(data)}. Test asymptotic properties "
+                           f"require sufficient degrees of freedom.")
+        
         if len(data) < max_lag + 1:
             raise ValueError(f"Need at least {max_lag + 1} observations for Ljung-Box test with {max_lag} lags")
         
@@ -362,6 +374,10 @@ class AutocorrelationDetector:
         Returns:
             Recommended method: 'simple', 'block', 'stationary', or 'garch_bootstrap'
         """
+        if len(data) < 10:
+            raise ValueError(f"Bootstrap method recommendation requires minimum 10 observations for autocorrelation analysis, "
+                           f"got {len(data)}. Cannot reliably assess temporal dependence structure with fewer observations.")
+        
         if len(data) < 3:
             # Too few observations, default to simple
             return 'simple'

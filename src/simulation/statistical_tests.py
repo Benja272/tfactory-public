@@ -9,6 +9,8 @@ import numpy as np
 from typing import Tuple, Optional, Dict, Any
 import scipy.stats as stats
 import statsmodels.stats.power as smp
+import warnings
+
 
 
 class StatisticalTests:
@@ -33,6 +35,16 @@ class StatisticalTests:
         """
         if len(sample) == 0:
             raise ValueError("Sample cannot be empty")
+        
+        # Minimum sample size validation for reliable t-test
+        if len(sample) < 5:
+            raise ValueError(f"One-sample t-test requires minimum 5 observations for basic statistical validity, "
+                           f"got {len(sample)}. T-distribution assumptions invalid with fewer observations.")
+        
+        if len(sample) < 20:
+            warnings.warn(f"One-sample t-test with {len(sample)} observations may produce unreliable results. "
+                         f"T-distribution approximation improves with larger samples (recommended minimum: 20).",
+                         UserWarning, stacklevel=2)
         
         # Use scipy's ttest_1samp directly
         result = stats.ttest_1samp(sample, null_mean, alternative=alternative)
@@ -65,8 +77,14 @@ class StatisticalTests:
         Returns:
             Cohen's d effect size
         """
+        # Minimum sample size validation for stable effect size estimates
         if sample2 is None:
-            # One-sample Cohen's d
+            # One-sample effect size
+            if len(sample1) < 25:
+                warnings.warn(f"Cohen's d calculation with {len(sample1)} observations may be unstable. "
+                             f"Effect size estimates stabilize with larger samples (recommended minimum: 25).",
+                             UserWarning, stacklevel=2)
+            
             mean_diff = np.mean(sample1) - null_mean
             std = np.std(sample1, ddof=1)
             
@@ -75,7 +93,12 @@ class StatisticalTests:
             
             return float(mean_diff / std)
         else:
-            # Two-sample Cohen's d
+            # Two-sample effect size
+            if len(sample1) < 25 or len(sample2) < 25:
+                warnings.warn(f"Cohen's d calculation with samples of size {len(sample1)}, {len(sample2)} may be unstable. "
+                             f"Effect size estimates improve with larger samples (recommended minimum: 25 per group).",
+                             UserWarning, stacklevel=2)
+            
             n1, n2 = len(sample1), len(sample2)
             mean1, mean2 = np.mean(sample1), np.mean(sample2)
             var1, var2 = np.var(sample1, ddof=1), np.var(sample2, ddof=1)
@@ -209,6 +232,10 @@ class StatisticalTests:
         Returns:
             Dictionary with test statistics and p-values
         """
+        if len(sample) < 8:
+            raise ValueError(f"Normality tests require minimum 8 observations for basic statistical validity, "
+                           f"got {len(sample)}. Test statistics unreliable with smaller samples.")
+        
         if len(sample) < 3:
             raise ValueError("Sample size must be at least 3 for normality tests")
         

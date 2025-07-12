@@ -27,12 +27,6 @@ from .optimization import StrategyOptimizer
 from .metrics import calculate_performance_metrics, compute_hpr
 from .preprocessing import create_ohlc_data, OHLCData, compute_log_returns
 from .position_sizing import find_optimal_f
-from ..simulation import (
-    BenjaminiHochbergFDR,
-    MonteCarloEngine,
-    BootstrapEngine
-)
-from ..simulation.statistical_tests import StatisticalTests
 from .result_types.tester_results import (
     StatisticalTestResult,
     StatisticalResult,
@@ -278,6 +272,9 @@ def multipletests(pvals, alpha=0.05, method='fdr_bh', is_sorted=False, returnsor
         alpha_sidak: Sidak correction (compatibility)
         alpha_bonf: Bonferroni correction (compatibility)
     """
+    # Import here to avoid circular dependency
+    from ..simulation import BenjaminiHochbergFDR
+    
     pvals = np.array(pvals)
     m = len(pvals)
     
@@ -341,6 +338,10 @@ def monkey_test(
     Returns:
         Dictionary with percentile rank, p-value, and enhanced distribution stats
     """
+    # Import here to avoid circular dependency
+    from ..simulation.statistical_tests import StatisticalTests
+    from ..simulation import BootstrapEngine
+    
     if random_state is not None:
         np.random.seed(random_state)
     
@@ -825,52 +826,40 @@ class Tester:
     
     def run_bar_permutation_test(self, **overrides) -> PermutationResults:
         """
-        Bar permutation test using cached optimization baseline for massive speedup.
+        Bar permutation test using cached optimization results for ~50% speedup.
         
-        Instead of re-running full optimization on original data, this method:
-        1. Uses cached baseline performance from walk-forward test
-        2. Runs permutation test against this cached baseline
-        3. Achieves ~50% performance improvement through cache utilization
-        4. Uses OHLCData for efficient permutation operations
+        This method achieves massive performance improvements by:
+        1. Using cached best parameters from walk-forward test
+        2. Only re-running optimization on permuted data
+        3. Using OHLCData for efficient permutation operations
         
         Args:
             **overrides: Override test configuration parameters
             
         Returns:
-            PermutationResults with statistical analysis
+            PermutationResults with comprehensive statistical analysis
         """
-        print("Running bar permutation test with cached baseline...")
+        # Import here to avoid circular dependency
+        from ..simulation import MonteCarloEngine
         
-        # Update configuration with overrides
-        n_permutations = overrides.get('n_permutations', self.config.n_permutations)
-        preserve_trend = overrides.get('preserve_trend', self.config.preserve_trend)
-        metric = overrides.get('metric', self.config.metric)
-        alpha = overrides.get('alpha', self.config.alpha)
+        print("Running bar permutation test with cached parameters...")
         
-        # Get baseline performance from cache OR run optimization
-        if self._optimization_cache:
-            # Use cached optimization result (PERFORMANCE GAIN!)
-            print("   Using cached baseline optimization result...")
-            cached_result = list(self._optimization_cache.values())[0]  # Use first period's optimization
-            original_performance = cached_result['best_metric_value']
-            print(f"   Cached baseline performance: {original_performance:.4f}")
+        # Ensure base walk-forward has been run to get optimization cache
+        if not self._base_walk_forward_complete:
+            print("   Cache not populated, running walk-forward test first...")
+            original_walk_forward = self.run_walk_forward_test()
         else:
-            # Fallback: Run fresh optimization for baseline
-            print("   No cache available, running fresh baseline optimization...")
-            optimizer = StrategyOptimizer.from_dataframe(
-                strategy_class=self.strategy_class,
-                data=self.data.data,
-                backtester=self._backtester_insample,
-                symbol=self._ohlc_data.symbol,
-                timeframe=self._ohlc_data.timeframe
-            )
-            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=metric)
+            print("   Using cached optimization results...")
             
-            if optimization_result.error is not None:
-                raise RuntimeError(f"Baseline optimization failed: {optimization_result.error}")
-            
-            original_performance = optimization_result.best_metric_value
-            print(f"   Fresh baseline performance: {original_performance:.4f}")
+        # Get the best parameters from the most recent cached optimization
+        if not self._optimization_cache:
+            raise RuntimeError("No cached optimization results available")
+        
+        # Use the most recent optimization results
+        latest_period = max(self._optimization_cache.keys())
+        cached_opt = self._optimization_cache[latest_period]
+        best_params = cached_opt['best_params']
+        original_performance = cached_opt['best_metric_value']
         
         # Set random seed for reproducibility
         if self.random_state is not None:
@@ -880,11 +869,11 @@ class Tester:
         permuted_results = []
         failed_permutations = 0
         
-        print(f"   Running {n_permutations} permutations with full optimization...")
+        print(f"   Running {self.config.n_permutations} permutations with full optimization...")
         
-        for i in range(n_permutations):
+        for i in range(self.config.n_permutations):
             if i > 0 and i % 100 == 0:
-                print(f"   Progress: {i}/{n_permutations} permutations completed")
+                print(f"   Progress: {i}/{self.config.n_permutations} permutations completed")
             
             try:
                 # Use OHLCData for efficient permutation (PERFORMANCE GAIN!)
@@ -893,7 +882,7 @@ class Tester:
                 permuted_datasets = mc_engine.generate_permutation_batch(
                     ohlc_data=self._ohlc_data,
                     n_permutations=1,
-                    preserve_trend=preserve_trend,
+                    preserve_trend=self.config.preserve_trend,
                     seed=self.random_state + i if self.random_state else None
                 )
                 
@@ -911,7 +900,7 @@ class Tester:
                     symbol=self._ohlc_data.symbol,
                     timeframe=self._ohlc_data.timeframe
                 )
-                optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=metric)
+                optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
                 
                 if optimization_result.error is not None:
                     perf = 0.0
@@ -938,8 +927,8 @@ class Tester:
         if not permuted_results:
             raise RuntimeError("CRITICAL: No valid permutation results generated")
         
-        if failed_permutations > n_permutations * 0.5:
-            warnings.warn(f"High permutation failure rate: {failed_permutations}/{n_permutations} failed")
+        if failed_permutations > self.config.n_permutations * 0.5:
+            warnings.warn(f"High permutation failure rate: {failed_permutations}/{self.config.n_permutations} failed")
         
         permuted_results = np.array(permuted_results)
         
@@ -958,7 +947,7 @@ class Tester:
         ci_lower = float(np.percentile(permuted_results, 2.5))
         ci_upper = float(np.percentile(permuted_results, 97.5))
         
-        is_significant = p_value < alpha
+        is_significant = p_value < self.config.alpha
         
         print(f"   Permutation test complete: p-value = {p_value:.4f}, significant = {is_significant}")
         print(f"   Effect size (Cohen's d): {effect_size:.4f}")
@@ -970,7 +959,7 @@ class Tester:
             effect_size=effect_size,
             is_significant=is_significant,
             n_samples=len(permuted_results),
-            method=f"bar_permutation_{'trend_preserving' if preserve_trend else 'full_shuffle'}_cached_ohlc"
+            method=f"bar_permutation_{'trend_preserving' if self.config.preserve_trend else 'full_shuffle'}_cached_ohlc"
         )
     
     def run_walk_forward_permutation(self, **overrides) -> WalkForwardPermutationResults:
@@ -989,6 +978,9 @@ class Tester:
         Returns:
             WalkForwardPermutationResults with comprehensive permutation analysis
         """
+        # Import here to avoid circular dependency
+        from ..simulation import MonteCarloEngine
+        
         print("Running walk-forward permutation test with cached data...")
         
         # Ensure base walk-forward has been run to populate caches

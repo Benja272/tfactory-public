@@ -15,6 +15,8 @@ from scipy.stats import norm
 from sklearn.cluster import KMeans
 import pygad
 from scipy.optimize import minimize
+import warnings
+
 
 # Import result objects for type safety
 from .result_types.position_sizing_results import (
@@ -138,6 +140,16 @@ def create_empirical_distribution(
     """
     if len(log_returns_series) == 0:
         raise ValueError("Log returns series cannot be empty")
+    
+    # Minimum data validation for meaningful clustering
+    if len(log_returns_series) < 20:
+        raise ValueError(f"Empirical distribution requires minimum 20 observations for meaningful clustering, "
+                       f"got {len(log_returns_series)}. K-means with fewer points produces arbitrary cluster assignments.")
+    
+    if len(log_returns_series) < 3 * n_clusters:
+        warnings.warn(f"Creating {n_clusters} clusters from {len(log_returns_series)} observations may produce "
+                     f"unreliable empirical probabilities. Consider reducing n_clusters or increasing sample size.",
+                     UserWarning, stacklevel=2)
     
     # Reshape for sklearn
     X = log_returns_series.reshape(-1, 1)
@@ -337,6 +349,17 @@ def find_optimal_f(
     Returns:
         OptimalFResult with optimization results
     """
+    # Input validation
+    if n_clusters < 1:
+        raise ValueError(f"n_clusters must be at least 1, got {n_clusters}")
+
+    if len(f_bounds) != 2 or f_bounds[0] > f_bounds[1]:
+        raise ValueError(f"f_bounds must be a tuple (min_f, max_f) where min_f <= max_f, got {f_bounds}")
+    
+    # Ensure f_bounds are non-negative
+    if f_bounds[0] < 0 or f_bounds[1] < 0:
+        raise ValueError(f"f_bounds values must be non-negative, got {f_bounds}")
+    
     # Ensure 2D matrix
     if log_returns_matrix.ndim == 1:
         log_returns_matrix = log_returns_matrix.reshape(-1, 1)
@@ -346,6 +369,16 @@ def find_optimal_f(
     if n_trades == 0:
         raise ValueError("Log returns matrix cannot be empty")
     
+    # Minimum sample size validation for reliable position sizing
+    if n_trades < 20:
+        raise ValueError(f"Position sizing requires minimum 20 trades for statistical reliability, "
+                       f"got {n_trades}. Fewer trades lead to severe overfitting to noise rather than signal.")
+    
+    if n_trades < 50:
+        warnings.warn(f"Position sizing with {n_trades} trades may overfit to sample characteristics. "
+                     f"Recommended minimum: 50-100 trades for stable position size estimates.",
+                     UserWarning, stacklevel=2)
+    
     # Check for negative expectancy - reject systems with no profit potential
     for k in range(n_systems):
         system_log_returns = log_returns_matrix[:, k]
@@ -354,25 +387,7 @@ def find_optimal_f(
         
         # Reject if system has negative mean AND no positive trades
         if mean_log_return <= 0 and max_log_return <= 0:
-            return OptimalFResult(
-                optimal_f_vector=np.zeros(n_systems),
-                optimal_ghpr=0.0,
-                success=False,
-                n_systems=n_systems,
-                n_scenarios_total=0,
-                constraint_satisfied=False,
-                constraint_value=0.0,
-                constraint_threshold=max_dd_threshold,
-                constraint_type='MaxDD',
-                ruin_risk=None,
-                total_return=0.0,
-                f_sum=0.0,
-                empirical_distributions=[],
-                largest_log_loss_vector=np.zeros(n_systems),
-                aggregate_equity_curve=np.array([]),
-                optimization_method=optimization_method,
-                error=f'System {k+1} has negative expectancy (mean={mean_log_return:.4f}, max={max_log_return:.4f}). No optimization possible.'
-            )
+            raise ValueError(f'System {k+1} has negative expectancy (mean={mean_log_return:.4f}, max={max_log_return:.4f}). No optimization possible.')
     
     # Calculate largest log loss vector (largest loss per system)
     largest_log_loss_vector = np.array([
@@ -425,17 +440,17 @@ def find_optimal_f(
                 returns=True,  # Log returns, not P&L values
                 ruin_threshold=ruin_threshold
             )
+
             if use_car:
-                constraint_violation = max(0, vince_result.car - max_dd_threshold)
+                if vince_result.car < max_dd_threshold:
+                    return 1e6
             else:
                 # Use max drawdown constraint
-                constraint_violation = max(0, vince_result.max_dd - max_dd_threshold)
-            
-            # Penalty for constraint violation
-            penalty = 1000 * constraint_violation
+                if vince_result.max_dd < max_dd_threshold:
+                    return 1e6
             
             # Return negative GHPR + penalty (for minimization)
-            return -(ghpr - 1.0) + penalty
+            return -(ghpr - 1.0)
             
         except Exception as e:
             print(f"Error in objective function: {e}")
@@ -466,7 +481,7 @@ def find_optimal_f(
             keep_parents=2,
             crossover_type="single_point",
             mutation_type="random",
-            mutation_percent_genes="10",
+            mutation_percent_genes="default",  # Use "default" as mentioned in error message
             suppress_warnings=True
         )
         

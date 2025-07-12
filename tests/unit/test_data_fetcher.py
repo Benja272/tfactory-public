@@ -138,13 +138,13 @@ class TestDataFetcher:
                 self.fetcher.get_historical(
                     self.test_symbol, self.start_date, self.end_date
                 )
-
+        
         # Test invalid symbol - should raise ValueError for empty data
         with patch('yfinance.download', return_value=pd.DataFrame()):
             with pytest.raises(ValueError, match="No data found for INVALID_SYMBOL"):
                 self.fetcher.get_historical(
-                    "INVALID_SYMBOL", self.start_date, self.end_date
-                )
+                "INVALID_SYMBOL", self.start_date, self.end_date
+            )
     
     def test_date_range_validation(self):
         """Test validation of date ranges."""

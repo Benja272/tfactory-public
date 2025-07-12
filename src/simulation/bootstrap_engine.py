@@ -13,6 +13,8 @@ from typing import Tuple, Callable, Optional, Union
 from .autocorr_detection import AutocorrelationDetector
 from .confidence_intervals import ConfidenceIntervals
 from .statistical_tests import StatisticalTests
+import warnings
+
 
 # Type alias for arrays that can be on CPU or GPU
 ArrayLike = Union[np.ndarray, cp.ndarray]
@@ -153,6 +155,11 @@ class BootstrapEngine:
         Returns:
             2D array where each row is a bootstrap sample
         """
+        # Minimum sample size validation for reliable bootstrap
+        if len(data) < 20:
+            raise ValueError(f"Bootstrap resampling requires minimum 20 observations for stable sampling distribution, "
+                           f"got {len(data)}. Small samples produce biased bootstrap distributions.")
+        
         # Use provided financial_mode or fall back to class setting
         use_financial_mode = financial_mode if financial_mode is not None else self.financial_mode
         
@@ -168,11 +175,23 @@ class BootstrapEngine:
             bootstrap_samples = self._simple_bootstrap(data, n_bootstrap, use_gpu)
         elif method == 'block':
             block_size = self.autocorr_detector.optimal_block_length(data)
+            # Validate block bootstrap requirements
+            if len(data) < 2 * block_size:
+                raise ValueError(f"Block bootstrap requires minimum {2 * block_size} observations for block size {block_size}, "
+                               f"got {len(data)}. Insufficient data for proper block resampling structure.")
+            if len(data) < 5 * block_size:
+                warnings.warn(f"Block bootstrap with {len(data)} observations and block size {block_size} may be unreliable. "
+                             f"Recommended minimum: {5 * block_size} observations for stable block bootstrap performance.",
+                             UserWarning, stacklevel=2)
             bootstrap_samples = self._block_bootstrap(data, n_bootstrap, block_size)
         elif method == 'stationary':
             avg_block_length = max(3, int(0.1 * len(data)))
             bootstrap_samples = self._stationary_bootstrap(data, n_bootstrap, avg_block_length)
         elif method == 'garch_bootstrap':
+            # GARCH bootstrap validation
+            if len(data) < 80:
+                raise ValueError(f"GARCH bootstrap requires minimum 80 observations for reliable volatility modeling, "
+                               f"got {len(data)}. GARCH parameter estimation is unstable with fewer observations.")
             # GARCH-aware bootstrap for financial data with volatility clustering
             bootstrap_samples = self._garch_bootstrap(data, n_bootstrap)
         else:
@@ -324,6 +343,16 @@ class BootstrapEngine:
         if len(returns) == 0:
             raise ValueError("Returns array cannot be empty")
         
+        # Minimum sample size validation for bootstrap reliability
+        if len(returns) < 20:
+            raise ValueError(f"Bootstrap t-test requires minimum 20 observations for stable sampling distribution "
+                           f"approximation, got {len(returns)}. Bootstrap with n<20 produces unreliable confidence intervals.")
+        
+        if len(returns) < 30:
+            warnings.warn(f"Bootstrap t-test with {len(returns)} observations may produce unstable results. "
+                         f"Recommended minimum: 30 observations for reliable bootstrap distribution convergence.",
+                         UserWarning, stacklevel=2)
+        
         # Use provided financial_mode or fall back to class setting
         use_financial_mode = financial_mode if financial_mode is not None else self.financial_mode
         
@@ -423,6 +452,11 @@ class BootstrapEngine:
         """
         # Use provided financial_mode or fall back to class setting
         use_financial_mode = financial_mode if financial_mode is not None else self.financial_mode
+        
+        # Minimum sample size validation for reliable bootstrap
+        if len(data) < 20:
+            raise ValueError(f"Bootstrap resampling requires minimum 20 observations for stable sampling distribution, "
+                           f"got {len(data)}. Small samples produce biased bootstrap distributions.")
         
         # Original statistic (CPU)
         original_stat = statistic_func(data)

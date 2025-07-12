@@ -30,3 +30,4 @@ Testing:
   Prioritize the critical errors, not the ones related to types. If types tests are possible could be needed to add more typed interfaces over functions returns.
   Make sure the problems on new test are not related to error in the main code or aspects to improve.
   In case of finding some issue or area of improvement in the code, ask me for each particular case.
+  Do not stop making changes in the new tests until all test passes or some issue was founded in the actual code.

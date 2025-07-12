@@ -105,6 +105,16 @@ class RomanoWolfProcedure:
         S = len(test_statistics)
         B = bootstrap_null_distributions.shape[0]
         
+        # Minimum bootstrap samples validation for reliable FWER control
+        if B < 500:
+            raise ValueError(f"Romano-Wolf procedure requires minimum 500 bootstrap samples for stable critical values, "
+                           f"got {B}. Fewer samples produce unreliable Family-Wise Error Rate control.")
+        
+        if B < 1000:
+            warnings.warn(f"Romano-Wolf procedure with {B} bootstrap samples may produce unstable critical values. "
+                         f"Recommended minimum: 1000+ samples for reliable FWER control at nominal level.",
+                         UserWarning, stacklevel=2)
+
         start_time = time.time()
         
         # Sort hypotheses by test statistic (descending for two-sided/greater)
@@ -375,6 +385,11 @@ class MultipleTestingController:
             num_hypotheses = len(p_values)
         else:
             raise ValueError("At least one of test_statistics or p_values must be provided")
+        
+        # Minimum hypotheses validation for meaningful multiple testing
+        if num_hypotheses < 2:
+            raise ValueError(f"Multiple testing requires minimum 2 hypotheses, got {num_hypotheses}. "
+                           f"Single hypothesis testing does not require multiple testing correction.")
         
         # Auto method selection
         if self.method == 'auto':

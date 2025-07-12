@@ -78,7 +78,7 @@ class TestLSMMathematicalCorrectness:
         
         # Ensure all HPR values are positive (no ruin scenarios)
         assert np.all(computed_hpr > 0), "All HPR values must be positive"
-
+    
     def test_hpr_boundary_conditions(self):
         """Test HPR calculation at boundary conditions with safe values."""
         pl_array = self.pl_array
@@ -96,7 +96,7 @@ class TestLSMMathematicalCorrectness:
         
         # Verify that smaller f results in HPR closer to 1 (less risk)
         assert np.all(np.abs(hpr - 1.0) < np.abs(hpr_moderate - 1.0)), "Smaller f should result in HPR closer to 1"
-
+    
     def test_geometric_mean_edge_cases(self):
         """Test geometric mean calculation edge cases with proper error handling."""
         # Test with realistic positive returns (HPR values)
@@ -112,7 +112,7 @@ class TestLSMMathematicalCorrectness:
         zero_result = geometric_mean(self.zero_returns)
         # Zero returns should be handled without raising an error
         assert np.isfinite(zero_result) or zero_result == 0.0, "Zero returns should be handled gracefully"
-
+    
     def test_ghpr_mathematical_consistency(self):
         """Test GHPR calculation mathematical consistency with realistic data."""
         pl_array = self.pl_array
@@ -132,7 +132,7 @@ class TestLSMMathematicalCorrectness:
         # GHPR should be reasonable value
         assert np.isfinite(ghpr_direct), "GHPR must be finite"
         assert ghpr_direct > 0, "GHPR must be positive"
-
+    
     def test_twr_calculation_accuracy(self):
         """Test TWR calculation accuracy with realistic data."""
         pl_array = self.pl_array
@@ -151,7 +151,7 @@ class TestLSMMathematicalCorrectness:
         # TWR should be positive for valid data
         assert computed_twr > 0, "TWR must be positive"
         assert np.isfinite(computed_twr), "TWR must be finite"
-
+    
     def test_max_drawdown_edge_cases(self):
         """Test maximum drawdown calculation edge cases."""
         # Test with positive trending curve
@@ -170,7 +170,7 @@ class TestLSMMathematicalCorrectness:
         single_curve = np.array([100])
         dd_single = max_drawdown(single_curve, use_permutations=False)
         assert dd_single == 0.0, "Single value should have zero drawdown"
-
+    
     def test_profit_factor_edge_cases(self):
         """Test profit factor calculation edge cases."""
         # Test with mixed wins and losses
@@ -188,7 +188,7 @@ class TestLSMMathematicalCorrectness:
         all_losses = self.all_negative
         pf_losses = profit_factor(all_losses)
         assert pf_losses == 0.0 or np.isfinite(pf_losses), "All losses should return 0 or finite value"
-
+    
     def test_sharpe_ratio_edge_cases(self):
         """Test Sharpe ratio calculation edge cases."""
         # Test with realistic returns
@@ -205,7 +205,7 @@ class TestLSMMathematicalCorrectness:
         constant_returns = np.array([0.01, 0.01, 0.01])
         sharpe_constant = sharpe_ratio(constant_returns)
         assert sharpe_constant == 0.0, "Constant returns should give zero Sharpe ratio"
-
+    
     def test_equity_curve_simulation_accuracy(self):
         """Test equity curve simulation accuracy with realistic data."""
         pl_array = self.pl_array

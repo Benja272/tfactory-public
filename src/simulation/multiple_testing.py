@@ -23,6 +23,8 @@ from .advanced_optimization import (
     ParallelBootstrapEngine, 
     auto_optimize_config
 )
+import warnings
+
 
 
 @dataclass
@@ -119,6 +121,21 @@ class StrategyValidator:
             returns_matrix = returns_matrix.reshape(-1, 1)
         
         n_obs, n_strategies = returns_matrix.shape
+        
+        # Minimum sample size validation for reliable strategy validation
+        if n_obs < 30:
+            raise ValueError(f"Strategy validation requires minimum 30 observations per strategy for statistical reliability, "
+                           f"got {n_obs}. Multiple testing procedures become unreliable with insufficient data.")
+        
+        if n_obs < 50:
+            warnings.warn(f"Strategy validation with {n_obs} observations may produce unreliable results. "
+                         f"Statistical power and FWER control improve with larger samples (recommended minimum: 50+).",
+                         UserWarning, stacklevel=2)
+        
+        # Minimum strategies validation for meaningful multiple testing
+        if n_strategies < 2:
+            raise ValueError(f"Multiple strategy validation requires minimum 2 strategies, got {n_strategies}. "
+                           f"Single strategy testing does not require multiple testing correction.")
         
         if strategy_names is None:
             strategy_names = [f"Strategy_{i+1}" for i in range(n_strategies)]
@@ -359,6 +376,17 @@ def quick_validate_strategies(
     Returns:
         StrategyValidationResult with validation results
     """
+    # Basic validation before creating validator
+    if len(strategy_returns) < 2:
+        raise ValueError(f"Quick strategy validation requires minimum 2 strategies, "
+                       f"got {len(strategy_returns)}. Single strategy does not require multiple testing.")
+    
+    # Check minimum observations per strategy
+    min_obs = min(len(returns) for returns in strategy_returns.values())
+    if min_obs < 30:
+        raise ValueError(f"Quick strategy validation requires minimum 30 observations per strategy, "
+                       f"minimum found: {min_obs}. Insufficient data for reliable statistical inference.")
+    
     validator = StrategyValidator(
         alpha=alpha,
         method=method,
