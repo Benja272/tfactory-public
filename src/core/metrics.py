@@ -42,9 +42,11 @@ def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float
         raise ValueError("largest_log_loss must be positive")
     if f <= 0 or f > 1:
         raise ValueError("f must be between 0 and 1 (where f=1 means 100% capital)")
-    
-    hpr = 1.0 + f * (log_returns_array / largest_log_loss)
-    
+
+    if f == 1.0:
+        hpr = 1.0 + log_returns_array
+    else:
+        hpr = 1.0 + f * (log_returns_array / largest_log_loss)
     # Check for negative HPR values (capital goes to zero or negative)
     if np.any(hpr <= 0):
         raise ValueError("HPR values must be positive. Reduce f or check log returns data.")
@@ -161,7 +163,7 @@ def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_lo
 
 
 def max_drawdown(
-    equity_curve: Union[pd.Series, ArrayLike], 
+    log_returns_array: np.ndarray, 
     use_permutations: bool = True,
     confidence: float = 0.95,
     error: float = 0.01,
@@ -172,7 +174,7 @@ def max_drawdown(
     Calculate maximum drawdown from equity curve using Monte Carlo permutations
     
     Args:
-        equity_curve: Series or array of equity values over time
+        log_returns_array: Series or array of equity values over time
         use_permutations: If True, use Monte Carlo permutations; if False, use historical max
         confidence: Confidence level for permutation-based max drawdown (percentile)
         error: Error margin for Monte Carlo simulation
@@ -186,34 +188,31 @@ def max_drawdown(
         - Historical: MaxDD = max_t[1 - Equity(t) / max(s≤t) Equity(s)]
         - Permutation: MaxDD = percentile(permuted_drawdowns, confidence)
     """
-    curve_array = np.asarray(equity_curve.values if isinstance(equity_curve, pd.Series) else equity_curve)
-    
-    if len(curve_array) == 0:
+    if len(log_returns_array) == 0:
         return 0.0
     
     if not use_permutations:
         # Historical calculation (original method)
-        running_max = np.maximum.accumulate(curve_array)
-        drawdown = (running_max - curve_array) / running_max
+        running_max = np.maximum.accumulate(log_returns_array)
+        drawdown = (running_max - log_returns_array) / running_max
         return float(np.max(drawdown))
     
     # Monte Carlo permutation-based calculation
         # Convert equity curve to returns for vince_drawdown_risk
-    if len(curve_array) < 2:
+    if len(log_returns_array) < 2:
         return 0.0
         
     # Calculate returns from equity curve
-    returns = pd.Series(np.diff(curve_array) / curve_array[:-1])
     
     # Use vince_drawdown_risk to get permutation-based drawdown distribution
     from .position_sizing import vince_drawdown_risk
     
     vince_result = vince_drawdown_risk(
-        pl_series=returns,
+        log_returns_array=log_returns_array,
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
-        initial_capital=curve_array[0],
+        initial_capital=log_returns_array[0],
         returns=True,  # Using returns, not P&L
         ruin_threshold=ruin_threshold
     )
@@ -319,7 +318,6 @@ def sharpe_ratio(returns: Union[pd.Series, ArrayLike], risk_free_rate: float = 0
 
 def compute_lsm_metrics(
     log_returns_array: np.ndarray,
-    equity_curve: Union[pd.Series, ArrayLike],
     f: float,
     largest_log_loss: Optional[float] = None,
     use_permutations: bool = True,
@@ -333,7 +331,6 @@ def compute_lsm_metrics(
     
     Args:
         log_returns_array: Array of trade log returns
-        equity_curve: Equity curve over time
         f: Fraction of capital risked (where f=1 means 100% capital)
         largest_log_loss: Largest single-trade log loss magnitude (calculated if not provided)
         use_permutations: If True, use Monte Carlo permutations for max drawdown calculation
@@ -348,9 +345,6 @@ def compute_lsm_metrics(
     if largest_log_loss is None:
         largest_log_loss = float(-np.min(log_returns_array)) if np.min(log_returns_array) < 0 else 1.0
     
-    # Ensure equity_curve is numpy array
-    curve_array = np.asarray(equity_curve.values if isinstance(equity_curve, pd.Series) else equity_curve)
-    
     # Compute LSM metrics using log returns
     hpr_array = compute_hpr(log_returns_array, f, largest_log_loss)
     ghpr_value = compute_ghpr(log_returns_array, f, largest_log_loss)
@@ -359,7 +353,7 @@ def compute_lsm_metrics(
     
     # Use permutation-based max drawdown calculation
     max_dd_value = max_drawdown(
-        curve_array,
+        log_returns_array,
         use_permutations=use_permutations,
         confidence=confidence,
         error=error,
@@ -383,7 +377,7 @@ def compute_lsm_metrics(
         romad=romad_value,
         profit_factor=pf_value,
         sharpe_ratio=sharpe_value,
-        total_return=float((curve_array[-1] / curve_array[0]) - 1) if len(curve_array) > 0 else 0.0,
+        total_return=float((log_returns_array[-1] / log_returns_array[0]) - 1) if len(log_returns_array) > 0 else 0.0,
         use_permutations=use_permutations,
         confidence=confidence
     )
@@ -472,11 +466,10 @@ def compute_portfolio_lsm_metrics(
     
     # Calculate portfolio log returns for Vince analysis
     portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
-    portfolio_log_returns_series = pd.Series(portfolio_log_returns)
     
     if use_car:
         vince_result = vince_drawdown_risk(
-            portfolio_log_returns_series, 
+            log_returns_array=portfolio_log_returns, 
             confidence=car_confidence,
             returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold
@@ -708,10 +701,6 @@ def calculate_max_drawdown_from_returns(
             return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
     
     # Monte Carlo permutation-based calculation
-    # Prepare returns series for vince_drawdown_risk
-    returns_series = pd.Series(returns_array)
-    
-    # Use vince_drawdown_risk to get permutation-based drawdown distribution
     from .position_sizing import vince_drawdown_risk
     
     # Determine if we're dealing with returns or need to convert
@@ -723,7 +712,7 @@ def calculate_max_drawdown_from_returns(
         use_returns = True
     
     vince_result = vince_drawdown_risk(
-        pl_series=returns_series,
+        log_returns_array=returns_array,
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,

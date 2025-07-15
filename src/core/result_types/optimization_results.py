@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import List, Dict, Optional, Any, Union
 import numpy as np
 import pandas as pd
+from .backtest_results import BacktestResult
 
 
 @dataclass
@@ -19,7 +20,7 @@ class GridSearchResult:
     best_params: Dict[str, Any]
     best_metric_value: float
     best_signals: Optional[pd.Series]
-    best_backtest_result: Optional[Dict[str, Any]]
+    best_backtest_result: Optional[BacktestResult]
     best_log_returns: Optional[pd.Series]
     
     # All results

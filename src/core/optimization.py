@@ -10,7 +10,7 @@ from itertools import product
 
 from .strategies import Strategy
 from .backtest import Backtester
-from .metrics import calculate_performance_metrics
+from .metrics import calculate_performance_metrics, compute_lsm_metrics, simulate_equity_curve
 from .preprocessing import compute_log_returns, OHLCData, create_ohlc_data
 from .result_types.optimization_results import GridSearchResult
 
@@ -143,18 +143,18 @@ class StrategyOptimizer:
                     trade_returns_array = np.array(trade_returns)
                     
                     if use_permutations:
-                        from .metrics import compute_lsm_metrics, simulate_equity_curve
                         # Enhanced LSM metrics with permutation-based risk calculation
                         # For optimization: f=1.0 (full capital allocation)
                         f_optimization = 1.0
                         largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
                         
                         # Generate equity curve for metric calculation
-                        equity_curve = simulate_equity_curve(trade_returns_array, f_optimization, largest_log_loss)
-                        
+                        print(f"Trade returns array: {trade_returns_array}")
+                        print(f"F optimization: {f_optimization}")
+                        print(f"Largest log loss: {largest_log_loss}")
+
                         metrics_result = compute_lsm_metrics(
                             log_returns_array=trade_returns_array,
-                            equity_curve=equity_curve,
                             f=f_optimization,
                             largest_log_loss=largest_log_loss,
                             use_permutations=True,
@@ -181,7 +181,6 @@ class StrategyOptimizer:
                         }
                     else:
                         # Standard metrics computation
-                        from .metrics import calculate_performance_metrics
                         base_metrics = {}
                         for metric_name in ['romad', 'total_return', 'sharpe']:
                             try:

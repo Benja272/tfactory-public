@@ -28,7 +28,7 @@ from .result_types.position_sizing_results import (
 
 
 def vince_drawdown_risk(
-    pl_series: pd.Series,
+    log_returns_array: np.ndarray,
     confidence: float = 0.95,
     error: float = 0.01,
     periods_per_year: int = 365,
@@ -46,7 +46,7 @@ def vince_drawdown_risk(
       4) Calculates ruin risk: fraction of simulations below threshold.
 
     Args:
-        pl_series: pd.Series of per-period P/L or returns.
+        log_returns_array: np.ndarray of per-period log returns.
         confidence: quantile for CAR (same as percentile constraint).
         error: ±error margin for CAR estimate.
         periods_per_year: bars per year (e.g., 365).
@@ -66,9 +66,8 @@ def vince_drawdown_risk(
     # 2) Generate equity curves and record minima
     all_equity = []
     ruin_count = 0
-    pl_vals = np.asarray(pl_series.values)  # Ensure numpy array
     for _ in range(n_sims):
-        perm = np.random.permutation(pl_vals)
+        perm = np.random.permutation(log_returns_array)
         if returns:
             eq = initial_capital * np.cumprod(1 + perm)
         else:
@@ -433,9 +432,8 @@ def find_optimal_f(
             # Validate risk constraints
             # Use CAR constraint with portfolio log returns
             portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
-            portfolio_log_returns_series = pd.Series(portfolio_log_returns)
             vince_result = vince_drawdown_risk(
-                portfolio_log_returns_series,
+                portfolio_log_returns,
                 confidence=car_confidence,
                 returns=True,  # Log returns, not P&L values
                 ruin_threshold=ruin_threshold
@@ -529,9 +527,8 @@ def find_optimal_f(
         
         # Final constraint validation
         portfolio_log_returns = np.sum(log_returns_matrix * optimal_f_vector, axis=1)  # Weighted portfolio log returns per trade
-        portfolio_log_returns_series = pd.Series(portfolio_log_returns)
         vince_result = vince_drawdown_risk(
-            portfolio_log_returns_series,
+            portfolio_log_returns,
             confidence=car_confidence,
             returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold

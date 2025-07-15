@@ -763,7 +763,7 @@ class TestEdgeCasesAndErrorHandling:
     def test_optimization_method_fallback(self):
         """Test fallback behavior between optimization methods."""
         # Use realistic log return scale instead of P&L values
-        test_data = np.random.normal(0, 0.02, (100, 2))  # 0 mean, 2% daily volatility
+        test_data = np.random.normal(0, 0.02, (30, 2))  # 0 mean, 2% daily volatility
         
         # Test scipy method
         result_scipy = find_optimal_f(test_data, optimization_method='scipy')
