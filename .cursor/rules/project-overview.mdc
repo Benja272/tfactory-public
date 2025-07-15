@@ -54,7 +54,6 @@ The library implements a robust 5-layer validation system:
 - **Machine Learning**: scikit-learn (K-means clustering for empirical distributions)
 - **Analytics**: PyGAD/DEAP for Genetic Algorithms, SciPy for optimization
 - **Statistical Analysis**: scipy, statsmodels for statistical tests
-- **Financial Metrics**: empyrical for performance evaluation
 
 ## Architecture Overview (Updated)
 

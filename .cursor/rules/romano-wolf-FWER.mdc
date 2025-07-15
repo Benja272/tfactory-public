@@ -1,3 +1,8 @@
+---
+description: 
+globs: 
+alwaysApply: false
+---
 Here’s a structured way to **integrate a Romano–Wolf FWER step-down** procedure into your Python-based trading factory, using only your existing libraries (like `numpy`, `scipy`, and `scikit-learn`, etc.). This helps you compare **many indicators or parameter sets** and retain only those **statistically robust**, avoiding false positives.
 
 ---
@@ -71,7 +76,6 @@ Filter `rejected` to keep only robust strategies.
 
 * **`numpy`, `scipy.stats`**: t-tests, quantiles, permutations.
 * **`sklearn.utils.resample`**: bootstrap sampling easily.
-* **`empyrical`**: compute returns, t-statistics, etc.
 * **Optional**: `statsmodels` for regression and t-tests per rule.
 
 No new dependencies required!

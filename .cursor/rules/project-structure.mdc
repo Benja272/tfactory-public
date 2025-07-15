@@ -296,7 +296,6 @@ yfinance>=0.1.74
 ccxt>=2.0.0
 vectorbt>=0.25.0
 PyGAD>=3.0.0
-empyrical>=0.5.0       # For financial metrics (optional)
 pytest>=7.0.0          # For testing framework
 cupy>=12.0.0           # For GPU acceleration (optional)
 ```
