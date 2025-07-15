@@ -212,6 +212,7 @@ Do not return dicts, return objects with clear interfaces instead.
 Do not use typing Any for an interface
 
 Testing:
+  For running tests you need to activate the venv enviroment first.
   Should be strict, do not rely in warning, expect errors for real problems.
   Avoid obvious testing of mocked data.
   Prioritize the critical errors, not the ones related to types. If types tests are possible could be needed to add more typed interfaces over functions returns.
