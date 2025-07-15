@@ -19,7 +19,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 from src.core.strategies import (
     Strategy, MovingAverageCrossStrategy, BreakoutStrategy, MeanReversionStrategy
 )
-from src.core.preprocessing import create_ohlc_data
+from src.preprocessing import create_ohlc_data
 
 
 class TestMovingAverageCrossStrategy:

@@ -42,7 +42,7 @@ sizing_config = PositionSizingConfig(
 )
 
 # Initialize tester 
-tester = Tester(
+tester = TesterCore(
     strategy_class=MovingAverageCrossStrategy,
     param_grid=param_grid,
     data=historical_data,

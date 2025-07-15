@@ -14,7 +14,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from data_fetcher import DataFetcher
-from preprocessing import create_ohlc_data
+from src.preprocessing import create_ohlc_data
 from analysis import EnhancedSTATN, RegimeValidator, PersistenceAnalyzer
 
 

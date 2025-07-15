@@ -13,7 +13,7 @@ from scipy import stats
 
 # Import RegimeAnalysisResult for direct integration
 from .regime_detection import RegimeAnalysisResult
-from src.core.preprocessing import OHLCData
+from src.preprocessing import OHLCData
 
 
 @dataclass

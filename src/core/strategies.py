@@ -14,7 +14,7 @@ from typing import Dict, Any, Union
 import pandas as pd
 import numpy as np
 
-from .preprocessing import OHLCData
+from ..preprocessing import OHLCData
 
 
 class Strategy(ABC):
@@ -69,7 +69,7 @@ class Strategy(ABC):
             return data.to_price_space()  # Ensure we're in price space
         elif isinstance(data, pd.DataFrame):
             # Legacy DataFrame support - create OHLCData in price space
-            from .preprocessing import create_ohlc_data
+            from ..preprocessing import create_ohlc_data
             return create_ohlc_data(
                 dataframe=data,
                 symbol="UNKNOWN",  # Fallback for legacy data

@@ -17,6 +17,7 @@ import pandas as pd
 # Add src to path for imports
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
+from core.tester import TesterCore
 from src.data_fetcher import DataFetcher
 from src.preprocessing import OHLCData, compute_log_returns, align_signals_and_prices
 from src.backtest import Backtester
@@ -150,7 +151,7 @@ def main():
     
     # Create the new Tester
     print("   Creating Tester with intelligent caching...")
-    tester = Tester.from_dataframe(
+    tester = TesterCore.from_dataframe(
         strategy_class=MovingAverageCrossStrategy,
         param_grid=param_grid,
         data=data,  # Type: ignore - we know this is a DataFrame from get_historical()

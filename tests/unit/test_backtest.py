@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any
 
 from src.core.backtest import Backtester
-from src.core.preprocessing import compute_log_returns, create_ohlc_data
+from src.preprocessing import compute_log_returns, create_ohlc_data
 from src.core.result_types.backtest_results import BacktestResult, Trade
 
 

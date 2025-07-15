@@ -12,6 +12,8 @@ Statistical rigor with proper hypothesis testing framework.
 
 import sys
 import os
+
+from core.tester import TesterCore
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
 import numpy as np
@@ -195,7 +197,7 @@ def main():
     
     # Create Tester instance for validation tests
     print("\n   Creating Tester instance for validation...")
-    tester = Tester.from_dataframe(
+    tester = TesterCore.from_dataframe(
         strategy_class=MovingAverageCrossStrategy,
         param_grid=param_grid,
         data=data,
@@ -334,7 +336,7 @@ def main():
     
     # Create new tester for comprehensive test with shorter data
     print("   Creating tester for comprehensive validation...")
-    comprehensive_tester = Tester.from_dataframe(
+    comprehensive_tester = TesterCore.from_dataframe(
         strategy_class=MovingAverageCrossStrategy,
         param_grid={'fast_window': [10], 'slow_window': [20]},  # Simple grid
         data=short_data,

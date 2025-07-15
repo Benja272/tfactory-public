@@ -30,10 +30,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.core.preprocessing import OHLCData, create_ohlc_data  # <-- project-wide OHLC container
+from src.preprocessing import OHLCData, create_ohlc_data  # <-- project-wide OHLC container
 from src.core.strategies import MovingAverageCrossStrategy
 from src.core.tester import (
-    Tester,
+    TesterCore,
     WindowType,
     WalkForwardConfig,
     PositionSizingConfig,
@@ -133,7 +133,7 @@ class TestComprehensiveRobustnessPipeline:
             max_dd_threshold=0.30,     # More lenient threshold
         )
 
-        tester = Tester(
+        tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
             data=ohlc,
@@ -279,7 +279,7 @@ class TestComprehensiveRobustnessPipeline:
         # Create Tester with very small windows for maximum crossovers
         param_grid = {"fast_window": [3], "slow_window": [10]}
         
-        tester = Tester(
+        tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
             data=ohlc_data,
@@ -354,7 +354,7 @@ class TestComprehensiveRobustnessPipeline:
         for window_type in [WindowType.FIXED, WindowType.INCREMENTAL]:
             param_grid = {"fast_window": [8], "slow_window": [25]}
             
-            tester = Tester(
+            tester = TesterCore(
                 strategy_class=MovingAverageCrossStrategy,
                 param_grid=param_grid,
                 data=ohlc_data,
@@ -506,7 +506,7 @@ class TestComprehensiveRobustnessPipeline:
         # Create Tester with position sizing
         param_grid = {"fast_window": [12], "slow_window": [25]}
         
-        tester = Tester(
+        tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
             data=ohlc_data,
@@ -587,7 +587,7 @@ class TestComprehensiveRobustnessPipeline:
         # Create Tester
         param_grid = {"fast_window": [9], "slow_window": [22]}
         
-        tester = Tester(
+        tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
             data=ohlc_data,

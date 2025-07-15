@@ -25,7 +25,7 @@ import pandas as pd
 from .backtest import Backtester
 from .optimization import StrategyOptimizer
 from .metrics import calculate_performance_metrics, compute_hpr
-from .preprocessing import create_ohlc_data, OHLCData, compute_log_returns
+from ..preprocessing import create_ohlc_data, OHLCData, compute_log_returns
 from .position_sizing import find_optimal_f
 from .result_types.tester_results import (
     StatisticalTestResult,
@@ -456,7 +456,7 @@ def monkey_test(
 # MAIN TESTER CLASS
 # =============================================================================
 
-class Tester:
+class TesterCore:
     """
     Comprehensive testing framework with intelligent caching and advanced statistical analysis.
     
@@ -539,7 +539,7 @@ class Tester:
         config: Optional[WalkForwardConfig] = None,
         sizing_config: Optional[PositionSizingConfig] = None,
         random_state: Optional[int] = None
-    ) -> 'Tester':
+    ) -> 'TesterCore':
         """
         Create Tester from DataFrame (backward compatibility).
         

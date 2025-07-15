@@ -24,7 +24,7 @@ Usage:
 # Import for convenience functions
 import pandas as pd
 from typing import Dict, Any
-from src.core.preprocessing import OHLCData
+from src.preprocessing import OHLCData
 
 # Core regime detection
 from .regime_detection import (

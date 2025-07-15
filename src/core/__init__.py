@@ -45,8 +45,9 @@ Next: Phase 7.2 (Statistical Validation), Phase 7.3 (Seasonality Analysis)
 """
 
 # Core Infrastructure
+from .. import preprocessing
 from .data_fetcher import DataFetcher
-from .preprocessing import (
+from ..preprocessing import (
     OHLCData, MultiMarketOHLC, create_ohlc_data, create_multi_market_ohlc,
     compute_log_returns, align_signals_and_prices, validate_data_quality, fill_missing_data
 )
@@ -71,7 +72,7 @@ from .position_sizing import (
 
 # Testing and Validation Framework
 from .tester import (
-    Tester, WalkForwardConfig, PositionSizingConfig, WindowType,
+    TesterCore, WalkForwardConfig, PositionSizingConfig, WindowType,
     WalkForwardResults, PermutationResults, WalkForwardPermutationResults,
     PositionSizingResults, MonkeyTestResults, ComprehensiveResults,
     monkey_test, multipletests, SimulationConfig,
@@ -79,7 +80,7 @@ from .tester import (
 )
 
 # Module imports for easy access
-from . import data_fetcher, preprocessing, strategies, optimization
+from . import data_fetcher, strategies, optimization
 from . import position_sizing, metrics, backtest, tester
 
 __version__ = "0.3.1"
@@ -111,7 +112,7 @@ __all__ = [
     "StrategyOptimizer",
     
     # Testing and validation framework
-    "Tester", "WalkForwardConfig", "PositionSizingConfig", "WindowType",
+    "TesterCore", "WalkForwardConfig", "PositionSizingConfig", "WindowType",
     "WalkForwardResults", "PermutationResults", "WalkForwardPermutationResults",
     "PositionSizingResults", "MonkeyTestResults", "ComprehensiveResults",
     "monkey_test", "multipletests", "SimulationConfig",

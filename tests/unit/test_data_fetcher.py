@@ -19,7 +19,7 @@ import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
 from src.core.data_fetcher import DataFetcher
-from src.core.preprocessing import OHLCData
+from src.preprocessing import OHLCData
 
 
 class TestDataFetcher:

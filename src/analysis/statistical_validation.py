@@ -10,8 +10,8 @@ import pandas as pd
 from typing import Dict, List, Optional, Tuple, Union
 from dataclasses import dataclass
 
-# Import OHLCData from preprocessing
-from src.core.preprocessing import OHLCData
+# Import OHLCData from src.preprocessing
+from src.preprocessing import OHLCData
 # Use Phase 6 simulation module components instead of reimplementing
 from src.simulation import (
     BootstrapEngine, 

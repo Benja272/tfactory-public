@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from hmmlearn import hmm
 from sklearn.preprocessing import StandardScaler
 
-from src.core.preprocessing import OHLCData
+from src.preprocessing import OHLCData
 from .features import FeatureEngineer, FeatureConfig
 
 

@@ -11,7 +11,7 @@ from itertools import product
 from .strategies import Strategy
 from .backtest import Backtester
 from .metrics import calculate_performance_metrics, compute_lsm_metrics, simulate_equity_curve
-from .preprocessing import compute_log_returns, OHLCData, create_ohlc_data
+from ..preprocessing import compute_log_returns, OHLCData, create_ohlc_data
 from .result_types.optimization_results import GridSearchResult
 
 

@@ -154,7 +154,7 @@ from src.core.tester import Tester, WalkForwardConfig, PositionSizingConfig
 config = WalkForwardConfig(train_size=150, step_size=80)
 sizing_config = PositionSizingConfig(n_clusters=10, max_dd_threshold=0.15)
 
-tester = Tester(strategy_class, param_grid, data, config, sizing_config)
+tester = TesterCore(strategy_class, param_grid, data, config, sizing_config)
 results = tester.run_comprehensive_validation(apply_position_sizing=True)
 ```
 

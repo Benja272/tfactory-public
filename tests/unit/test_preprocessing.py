@@ -19,7 +19,7 @@ import sys
 import os
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
-from src.core.preprocessing import (
+from src.preprocessing import (
     OHLCData, MultiMarketOHLC, create_ohlc_data, create_multi_market_ohlc,
     compute_log_returns, validate_data_quality, fill_missing_data
 )

@@ -20,7 +20,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 from src.core.optimization import StrategyOptimizer
 from src.core.strategies import MovingAverageCrossStrategy, BreakoutStrategy
 from src.core.backtest import Backtester
-from src.core.preprocessing import create_ohlc_data
+from src.preprocessing import create_ohlc_data
 
 
 class TestParameterCombinationGeneration:

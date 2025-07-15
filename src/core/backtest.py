@@ -10,7 +10,7 @@ from typing import Dict, Any, Optional, Union, Callable
 import pandas as pd
 import numpy as np
 
-from .preprocessing import align_signals_and_prices
+from ..preprocessing import align_signals_and_prices
 from .result_types.backtest_results import BacktestResult, Trade
 
 # Note: vectorbt import will be added when the package is installed

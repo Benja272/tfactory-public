@@ -27,7 +27,7 @@ from typing import Dict, List, Tuple, Any
 import warnings
 from datetime import datetime, timedelta
 
-from src.core.preprocessing import OHLCData, create_ohlc_data, compute_log_returns
+from src.preprocessing import OHLCData, create_ohlc_data, compute_log_returns
 from src.core.strategies import Strategy, MovingAverageCrossStrategy
 from src.core.backtest import Backtester
 from src.core.metrics import calculate_performance_metrics
@@ -224,15 +224,15 @@ class TestHMMRegimeStatisticalIntegration:
     
     def test_regime_persistence_statistical_significance(self):
         """Test statistical significance of regime persistence using bootstrap validation."""
-        # Generate data with known persistence patterns
+        # Generate data with known persistence patterns but more transitions
         transition_matrix = np.array([
-            [0.9, 0.08, 0.02],  # High persistence bearish
-            [0.1, 0.8, 0.1],    # Medium persistence neutral
-            [0.05, 0.15, 0.8]   # Medium persistence bullish
+            [0.8, 0.15, 0.05],  # Good persistence bearish with more transitions
+            [0.2, 0.6, 0.2],    # Medium persistence neutral with more transitions
+            [0.1, 0.2, 0.7]     # Good persistence bullish with more transitions
         ])
         
         ohlc_data, true_regimes = generate_synthetic_regime_data(
-            n_periods=600,  # Increased for more robust bootstrap analysis
+            n_periods=1500,  # Much more data to ensure sufficient regime transitions
             transition_matrix=transition_matrix,
             seed=789
         )

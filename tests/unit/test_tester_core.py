@@ -17,11 +17,11 @@ from typing import Dict, Any, List
 from unittest.mock import patch
 
 from src.core.tester import (
-    Tester, WalkForwardConfig, PositionSizingConfig, SimulationConfig,
+    TesterCore, WalkForwardConfig, PositionSizingConfig, SimulationConfig,
     WindowType, monkey_test, multipletests, _generate_advanced_random_signals,
     _calculate_random_strategy_performance
 )
-from src.core.preprocessing import create_ohlc_data, compute_log_returns
+from src.preprocessing import create_ohlc_data, compute_log_returns
 from src.core.result_types.tester_results import (
     WalkForwardResults, PermutationResults, WalkForwardPermutationResults,
     PositionSizingResults, MonkeyTestResults, ComprehensiveResults
@@ -452,7 +452,7 @@ class TestTesterCore:
         }
         
         # Create Tester instance with realistic configuration
-        self.tester = Tester(
+        self.tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=self.param_grid,
             data=self.ohlc_data,
@@ -572,7 +572,7 @@ class TestTesterCore:
     
     def test_tester_from_dataframe(self):
         """Test Tester.from_dataframe class method."""
-        tester = Tester.from_dataframe(
+        tester = TesterCore.from_dataframe(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=self.param_grid,
             data=self.test_df,
@@ -623,7 +623,7 @@ class TestTesterCore:
     def test_walk_forward_test_basic(self):
         """Test basic walk-forward testing functionality."""
         # Create a tester with simplified configuration for basic testing
-        basic_tester = Tester(
+        basic_tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [20]},
             data=self.ohlc_data,
@@ -670,7 +670,7 @@ class TestTesterCore:
     def test_walk_forward_test_mathematical_precision(self):
         """Test mathematical precision in walk-forward results."""
         # Create a tester with basic configuration for precision testing
-        precision_tester = Tester(
+        precision_tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [20]},
             data=self.ohlc_data,
@@ -733,7 +733,7 @@ class TestTesterCore:
                 metric='total_return'  # Use simple metric
             )
             
-            tester_fixed = Tester(
+            tester_fixed = TesterCore(
                 strategy_class=MovingAverageCrossStrategy,
                 param_grid={'fast_window': [3], 'slow_window': [8]},  # Smaller windows for test data
                 data=self.ohlc_data,
@@ -753,7 +753,7 @@ class TestTesterCore:
                 metric='total_return'  # Use simple metric
             )
             
-            tester_incremental = Tester(
+            tester_incremental = TesterCore(
                 strategy_class=MovingAverageCrossStrategy,
                 param_grid={'fast_window': [3], 'slow_window': [8]},  # Smaller windows for test data
                 data=self.ohlc_data,
@@ -773,7 +773,7 @@ class TestTesterCore:
             'slow_window': [35]   # Larger but not extreme
         }
         
-        tester_invalid = Tester(
+        tester_invalid = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=invalid_param_grid,
             data=self.ohlc_data,
@@ -824,7 +824,7 @@ class TestTesterCore:
     def test_data_type_compatibility(self):
         """Test that Tester works with both DataFrame and OHLCData inputs."""
         # Test with DataFrame input (via from_dataframe)
-        tester_df = Tester.from_dataframe(
+        tester_df = TesterCore.from_dataframe(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [15]},
             data=self.test_df,
@@ -833,7 +833,7 @@ class TestTesterCore:
         )
         
         # Test with OHLCData input (direct constructor)
-        tester_ohlc = Tester(
+        tester_ohlc = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [15]},
             data=self.ohlc_data,
@@ -870,7 +870,7 @@ class TestEdgeCases:
         
         minimal_ohlc = create_ohlc_data(minimal_df, 'MINIMAL', '1d', log_space=False)
         
-        tester = Tester(
+        tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [3], 'slow_window': [7]},  # Smaller windows
             data=minimal_ohlc,
@@ -933,7 +933,7 @@ class TestEdgeCases:
         
         ohlc_data = create_ohlc_data(test_df, 'SINGLE', '1d', log_space=False)
         
-        tester = Tester(
+        tester = TesterCore(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=single_param_grid,
             data=ohlc_data,

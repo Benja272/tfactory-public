@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import warnings
 
-from src.core.preprocessing import OHLCData
+from src.preprocessing import OHLCData
 from src.analysis.regime_detection import RegimeAnalysisResult
 
 

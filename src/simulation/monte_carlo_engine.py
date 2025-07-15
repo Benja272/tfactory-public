@@ -12,13 +12,10 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from ..core.preprocessing import OHLCData
+from ..preprocessing import OHLCData
 
-# Try to import CuPy for GPU acceleration
-try:
-    import cupy as cp
-except ImportError:
-    cp = None
+import cupy as cp
+
 
 # Import simulation module components
 from .bootstrap_engine import BootstrapResult
