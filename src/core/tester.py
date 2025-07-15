@@ -50,6 +50,8 @@ from .result_types.tester_results import (
     MonkeyTestResults,
     ComprehensiveResults
 )
+from ..simulation import MonteCarloEngine
+
 
 
 # =============================================================================
@@ -688,8 +690,8 @@ class Tester:
             print(f"   Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)")
             
             # CACHE: Store trade returns for position sizing
-            if train_backtest is not None and 'trade_returns' in train_backtest and len(train_backtest['trade_returns']) > 0:
-                trade_returns = list(train_backtest['trade_returns'])
+            if train_backtest is not None and hasattr(train_backtest, 'trade_returns') and len(train_backtest.trade_returns) > 0:
+                trade_returns = list(train_backtest.trade_returns)
                 self._trade_returns_cache[period_idx] = trade_returns
                 self._accumulated_returns.extend(trade_returns)
             else:
@@ -840,14 +842,13 @@ class Tester:
             PermutationResults with comprehensive statistical analysis
         """
         # Import here to avoid circular dependency
-        from ..simulation import MonteCarloEngine
         
         print("Running bar permutation test with cached parameters...")
         
         # Ensure base walk-forward has been run to get optimization cache
         if not self._base_walk_forward_complete:
             print("   Cache not populated, running walk-forward test first...")
-            original_walk_forward = self.run_walk_forward_test()
+            self.run_walk_forward_test()
         else:
             print("   Using cached optimization results...")
             
@@ -978,8 +979,6 @@ class Tester:
         Returns:
             WalkForwardPermutationResults with comprehensive permutation analysis
         """
-        # Import here to avoid circular dependency
-        from ..simulation import MonteCarloEngine
         
         print("Running walk-forward permutation test with cached data...")
         

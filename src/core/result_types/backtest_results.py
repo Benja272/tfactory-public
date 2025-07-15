@@ -10,6 +10,7 @@ from typing import List, Dict, Optional, Union
 import numpy as np
 import pandas as pd
 from datetime import datetime, date
+import copy
 
 
 @dataclass
@@ -165,4 +166,8 @@ class BacktestResult:
             'worst_trade': self.worst_trade_return,
             'total_costs': self.total_costs,
             'net_return_after_costs': self.total_return - self.total_costs
-        } 
+        }
+    
+    def copy(self) -> 'BacktestResult':
+        """Create a deep copy of the BacktestResult."""
+        return copy.deepcopy(self) 
