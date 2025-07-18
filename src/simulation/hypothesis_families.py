@@ -393,17 +393,32 @@ class BootstrapNullGenerator:
         return null_distributions
     
     def _permute_returns(self, returns_matrix: np.ndarray) -> np.ndarray:
-        """Permute returns for each strategy independently."""
+        """Permute returns for each strategy independently under null hypothesis."""
+        n_obs, n_strategies = returns_matrix.shape
         permuted = np.zeros_like(returns_matrix)
-        for i in range(returns_matrix.shape[1]):
-            permuted[:, i] = np.random.permutation(returns_matrix[:, i])
+        
+        # Center returns around 0 for null hypothesis (mean = 0)
+        means = np.mean(returns_matrix, axis=0)
+        centered_returns = returns_matrix - means[np.newaxis, :]
+        
+        for i in range(n_strategies):
+            permuted[:, i] = np.random.permutation(centered_returns[:, i])
+        
         return permuted
     
     def _residual_bootstrap(self, returns_matrix: np.ndarray) -> np.ndarray:
         """Bootstrap residuals around mean."""
         n_obs, n_strategies = returns_matrix.shape
+        
+        # If data is already centered (mean ≈ 0), use it directly
+        # Otherwise, center it around the mean
         means = np.mean(returns_matrix, axis=0)
-        residuals = returns_matrix - means[np.newaxis, :]
+        if np.allclose(means, 0, atol=1e-10):
+            # Data is already centered
+            residuals = returns_matrix
+        else:
+            # Center around mean
+            residuals = returns_matrix - means[np.newaxis, :]
         
         bootstrap_returns = np.zeros_like(returns_matrix)
         for i in range(n_strategies):

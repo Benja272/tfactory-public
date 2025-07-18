@@ -156,18 +156,24 @@ class StrategyValidator:
         else:
             raise ValueError(f"Unknown hypothesis family: {hypothesis_family}")
         
+        # For returns_vs_zero hypothesis, center data around zero to implement null hypothesis (mean = 0)
+        centered_returns_matrix = returns_matrix.copy()
+        if hypothesis_family == 'returns_vs_zero':
+            means = np.mean(returns_matrix, axis=0)
+            centered_returns_matrix = returns_matrix - means[np.newaxis, :]
+        
         # Use optimized bootstrap for large problems
         if n_strategies * self.n_bootstrap > 5000:
             bootstrap_nulls = self.parallel_engine.parallel_bootstrap_resampling(
-                returns_matrix, self.n_bootstrap
+                centered_returns_matrix, self.n_bootstrap
             )
         else:
             # Generate bootstrap null distributions
             bootstrap_nulls = self.null_generator.generate_null_distribution(
-                returns_matrix=returns_matrix,
+                returns_matrix=centered_returns_matrix,
                 hypothesis_family=family,
                 n_bootstrap=self.n_bootstrap,
-                method='permutation'
+                method='residual_bootstrap'
             )
         
         # Apply multiple testing correction

@@ -451,21 +451,21 @@ def compute_portfolio_lsm_metrics(
     # Calculate weighted GHPR
     weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
     
+    # Calculate portfolio log returns for Vince analysis
+    portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
+    
     # Simulate portfolio equity curve
     equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, largest_log_loss_vector)
     
-    # Calculate portfolio metrics using permutation-based max drawdown
+    # Calculate portfolio metrics using permutation-based max drawdown on log returns
     max_dd_value = max_drawdown(
-        equity_curve,
+        portfolio_log_returns,  # Pass log returns, not equity curve
         use_permutations=use_permutations,
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
         ruin_threshold=ruin_threshold
     )
-    
-    # Calculate portfolio log returns for Vince analysis
-    portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
     
     if use_car:
         vince_result = vince_drawdown_risk(

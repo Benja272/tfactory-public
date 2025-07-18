@@ -212,12 +212,12 @@ class TestBootstrapEngine:
     def test_simple_bootstrap_resampling(self):
         """Test simple bootstrap resampling."""
         np.random.seed(42)
-        data = np.array([1, 2, 3, 4, 5])
+        data = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
         
         engine = BootstrapEngine(random_state=42)
         bootstrap_samples = engine.resample(data, n_bootstrap=100, method='simple')
         
-        assert bootstrap_samples.shape == (100, 5)
+        assert bootstrap_samples.shape == (100, 20)
         # All values should be from original data
         for sample in bootstrap_samples:
             assert all(val in data for val in sample)
@@ -316,16 +316,10 @@ class TestBootstrapEngine:
         with pytest.raises(ValueError):
             engine.bootstrap_ttest(np.array([]))
         
-        # Very small data should still work (but may have limited statistical power)
+        # Very small data should raise error due to minimum sample size requirement
         small_data = np.array([1.0, 2.0, 3.0])
-        try:
-            result = engine.bootstrap_ttest(small_data, n_bootstrap=100)
-            assert isinstance(result, BootstrapResult)
-        except (IndexError, ValueError) as e:
-            # Small data can cause issues in autocorrelation analysis due to statsmodels limitations
-            # This is expected behavior for extremely small datasets
-            assert len(small_data) <= 3
-            print(f"Expected limitation with very small data: {e}")
+        with pytest.raises(ValueError):
+            engine.bootstrap_ttest(small_data, n_bootstrap=100)
 
 
 # Integration test with realistic trading data

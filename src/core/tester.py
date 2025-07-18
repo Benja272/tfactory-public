@@ -25,28 +25,20 @@ import pandas as pd
 from .backtest import Backtester
 from .optimization import StrategyOptimizer
 from .metrics import calculate_performance_metrics, compute_hpr
-from ..preprocessing import create_ohlc_data, OHLCData, compute_log_returns
+from ..preprocessing import create_ohlc_data, OHLCData
 from .position_sizing import find_optimal_f
 from .result_types.tester_results import (
     StatisticalTestResult,
-    StatisticalResult,
-    EnhancedStatisticalResult,
     OOSPeriodResult, 
     WalkForwardSummaryStats,
     WalkForwardStatisticalTests,
     WalkForwardResults,
     PermutationResults,
-    PermutationPeriodResult,
     AggregateAnalysis,
     PermutationInterpretation,
     WalkForwardPermutationResults,
-    PositionSizingEvolution,
-    PerformanceStatistics,
-    SizingBenefitStatistics,
-    OptimalFStatistics,
     PositionSizingSummary,
     PositionSizingResults,
-    RandomDistributionStats,
     MonkeyTestResults,
     ComprehensiveResults
 )
@@ -708,7 +700,9 @@ class TesterCore:
             # STEP 3: Test on OOS data (CACHE THIS)
             oos_strategy = self.strategy_class(best_params)
             oos_signals = oos_strategy.generate_signals(oos_data)
-            oos_log_returns = compute_log_returns(oos_data['Close'])
+            # Create OHLCData object from OOS slice to properly compute log returns
+            oos_ohlc = OHLCData(oos_data, self.data.symbol, self.data.timeframe, self.data.is_log_space)
+            oos_log_returns = oos_ohlc.compute_log_returns()
             oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
             
             # Calculate OOS performance
@@ -1090,7 +1084,9 @@ class TesterCore:
                     # Test strategy on permuted OOS data using cached optimal parameters (PERFORMANCE GAIN!)
                     strategy = self.strategy_class(best_params)
                     permuted_signals = strategy.generate_signals(permuted_df)
-                    permuted_log_returns = compute_log_returns(permuted_df['Close'])
+                    # Create OHLCData object from permuted data to properly compute log returns
+                    permuted_ohlc = OHLCData(permuted_df, self.data.symbol, self.data.timeframe, is_log_space=False)
+                    permuted_log_returns = permuted_ohlc.compute_log_returns()
                     permuted_backtest = self._backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
                     
                     # Calculate permuted performance
@@ -1326,7 +1322,9 @@ class TesterCore:
                 oos_data = self.data.data.iloc[oos_start:oos_end].copy()
                 oos_strategy = self.strategy_class(best_params)
                 oos_signals = oos_strategy.generate_signals(oos_data)
-                oos_log_returns = compute_log_returns(oos_data['Close'])
+                # Create OHLCData object from OOS slice to properly compute log returns
+                oos_ohlc = OHLCData(oos_data, self.data.symbol, self.data.timeframe, self.data.is_log_space)
+                oos_log_returns = oos_ohlc.compute_log_returns()
                 oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
                 
                 # Cache for future use
@@ -1512,7 +1510,9 @@ class TesterCore:
                 strategy = self.strategy_class(best_params)
                 signals = strategy.generate_signals(df)
                 
-                log_returns = compute_log_returns(df['Close'])
+                # Create OHLCData object to properly compute log returns
+                ohlc_data = OHLCData(df, self.data.symbol, self.data.timeframe, is_log_space=False)
+                log_returns = ohlc_data.compute_log_returns()
                 backtest_result = self._backtester_insample.run_backtest(signals, log_returns)
                 
                 if backtest_result.trade_returns is not None and len(backtest_result.trade_returns) > 0:

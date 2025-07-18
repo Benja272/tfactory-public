@@ -11,7 +11,7 @@ from itertools import product
 from .strategies import Strategy
 from .backtest import Backtester
 from .metrics import calculate_performance_metrics, compute_lsm_metrics, simulate_equity_curve
-from ..preprocessing import compute_log_returns, OHLCData, create_ohlc_data
+from ..preprocessing import OHLCData, create_ohlc_data
 from .result_types.optimization_results import GridSearchResult
 
 
@@ -130,7 +130,7 @@ class StrategyOptimizer:
                 signals = strategy.generate_signals(self.data)
 
                 # 3. Run backtest using log returns (not close prices)
-                log_returns = compute_log_returns(self.data.data['Close'])
+                log_returns = self.data.compute_log_returns()
                 backtest_result = self.backtester.run_backtest(signals, log_returns)
                 
                 # 4. Check for trades and calculate objective metric

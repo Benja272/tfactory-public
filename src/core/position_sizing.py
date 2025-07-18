@@ -5,7 +5,7 @@ Implements Ralph Vince's Leverage Space Model (LSM) with empirical distribution 
 Uses K-means clustering to create scenario distributions and combinatorial optimization.
 """
 
-from typing import Tuple, Dict, List, Any, Union
+from typing import Tuple, Dict, List, Any, Union, Optional
 import numpy as np
 import pandas as pd
 from itertools import product
@@ -27,6 +27,68 @@ from .result_types.position_sizing_results import (
 )
 
 
+class GeneticConfig:
+    """Configuration for genetic algorithm optimization."""
+    
+    def __init__(
+        self,
+        num_generations: int = 100,
+        sol_per_pop: int = 50,
+        num_parents_mating: int = 20,
+        keep_parents: int = 2,
+        parent_selection_type: str = "sss",
+        crossover_type: str = "single_point",
+        mutation_type: str = "random",
+        mutation_percent_genes: str = "default",
+        suppress_warnings: bool = True
+    ):
+        """
+        Initialize genetic algorithm configuration.
+        
+        Args:
+            num_generations: Number of generations to evolve
+            sol_per_pop: Number of solutions per population
+            num_parents_mating: Number of parents for mating
+            keep_parents: Number of parents to keep in next generation
+            parent_selection_type: Parent selection method
+            crossover_type: Crossover method
+            mutation_type: Mutation method
+            mutation_percent_genes: Percentage of genes to mutate
+            suppress_warnings: Whether to suppress PyGAD warnings
+        """
+        self.num_generations = num_generations
+        self.sol_per_pop = sol_per_pop
+        self.num_parents_mating = num_parents_mating
+        self.keep_parents = keep_parents
+        self.parent_selection_type = parent_selection_type
+        self.crossover_type = crossover_type
+        self.mutation_type = mutation_type
+        self.mutation_percent_genes = mutation_percent_genes
+        self.suppress_warnings = suppress_warnings
+    
+    @classmethod
+    def for_testing(cls) -> 'GeneticConfig':
+        """Create a fast configuration suitable for testing."""
+        return cls(
+            num_generations=10,
+            sol_per_pop=15,
+            num_parents_mating=5,
+            keep_parents=1,
+            suppress_warnings=True
+        )
+    
+    @classmethod
+    def for_production(cls) -> 'GeneticConfig':
+        """Create a thorough configuration for production use."""
+        return cls(
+            num_generations=100,
+            sol_per_pop=50,
+            num_parents_mating=20,
+            keep_parents=2,
+            suppress_warnings=True
+        )
+
+
 def vince_drawdown_risk(
     log_returns_array: np.ndarray,
     confidence: float = 0.95,
@@ -34,7 +96,8 @@ def vince_drawdown_risk(
     periods_per_year: int = 365,
     initial_capital: float = 10000.0,
     returns: bool = True,
-    ruin_threshold: float = 0.5
+    ruin_threshold: float = 0.5,
+    random_state: Optional[int] = None
 ) -> VinceDrawdownRiskResult:
     """
     Unified Vince drawdown engine with ruin risk.
@@ -64,6 +127,9 @@ def vince_drawdown_risk(
     print(f"Number of simulations needed: {n_sims}")
 
     # 2) Generate equity curves and record minima
+    if random_state is not None:
+        np.random.seed(random_state)
+    
     all_equity = []
     ruin_count = 0
     for _ in range(n_sims):
@@ -329,7 +395,8 @@ def find_optimal_f(
     car_confidence: float = 0.95,
     ruin_threshold: float = 0.5,
     optimization_method: str = 'genetic',
-    random_state: int = 42
+    random_state: int = 42,
+    genetic_config: Optional[GeneticConfig] = None
 ) -> OptimalFResult:
     """
     Unified position sizing function for single or multi-asset optimization using log returns
@@ -344,10 +411,14 @@ def find_optimal_f(
         ruin_threshold: Fraction of initial capital defining ruin
         optimization_method: 'genetic' or 'scipy'
         random_state: Random state for K-means clustering
+        genetic_config: Configuration for genetic algorithm (if None, uses default)
         
     Returns:
         OptimalFResult with optimization results
     """
+    # Set default genetic config if none provided
+    if genetic_config is None:
+        genetic_config = GeneticConfig.for_production()
     # Input validation
     if n_clusters < 1:
         raise ValueError(f"n_clusters must be at least 1, got {n_clusters}")
@@ -436,18 +507,14 @@ def find_optimal_f(
                 portfolio_log_returns,
                 confidence=car_confidence,
                 returns=True,  # Log returns, not P&L values
-                ruin_threshold=ruin_threshold
+                ruin_threshold=ruin_threshold,
+                random_state=random_state  # Use consistent random state
             )
 
-            if use_car:
-                if vince_result.car < max_dd_threshold:
-                    return 1e6
-            else:
-                # Use max drawdown constraint
-                if vince_result.max_dd < max_dd_threshold:
-                    return 1e6
+            if use_car and vince_result.car < max_dd_threshold or not use_car and vince_result.max_dd < max_dd_threshold:
+                return 1e6
             
-            # Return negative GHPR + penalty (for minimization)
+            # Return negative GHPR (for minimization)
             return -(ghpr - 1.0)
             
         except Exception as e:
@@ -469,24 +536,24 @@ def find_optimal_f(
         gene_space = [{'low': f_bounds[0], 'high': f_bounds[1]} for _ in range(n_systems)]
         
         ga_instance = pygad.GA(
-            num_generations=100,
-            num_parents_mating=20,
+            num_generations=genetic_config.num_generations,
+            num_parents_mating=genetic_config.num_parents_mating,
             fitness_func=fitness_function,
-            sol_per_pop=50,
+            sol_per_pop=genetic_config.sol_per_pop,
             num_genes=n_systems,
             gene_space=gene_space,
-            parent_selection_type="sss",
-            keep_parents=2,
-            crossover_type="single_point",
-            mutation_type="random",
-            mutation_percent_genes="default",  # Use "default" as mentioned in error message
-            suppress_warnings=True
+            parent_selection_type=genetic_config.parent_selection_type,
+            keep_parents=genetic_config.keep_parents,
+            crossover_type=genetic_config.crossover_type,
+            mutation_type=genetic_config.mutation_type,
+            mutation_percent_genes=genetic_config.mutation_percent_genes,
+            suppress_warnings=genetic_config.suppress_warnings
         )
         
         ga_instance.run()
         solution, solution_fitness, _ = ga_instance.best_solution()
         optimal_f_vector = solution
-        success = True
+        success = ga_instance.run_completed
         optimization_method_used = "Genetic Algorithm (PyGAD)"
         
     else:
@@ -531,7 +598,8 @@ def find_optimal_f(
             portfolio_log_returns,
             confidence=car_confidence,
             returns=True,  # Log returns, not P&L values
-            ruin_threshold=ruin_threshold
+            ruin_threshold=ruin_threshold,
+            random_state=random_state  # Use consistent random state
         )
         if use_car:
             final_constraint = vince_result.car

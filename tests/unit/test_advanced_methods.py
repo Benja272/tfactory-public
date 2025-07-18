@@ -11,11 +11,6 @@ import numpy as np
 from typing import Dict, List
 import warnings
 import time
-import sys
-import os
-
-# Add the src directory to the path so we can import our modules
-sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
 # Import Phase 6.3 components
 from src.simulation.romano_wolf import (
@@ -57,7 +52,7 @@ class TestRomanoWolfProcedures(unittest.TestCase):
         self.test_statistics[:3] = np.random.normal(2, 1, 3)  # Add signal
         
         # Generate bootstrap null distributions
-        self.bootstrap_null_distributions = np.random.normal(0, 1, (100, self.n_hypotheses))
+        self.bootstrap_null_distributions = np.random.normal(0, 1, (500, self.n_hypotheses))
     
     def test_romano_wolf_initialization(self):
         """Test Romano-Wolf procedure initialization."""
@@ -175,7 +170,7 @@ class TestMultipleTestingController(unittest.TestCase):
         
         # Generate test statistics and bootstrap distributions
         self.test_statistics = np.random.normal(1, 1, self.n_hypotheses)  # Some signal
-        self.bootstrap_nulls = np.random.normal(0, 1, (100, self.n_hypotheses))
+        self.bootstrap_nulls = np.random.normal(0, 1, (500, self.n_hypotheses))
         self.p_values = np.random.uniform(0.01, 0.5, self.n_hypotheses)
     
     def test_controller_initialization(self):
