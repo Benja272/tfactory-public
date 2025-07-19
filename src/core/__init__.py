@@ -76,7 +76,7 @@ from .tester import (
     WalkForwardResults, PermutationResults, WalkForwardPermutationResults,
     PositionSizingResults, MonkeyTestResults, ComprehensiveResults,
     monkey_test, multipletests, SimulationConfig,
-    StatisticalResult, EnhancedStatisticalResult
+    StatisticalTestResult
 )
 
 # Module imports for easy access
