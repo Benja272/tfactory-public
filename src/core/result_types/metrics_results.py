@@ -62,6 +62,24 @@ class LSMMetricsResult:
             'sharpe_ratio': self.sharpe_ratio,
             'profit_factor': self.profit_factor
         }
+    
+    def to_dataframe(self) -> pd.DataFrame:
+        """Convert LSM metrics to DataFrame for visualization."""
+        metrics_data = {
+            'Metric': ['GHPR', 'Total Return (%)', 'Max Drawdown (%)', 'RoMaD', 
+                      'Sharpe Ratio', 'Profit Factor', 'Optimal f', 'Trades'],
+            'Value': [
+                self.ghpr,
+                self.total_return * 100,
+                self.max_drawdown * 100,
+                self.romad,
+                self.sharpe_ratio,
+                self.profit_factor,
+                self.f_fraction,
+                self.n_trades
+            ]
+        }
+        return pd.DataFrame(metrics_data)
 
 
 @dataclass

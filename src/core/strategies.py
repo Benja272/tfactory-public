@@ -27,14 +27,16 @@ class Strategy(ABC):
     - Simpler strategy logic
     """
     
-    def __init__(self, parameters: Dict[str, Any]):
+    def __init__(self, parameters: Dict[str, Any], color: str = None):
         """
         Initialize strategy with parameters
         
         Args:
             parameters: Dictionary of strategy parameters
+            color: Hex color code for consistent visualization (e.g., '#1f77b4')
         """
         self.parameters = parameters
+        self.color = color
         self._validate_parameters()
     
     @abstractmethod

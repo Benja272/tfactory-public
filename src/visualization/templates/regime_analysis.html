@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+
+{% block additional_css %}
+<style>
+    .regime-summary {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+        gap: 20px;
+        margin-bottom: 30px;
+    }
+    
+    .regime-card {
+        background: white;
+        border-radius: 8px;
+        padding: 20px;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        border-left: 4px solid var(--primary-color);
+    }
+    
+    .regime-card.bearish {
+        border-left-color: #d62728;
+    }
+    
+    .regime-card.neutral {
+        border-left-color: #ff7f0e;
+    }
+    
+    .regime-card.bullish {
+        border-left-color: #2ca02c;
+    }
+    
+    .regime-value {
+        font-size: 1.8em;
+        font-weight: bold;
+        margin: 10px 0;
+    }
+    
+    .regime-label {
+        color: #666;
+        text-transform: uppercase;
+        font-size: 0.9em;
+        font-weight: 500;
+    }
+    
+    .model-metrics {
+        background: #f8f9fa;
+        border-radius: 8px;
+        padding: 20px;
+        margin: 20px 0;
+    }
+    
+    .metrics-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 15px;
+    }
+    
+    .metric-item {
+        text-align: center;
+    }
+    
+    .metric-value {
+        font-size: 1.4em;
+        font-weight: bold;
+        color: var(--primary-color);
+    }
+    
+    .current-regime {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        border-radius: 10px;
+        padding: 20px;
+        text-align: center;
+        margin: 20px 0;
+    }
+    
+    .current-regime h3 {
+        margin: 0 0 10px 0;
+        font-size: 1.2em;
+    }
+    
+    .current-regime .regime-state {
+        font-size: 2em;
+        font-weight: bold;
+        text-transform: capitalize;
+    }
+    
+    .feature-list {
+        columns: 2;
+        column-gap: 30px;
+        margin: 20px 0;
+    }
+    
+    .feature-list li {
+        break-inside: avoid;
+        margin-bottom: 8px;
+        font-family: 'Courier New', monospace;
+        background: #f8f9fa;
+        padding: 5px 10px;
+        border-radius: 4px;
+        font-size: 0.9em;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<!-- Current Regime Status -->
+<div class="current-regime">
+    <h3>Current Market Regime</h3>
+    <div class="regime-state">{{ analysis_data.current_state_label }}</div>
+    <p>Analysis Period: {{ analysis_data.analysis_period[0] }} to {{ analysis_data.analysis_period[1] }}</p>
+</div>
+
+<!-- Regime Distribution Summary -->
+<div class="regime-summary">
+    {% for state_id, state_info in regime_stats.items() %}
+    <div class="regime-card {{ state_info.label.lower() }}">
+        <div class="regime-label">{{ state_info.label }} Regime</div>
+        <div class="regime-value">{{ "%.1f"|format(state_info.percentage) }}%</div>
+        <p>{{ state_info.periods }} periods</p>
+        <p><strong>Avg Duration:</strong> {{ "%.1f"|format(state_info.avg_duration) }} periods</p>
+    </div>
+    {% endfor %}
+</div>
+
+<!-- Regime Timeline Chart -->
+<div class="chart-container">
+    <h2>Regime Timeline</h2>
+    {% if timeline_chart %}
+        {{ timeline_chart | safe }}
+    {% else %}
+        <div class="chart-placeholder">No timeline data available</div>
+    {% endif %}
+</div>
+
+<!-- Model Performance Metrics -->
+<div class="model-metrics">
+    <h3>Model Performance</h3>
+    <div class="metrics-grid">
+        <div class="metric-item">
+            <div class="metric-value">{{ analysis_data.selected_n_states }}</div>
+            <div class="regime-label">Selected States</div>
+        </div>
+        {% for metric_name, metric_value in model_metrics.items() %}
+        <div class="metric-item">
+            <div class="metric-value">{{ "%.4f"|format(metric_value) }}</div>
+            <div class="regime-label">{{ metric_name }}</div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<!-- Feature Engineering Details -->
+<div class="chart-container">
+    <h2>Features Used</h2>
+    <p><strong>Feature Scaling:</strong> {{ "Enabled" if analysis_data.features_scaled else "Disabled" }}</p>
+    <ul class="feature-list">
+        {% for feature in analysis_data.feature_names %}
+        <li>{{ feature }}</li>
+        {% endfor %}
+    </ul>
+</div>
+
+<!-- Transition Probability Matrix -->
+{% if transition_chart %}
+<div class="chart-container">
+    <h2>Regime Transition Probabilities</h2>
+    {{ transition_chart | safe }}
+</div>
+{% endif %}
+
+<!-- Performance Breakdown by Regime -->
+{% if performance_chart %}
+<div class="chart-container">
+    <h2>Performance by Regime</h2>
+    {{ performance_chart | safe }}
+</div>
+{% endif %}
+
+<!-- Regime Duration Analysis -->
+{% if duration_chart %}
+<div class="chart-container">
+    <h2>Regime Duration Distribution</h2>
+    {{ duration_chart | safe }}
+</div>
+{% endif %}
+
+<!-- Model Selection Results -->
+<div class="chart-container">
+    <h2>Model Selection Analysis</h2>
+    <div class="model-metrics">
+        <h4>Tested Models</h4>
+        <table class="table table-striped">
+            <thead>
+                <tr>
+                    <th>States</th>
+                    <th>AIC</th>
+                    <th>BIC</th>
+                    <th>Log Likelihood</th>
+                    <th>Selected</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for n_states, metrics in analysis_data.model_selection_results.items() %}
+                <tr{% if n_states == analysis_data.selected_n_states %} class="table-success"{% endif %}>
+                    <td>{{ n_states }}</td>
+                    <td>{{ "%.2f"|format(metrics.aic) }}</td>
+                    <td>{{ "%.2f"|format(metrics.bic) }}</td>
+                    <td>{{ "%.2f"|format(metrics.log_likelihood) }}</td>
+                    <td>{% if n_states == analysis_data.selected_n_states %}✓{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+{% endblock %}
+

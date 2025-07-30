@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }} - Trading Factory</title>
+    
+    <!-- Plotly.js from CDN for interactive charts -->
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    
+    <!-- Trading Factory CSS -->
+    <link rel="stylesheet" href="../../src/visualization/static/css/trading.css">
+    
+    <!-- Additional CSS blocks for page-specific styles -->
+    {% block extra_css %}{% endblock %}
+</head>
+<body>
+    <header class="main-header">
+        <div class="header-content">
+            <h1 class="main-title">{{ title }}</h1>
+            {% if subtitle %}
+                <p class="subtitle">{{ subtitle }}</p>
+            {% endif %}
+            
+            <!-- Navigation menu -->
+            <nav class="main-nav">
+                {% block navigation %}
+                <ul class="nav-list">
+                    <li><a href="index.html">Overview</a></li>
+                    <li><a href="strategy_report.html">Strategy Analysis</a></li>
+                    <li><a href="regime_analysis.html">Regime Analysis</a></li>
+                    <li><a href="validation_dashboard.html">Validation</a></li>
+                </ul>
+                {% endblock %}
+            </nav>
+        </div>
+    </header>
+
+    <main class="main-content">
+        {% block content %}
+        <p>No content provided for this page.</p>
+        {% endblock %}
+    </main>
+
+    <footer class="main-footer">
+        <div class="footer-content">
+            <p>Generated on {{ timestamp.strftime('%Y-%m-%d %H:%M:%S') }} with Trading Factory</p>
+            {% if metadata %}
+                <div class="metadata">
+                    {% for key, value in metadata.items() %}
+                        <span class="meta-item"><strong>{{ key }}:</strong> {{ value }}</span>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        </div>
+    </footer>
+
+    <!-- Additional JavaScript blocks -->
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,284 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="strategy-overview">
+    <div class="info-box">
+        <h2>Strategy Analysis Report</h2>
+        <p>Comprehensive analysis of strategy performance including equity curves, drawdown analysis, and statistical metrics.</p>
+    </div>
+
+    <!-- Strategy Metrics Summary -->
+    {% if strategy_metrics %}
+    <div class="performance-summary">
+        <h2>Performance Summary</h2>
+        <div class="regime-stats">
+            <div class="stat-card {% if strategy_metrics['total_return'] > 0 %}positive{% elif strategy_metrics['total_return'] < 0 %}negative{% else %}neutral{% endif %}">
+                <div class="stat-label">Total Return</div>
+                <div class="stat-value text-mono">{{ strategy_metrics['total_return'] | percentage }}</div>
+            </div>
+            <div class="stat-card {% if strategy_metrics['annual_return'] > 0 %}positive{% elif strategy_metrics['annual_return'] < 0 %}negative{% else %}neutral{% endif %}">
+                <div class="stat-label">Annual Return</div>
+                <div class="stat-value text-mono">{{ strategy_metrics['annual_return'] | percentage }}</div>
+            </div>
+            <div class="stat-card {% if strategy_metrics['sharpe_ratio'] > 1 %}positive{% elif strategy_metrics['sharpe_ratio'] > 0 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Sharpe Ratio</div>
+                <div class="stat-value text-mono">{{ strategy_metrics['sharpe_ratio'] | number(3) }}</div>
+            </div>
+            <div class="stat-card {% if strategy_metrics['max_drawdown'] < 0.1 %}positive{% elif strategy_metrics['max_drawdown'] < 0.2 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Max Drawdown</div>
+                <div class="stat-value text-mono">{{ strategy_metrics['max_drawdown'] | percentage }}</div>
+            </div>
+            <div class="stat-card {% if strategy_metrics['win_rate'] > 0.6 %}positive{% elif strategy_metrics['win_rate'] > 0.4 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Win Rate</div>
+                <div class="stat-value text-mono">{{ strategy_metrics['win_rate'] | percentage }}</div>
+            </div>
+            <div class="stat-card {% if strategy_metrics['total_trades'] >= 30 %}positive{% elif strategy_metrics['total_trades'] >= 10 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Total Trades</div>
+                <div class="stat-value text-mono">{{ strategy_metrics['total_trades'] }}</div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Equity Curve -->
+    {% if equity_chart %}
+    <div class="chart-container">
+        <h2>Equity Curve</h2>
+        <div class="chart-description">
+            Cumulative performance over time showing strategy returns and trade points. Green triangles indicate trade entries, red triangles show exits.
+        </div>
+        {{ equity_chart | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Price Chart with Trades -->
+    {% if price_chart %}
+    <div class="chart-container">
+        <h2>Asset Price Chart</h2>
+        <div class="chart-description">
+            Asset price movements with trade entry and exit points showing the market context for each trade. This provides insight into the market conditions that triggered trading decisions.
+        </div>
+        {{ price_chart | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Drawdown Analysis -->
+    {% if drawdown_chart %}
+    <div class="chart-container">
+        <h2>Drawdown Analysis</h2>
+        <div class="chart-description">
+            Underwater chart showing periods of losses from equity peaks. Lower values indicate larger drawdowns from the portfolio's high-water mark.
+        </div>
+        {{ drawdown_chart | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Returns Distribution -->
+    {% if returns_chart %}
+    <div class="chart-container">
+        <h2>Returns Distribution</h2>
+        <p>Histogram of strategy returns showing distribution characteristics.</p>
+        {{ returns_chart | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Performance Metrics Dashboard -->
+    {% if lsm_dashboard %}
+    <div class="chart-container">
+        <h2>LSM Performance Dashboard</h2>
+        <p>Leverage Space Model metrics including optimal position sizing analysis.</p>
+        {{ lsm_dashboard | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Rolling Performance -->
+    {% if rolling_performance_chart %}
+    <div class="chart-container">
+        <h2>Rolling Performance</h2>
+        <p>Rolling Sharpe ratio and return metrics over time windows.</p>
+        {{ rolling_performance_chart | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Trade Analysis -->
+    {% if trade_analysis %}
+    <div class="chart-container">
+        <h2>Trade Analysis</h2>
+        
+        <!-- Trade Summary Table -->
+        {% if trade_analysis.summary %}
+        <h3>Trade Summary</h3>
+        <table class="metrics-table">
+            <thead>
+                <tr>
+                    <th>Metric</th>
+                    <th>Value</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for metric, value in trade_analysis.summary.items() %}
+                <tr>
+                    <td>{{ metric }}</td>
+                    <td>
+                        {% if 'return' in metric.lower() or 'pnl' in metric.lower() %}
+                            {{ value | percentage }}
+                        {% elif 'ratio' in metric.lower() %}
+                            {{ value | number(3) }}
+                        {% else %}
+                            {{ value }}
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        <!-- Trade Duration Chart -->
+        {% if trade_analysis.duration_chart %}
+        <h3>Trade Duration Analysis</h3>
+        {{ trade_analysis.duration_chart | safe }}
+        {% endif %}
+
+        <!-- P&L Distribution -->
+        {% if trade_analysis.pnl_chart %}
+        <h3>P&L Distribution</h3>
+        {{ trade_analysis.pnl_chart | safe }}
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <!-- Monthly Returns Heatmap -->
+    {% if monthly_returns_chart %}
+    <div class="chart-container">
+        <h2>Monthly Returns Heatmap</h2>
+        <p>Calendar view of monthly strategy performance.</p>
+        {{ monthly_returns_chart | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Risk Analysis -->
+    {% if risk_analysis %}
+    <div class="chart-container">
+        <h2>Risk Analysis</h2>
+        
+        <!-- Risk Metrics Table -->
+        <table class="metrics-table">
+            <thead>
+                <tr>
+                    <th>Risk Metric</th>
+                    <th>Value</th>
+                    <th>Description</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Value at Risk (95%)</td>
+                    <td>{{ risk_analysis.var_95 | percentage }}</td>
+                    <td>Maximum expected loss over 1 day at 95% confidence</td>
+                </tr>
+                <tr>
+                    <td>Expected Shortfall</td>
+                    <td>{{ risk_analysis.expected_shortfall | percentage }}</td>
+                    <td>Average loss beyond VaR threshold</td>
+                </tr>
+                <tr>
+                    <td>Volatility (Annual)</td>
+                    <td>{{ risk_analysis.annual_volatility | percentage }}</td>
+                    <td>Annualized standard deviation of returns</td>
+                </tr>
+                <tr>
+                    <td>Downside Deviation</td>
+                    <td>{{ risk_analysis.downside_deviation | percentage }}</td>
+                    <td>Standard deviation of negative returns</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <!-- Risk Chart -->
+        {% if risk_analysis.risk_chart %}
+        {{ risk_analysis.risk_chart | safe }}
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <!-- Strategy Parameters -->
+    {% if strategy_params %}
+    <div class="chart-container">
+        <h2>Strategy Configuration</h2>
+        <table class="metrics-table">
+            <thead>
+                <tr>
+                    <th>Parameter</th>
+                    <th>Value</th>
+                    <th>Description</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for param, details in strategy_params.items() %}
+                <tr>
+                    <td><code>{{ param }}</code></td>
+                    <td><strong>{{ details.value }}</strong></td>
+                    <td>{{ details.description }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    <!-- Data Information -->
+    {% if data_info %}
+    <div class="info-box">
+        <h3>Data Information</h3>
+        <div class="regime-stats">
+            <div class="stat-card">
+                <div class="stat-label">Start Date</div>
+                <div class="stat-value">{{ data_info.start_date.strftime('%Y-%m-%d') }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">End Date</div>
+                <div class="stat-value">{{ data_info.end_date.strftime('%Y-%m-%d') }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Total Periods</div>
+                <div class="stat-value">{{ data_info.total_periods }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Frequency</div>
+                <div class="stat-value">{{ data_info.frequency }}</div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_css %}
+<style>
+    .strategy-overview {
+        max-width: 100%;
+    }
+    
+    .stat-card {
+        transition: transform 0.2s ease;
+    }
+    
+    .stat-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    }
+    
+    code {
+        background: #f8f9fa;
+        padding: 0.2rem 0.4rem;
+        border-radius: 3px;
+        font-family: 'Courier New', monospace;
+        font-size: 0.9rem;
+    }
+    
+    .metrics-table tbody tr:nth-child(even) {
+        background: #f8f9fa;
+    }
+</style>
+{% endblock %}

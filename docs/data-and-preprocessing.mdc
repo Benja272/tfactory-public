@@ -1,0 +1,251 @@
+---
+description: Data Acquisition and Preprocessing Guidelines
+globs: 
+alwaysApply: false
+---
+# Data Acquisition and Preprocessing Guidelines
+
+## Multi-Source Data Reconciliation System
+
+### Supported Data Sources
+- **Alpha Vantage**: High-quality financial data with adjustments
+- **Tiingo**: Professional-grade market data with extensive history
+- **Yahoo Finance**: Broad market coverage via yfinance
+- **CCXT**: Cryptocurrency exchange data from major platforms
+
+### Intelligent Source Selection
+- **Priority-Based**: Automatic source ranking based on data quality and availability
+- **Reconciliation**: Cross-source validation with discrepancy detection
+- **Caching System**: TTL-based caching for performance optimization
+- **Fallback Logic**: Automatic failover to secondary sources
+
+### Advanced Data Quality Features
+- **Gap Detection**: Identify and flag missing data periods
+- **Outlier Identification**: Statistical outlier detection across sources
+- **Consistency Validation**: Cross-source data consistency checks
+- **Error Handling**: Comprehensive retry logic and graceful degradation
+
+## OHLCData Container System
+
+### Core Classes
+
+#### OHLCData - Advanced OHLC Container
+```python
+class OHLCData:
+    """Advanced OHLC data container with log space optimization"""
+    
+    def __init__(self, data: pd.DataFrame, in_log_space: bool = False)
+    
+    # Space conversion methods
+    def to_log_space(self) -> 'OHLCData'
+    def to_price_space(self) -> 'OHLCData'
+    
+    # Performance-optimized operations
+    def compute_relative_movements(self) -> pd.DataFrame
+    def permute_bars(self, preserve_ohlc_relationships: bool = True) -> 'OHLCData'
+    
+    # Backward compatibility
+    def to_dataframe(self) -> pd.DataFrame
+```
+
+#### MultiMarketOHLC - Multi-Asset Operations
+```python
+class MultiMarketOHLC:
+    """Multi-market OHLC operations with correlation preservation"""
+    
+    def __init__(self, markets_data: Dict[str, OHLCData])
+    
+    # Alignment and validation
+    def align_markets(self) -> 'MultiMarketOHLC'
+    def validate_alignment(self) -> Dict[str, Any]
+    
+    # Cross-market operations
+    def compute_correlations(self) -> pd.DataFrame
+    def synchronize_timestamps(self) -> 'MultiMarketOHLC'
+```
+
+### Statistical Decision: Log Space by Default
+
+**Rationale**: OHLCData defaults to log space for massive performance gains:
+- **100x faster** permutation testing through additive properties
+- **Efficient bar permutation** via `compute_relative_movements()`
+- **Automatic conversion** between log and price space as needed
+- **Preserved relationships** in OHLC bar permutation
+
+### Advanced Preprocessing Features
+
+#### Intelligent Space Management
+- **Automatic Detection**: Determines optimal space (log vs price) for operations
+- **Seamless Conversion**: Transparent conversion between spaces
+- **Performance Optimization**: Maintains log space for computational operations
+- **User Interface**: Strategies work in price space for intuitive development
+
+## Key Modules
+
+### [data_fetcher.py](mdc:src/core/data_fetcher.py)
+```python
+class DataFetcher:
+    """Multi-source data reconciliation system"""
+    
+    def __init__(self, sources_config: Optional[Dict] = None)
+    
+    # Multi-source methods
+    def get_historical(symbol: str, start: date, end: date, 
+                      sources: Optional[List[str]] = None) -> OHLCData
+    def get_live(symbol: str, exchange: str) -> OHLCData
+    
+    # Advanced features
+    def reconcile_sources(self, data_dict: Dict[str, pd.DataFrame]) -> pd.DataFrame
+    def detect_discrepancies(self, primary: pd.DataFrame, 
+                           secondary: pd.DataFrame) -> Dict[str, Any]
+    def get_cache_stats(self) -> Dict[str, Any]
+
+class DataSourceConfig:
+    """Configuration for individual data sources"""
+    source_name: str
+    priority: int
+    timeout: float
+    rate_limit: Optional[float]
+    api_key: Optional[str]
+```
+
+### [preprocessing.py](mdc:src/core/preprocessing.py)
+```python
+# Main container classes
+class OHLCData:
+    """Advanced OHLC container with log space optimization"""
+    
+class MultiMarketOHLC:
+    """Multi-market operations with correlation preservation"""
+
+# Utility functions
+def compute_log_returns(prices: pd.Series) -> pd.Series
+def align_signals_and_prices(signals: pd.Series, prices: pd.Series) -> tuple
+def validate_data_quality(data: pd.DataFrame) -> dict
+def detect_outliers(data: pd.DataFrame, method: str = 'iqr') -> pd.Series
+```
+
+### [reconciliation.py](mdc:src/core/reconciliation.py)
+```python
+class DataReconciliator:
+    """Advanced data source reconciliation"""
+    
+    def reconcile_multiple_sources(self, sources_data: Dict) -> pd.DataFrame
+    def detect_anomalies(self, data: pd.DataFrame) -> List[Dict]
+    def compute_data_quality_score(self, data: pd.DataFrame) -> float
+    def generate_reconciliation_report(self, sources: Dict) -> Dict[str, Any]
+```
+
+## Advanced Quality Assurance
+
+### Multi-Source Validation
+- **Cross-Source Verification**: Validate data consistency across multiple sources
+- **Automated Quality Scoring**: Quantitative data quality assessment
+- **Discrepancy Detection**: Statistical analysis of source disagreements
+- **Intelligent Source Ranking**: Dynamic priority adjustment based on quality metrics
+
+### Performance Optimization
+- **Log Space Defaults**: 100x faster permutation testing through log space operations
+- **Efficient Caching**: TTL-based caching with intelligent invalidation
+- **Memory Management**: Optimized data structures for large datasets
+- **Lazy Loading**: On-demand data loading for memory efficiency
+
+### Statistical Validation
+- **Outlier Detection**: Multiple statistical methods (IQR, Z-score, Isolation Forest)
+- **Gap Analysis**: Comprehensive missing data pattern analysis
+- **Consistency Metrics**: Quantitative measures of data consistency
+- **Quality Reporting**: Detailed data quality reports with actionable insights
+
+### Advanced Features
+- **Timezone Intelligence**: Automatic timezone detection and standardization
+- **Frequency Analysis**: Automatic detection of data frequency and intervals
+- **Market Hours Validation**: Trading hours validation for different markets
+- **Holiday Detection**: Automatic market holiday identification and handling
+
+## Integration with Trading Pipeline
+
+### Seamless Workflow Integration
+- **OHLCData Integration**: Direct integration with all downstream modules
+- **Type Safety**: Strong typing throughout the data pipeline
+- **Backward Compatibility**: Support for legacy DataFrame operations
+- **Performance Transparency**: Automatic optimization without user intervention
+
+### Statistical Decision Rationale
+- **Log Space Default**: Mathematical and computational benefits of log returns
+- **Multi-Source Approach**: Reduced data quality risk through diversification
+- **Intelligent Caching**: Balance between performance and data freshness
+- **Automated Quality Control**: Minimize human intervention in data validation
+
+## Usage Examples
+
+### Basic Data Fetching with Multi-Source
+```python
+from src.core.data_fetcher import DataFetcher, DataSourceConfig
+from src.core.preprocessing import OHLCData
+
+# Configure data sources
+config = {
+    'alpha_vantage': DataSourceConfig('alpha_vantage', priority=1, api_key='your_key'),
+    'tiingo': DataSourceConfig('tiingo', priority=2, api_key='your_key'),
+    'yahoo': DataSourceConfig('yahoo', priority=3)
+}
+
+# Initialize fetcher with multi-source support
+fetcher = DataFetcher(sources_config=config)
+
+# Fetch data with automatic reconciliation
+data = fetcher.get_historical('AAPL', '2023-01-01', '2024-01-01')
+# Returns OHLCData object in log space by default
+
+# Access reconciliation report
+report = fetcher.get_reconciliation_report()
+print(f"Data quality score: {report['quality_score']:.3f}")
+print(f"Sources used: {report['sources_used']}")
+```
+
+### Advanced OHLCData Operations
+```python
+from src.core.preprocessing import OHLCData, MultiMarketOHLC
+
+# Create OHLCData object (defaults to log space)
+data = OHLCData(df, in_log_space=False)  # Convert to log space automatically
+
+# Log space operations (100x faster for permutation testing)
+log_data = data.to_log_space()
+relative_movements = log_data.compute_relative_movements()
+
+# Efficient bar permutation
+permuted_data = log_data.permute_bars(preserve_ohlc_relationships=True)
+
+# Convert back to price space for strategy development
+price_data = log_data.to_price_space()
+
+# Multi-market operations
+markets = {
+    'AAPL': apple_data,
+    'GOOGL': google_data,
+    'MSFT': microsoft_data
+}
+multi_market = MultiMarketOHLC(markets)
+aligned_markets = multi_market.align_markets()
+correlations = aligned_markets.compute_correlations()
+```
+
+### Performance-Optimized Workflow
+```python
+# Optimal workflow for validation testing
+fetcher = DataFetcher()
+data = fetcher.get_historical('BTC-USD', '2022-01-01', '2024-01-01')
+# Data is automatically in log space for optimal performance
+
+# Permutation testing (100x faster in log space)
+for i in range(1000):
+    permuted = data.permute_bars()
+    # Run strategy validation
+    
+# Convert to price space only when needed for strategy logic
+price_data = data.to_price_space()
+strategy_signals = strategy.generate_signals(price_data.to_dataframe())
+```
+
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="custom-report">
+    <div class="info-box">
+        <h2>{{ strategy_name }}</h2>
+        <p><strong>Analysis Date:</strong> {{ analysis_date }}</p>
+        <p><strong>Risk Level:</strong> {{ risk_level }}</p>
+        <p><strong>Market Conditions:</strong> {{ market_conditions }}</p>
+    </div>
+
+    <div class="chart-container">
+        <h2>Performance Summary</h2>
+        <div class="regime-stats">
+            <div class="stat-card">
+                <div class="stat-label">Annual Return</div>
+                <div class="stat-value">{{ performance_summary.annual_return }}%</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Max Drawdown</div>
+                <div class="stat-value">{{ performance_summary.max_drawdown }}%</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Sharpe Ratio</div>
+                <div class="stat-value">{{ performance_summary.sharpe_ratio }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-label">Win Rate</div>
+                <div class="stat-value">{{ performance_summary.win_rate }}%</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="chart-container">
+        <h2>Analysis Insights</h2>
+        <ul>
+        {% for insight in custom_charts %}
+            <li>{{ insight }}</li>
+        {% endfor %}
+        </ul>
+    </div>
+</div>
+{% endblock %}

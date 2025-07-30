@@ -5,79 +5,121 @@ alwaysApply: false
 ---
 # Project Structure Guidelines
 
-## Current Project Structure (Updated for Actual Implementation)
+## Actual Project Structure (Current Implementation)
 
 ```
 tfactory/
 ├── src/
-│   ├── __init__.py                # Phase 1-7 exports, comprehensive module interface with simulation and analysis
-│   ├── data_fetcher.py           # IMPLEMENTED: yfinance/ccxt data with slippage adjustments
-│   ├── preprocessing.py          # IMPLEMENTED: log returns, signal alignment, data validation
-│   ├── backtest.py              # IMPLEMENTED: Enhanced backtester with dynamic stepping & commissions
-│   ├── strategies.py            # IMPLEMENTED: Strategy base class, MA Cross, Breakout strategies
-│   ├── optimization.py          # IMPLEMENTED: StrategyOptimizer with grid search
-│   ├── metrics.py               # IMPLEMENTED: Complete LSM metrics with Vince drawdown engine
-│   ├── position_sizing.py       # IMPLEMENTED: Enhanced LSM with empirical distributions & K-means
-│   ├── tester.py                # IMPLEMENTED: Complete 5-layer validation framework (main file)
-│   ├── simulation/              # IMPLEMENTED: Advanced statistical simulation module (Phase 6)
-│   │   ├── __init__.py          # Module exports for simulation framework
-│   │   ├── bootstrap_engine.py  # Bootstrap testing with autocorrelation detection
-│   │   ├── romano_wolf.py       # Romano-Wolf FWER and multiple testing
-│   │   ├── westfall_young.py    # Enhanced FWER procedures
-│   │   ├── multiple_testing.py  # Unified multiple testing controller
-│   │   ├── hypothesis_families.py # Pre-defined hypothesis families
-│   │   ├── statistical_tests.py # Core statistical calculations
-│   │   ├── confidence_intervals.py # Advanced confidence intervals
-│   │   ├── autocorr_detection.py # Automatic method selection
-│   │   ├── advanced_optimization.py # GPU acceleration and optimization
-│   │   └── monte_carlo_engine.py # Monte Carlo simulation engine
-│   ├── analysis/               # IMPLEMENTED: HMM-based regime detection (Phase 7)
-│   │   ├── __init__.py         # Analysis module exports
-│   │   ├── regime_detection.py # HMM regime detection implementation
-│   │   ├── features.py         # OHLCV feature engineering
-│   │   ├── persistence_analysis.py # Transition analysis and persistence testing
-│   │   ├── seasonality_analysis.py # Seasonal pattern detection
-│   │   ├── cross_timeframe.py  # Multi-timeframe analysis
-│   │   └── statistical_validation.py # Statistical testing integration
-│   └── utils.py                 # NOT IMPLEMENTED: Helper utilities (not needed yet)
-├── examples/                     # EXTENSIVE: Phase 1-6 examples with comprehensive validation
-│   ├── phase1_basic_example.py
-│   ├── phase2_lsm_validation.py
-│   ├── phase3_usage_example.py
-│   ├── phase3_position_sizing_validation.py
-│   ├── phase4_optimization_example.py
-│   ├── phase5_enhanced_validation.py
-│   ├── phase5_robustness_validation.py
-│   ├── phase6_1_bootstrap_example.py
-│   └── phase6_2_romano_wolf_example.py
-├── tests/                        # EMPTY: Unit tests moved to examples/ for integration testing
-├── requirements.txt              # COMPLETE: All dependencies including PyGAD, scipy, scikit-learn, cupy (optional)
-├── README.md                     # Updated with Phase 1-6 features including simulation guide
-├── development-phases.mdc        # Phase tracking documentation
-├── trading_library_spec.md       # Main specification document
-└── .cursor/
-    └── rules/                    # Complete Cursor IDE rules for development guidance
-        ├── project-structure.mdc (this file)
-        ├── backtesting-and-metrics.mdc
-        ├── position-sizing.mdc
-        ├── validation-and-testing.mdc
-        ├── development-phases.mdc
-        ├── phase6-simulation.mdc
-        ├── romano-wolf-FWER.mdc
-        ├── data-and-preprocessing.mdc
-        ├── project-overview.mdc
-        └── general.mdc
+│   ├── __init__.py                    # Comprehensive module exports with type hints
+│   ├── preprocessing.py               # OHLCData/MultiMarketOHLC with log space optimization
+│   ├── core/                          # Core trading infrastructure
+│   │   ├── __init__.py               # Core module exports
+│   │   ├── data_fetcher.py           # Multi-source data reconciliation system
+│   │   ├── backtest.py              # Dynamic stepping backtesting engine
+│   │   ├── strategies.py            # Type-safe strategy framework
+│   │   ├── optimization.py          # Strategy parameter optimization with caching
+│   │   ├── metrics.py               # LSM metrics with permutation-based calculations
+│   │   ├── position_sizing.py       # Ralph Vince LSM with K-means empirical distributions
+│   │   ├── tester.py                # 5-layer validation system with intelligent caching
+│   │   └── result_types/            # Type-safe result objects (eliminates dict returns)
+│   │       ├── backtest_results.py  # Backtesting result objects
+│   │       ├── metrics_results.py   # Metrics calculation results
+│   │       ├── optimization_results.py # Strategy optimization results
+│   │       ├── position_sizing_results.py # Position sizing results
+│   │       └── tester_results.py    # Validation framework results
+│   ├── simulation/                   # Advanced statistical simulation suite
+│   │   ├── __init__.py              # Simulation module exports
+│   │   ├── bootstrap_engine.py      # Bootstrap testing with autocorrelation detection
+│   │   ├── monte_carlo_engine.py    # Trading-specific Monte Carlo simulations
+│   │   ├── romano_wolf.py           # Romano-Wolf FWER control procedures
+│   │   ├── westfall_young.py        # Enhanced FWER with correlation-aware resampling
+│   │   ├── multiple_testing.py      # Unified multiple testing controller
+│   │   ├── hypothesis_families.py   # Pre-defined hypothesis testing families
+│   │   ├── statistical_tests.py     # Core statistical calculations and power analysis
+│   │   ├── confidence_intervals.py  # Advanced confidence intervals (BC, BCa)
+│   │   ├── autocorr_detection.py    # Automatic bootstrap method selection
+│   │   ├── advanced_optimization.py # GPU acceleration and performance optimization
+│   │   └── sampling_methods.py      # Advanced sampling techniques
+│   ├── analysis/                     # HMM regime detection and market analysis
+│   │   ├── __init__.py              # Analysis module exports
+│   │   ├── regime_detection.py      # HMM-based regime identification
+│   │   ├── features.py              # OHLCV feature engineering for HMM
+│   │   ├── persistence_analysis.py  # Regime transition and persistence testing
+│   │   ├── seasonality_analysis.py  # Seasonal pattern detection and analysis
+│   │   ├── cross_timeframe.py       # Multi-timeframe regime analysis
+│   │   └── statistical_validation.py # Statistical validation of regime results
+│   └── visualization/               # Interactive visualization and reporting
+│       ├── __init__.py              # Visualization module exports
+│       ├── core/                    # Core chart creation and static exports
+│       │   ├── __init__.py          # Core visualization exports
+│       │   ├── chart_factory.py     # Plotly chart creation factory
+│       │   └── export_utils.py      # PNG/PDF static export utilities
+│       ├── charts/                  # Specialized chart modules
+│       │   ├── __init__.py          # Chart modules exports
+│       │   ├── metrics_charts.py    # LSM and performance metric charts
+│       │   └── regime_charts.py     # Regime analysis visualization
+│       ├── generators/              # Jinja2-based HTML report generators
+│       │   ├── __init__.py          # Generator exports
+│       │   ├── base_generator.py    # Base template rendering engine
+│       │   └── strategy_generator.py # Strategy report generator
+│       ├── templates/               # HTML templates for reports
+│       │   ├── base.html            # Base template with Plotly.js integration
+│       │   └── strategy_report.html # Comprehensive strategy analysis template
+│       └── static/                  # CSS and static assets
+│           └── css/
+│               └── trading.css      # Trading visualization styles
+├── examples/                     # Comprehensive example suite
+│   ├── integrated_analysis_example.py      # Complete workflow demonstration
+│   ├── regime_hmm_integrated_strategy.py   # HMM regime-based trading
+│   ├── phase7_1_statn_example.py          # Statistical validation example
+│   ├── bootstrap_validation_example.py     # Bootstrap testing demonstration
+│   └── multi_asset_portfolio_example.py    # Portfolio optimization example
+├── tests/                        # Comprehensive test suite
+│   ├── unit/                    # Unit tests for individual modules
+│   │   ├── test_data_fetcher.py
+│   │   ├── test_preprocessing.py
+│   │   ├── test_backtest.py
+│   │   ├── test_strategies.py
+│   │   ├── test_metrics.py
+│   │   ├── test_position_sizing.py
+│   │   ├── test_tester.py
+│   │   ├── test_optimization.py
+│   │   └── test_regime_detection.py
+│   └── integration/             # Integration tests
+│       ├── test_end_to_end_validation.py
+│       ├── test_multi_source_data.py
+│       ├── test_lsm_position_sizing_validation.py
+│       ├── test_regime_integrated_workflow.py
+│       ├── test_bootstrap_statistical_validation.py
+│       └── test_comprehensive_pipeline.py
+├── requirements.txt              # Complete dependency specification
+├── README.md                     # Comprehensive library documentation
+├── CLAUDE.md                     # Claude Code development instructions
+├── trading_library_spec.md       # Main technical specification
+└── docs/                         # Documentation files
+    ├── project-overview.mdc      # High-level project overview
+    ├── project-structure.mdc     # This file - project organization
+    ├── data-and-preprocessing.mdc # Data handling documentation
+    ├── backtesting-and-metrics.mdc # Backtesting and metrics guide
+    ├── position-sizing.mdc       # Position sizing implementation
+    ├── validation-and-testing.mdc # Validation framework guide
+    └── hmm-regime-detection.mdc  # Regime detection documentation
 ```
 
 ## Module Implementation Status and Key Functions
 
 ### ✅ IMPLEMENTED MODULES
 
-**src/data_fetcher.py** - Phase 1 ✅
-- `DataFetcher` class with `get_historical()` and `get_live()` methods
-- Automatic MultiIndex column handling for yfinance data
-- Built-in slippage adjustment capabilities
-- Data quality validation and error handling
+**src/core/data_fetcher.py** - Advanced Multi-Source System ✅
+- `DataFetcher` class with intelligent source selection and reconciliation
+- **Multi-Source Support**: Alpha Vantage, Tiingo, Yahoo Finance, CCXT
+- **Advanced Features**: 
+  - `DataSourceConfig` for source-specific configuration
+  - Automatic discrepancy detection and reconciliation
+  - Intelligent caching system with TTL
+  - Priority-based source selection
+  - Returns `OHLCData` objects by default for optimal performance
+- **Data Quality**: Comprehensive validation, gap detection, outlier identification
 
 **src/preprocessing.py** - Phase 1 ✅
 - `compute_log_returns()` - Convert prices to logarithmic returns

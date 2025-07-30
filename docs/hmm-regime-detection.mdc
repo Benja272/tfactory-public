@@ -1,0 +1,667 @@
+---
+description: HMM-Based Regime Detection System
+globs:
+alwaysApply: false
+---
+# HMM-Based Regime Detection System
+
+## Overview
+
+The trading library implements a sophisticated Hidden Markov Model (HMM) based regime detection system that provides statistically rigorous market regime identification. The system uses advanced feature engineering, automatic model selection, and comprehensive statistical validation to identify market regimes for enhanced trading decisions.
+
+## Statistical Foundation
+
+### Why Hidden Markov Models for Regime Detection
+
+**Statistical Rationale**: HMMs provide a formal probabilistic framework for modeling time series with unobserved states:
+
+- **Theoretical Foundation**: Rigorous mathematical framework with well-established theory
+- **Automatic Model Selection**: BIC/AIC criteria prevent overfitting and select optimal complexity
+- **Continuous Emissions**: Models realistic return distributions rather than binary states
+- **Transition Modeling**: Explicitly captures regime persistence and switching probabilities
+- **Uncertainty Quantification**: Provides confidence measures for regime identification
+
+### Mathematical Framework
+
+```python
+# HMM Components
+class HiddenMarkovModel:
+    """
+    HMM for regime detection with statistical rigor
+    
+    Components:
+    - States: S = {s₁, s₂, ..., sₖ} (market regimes)
+    - Observations: O = feature vectors from OHLCV data
+    - Transition Matrix: A = P(s_t+1 | s_t) - regime switching probabilities
+    - Emission Matrix: B = P(o_t | s_t) - feature distributions per regime
+    - Initial Distribution: π = P(s₁) - starting regime probabilities
+    
+    Statistical Decision: Use Gaussian emissions for continuous financial features
+    """
+```
+
+## Core Architecture
+
+### RegimeDetector - Main Interface
+
+```python
+from src.analysis.regime_detection import RegimeDetector, RegimeConfig
+from src.analysis.features import FeatureConfig
+
+class RegimeDetector:
+    """
+    Main interface for HMM-based regime detection
+    
+    Statistical Decisions:
+    1. Feature normalization for numerical stability
+    2. BIC-based automatic model selection (2-5 states)
+    3. Return-based state labeling for interpretability
+    4. Viterbi algorithm for optimal state sequence
+    """
+    
+    def __init__(
+        self,
+        regime_config: Optional[RegimeConfig] = None,
+        feature_config: Optional[FeatureConfig] = None
+    ):
+        self.regime_config = regime_config or RegimeConfig()
+        self.feature_config = feature_config or FeatureConfig()
+    
+    def detect_regimes(self, data: OHLCData) -> RegimeAnalysisResult:
+        """
+        Comprehensive regime detection workflow
+        
+        Process:
+        1. Extract and normalize features from OHLCV data
+        2. Fit multiple HMM models (2-5 states)
+        3. Select optimal model using BIC criterion
+        4. Generate state sequence using Viterbi algorithm
+        5. Label states based on return characteristics
+        6. Perform statistical validation and transition analysis
+        """
+```
+
+### Advanced Feature Engineering
+
+```python
+from src.analysis.features import FeatureEngineer, FeatureConfig
+
+@dataclass
+class FeatureConfig:
+    """Configuration for feature engineering"""
+    volatility_window: int = 20
+    momentum_window: int = 10
+    volume_window: int = 20
+    normalize_features: bool = True
+    use_log_returns: bool = True
+
+class FeatureEngineer:
+    """
+    OHLCV feature engineering for HMM regime detection
+    
+    Statistical Decisions:
+    1. Log returns for additive properties and stability
+    2. Rolling volatility for regime characterization
+    3. Volume change rates for market participation
+    4. Momentum indicators for trend identification
+    5. OHLC spread for intraday volatility
+    """
+    
+    def extract_features(self, data: OHLCData) -> pd.DataFrame:
+        """
+        Extract 5-dimensional feature vector for each time period
+        
+        Features:
+        1. log_return: Log price change for trend direction
+        2. volatility: Rolling standard deviation of returns
+        3. volume_change: Rate of change in trading volume
+        4. momentum: Price momentum over specified window
+        5. ohlc_spread: (High - Low) / Close for intraday volatility
+        
+        Statistical Rationale:
+        - Captures multiple market dynamics (trend, volatility, participation)
+        - Normalized features prevent scale-related bias
+        - Rolling windows adapt to changing market conditions
+        """
+        features = pd.DataFrame(index=data.index)
+        
+        # 1. Log returns
+        prices = data.to_price_space().get_column('close')
+        features['log_return'] = np.log(prices / prices.shift(1))
+        
+        # 2. Rolling volatility
+        features['volatility'] = features['log_return'].rolling(
+            self.config.volatility_window
+        ).std()
+        
+        # 3. Volume rate of change
+        volume = data.get_column('volume')
+        features['volume_change'] = volume.pct_change(
+            self.config.volume_window
+        )
+        
+        # 4. Price momentum
+        features['momentum'] = prices.pct_change(
+            self.config.momentum_window
+        )
+        
+        # 5. OHLC spread
+        high = data.get_column('high')
+        low = data.get_column('low')
+        close = data.get_column('close')
+        features['ohlc_spread'] = (high - low) / close
+        
+        return features.dropna()
+```
+
+## Model Selection and Validation
+
+### Automatic Model Selection
+
+```python
+def select_optimal_model(
+    features: pd.DataFrame,
+    min_states: int = 2,
+    max_states: int = 5,
+    random_state: Optional[int] = None
+) -> Tuple[int, float, GaussianHMM]:
+    """
+    Statistical Decision: BIC-based model selection
+    
+    Rationale:
+    - BIC penalizes model complexity to prevent overfitting
+    - Automatic selection removes subjective parameter tuning
+    - Multiple random initializations ensure robust fitting
+    - Cross-validation would be inappropriate for time series
+    
+    Process:
+    1. Fit HMM models with 2-5 states
+    2. Calculate BIC for each model: BIC = -2*log(L) + k*log(n)
+    3. Select model with minimum BIC
+    4. Validate convergence and parameter stability
+    """
+    best_bic = np.inf
+    best_model = None
+    best_n_states = 0
+    
+    for n_states in range(min_states, max_states + 1):
+        model = GaussianHMM(
+            n_components=n_states,
+            covariance_type='full',
+            n_iter=1000,
+            random_state=random_state
+        )
+        
+        # Multiple random initializations for robustness
+        best_model_for_n = None
+        best_score = -np.inf
+        
+        for _ in range(10):  # Multiple attempts
+            try:
+                model.fit(features.values)
+                score = model.score(features.values)
+                if score > best_score:
+                    best_score = score
+                    best_model_for_n = model
+            except ValueError:
+                continue  # Skip failed fits
+        
+        if best_model_for_n is not None:
+            bic = -2 * best_score + n_states * np.log(len(features))
+            if bic < best_bic:
+                best_bic = bic
+                best_model = best_model_for_n
+                best_n_states = n_states
+    
+    return best_n_states, best_bic, best_model
+```
+
+### State Labeling and Interpretation
+
+```python
+def label_states_by_returns(
+    model: GaussianHMM,
+    features: pd.DataFrame
+) -> Dict[int, str]:
+    """
+    Statistical Decision: Return-based state labeling
+    
+    Rationale:
+    - Returns are the primary driver of trading decisions
+    - Mean return per state provides intuitive interpretation
+    - Avoids arbitrary threshold-based classifications
+    
+    Labeling Logic:
+    - Sort states by mean return
+    - Lowest return state: 'bearish'
+    - Highest return state: 'bullish'  
+    - Middle states: 'neutral' (if 3 states) or 'bearish_neutral'/'bullish_neutral'
+    """
+    # Extract mean returns per state
+    state_means = []
+    for state in range(model.n_components):
+        # Mean of the return feature (first column)
+        mean_return = model.means_[state, 0]  # log_return feature
+        state_means.append((state, mean_return))
+    
+    # Sort by return (ascending)
+    state_means.sort(key=lambda x: x[1])
+    
+    # Assign labels based on sorted order
+    labels = {}
+    if model.n_components == 2:
+        labels[state_means[0][0]] = 'bearish'
+        labels[state_means[1][0]] = 'bullish'
+    elif model.n_components == 3:
+        labels[state_means[0][0]] = 'bearish'
+        labels[state_means[1][0]] = 'neutral'
+        labels[state_means[2][0]] = 'bullish'
+    else:  # 4 or more states
+        labels[state_means[0][0]] = 'bearish'
+        labels[state_means[1][0]] = 'bearish_neutral'
+        labels[state_means[-2][0]] = 'bullish_neutral'
+        labels[state_means[-1][0]] = 'bullish'
+        # Middle states get 'neutral' label
+        for i in range(2, len(state_means) - 2):
+            labels[state_means[i][0]] = 'neutral'
+    
+    return labels
+```
+
+## Statistical Validation and Analysis
+
+### Persistence Analysis
+
+```python
+from src.analysis.persistence_analysis import TransitionAnalyzer
+
+class TransitionAnalyzer:
+    """
+    Statistical analysis of regime transitions and persistence
+    
+    Statistical Methods:
+    1. Expected sojourn time calculation
+    2. Persistence significance testing
+    3. Transition probability analysis
+    4. Regime duration distribution modeling
+    """
+    
+    def analyze_transitions(
+        self,
+        model: GaussianHMM,
+        state_sequence: np.ndarray,
+        state_labels: Dict[int, str],
+        asset_name: str = "Unknown"
+    ) -> TransitionAnalysisResult:
+        """
+        Comprehensive transition analysis
+        
+        Statistical Tests:
+        1. Expected sojourn times from transition matrix
+        2. Empirical duration vs expected (chi-square test)
+        3. Transition probability significance
+        4. Regime change predictability analysis
+        """
+        
+        # Calculate expected sojourn times
+        expected_sojourns = self._calculate_expected_sojourns(model.transmat_)
+        
+        # Analyze empirical durations
+        empirical_durations = self._extract_regime_durations(state_sequence)
+        
+        # Statistical significance testing
+        persistence_test = self._test_persistence_significance(
+            empirical_durations, expected_sojourns
+        )
+        
+        # Transition matrix analysis
+        transition_analysis = self._analyze_transition_matrix(
+            model.transmat_, state_labels
+        )
+        
+        return TransitionAnalysisResult(
+            expected_sojourns=expected_sojourns,
+            empirical_durations=empirical_durations,
+            persistence_test=persistence_test,
+            transition_analysis=transition_analysis,
+            asset_name=asset_name
+        )
+    
+    def _test_persistence_significance(
+        self,
+        empirical_durations: Dict[int, List[int]],
+        expected_sojourns: Dict[int, float],
+        alpha: float = 0.05
+    ) -> Dict[str, Any]:
+        """
+        Statistical Decision: Test if observed persistence is unusual
+        
+        Rationale:
+        - Unusual persistence may indicate regime change or model breakdown
+        - Statistical significance helps distinguish signal from noise
+        - Useful for risk management and position sizing decisions
+        
+        Test: Compare empirical vs expected durations using t-test or Mann-Whitney
+        """
+        results = {}
+        
+        for state, durations in empirical_durations.items():
+            if len(durations) < 3:  # Need minimum observations
+                continue
+                
+            expected_duration = expected_sojourns[state]
+            
+            # T-test: H0: mean duration = expected duration
+            t_stat, p_value = stats.ttest_1samp(durations, expected_duration)
+            
+            results[state] = {
+                'empirical_mean': np.mean(durations),
+                'expected_duration': expected_duration,
+                't_statistic': t_stat,
+                'p_value': p_value,
+                'is_unusual': p_value < alpha,
+                'direction': 'longer' if np.mean(durations) > expected_duration else 'shorter'
+            }
+        
+        return results
+```
+
+### Seasonality Analysis
+
+```python
+from src.analysis.seasonality_analysis import SeasonalityAnalyzer
+
+class SeasonalityAnalyzer:
+    """
+    Statistical analysis of seasonal patterns in regime behavior
+    
+    Statistical Methods:
+    1. Monthly regime frequency analysis
+    2. Day-of-week effects in transitions
+    3. Holiday impact on regime persistence
+    4. Volatility clustering analysis
+    """
+    
+    def analyze_seasonal_patterns(
+        self,
+        state_sequence: np.ndarray,
+        dates: pd.DatetimeIndex,
+        state_labels: Dict[int, str]
+    ) -> SeasonalityAnalysisResult:
+        """
+        Comprehensive seasonality analysis
+        
+        Statistical Tests:
+        1. Chi-square test for uniform regime distribution across months
+        2. ANOVA for day-of-week regime differences
+        3. Kolmogorov-Smirnov test for regime duration distributions
+        4. Autocorrelation analysis of regime sequences
+        """
+        
+        # Monthly analysis
+        monthly_patterns = self._analyze_monthly_patterns(
+            state_sequence, dates, state_labels
+        )
+        
+        # Day-of-week analysis
+        weekly_patterns = self._analyze_weekly_patterns(
+            state_sequence, dates, state_labels
+        )
+        
+        # Holiday effects
+        holiday_effects = self._analyze_holiday_effects(
+            state_sequence, dates, state_labels
+        )
+        
+        return SeasonalityAnalysisResult(
+            monthly_patterns=monthly_patterns,
+            weekly_patterns=weekly_patterns,
+            holiday_effects=holiday_effects
+        )
+```
+
+## Integration with Trading Framework
+
+### Strategy Adaptation
+
+```python
+def adapt_strategy_to_regime(
+    current_regime: str,
+    base_strategy: Strategy,
+    regime_configs: Dict[str, Dict]
+) -> Strategy:
+    """
+    Statistical Decision: Regime-based parameter adaptation
+    
+    Rationale:
+    - Different market regimes require different strategy parameters
+    - Statistical significance of regime detection justifies adaptation
+    - Risk-adjusted approach based on regime uncertainty
+    
+    Adaptation Logic:
+    1. Conservative parameters during bearish regimes
+    2. Aggressive parameters during bullish regimes
+    3. Balanced parameters during neutral regimes
+    4. Uncertainty-based position size adjustment
+    """
+    
+    if current_regime == 'bearish':
+        # Conservative: smaller positions, tighter stops
+        adapted_params = regime_configs['bearish']
+        adapted_params.update({
+            'position_size_multiplier': 0.7,
+            'stop_loss_tighter': True,
+            'entry_threshold_higher': True
+        })
+    elif current_regime == 'bullish':
+        # Aggressive: larger positions, wider stops
+        adapted_params = regime_configs['bullish']
+        adapted_params.update({
+            'position_size_multiplier': 1.3,
+            'stop_loss_wider': True,
+            'entry_threshold_lower': True
+        })
+    else:  # neutral
+        # Balanced: default parameters
+        adapted_params = regime_configs['neutral']
+        adapted_params.update({
+            'position_size_multiplier': 1.0,
+            'stop_loss_normal': True,
+            'entry_threshold_normal': True
+        })
+    
+    # Create adapted strategy
+    adapted_strategy = base_strategy.__class__(**adapted_params)
+    return adapted_strategy
+```
+
+### Risk Management Integration
+
+```python
+def adjust_position_sizing_for_regime(
+    base_position_size: float,
+    regime_analysis: RegimeAnalysisResult,
+    transition_analysis: TransitionAnalysisResult
+) -> float:
+    """
+    Statistical Decision: Regime-based position sizing adjustment
+    
+    Rationale:
+    - Regime uncertainty should affect position size
+    - Unusual persistence may indicate model breakdown
+    - Conservative approach during regime transitions
+    
+    Adjustment Factors:
+    1. Regime confidence (from posterior probabilities)
+    2. Transition probability (expected regime stability)
+    3. Persistence anomalies (statistical significance)
+    4. Volatility regime characteristics
+    """
+    
+    # Base adjustment from regime type
+    regime_multiplier = {
+        'bearish': 0.8,      # Reduce exposure in bearish regimes
+        'neutral': 1.0,      # Normal exposure in neutral regimes
+        'bullish': 1.2,      # Increase exposure in bullish regimes
+        'bearish_neutral': 0.9,
+        'bullish_neutral': 1.1
+    }.get(regime_analysis.current_state_label, 1.0)
+    
+    # Confidence adjustment (reduce size if uncertain)
+    confidence = regime_analysis.current_state_probability
+    confidence_multiplier = 0.5 + 0.5 * confidence  # Range: [0.5, 1.0]
+    
+    # Persistence anomaly adjustment
+    persistence_multiplier = 1.0
+    if transition_analysis.persistence_is_unusual:
+        persistence_multiplier = 0.7  # Reduce size during unusual persistence
+    
+    # Combined adjustment
+    adjusted_size = (base_position_size * 
+                    regime_multiplier * 
+                    confidence_multiplier * 
+                    persistence_multiplier)
+    
+    return adjusted_size
+```
+
+## Usage Examples
+
+### Basic Regime Detection
+
+```python
+from src.analysis.regime_detection import RegimeDetector
+from src.core.data_fetcher import DataFetcher
+
+# Get historical data
+fetcher = DataFetcher()
+data = fetcher.get_historical('BTC-USD', '2022-01-01', '2024-01-01')
+
+# Initialize regime detector with automatic model selection
+detector = RegimeDetector()
+
+# Detect regimes
+regime_result = detector.detect_regimes(data)
+
+print(f"Current regime: {regime_result.current_state_label}")
+print(f"Regime confidence: {regime_result.current_state_probability:.3f}")
+print(f"Selected model: {regime_result.selected_n_states} states")
+print(f"Model BIC: {regime_result.model_bic:.2f}")
+
+# Analyze regime characteristics
+for state, label in regime_result.state_labels.items():
+    mean_return = regime_result.state_characteristics[state]['mean_return']
+    volatility = regime_result.state_characteristics[state]['volatility']
+    print(f"{label}: {mean_return:.4f} return, {volatility:.4f} volatility")
+```
+
+### Advanced Transition Analysis
+
+```python
+from src.analysis.persistence_analysis import TransitionAnalyzer
+
+# Perform transition analysis
+analyzer = TransitionAnalyzer()
+transition_result = analyzer.analyze_transitions(
+    regime_result.fitted_model,
+    regime_result.hidden_states,
+    regime_result.state_labels,
+    "BTC-USD"
+)
+
+# Check for unusual persistence
+if transition_result.persistence_is_unusual:
+    print("⚠️ Unusual regime persistence detected!")
+    for state, test_result in transition_result.persistence_tests.items():
+        if test_result['is_unusual']:
+            label = regime_result.state_labels[state]
+            direction = test_result['direction']
+            p_value = test_result['p_value']
+            print(f"  {label} regime lasting {direction} than expected (p={p_value:.3f})")
+
+# Expected regime durations
+print("\nExpected regime durations:")
+for state, duration in transition_result.expected_sojourns.items():
+    label = regime_result.state_labels[state]
+    print(f"  {label}: {duration:.1f} periods")
+```
+
+### Seasonality Analysis
+
+```python
+from src.analysis.seasonality_analysis import SeasonalityAnalyzer
+
+# Analyze seasonal patterns
+seasonality_analyzer = SeasonalityAnalyzer()
+seasonality_result = seasonality_analyzer.analyze_seasonal_patterns(
+    regime_result.hidden_states,
+    data.index,
+    regime_result.state_labels
+)
+
+# Monthly regime frequency
+print("Monthly regime frequency:")
+for month, frequencies in seasonality_result.monthly_patterns.items():
+    print(f"  {month}: {frequencies}")
+
+# Statistical significance of seasonal patterns
+if seasonality_result.monthly_chi2_p_value < 0.05:
+    print(f"Significant monthly seasonality detected (p={seasonality_result.monthly_chi2_p_value:.3f})")
+```
+
+### Integration with Strategy Validation
+
+```python
+from src.core.tester import TesterCore
+from src.core.strategies import MovingAverageCrossStrategy
+
+# Create regime-aware strategy configuration
+regime_configs = {
+    'bearish': {'short_window': 10, 'long_window': 50, 'risk_multiplier': 0.8},
+    'neutral': {'short_window': 20, 'long_window': 50, 'risk_multiplier': 1.0},
+    'bullish': {'short_window': 30, 'long_window': 50, 'risk_multiplier': 1.2}
+}
+
+# Adapt strategy based on current regime
+current_regime = regime_result.current_state_label
+strategy_params = regime_configs[current_regime]
+adapted_strategy = MovingAverageCrossStrategy(**strategy_params)
+
+# Run validation with regime-adapted strategy
+tester = TesterCore(
+    strategy_class=MovingAverageCrossStrategy,
+    param_grid={'regime_config': [regime_configs]},
+    data=data,
+    config=walk_forward_config
+)
+
+results = tester.run_comprehensive_validation()
+print(f"Regime-adapted strategy performance: {results.overall_performance:.4f}")
+```
+
+## Performance Considerations
+
+### Computational Efficiency
+- **Model Fitting**: One-time fitting with intelligent caching
+- **Feature Extraction**: Vectorized operations with configurable windows
+- **State Sequence**: Efficient Viterbi algorithm implementation
+- **Memory Management**: Optimized for large datasets with chunked processing
+
+### Statistical Robustness
+- **Multiple Initializations**: Robust model fitting with multiple random starts
+- **Convergence Validation**: Automatic detection of fitting failures
+- **Cross-Validation**: Time series appropriate validation methods
+- **Significance Testing**: Proper statistical tests for regime characteristics
+
+## Statistical Decision Summary
+
+1. **Hidden Markov Models**: Formal probabilistic framework vs ad-hoc threshold methods
+2. **BIC Model Selection**: Automatic complexity selection prevents overfitting
+3. **Gaussian Emissions**: Continuous distributions model realistic financial data
+4. **Return-Based Labeling**: Intuitive state interpretation based on primary trading signal
+5. **Persistence Testing**: Statistical significance of regime durations for risk management
+6. **Feature Engineering**: Multiple market dimensions captured in normalized feature space
+
+The HMM regime detection system provides statistically rigorous market regime identification with comprehensive validation and seamless integration into the trading framework.
+
+Reference: [trading_library_spec.md](mdc:trading_library_spec.md)

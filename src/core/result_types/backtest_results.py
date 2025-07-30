@@ -14,6 +14,22 @@ import copy
 
 
 @dataclass
+class DataInfo:
+    """Information about the data period used in backtesting."""
+    start_date: Optional[pd.Timestamp]
+    end_date: Optional[pd.Timestamp]
+    total_periods: int
+    frequency: str
+    
+    def __post_init__(self):
+        """Validate data info fields."""
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("Start date must be before end date")
+        if self.total_periods < 0:
+            raise ValueError("Total periods must be non-negative")
+
+
+@dataclass
 class Trade:
     """Individual trade result with entry and exit details."""
     
@@ -170,4 +186,77 @@ class BacktestResult:
     
     def copy(self) -> 'BacktestResult':
         """Create a deep copy of the BacktestResult."""
-        return copy.deepcopy(self) 
+        return copy.deepcopy(self)
+    
+    def to_series(self) -> pd.Series:
+        """Convert cumulative returns to pandas Series with timestamps for plotting."""
+        if len(self.cumulative_returns) == 0:
+            return pd.Series(dtype=float)
+        
+        # Create timestamps based on trade dates
+        if self.trades and len(self.trades) > 0:
+            # Use trade exit dates as timestamps
+            timestamps = [trade.exit_date for trade in self.trades]
+            
+            # Validate that lengths match - this should never happen in a correct backtest
+            if len(timestamps) != len(self.cumulative_returns):
+                raise ValueError(
+                    f"BacktestResult data inconsistency: {len(self.trades)} trades "
+                    f"but {len(self.cumulative_returns)} cumulative returns. "
+                    f"This indicates a bug in the backtest logic."
+                )
+            
+            return pd.Series(self.cumulative_returns, index=timestamps, name='cumulative_returns')
+        else:
+            # Fallback to integer index if no trades
+            return pd.Series(self.cumulative_returns, name='cumulative_returns')
+    
+    def get_trade_timestamps(self) -> pd.Series:
+        """Get trade entry/exit timestamps for overlay plotting."""
+        if not self.trades:
+            return pd.Series(dtype='datetime64[ns]')
+        
+        trade_data = []
+        for i, trade in enumerate(self.trades):
+            trade_data.append({
+                'entry_date': trade.entry_date,
+                'exit_date': trade.exit_date,
+                'return': trade.net_trade_return,
+                'trade_id': i
+            })
+        
+        df = pd.DataFrame(trade_data)
+        return df
+    
+    def filter_by_dates(self, start_date: pd.Timestamp, end_date: pd.Timestamp) -> 'BacktestResult':
+        """Return subset of backtest result for date range."""
+        if not self.trades:
+            return self.copy()
+        
+        # Filter trades within date range
+        filtered_trades = [
+            trade for trade in self.trades 
+            if start_date <= trade.exit_date <= end_date
+        ]
+        
+        if not filtered_trades:
+            # Return empty result
+            empty_result = self.copy()
+            empty_result.trades = []
+            empty_result.num_trades = 0
+            empty_result.trade_returns = np.array([])
+            empty_result.cumulative_returns = np.array([])
+            return empty_result
+        
+        # Recalculate metrics for filtered period
+        filtered_returns = np.array([trade.net_trade_return for trade in filtered_trades])
+        filtered_cumulative = np.cumprod(1 + filtered_returns) - 1
+        
+        result = self.copy()
+        result.trades = filtered_trades
+        result.num_trades = len(filtered_trades)
+        result.trade_returns = filtered_returns
+        result.cumulative_returns = filtered_cumulative
+        result.total_return = filtered_cumulative[-1] if len(filtered_cumulative) > 0 else 0.0
+        
+        return result 

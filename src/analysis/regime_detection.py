@@ -38,6 +38,82 @@ class RegimeAnalysisResult:
     # Features used
     feature_names: List[str]
     features_scaled: bool
+    
+    # Timestamps for visualization
+    timestamps: Optional[pd.DatetimeIndex] = None
+    
+    def to_series(self) -> pd.Series:
+        """Convert regime states to pandas Series with timestamps."""
+        if self.timestamps is not None:
+            # Map state numbers to labels
+            state_labels = [self.state_labels[state] for state in self.hidden_states]
+            return pd.Series(state_labels, index=self.timestamps, name='regime_state')
+        else:
+            # Fallback to integer index
+            state_labels = [self.state_labels[state] for state in self.hidden_states]
+            return pd.Series(state_labels, name='regime_state')
+    
+    def get_regime_statistics(self) -> Dict[str, Dict[str, float]]:
+        """Get summary statistics per regime state."""
+        if self.timestamps is None:
+            return {}
+        
+        regime_series = self.to_series()
+        stats = {}
+        
+        for state_label in self.state_labels.values():
+            state_mask = regime_series == state_label
+            state_count = state_mask.sum()
+            total_periods = len(regime_series)
+            
+            stats[state_label] = {
+                'periods': float(state_count),
+                'percentage': float(state_count / total_periods * 100),
+                'avg_duration': float(self._calculate_avg_duration(state_mask)),
+            }
+        
+        return stats
+    
+    def get_transition_matrix(self) -> pd.DataFrame:
+        """Get regime transition probability matrix for heatmap visualization."""
+        state_names = list(self.state_labels.values())
+        n_states = len(state_names)
+        
+        # Initialize transition count matrix
+        transitions = np.zeros((n_states, n_states))
+        
+        # Count transitions
+        for i in range(len(self.hidden_states) - 1):
+            current_state = self.hidden_states[i]
+            next_state = self.hidden_states[i + 1]
+            transitions[current_state, next_state] += 1
+        
+        # Convert to probabilities
+        row_sums = transitions.sum(axis=1, keepdims=True)
+        # Avoid division by zero
+        transition_probs = np.divide(transitions, row_sums, 
+                                   out=np.zeros_like(transitions), where=row_sums!=0)
+        
+        return pd.DataFrame(
+            transition_probs,
+            index=state_names,
+            columns=state_names
+        )
+    
+    def _calculate_avg_duration(self, state_mask: pd.Series) -> float:
+        """Calculate average duration of consecutive periods in state."""
+        if state_mask.sum() == 0:
+            return 0.0
+        
+        # Find consecutive runs
+        state_changes = state_mask != state_mask.shift(1)
+        run_ids = state_changes.cumsum()
+        
+        # Get duration of runs where state is True
+        runs_in_state = state_mask.groupby(run_ids).agg(['sum', 'count'])
+        valid_runs = runs_in_state[runs_in_state['sum'] > 0]['count']
+        
+        return valid_runs.mean() if len(valid_runs) > 0 else 0.0
 
 
 @dataclass
@@ -162,7 +238,8 @@ class RegimeDetector:
             model_selection_results=model_selection_results,
             selected_n_states=fitted_model.n_components,
             feature_names=list(features.columns),
-            features_scaled=self.regime_config.scale_features
+            features_scaled=self.regime_config.scale_features,
+            timestamps=features.index  # Store timestamps for visualization
         )
     
     def _calculate_data_hash(self, features: pd.DataFrame) -> str:

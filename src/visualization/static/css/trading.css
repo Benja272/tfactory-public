@@ -1,0 +1,421 @@
+/* Trading Factory Visualization Styles */
+
+/* Base styles */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', sans-serif;
+    line-height: 1.6;
+    color: #2c3e50;
+    background-color: #f7f9fc;
+    font-size: 16px;
+    font-weight: 400;
+}
+
+/* Header styles */
+.main-header {
+    background: linear-gradient(135deg, #2c3e50, #34495e);
+    color: white;
+    padding: 1rem 0;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+}
+
+.header-content {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 2rem;
+}
+
+.main-title {
+    font-size: 2.25rem;
+    font-weight: 700;
+    margin-bottom: 0.5rem;
+    letter-spacing: -0.025em;
+}
+
+.subtitle {
+    font-size: 1.2rem;
+    opacity: 0.9;
+    margin-bottom: 1rem;
+    font-weight: 400;
+}
+
+/* Navigation styles */
+.main-nav {
+    margin-top: 1rem;
+}
+
+.nav-list {
+    list-style: none;
+    display: flex;
+    gap: 2rem;
+    flex-wrap: wrap;
+}
+
+.nav-list a {
+    color: white;
+    text-decoration: none;
+    padding: 0.5rem 1rem;
+    border-radius: 4px;
+    transition: background-color 0.3s ease;
+}
+
+.nav-list a:hover {
+    background-color: rgba(255,255,255,0.1);
+}
+
+/* Main content */
+.main-content {
+    max-width: 1400px;
+    margin: 2rem auto;
+    padding: 0 2rem;
+    min-height: calc(100vh - 200px);
+}
+
+/* Chart container styles */
+.chart-container {
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+    margin: 2.5rem 0;
+    padding: 2rem;
+    overflow: hidden;
+    border: 1px solid rgba(0,0,0,0.04);
+}
+
+.chart-container h2 {
+    color: #2c3e50;
+    margin-bottom: 1.25rem;
+    font-size: 1.75rem;
+    font-weight: 600;
+    border-bottom: 3px solid #3498db;
+    padding-bottom: 0.75rem;
+    letter-spacing: -0.025em;
+}
+
+.chart-container h3 {
+    color: #34495e;
+    margin-bottom: 1rem;
+    font-size: 1.35rem;
+    font-weight: 600;
+}
+
+/* Chart grid layouts */
+.chart-grid {
+    display: grid;
+    gap: 2rem;
+    margin: 2rem 0;
+}
+
+.chart-grid-2col {
+    grid-template-columns: 1fr 1fr;
+}
+
+.chart-grid-3col {
+    grid-template-columns: repeat(3, 1fr);
+}
+
+.chart-row {
+    display: flex;
+    gap: 2rem;
+    margin: 2rem 0;
+}
+
+.chart-row .chart-container {
+    flex: 1;
+}
+
+/* Timeline and regime-specific styles */
+.regime-timeline {
+    margin: 2rem 0;
+}
+
+.regime-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1.5rem;
+    margin: 1.5rem 0;
+}
+
+.stat-card {
+    background: linear-gradient(135deg, #ffffff, #f8fafc);
+    padding: 1.5rem;
+    border-radius: 12px;
+    border-left: 4px solid #3498db;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.06);
+    transition: all 0.3s ease;
+    position: relative;
+}
+
+.stat-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 20px rgba(0,0,0,0.12);
+}
+
+.stat-label {
+    font-size: 0.85rem;
+    color: #7f8c8d;
+    text-transform: uppercase;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    margin-bottom: 0.5rem;
+}
+
+.stat-value {
+    font-size: 2rem;
+    font-weight: 700;
+    color: #2c3e50;
+    margin-top: 0.25rem;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Enhanced stat card variants for different metric types */
+.stat-card.positive {
+    border-left-color: #27ae60;
+}
+
+.stat-card.negative {
+    border-left-color: #e74c3c;
+}
+
+.stat-card.neutral {
+    border-left-color: #f39c12;
+}
+
+.stat-card.primary {
+    border-left-color: #3498db;
+}
+
+/* Regime color coding */
+.regime-bearish { border-left-color: #e74c3c; }
+.regime-neutral { border-left-color: #f39c12; }
+.regime-bullish { border-left-color: #27ae60; }
+
+/* Performance metrics table */
+.metrics-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1.5rem 0;
+    background: white;
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+}
+
+.metrics-table th,
+.metrics-table td {
+    padding: 1rem 1.25rem;
+    text-align: left;
+    border-bottom: 1px solid #e8ecef;
+}
+
+.metrics-table th {
+    background: linear-gradient(135deg, #f8f9fa, #ecf0f1);
+    font-weight: 600;
+    color: #2c3e50;
+    font-size: 0.9rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.metrics-table td {
+    font-size: 1rem;
+    color: #34495e;
+    font-variant-numeric: tabular-nums;
+}
+
+.metrics-table tr:hover {
+    background: #f8fafc;
+}
+
+.metrics-table tr:last-child td {
+    border-bottom: none;
+}
+
+/* Alert and info boxes */
+.info-box {
+    background: #e8f4fd;
+    border: 1px solid #bee5eb;
+    border-radius: 6px;
+    padding: 1rem;
+    margin: 1rem 0;
+}
+
+.warning-box {
+    background: #fff3cd;
+    border: 1px solid #ffeaa7;
+    border-radius: 6px;
+    padding: 1rem;
+    margin: 1rem 0;
+}
+
+.success-box {
+    background: #d4edda;
+    border: 1px solid #c3e6cb;
+    border-radius: 6px;
+    padding: 1rem;
+    margin: 1rem 0;
+}
+
+/* Footer styles */
+.main-footer {
+    background: #2c3e50;
+    color: white;
+    padding: 1.5rem 0;
+    margin-top: 3rem;
+}
+
+.footer-content {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 2rem;
+    text-align: center;
+}
+
+.metadata {
+    margin-top: 0.5rem;
+    font-size: 0.9rem;
+    opacity: 0.8;
+}
+
+.meta-item {
+    margin: 0 1rem;
+}
+
+/* Responsive design */
+@media (max-width: 768px) {
+    .chart-grid-2col,
+    .chart-grid-3col {
+        grid-template-columns: 1fr;
+    }
+    
+    .chart-row {
+        flex-direction: column;
+    }
+    
+    .nav-list {
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+    
+    .header-content,
+    .main-content,
+    .footer-content {
+        padding: 0 1rem;
+    }
+}
+
+/* Loading states */
+.chart-loading {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 400px;
+    color: #666;
+    font-style: italic;
+}
+
+/* Plotly chart adjustments */
+.js-plotly-plot .plotly .modebar {
+    background: rgba(255,255,255,0.9) !important;
+}
+
+.js-plotly-plot .plotly .modebar-btn {
+    color: #2c3e50 !important;
+}
+
+.js-plotly-plot .plotly .modebar-btn:hover {
+    background: rgba(52, 73, 94, 0.1) !important;
+}
+
+/* Utility classes for numeric formatting */
+.number-positive {
+    color: #27ae60 !important;
+}
+
+.number-negative {
+    color: #e74c3c !important;
+}
+
+.number-neutral {
+    color: #7f8c8d !important;
+}
+
+.number-large {
+    font-size: 2.25rem;
+    font-weight: 700;
+    line-height: 1.1;
+}
+
+.number-medium {
+    font-size: 1.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+}
+
+.number-small {
+    font-size: 1.25rem;
+    font-weight: 500;
+    line-height: 1.3;
+}
+
+/* Enhanced typography */
+.text-mono {
+    font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Roboto Mono', monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.text-caps {
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    font-weight: 600;
+}
+
+/* Improved spacing utilities */
+.space-y-2 > * + * {
+    margin-top: 1rem;
+}
+
+.space-y-3 > * + * {
+    margin-top: 1.5rem;
+}
+
+.space-y-4 > * + * {
+    margin-top: 2rem;
+}
+
+/* Enhanced performance summary layout */
+.performance-summary {
+    background: linear-gradient(135deg, #ffffff, #f8fafc);
+    border-radius: 16px;
+    padding: 2rem;
+    margin: 2rem 0;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+    border: 1px solid rgba(0,0,0,0.04);
+}
+
+.performance-summary h2 {
+    color: #2c3e50;
+    font-size: 1.75rem;
+    font-weight: 700;
+    margin-bottom: 1.5rem;
+    text-align: center;
+    letter-spacing: -0.025em;
+}
+
+/* Chart description styling */
+.chart-description {
+    color: #7f8c8d;
+    font-size: 1rem;
+    line-height: 1.5;
+    margin-bottom: 1.5rem;
+    padding: 0.75rem 1rem;
+    background: #f8fafc;
+    border-radius: 8px;
+    border-left: 4px solid #3498db;
+}
