@@ -43,6 +43,7 @@ from .result_types.tester_results import (
     ComprehensiveResults
 )
 from ..simulation import MonteCarloEngine
+from ..preprocessing import MetricType
 
 
 
@@ -109,7 +110,8 @@ class WalkForwardConfig:
     commission_type: str = 'percentage'
     
     # Statistical testing
-    metric: str = 'romad'
+    metric: MetricType = MetricType.ROMAD
+    permutation_metric: MetricType = MetricType.SHARPE_RATIO
     alpha: float = 0.05
     
     # Permutation testing
@@ -157,7 +159,7 @@ class PositionSizingConfig:
 
 
 
-def _calculate_random_strategy_performance(df: pd.DataFrame, random_signals: np.ndarray, metric: str) -> float:
+def _calculate_random_strategy_performance(df: pd.DataFrame, random_signals: np.ndarray, metric: MetricType) -> float:
     """
     Calculate performance for a random strategy.
     
@@ -187,7 +189,7 @@ def _calculate_random_strategy_performance(df: pd.DataFrame, random_signals: np.
         total_return = float(cumulative.iloc[-1] - 1)
         max_dd = float((cumulative / cumulative.cummax() - 1).min())
         return total_return / abs(max_dd) if max_dd != 0 else 0.0
-    elif metric == 'sharpe':
+    elif metric in ['sharpe', 'sharpe_ratio']:
         mean_ret = float(strategy_returns.mean())
         std_ret = float(strategy_returns.std())
         return mean_ret / std_ret if std_ret > 0 else 0.0
@@ -306,7 +308,7 @@ def monkey_test(
     strategy_func: Callable,
     data: pd.DataFrame,
     n_random_strategies: int = 1000,
-    metric: str = 'romad',
+    metric: MetricType = MetricType.ROMAD,
     alpha: float = 0.05,
     random_state: Optional[int] = None,
     config: Optional[SimulationConfig] = None
@@ -655,7 +657,7 @@ class TesterCore:
                 symbol=self._ohlc_data.symbol,
                 timeframe=self._ohlc_data.timeframe
             )
-            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
+            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric, metrics_to_calculate=[self.config.metric])
             
             if optimization_result.error is not None:
                 raise RuntimeError(f"Optimization failed at period {period_idx + 1}: {optimization_result.error}")
@@ -820,62 +822,59 @@ class TesterCore:
             recommendation=recommendation
         )
     
-    def run_bar_permutation_test(self, **overrides) -> PermutationResults:
+    def run_bar_permutation_test(self, in_sample_performance: float, in_sample_params: dict, **overrides) -> PermutationResults:
         """
-        Bar permutation test using cached optimization results for ~50% speedup.
+        Bar permutation test to detect overfitting in in-sample optimization.
         
-        This method achieves massive performance improvements by:
-        1. Using cached best parameters from walk-forward test
-        2. Only re-running optimization on permuted data
-        3. Using OHLCData for efficient permutation operations
+        Purpose: Test if in-sample optimization performance is due to curve-fitting by
+        comparing it against optimization results on permuted (pattern-broken) data.
+        
+        Statistical Hypothesis:
+        H₀: In-sample optimization performance is due to overfitting/random chance
+        H₁: In-sample optimization found genuine patterns in the data
+        
+        Method:
+        1. Use provided in-sample optimization results as baseline
+        2. Run same optimization on permuted datasets → get null distribution  
+        3. Compare baseline vs null distribution to assess overfitting
         
         Args:
+            in_sample_performance: Performance from already-completed in-sample optimization
+            in_sample_params: Best parameters from already-completed in-sample optimization
             **overrides: Override test configuration parameters
             
         Returns:
-            PermutationResults with comprehensive statistical analysis
+            PermutationResults with overfitting analysis
         """
-        # Import here to avoid circular dependency
+        print("Running bar permutation test for overfitting detection...")
         
-        print("Running bar permutation test with cached parameters...")
+        # Get permutation metric (should match the metric used for in-sample optimization)
+        permutation_metric = overrides.get('permutation_metric', self.config.permutation_metric)
+        print(f"   Using in-sample baseline: {in_sample_performance:.4f} ({permutation_metric})")
+        print(f"   Best parameters: {in_sample_params}")
         
-        # Ensure base walk-forward has been run to get optimization cache
-        if not self._base_walk_forward_complete:
-            print("   Cache not populated, running walk-forward test first...")
-            self.run_walk_forward_test()
-        else:
-            print("   Using cached optimization results...")
-            
-        # Get the best parameters from the most recent cached optimization
-        if not self._optimization_cache:
-            raise RuntimeError("No cached optimization results available")
-        
-        # Use the most recent optimization results
-        latest_period = max(self._optimization_cache.keys())
-        cached_opt = self._optimization_cache[latest_period]
-        best_params = cached_opt['best_params']
-        original_performance = cached_opt['best_metric_value']
+        # Use the provided in-sample results as baseline (assumes same metric)
+        original_performance = in_sample_performance
         
         # Set random seed for reproducibility
         if self.random_state is not None:
             np.random.seed(self.random_state)
         
-        # Generate permutation distribution
+        # Step 2: Generate null distribution by optimizing on permuted data
+        print(f"   Step 2: Running {self.config.n_permutations} permutations for null distribution...")
+        
         permuted_results = []
         failed_permutations = 0
-        
-        print(f"   Running {self.config.n_permutations} permutations with full optimization...")
         
         for i in range(self.config.n_permutations):
             if i > 0 and i % 100 == 0:
                 print(f"   Progress: {i}/{self.config.n_permutations} permutations completed")
             
             try:
-                # Use OHLCData for efficient permutation (PERFORMANCE GAIN!)
-                # Use simplified MonteCarloEngine API
+                # Generate permuted dataset (breaks temporal patterns)
                 mc_engine = MonteCarloEngine(use_gpu=False)
                 permuted_datasets = mc_engine.generate_permutation_batch(
-                    ohlc_data=self._ohlc_data,
+                    ohlc_data=self._ohlc_data,  # Use full dataset
                     n_permutations=1,
                     preserve_trend=self.config.preserve_trend,
                     seed=self.random_state + i if self.random_state else None
@@ -884,18 +883,23 @@ class TesterCore:
                 if not permuted_datasets:
                     raise RuntimeError("Permutation generation failed")
                 
-                # Get the first (and only) permuted dataset and convert to DataFrame
+                # Get permuted dataset
                 permuted_df = permuted_datasets[0].to_price_space().data
                 
-                # Run optimization on permuted data
+                # Run same optimization process on permuted data
                 optimizer = StrategyOptimizer.from_dataframe(
                     strategy_class=self.strategy_class,
-                    data=permuted_df,
+                    data=permuted_df,  # Permuted data
                     backtester=self._backtester_insample,
                     symbol=self._ohlc_data.symbol,
                     timeframe=self._ohlc_data.timeframe
                 )
-                optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
+                optimization_result = optimizer.run_grid_search(
+                    self.param_grid,  # Same parameter grid
+                    objective_metric=self.config.permutation_metric,  # Use fast permutation metric
+                    metrics_to_calculate=[self.config.permutation_metric],
+                    use_permutations=False  # Skip expensive LSM calculations for fast metrics
+                )
                 
                 if optimization_result.error is not None:
                     perf = 0.0
@@ -911,7 +915,7 @@ class TesterCore:
                     failed_permutations += 1
                 
             except Exception as e:
-                # Individual permutation failures are acceptable
+                # Individual permutation failures are acceptable in null distribution
                 permuted_results.append(0.0)
                 failed_permutations += 1
                 if i < 10:  # Only warn for first few failures
@@ -944,8 +948,15 @@ class TesterCore:
         
         is_significant = p_value < self.config.alpha
         
-        print(f"   Permutation test complete: p-value = {p_value:.4f}, significant = {is_significant}")
+        # Step 3: Interpret results for overfitting detection
+        if is_significant:
+            interpretation = f"✅ LIKELY GENUINE: In-sample performance ({original_performance:.4f}) significantly outperforms random optimization (p={p_value:.4f})"
+        else:
+            interpretation = f"⚠️ POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
+        
+        print(f"   Overfitting test complete: p-value = {p_value:.4f}")
         print(f"   Effect size (Cohen's d): {effect_size:.4f}")
+        print(f"   {interpretation}")
         
         return PermutationResults(
             test_statistic=original_performance,
@@ -954,7 +965,7 @@ class TesterCore:
             effect_size=effect_size,
             is_significant=is_significant,
             n_samples=len(permuted_results),
-            method=f"bar_permutation_{'trend_preserving' if self.config.preserve_trend else 'full_shuffle'}_cached_ohlc"
+            method=f"in_sample_overfitting_test_{'trend_preserving' if self.config.preserve_trend else 'full_shuffle'}"
         )
     
     def run_walk_forward_permutation(self, **overrides) -> WalkForwardPermutationResults:
@@ -1501,7 +1512,7 @@ class TesterCore:
                 symbol=self._ohlc_data.symbol,
                 timeframe=self._ohlc_data.timeframe
             )
-            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
+            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric, metrics_to_calculate=[self.config.metric])
             best_params = optimization_result.best_params
         
         # Create monkey strategy function
@@ -1547,21 +1558,24 @@ class TesterCore:
         apply_position_sizing: bool = True,
         run_permutation_tests: bool = True,
         run_monkey_test: bool = False,
+        halt_on_failure: bool = True,
         **test_overrides
     ) -> ComprehensiveResults:
         """
-        Run all 5 validation layers with optimal computational efficiency.
+        Run all 5 validation layers with optimal computational efficiency and early termination.
         
         Process:
         1. Single-pass walk-forward execution with full caching
         2. Reuse cached results for permutation tests
         3. Apply position sizing to cached trade returns
-        4. Generate comprehensive robustness assessment
+        4. HALT execution on first critical failure to save computation time
+        5. Generate comprehensive robustness assessment
         
         Args:
             apply_position_sizing: Whether to run position sizing validation
             run_permutation_tests: Whether to run permutation tests
             run_monkey_test: Whether to run optional monkey test
+            halt_on_failure: Whether to halt execution when a critical test fails
             **test_overrides: Override parameters for individual tests
             
         Returns:
@@ -1584,6 +1598,7 @@ class TesterCore:
         # =========================================================================
         print("Running Layer 1: In-Sample Optimization...")
         try:
+            
             optimizer = StrategyOptimizer.from_dataframe(
                 strategy_class=self.strategy_class,
                 data=self.data.data,
@@ -1591,7 +1606,12 @@ class TesterCore:
                 symbol=self._ohlc_data.symbol,
                 timeframe=self._ohlc_data.timeframe
             )
-            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric)
+            optimization_result = optimizer.run_grid_search(
+                self.param_grid,
+                [self.config.permutation_metric],
+                self.config.permutation_metric, 
+                use_permutations=False
+            )
             
             if optimization_result.error is not None:
                 raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
@@ -1604,19 +1624,22 @@ class TesterCore:
                 'best_performance': best_in_sample_performance,
                 'optimization_success': True,
                 'n_parameter_combinations': len(optimization_result.all_results),
-                'metric_used': self.config.metric
+                'metric_used': self.config.permutation_metric.value
             }
             
             results.best_parameters_used = best_in_sample_params
-            layer_1_pass = True
             layer_passes.append(True)
+            print("✅ Layer 1 PASSED: In-sample optimization successful")
             
         except Exception as e:
-            print(f"Layer 1 failed: {e}")
+            print(f"❌ Layer 1 FAILED: {e}")
             results.in_sample_optimization = {'error': str(e), 'optimization_success': False}
-            layer_1_pass = False
             layer_passes.append(False)
             best_in_sample_params = {key: values[0] for key, values in self.param_grid.items()}  # Fallback
+            
+            if halt_on_failure:
+                print("🛑 HALTING: Layer 1 failed - no viable parameters found")
+                return self._finalize_results(results, layer_passes, run_monkey_test, False)
         
         # =========================================================================
         # LAYER 2: IN-SAMPLE PERMUTATION TEST
@@ -1627,19 +1650,36 @@ class TesterCore:
                 if not best_in_sample_params:
                     raise RuntimeError("Cannot run permutation test without optimized parameters from Layer 1")
                 
-                perm_result = self.run_bar_permutation_test(**test_overrides)
+                perm_result = self.run_bar_permutation_test(
+                    in_sample_performance=best_in_sample_performance,
+                    in_sample_params=best_in_sample_params,
+                    **test_overrides
+                )
                 results.in_sample_permutation_test = perm_result
                 layer_2_pass = perm_result.is_significant
                 layer_passes.append(layer_2_pass)
                 
+                if layer_2_pass:
+                    print("✅ Layer 2 PASSED: Strategy shows statistical significance vs random")
+                else:
+                    print("❌ Layer 2 FAILED: Strategy not statistically significant vs random")
+                    if halt_on_failure:
+                        print("🛑 HALTING: Strategy failed permutation test - likely curve-fitted")
+                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
+                
             except Exception as e:
-                print(f"Layer 2 failed: {e}")
+                print(f"❌ Layer 2 FAILED: {e}")
                 results.in_sample_permutation_test = None
                 layer_2_pass = False
                 layer_passes.append(False)
+                
+                if halt_on_failure:
+                    print("🛑 HALTING: Layer 2 permutation test failed with error")
+                    return self._finalize_results(results, layer_passes, run_monkey_test, False)
         else:
             layer_2_pass = True  # Skip layer
             layer_passes.append(True)
+            print("⏭️ Layer 2 SKIPPED: Permutation test disabled")
         
         # =========================================================================
         # LAYER 3: WALK-FORWARD TESTING
@@ -1653,11 +1693,23 @@ class TesterCore:
             layer_3_pass = wf_result.recommendation == 'PASS'
             layer_passes.append(layer_3_pass)
             
+            if layer_3_pass:
+                print("✅ Layer 3 PASSED: Strategy maintains performance out-of-sample")
+            else:
+                print("❌ Layer 3 FAILED: Strategy fails out-of-sample validation")
+                if halt_on_failure:
+                    print("🛑 HALTING: Strategy fails out-of-sample - not robust")
+                    return self._finalize_results(results, layer_passes, run_monkey_test, False)
+            
         except Exception as e:
-            print(f"Layer 3 failed: {e}")
+            print(f"❌ Layer 3 FAILED: {e}")
             results.walk_forward_test = None
             layer_3_pass = False
             layer_passes.append(False)
+            
+            if halt_on_failure:
+                print("🛑 HALTING: Layer 3 walk-forward test failed with error")
+                return self._finalize_results(results, layer_passes, run_monkey_test, False)
         
         # =========================================================================
         # LAYER 4: WALK-FORWARD PERMUTATION TEST
@@ -1671,14 +1723,27 @@ class TesterCore:
                 layer_4_pass = wf_perm_result.interpretation.recommendation == 'PASS'
                 layer_passes.append(layer_4_pass)
                 
+                if layer_4_pass:
+                    print("✅ Layer 4 PASSED: Out-of-sample performance statistically significant")
+                else:
+                    print("❌ Layer 4 FAILED: Out-of-sample performance not statistically significant")
+                    if halt_on_failure:
+                        print("🛑 HALTING: Strategy fails out-of-sample permutation test")
+                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
+                
             except Exception as e:
-                print(f"Layer 4 failed: {e}")
+                print(f"❌ Layer 4 FAILED: {e}")
                 results.walk_forward_permutation_test = None
                 layer_4_pass = False
                 layer_passes.append(False)
+                
+                if halt_on_failure:
+                    print("🛑 HALTING: Layer 4 walk-forward permutation test failed with error")
+                    return self._finalize_results(results, layer_passes, run_monkey_test, False)
         else:
             layer_4_pass = True  # Skip layer
             layer_passes.append(True)
+            print("⏭️ Layer 4 SKIPPED: Walk-forward permutation test disabled")
         
         # =========================================================================
         # LAYER 5: WALK-FORWARD POSITION SIZING
@@ -1692,14 +1757,25 @@ class TesterCore:
                 layer_5_pass = sizing_result.recommendation == 'PASS'
                 layer_passes.append(layer_5_pass)
                 
+                if layer_5_pass:
+                    print("✅ Layer 5 PASSED: Position sizing improves performance")
+                else:
+                    print("❌ Layer 5 FAILED: Position sizing does not improve performance")
+                    # Position sizing failure is not critical - strategy can still be deployed with f=1
+                    if halt_on_failure:
+                        print("⚠️ WARNING: Position sizing failed, but strategy may still be viable with fixed sizing")
+                
             except Exception as e:
-                print(f"Layer 5 failed: {e}")
+                print(f"❌ Layer 5 FAILED: {e}")
                 results.position_sizing_results = None
                 layer_5_pass = False
                 layer_passes.append(False)
+                # Don't halt on position sizing failures - not critical for deployment
+                print("⚠️ WARNING: Position sizing failed, continuing with fixed sizing")
         else:
             layer_5_pass = True  # Skip layer
             layer_passes.append(True)
+            print("⏭️ Layer 5 SKIPPED: Position sizing validation disabled")
         
         # =========================================================================
         # OPTIONAL: MONKEY TEST
@@ -1711,13 +1787,39 @@ class TesterCore:
                 results.monkey_test = monkey_result
                 monkey_test_pass = monkey_result.percentile_rank > 95
                 
+                if monkey_test_pass:
+                    print("✅ Monkey Test PASSED: Strategy outperforms random strategies")
+                else:
+                    print("❌ Monkey Test FAILED: Strategy does not significantly outperform random")
+                
             except Exception as e:
-                print(f"Optional monkey test failed: {e}")
+                print(f"❌ Optional monkey test failed: {e}")
                 results.monkey_test = None
                 monkey_test_pass = False
         else:
             monkey_test_pass = False
         
+        return self._finalize_results(results, layer_passes, run_monkey_test, monkey_test_pass)
+    
+    def _finalize_results(
+        self, 
+        results: ComprehensiveResults, 
+        layer_passes: List[bool], 
+        run_monkey_test: bool, 
+        monkey_test_pass: bool
+    ) -> ComprehensiveResults:
+        """
+        Finalize comprehensive validation results with proper assessment.
+        
+        Args:
+            results: ComprehensiveResults object to finalize
+            layer_passes: List of boolean pass/fail for each layer
+            run_monkey_test: Whether monkey test was run
+            monkey_test_pass: Whether monkey test passed
+            
+        Returns:
+            Finalized ComprehensiveResults
+        """
         # =========================================================================
         # CALCULATE OVERALL ASSESSMENT
         # =========================================================================
@@ -1740,7 +1842,8 @@ class TesterCore:
         results.layers_passed = layers_passed
         results.total_layers = total_layers
         results.robustness_rating = robustness_rating
-        results.deployment_ready = layers_passed >= (total_layers - 1)
+        # Deployment ready only when ALL layers pass (5/5 layers)
+        results.deployment_ready = layers_passed == total_layers
         
         # Individual layer status
         if len(layer_passes) >= 1:
@@ -1755,5 +1858,13 @@ class TesterCore:
             results.layer_5_walk_forward_position_sizing = 'PASS' if layer_passes[4] else 'FAIL'
         
         results.optional_monkey_test = 'PASS' if monkey_test_pass else 'FAIL' if run_monkey_test else 'SKIPPED'
+        
+        # Print final summary
+        print(f"\n{'='*80}")
+        print(f"🎯 VALIDATION SUMMARY:")
+        print(f"   Layers Passed: {layers_passed}/{total_layers}")
+        print(f"   Robustness Rating: {robustness_rating}")
+        print(f"   Deployment Ready: {'✅ YES' if results.deployment_ready else '❌ NO'}")
+        print(f"{'='*80}")
         
         return results 

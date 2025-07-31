@@ -13,9 +13,11 @@ import numpy as np
 from src.visualization.generators.base_generator import BaseGenerator
 from src.visualization.core.chart_factory import ChartFactory
 from src.visualization.charts.metrics_charts import MetricsCharts
+from src.visualization.charts.validation_charts import ValidationCharts
 
 if TYPE_CHECKING:
     from src.preprocessing import OHLCData
+    from src.core.result_types.tester_results import ComprehensiveResults
 from src.core.result_types.backtest_results import BacktestResult, DataInfo
 from src.core.result_types.metrics_results import LSMMetricsResult
 from src.core.result_types.position_sizing_results import OptimalFResult
@@ -48,7 +50,8 @@ class StrategyReportGenerator(BaseGenerator):
         lsm_result: Optional[LSMMetricsResult] = None,
         optimal_f_result: Optional[OptimalFResult] = None,
         strategy_params: Optional[Dict[str, Any]] = None,
-        title: Optional[str] = None
+        title: Optional[str] = None,
+        comprehensive_results: Optional['ComprehensiveResults'] = None
     ) -> Path:
         """
         Generate complete strategy analysis report.
@@ -67,6 +70,8 @@ class StrategyReportGenerator(BaseGenerator):
             Strategy configuration parameters
         title : str, optional
             Report title (defaults to "Strategy Analysis Report")
+        comprehensive_results : ComprehensiveResults, optional
+            5-layer validation results for enhanced analysis
             
         Returns
         -------
@@ -97,6 +102,13 @@ class StrategyReportGenerator(BaseGenerator):
         # Add LSM dashboard if available
         if lsm_result is not None:
             context['lsm_dashboard'] = self._create_lsm_dashboard(lsm_result)
+        
+        # Add validation dashboard if available
+        if comprehensive_results is not None:
+            context.update({
+                'validation_summary': self._extract_validation_summary(comprehensive_results),
+                'validation_dashboard': self._create_validation_dashboard(comprehensive_results)
+            })
         
         # Generate and save report
         return self.generate_report('strategy_report.html', output_path, context)
@@ -397,3 +409,26 @@ class StrategyReportGenerator(BaseGenerator):
                 }
         
         return formatted
+    
+    def _extract_validation_summary(self, comprehensive_results: 'ComprehensiveResults') -> Dict[str, Any]:
+        """Extract validation summary for template display."""
+        layer_details = comprehensive_results.get_validation_layer_details()
+        failed_layers = [
+            name for name, detail in layer_details.items() 
+            if not detail.passed and detail.status != "SKIPPED"
+        ]
+        
+        return {
+            'deployment_ready': comprehensive_results.deployment_ready,
+            'validation_strength': comprehensive_results.validation_strength,
+            'robustness_rating': comprehensive_results.robustness_rating,
+            'overall_score': comprehensive_results.overall_score,
+            'failed_layers': failed_layers,
+            'total_layers': len([d for d in layer_details.values() if d.status != "SKIPPED"]),
+            'passed_layers': len([d for d in layer_details.values() if d.passed])
+        }
+    
+    def _create_validation_dashboard(self, comprehensive_results: 'ComprehensiveResults') -> str:
+        """Create validation dashboard chart."""
+        figure = ValidationCharts.create_5_layer_dashboard(comprehensive_results)
+        return self.serialize_chart(figure)

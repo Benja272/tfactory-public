@@ -76,7 +76,7 @@ from .tester import (
     WalkForwardResults, PermutationResults, WalkForwardPermutationResults,
     PositionSizingResults, MonkeyTestResults, ComprehensiveResults,
     monkey_test, multipletests, SimulationConfig,
-    StatisticalTestResult
+    StatisticalTestResult, MetricType
 )
 
 # Module imports for easy access
@@ -117,4 +117,5 @@ __all__ = [
     "PositionSizingResults", "MonkeyTestResults", "ComprehensiveResults",
     "monkey_test", "multipletests", "SimulationConfig",
     "StatisticalResult", "EnhancedStatisticalResult",
+    "MetricType",
 ] 

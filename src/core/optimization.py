@@ -13,6 +13,7 @@ from .backtest import Backtester
 from .metrics import calculate_performance_metrics, compute_lsm_metrics, simulate_equity_curve
 from ..preprocessing import OHLCData, create_ohlc_data
 from .result_types.optimization_results import GridSearchResult
+from ..preprocessing import MetricType
 
 
 class StrategyOptimizer:
@@ -84,7 +85,8 @@ class StrategyOptimizer:
     def run_grid_search(
         self,
         param_grid: Dict[str, List[Any]],
-        objective_metric: str = 'romad',
+        metrics_to_calculate: List[MetricType],
+        objective_metric: MetricType = MetricType.ROMAD,
         use_permutations: bool = True,
         confidence: float = 0.95,
         error: float = 0.01,
@@ -110,6 +112,7 @@ class StrategyOptimizer:
         """
         param_combinations = self._generate_param_combinations(param_grid)
         results = []
+        results_error = None
         
         # Cache best result details for optimization
         best_signals = None
@@ -180,19 +183,17 @@ class StrategyOptimizer:
                             'total_return': metrics_result.total_return
                         }
                     else:
-                        # Standard metrics computation
+                        # Calculate only the specified metrics
                         base_metrics = {}
-                        for metric_name in ['romad', 'total_return', 'sharpe']:
+                        print(f"Calculating metrics: {metrics_to_calculate}")
+                        for metric_type in metrics_to_calculate:
                             try:
-                                base_metrics[metric_name] = calculate_performance_metrics(trade_returns_array, metric_name, 'log')
+                                base_metrics[metric_type.value] = calculate_performance_metrics(trade_returns_array, metric_type, 'log')
                             except Exception as e:
-                                print(f"   Warning: Failed to calculate {metric_name}: {e}")
-                                base_metrics[metric_name] = -np.inf
+                                print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
+                                base_metrics[metric_type.value] = -np.inf
                         
                         base_metrics['n_trades'] = len(trade_returns)
-                        # Map 'sharpe' to 'sharpe_ratio' for consistency
-                        if 'sharpe' in base_metrics:
-                            base_metrics['sharpe_ratio'] = base_metrics.pop('sharpe')
                         metrics_dict = base_metrics
 
                 # 5. Store results for this parameter set
@@ -202,7 +203,7 @@ class StrategyOptimizer:
                 })
                 
                 # Cache the best result details (OPTIMIZATION: avoid recomputation)
-                current_metric_value = metrics_dict.get(objective_metric, -np.inf)
+                current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
                 if current_metric_value > best_metric:
                     best_metric = current_metric_value
                     best_signals = signals.copy()
@@ -214,6 +215,14 @@ class StrategyOptimizer:
                 continue
 
         if not results:
+            results_error = 'No valid results were generated for any parameter set.'
+
+
+        results_df = pd.DataFrame(results)
+        if objective_metric.value not in results_df.columns:
+            results_error = f"Objective metric '{objective_metric.value}' not found in results. Available metrics: {list(results_df.columns)}"
+
+        if results_error is not None:
             return GridSearchResult(
                 best_params={},
                 best_metric_value=-np.inf,
@@ -223,30 +232,15 @@ class StrategyOptimizer:
                 all_results=pd.DataFrame(),
                 use_permutations=use_permutations,
                 confidence=confidence,
-                objective_metric=objective_metric,
-                error='No valid results were generated for any parameter set.'
+                objective_metric=objective_metric.value,
+                error=results_error
             )
 
-        results_df = pd.DataFrame(results)
-        if objective_metric not in results_df.columns:
-            return GridSearchResult(
-                best_params={},
-                best_metric_value=-np.inf,
-                best_signals=None,
-                best_backtest_result=None,
-                best_log_returns=None,
-                all_results=results_df,
-                use_permutations=use_permutations,
-                confidence=confidence,
-                objective_metric=objective_metric,
-                error=f"Objective metric '{objective_metric}' not found in results. Available metrics: {list(results_df.columns)}"
-            )
-
-        best_result = results_df.loc[results_df[objective_metric].idxmax()]
+        best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
         
         # Extract values with explicit type conversion
         best_params_value = best_result['params']
-        best_metric_value_raw = best_result[objective_metric]
+        best_metric_value_raw = best_result[objective_metric.value]
 
         return GridSearchResult(
             best_params=best_params_value if isinstance(best_params_value, dict) else dict(best_params_value),
@@ -254,9 +248,9 @@ class StrategyOptimizer:
             best_signals=best_signals,
             best_backtest_result=best_backtest_result,
             best_log_returns=best_log_returns,
-            all_results=results_df.sort_values(by=objective_metric, ascending=False).reset_index(drop=True),
+            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
             use_permutations=use_permutations,
             confidence=confidence,
-            objective_metric=objective_metric,
+            objective_metric=objective_metric.value,
             error=None
         ) 

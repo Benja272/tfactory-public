@@ -227,6 +227,55 @@
     </div>
     {% endif %}
 
+    <!-- Validation Dashboard -->
+    {% if validation_summary %}
+    <div class="chart-container">
+        <h2>Strategy Validation Results</h2>
+        <div class="chart-description">
+            5-layer validation system assessing strategy robustness and deployment readiness.
+        </div>
+        
+        <!-- Validation Status Summary -->
+        <div class="regime-stats" style="margin-bottom: 20px;">
+            <div class="stat-card {% if validation_summary.deployment_ready %}positive{% else %}negative{% endif %}">
+                <div class="stat-label">Deployment Status</div>
+                <div class="stat-value">{{ "✅ Ready" if validation_summary.deployment_ready else "⚠️ Not Ready" }}</div>
+            </div>
+            <div class="stat-card neutral">
+                <div class="stat-label">Validation Strength</div>
+                <div class="stat-value">{{ validation_summary.validation_strength }}</div>
+            </div>
+            <div class="stat-card neutral">
+                <div class="stat-label">Overall Score</div>
+                <div class="stat-value">{{ (validation_summary.overall_score * 100) | number(1) }}%</div>
+            </div>
+            <div class="stat-card {% if validation_summary.passed_layers == validation_summary.total_layers %}positive{% elif validation_summary.passed_layers > validation_summary.total_layers * 0.5 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Layers Passed</div>
+                <div class="stat-value">{{ validation_summary.passed_layers }}/{{ validation_summary.total_layers }}</div>
+            </div>
+        </div>
+        
+        <!-- Validation Dashboard Chart -->
+        {% if validation_dashboard %}
+        {{ validation_dashboard | safe }}
+        {% endif %}
+        
+        <!-- Failed Layers Warning -->
+        {% if validation_summary.failed_layers %}
+        <div style="background-color: #fff5f5; border-left: 4px solid #e53e3e; padding: 15px; margin-top: 15px;">
+            <h4 style="margin-top: 0; color: #e53e3e;">⚠️ Validation Issues Detected</h4>
+            <p>The following validation layers failed and require attention before deployment:</p>
+            <ul>
+                {% for layer in validation_summary.failed_layers %}
+                <li>{{ layer.replace('_', ' ').title() }}</li>
+                {% endfor %}
+            </ul>
+            <p><em>Consider running additional robustness tests and reviewing strategy parameters.</em></p>
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+
     <!-- Data Information -->
     {% if data_info %}
     <div class="info-box">

@@ -137,8 +137,12 @@ def vince_drawdown_risk(
         if returns:
             eq = initial_capital * np.cumprod(1 + perm)
         else:
-            eq = initial_capital + np.cumsum(perm)
-        all_equity.append(eq)
+            # For log returns, convert to equity curve properly
+            eq = initial_capital * np.cumprod(np.exp(perm))
+        
+        # Include starting capital for proper drawdown calculation
+        eq_with_start = np.concatenate([[initial_capital], eq])
+        all_equity.append(eq_with_start)
         if np.min(eq) < initial_capital * ruin_threshold:
             ruin_count += 1
 

@@ -11,6 +11,8 @@ from numpy.typing import ArrayLike
 from scipy.stats import norm
 from typing import Union, Optional, List, Dict
 
+from ..preprocessing import MetricType
+
 # Import result objects for type safety
 from .result_types.metrics_results import LSMMetricsResult, PortfolioLSMMetricsResult
 from .result_types.position_sizing_results import ScenarioCombination
@@ -192,10 +194,12 @@ def max_drawdown(
         return 0.0
     
     if not use_permutations:
-        # Historical calculation (original method)
-        running_max = np.maximum.accumulate(log_returns_array)
-        drawdown = (running_max - log_returns_array) / running_max
-        return float(np.max(drawdown))
+        # Historical calculation - stay in log space throughout
+        cumulative_returns = np.concatenate([[0.0], np.cumsum(log_returns_array)])  # Start from log(1) = 0
+        running_max = np.maximum.accumulate(cumulative_returns)
+        drawdown_log = running_max - cumulative_returns
+        max_drawdown_pct = 1.0 - np.exp(-np.max(drawdown_log))  # Convert back to percentage
+        return float(max_drawdown_pct)
     
     # Monte Carlo permutation-based calculation
         # Convert equity curve to returns for vince_drawdown_risk
@@ -727,7 +731,7 @@ def calculate_max_drawdown_from_returns(
 
 def calculate_performance_metrics(
     returns: Union[pd.Series, np.ndarray], 
-    metric: str = 'romad',
+    metric: MetricType = MetricType.ROMAD,
     return_type: str = 'log',
     risk_free_rate: float = 0.0,
     use_permutations: bool = True,

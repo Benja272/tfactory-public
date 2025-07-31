@@ -7,11 +7,17 @@ All backtesting works with logarithmic differences, not raw prices.
 NEW: Enhanced with OHLCData types that default to log space for optimal performance.
 """
 
+from enum import Enum
 from typing import Tuple, List, Optional, Union
 from dataclasses import dataclass
 import pandas as pd
 import numpy as np
 
+class MetricType(Enum):
+    """Performance metrics for optimization and validation"""
+    ROMAD = "romad"                # Return over Maximum Drawdown (requires drawdown calculation)
+    SHARPE_RATIO = "sharpe_ratio"  # Sharpe Ratio (fast calculation)
+    TOTAL_RETURN = "total_return"  # Total return (fast calculation)
 
 @dataclass
 class OHLCData:
