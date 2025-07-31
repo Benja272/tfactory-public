@@ -10,7 +10,7 @@ import sys
 import os
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, List
 import argparse
 import json
 import numpy as np
@@ -26,7 +26,6 @@ from src.core.strategies import MovingAverageCrossStrategy, BreakoutStrategy, Me
 from src.core.backtest import Backtester
 from src.core.tester import TesterCore
 from src.core.metrics import compute_lsm_metrics
-from src.core.position_sizing import vince_drawdown_risk
 from src.visualization.generators.validation_generator import ValidationReportGenerator
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
 
@@ -37,8 +36,8 @@ class ValidationConfig:
     def __init__(
         self,
         symbol: str = "AAPL",
-        start_date: date = None,
-        end_date: date = None,
+        start_date: date = date.today() - timedelta(days=1095),
+        end_date: date = date.today(),
         initial_capital: float = 100000.0,
         position_size_pct: float = 0.20,
         slippage: float = 0.001,
@@ -104,33 +103,40 @@ def get_default_strategies() -> List[Dict[str, Any]]:
 
 
 def fetch_market_data(symbol: str, start_date: date, end_date: date):
-    """Fetch real market data for validation analysis."""
+    """Fetch real market data for validation analysis using cached data when possible."""
     print(f"📊 Fetching market data for {symbol}")
     print(f"   📅 Period: {start_date} to {end_date}")
     
     data_fetcher = DataFetcher()
     
-    ohlc_data = data_fetcher.get_historical(
-        symbol=symbol,
-        start=start_date,
-        end=end_date,
-        return_ohlc_data=True,
-        log_space=True
-    )
-    
-    if len(ohlc_data) == 0:
-        raise ValueError(f"No data available for {symbol} in the specified period")
-    
-    price_data = ohlc_data.to_price_space()
-    
-    print(f"   ✅ Fetched {len(ohlc_data)} trading days")
-    print(f"   📈 Price range: ${price_data['Close'].min():.2f} - ${price_data['Close'].max():.2f}")
-    
-    return ohlc_data, price_data.data
+    try:
+        # Use cached data when available for faster loading
+        ohlc_data = data_fetcher.get_historical(
+            symbol=symbol,
+            start=start_date,
+            end=end_date,
+            return_ohlc_data=True,
+            log_space=True
+        )
+        
+        if len(ohlc_data) == 0:
+            raise ValueError(f"No data available for {symbol} in the specified period")
+        
+        price_data = ohlc_data.to_price_space()
+        
+        print(f"   ✅ Fetched {len(ohlc_data)} trading days")
+        print(f"   📈 Price range: ${price_data.data['Close'].min():.2f} - ${price_data.data['Close'].max():.2f}")
+        print(f"   💾 Using {'cached' if hasattr(data_fetcher, '_cache_hit') else 'fresh'} data for optimal performance")
+        
+        return ohlc_data, price_data.data
+        
+    except Exception as e:
+        print(f"   ❌ Data fetching failed: {e}")
+        raise
 
 
-def run_basic_backtest(strategy, ohlc_data, validation_config: ValidationConfig):
-    """Run basic backtest for strategy analysis."""
+def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_config: ValidationConfig):
+    """Run backtest using optimal parameters from validation."""
     
     backtester = Backtester(
         initial_capital=validation_config.initial_capital,
@@ -141,8 +147,10 @@ def run_basic_backtest(strategy, ohlc_data, validation_config: ValidationConfig)
         dynamic_stepping=True
     )
     
+    # Use optimal parameters from validation
+    optimized_strategy = strategy_class(best_params)
     price_space_data = ohlc_data.to_price_space()
-    signals = strategy.generate_signals(price_space_data.data)
+    signals = optimized_strategy.generate_signals(price_space_data.data)
     log_returns = ohlc_data.compute_log_returns()
     
     backtest_result = backtester.run_backtest(signals, log_returns)
@@ -150,21 +158,34 @@ def run_basic_backtest(strategy, ohlc_data, validation_config: ValidationConfig)
     return backtest_result
 
 
-def calculate_lsm_metrics(backtest_result, validation_config: ValidationConfig):
-    """Calculate LSM metrics if possible."""
+def calculate_lsm_metrics(backtest_result, comprehensive_results=None):
+    """Calculate LSM metrics using optimal f from validation when available."""
     
     if backtest_result.num_trades > 0 and len(backtest_result.trade_returns) > 0:
         try:
             trade_returns_array = np.array(backtest_result.trade_returns)
             
             if len(trade_returns_array) > 0:
-                vince_result = vince_drawdown_risk(
-                    log_returns_array=trade_returns_array,
-                    initial_capital=validation_config.initial_capital
+                # Try to extract optimal f from validation results
+                optimal_f = 1.0  # Default fallback
+                
+                if (comprehensive_results and 
+                    hasattr(comprehensive_results, 'position_sizing_results') and 
+                    comprehensive_results.position_sizing_results and
+                    hasattr(comprehensive_results.position_sizing_results, 'final_optimal_f')):
+                    optimal_f = comprehensive_results.position_sizing_results.final_optimal_f
+                    print(f"      ✅ Using optimal f from validation: {optimal_f:.4f}")
+                else:
+                    print(f"      ⚠️ Using default f=1.0 (no position sizing from validation)")
+                
+                # Calculate LSM metrics with optimal or default f
+                lsm_result = compute_lsm_metrics(
+                    trade_returns_array,
+                    f=optimal_f
                 )
                 
-                if vince_result and hasattr(vince_result, 'f_fraction'):
-                    return vince_result
+                if lsm_result:
+                    return lsm_result
                     
         except Exception as e:
             print(f"      ⚠️ LSM calculation failed: {e}")
@@ -172,63 +193,62 @@ def calculate_lsm_metrics(backtest_result, validation_config: ValidationConfig):
     return None
 
 
-def create_param_grid_from_strategy_params(strategy_params: Dict[str, Any]) -> Dict[str, List]:
-    """Create a more distributed parameter grid for better optimization coverage."""
+def create_optimized_param_grid(strategy_params: Dict[str, Any]) -> Dict[str, List]:
+    """Create optimized parameter grid for better coverage and faster convergence."""
     param_grid = {}
     
     for param_name, param_value in strategy_params.items():
         if isinstance(param_value, (int, float)):
             if isinstance(param_value, int):
-                # For integer parameters, create a wider distributed range
-                if param_name in ['fast_window', 'slow_window', 'window', 'lookback']:
-                    # Moving average windows - test multiple time horizons
+                # For integer parameters - optimized ranges
+                if param_name in ['fast_window', 'short_window']:
+                    # Fast windows: focus on short-term signals
+                    param_grid[param_name] = [5, 8, 10, 12, 15, 20]
+                elif param_name in ['slow_window', 'long_window']:
+                    # Slow windows: focus on medium to long-term trends
+                    param_grid[param_name] = [25, 30, 40, 50, 60, 75]
+                elif param_name in ['lookback_window', 'window', 'period']:
+                    # Lookback periods: balanced distribution
                     base = param_value
-                    if 'fast' in param_name or base <= 25:
-                        # Fast windows: test short to medium term
-                        param_grid[param_name] = [5, 10, 15, 20, 25, 30]
-                    else:
-                        # Slow windows: test medium to long term  
-                        param_grid[param_name] = [30, 40, 50, 60, 75, 100]
-                elif param_name in ['period', 'length']:
-                    # General period parameters
-                    param_grid[param_name] = [max(1, base//2), base, base*2, base*3]
-                else:
-                    # Other integer parameters - wider range
                     param_grid[param_name] = [
-                        max(1, param_value - 5), 
-                        max(1, param_value - 2), 
+                        max(5, base//2), 
+                        max(8, int(base*0.75)), 
+                        base, 
+                        int(base*1.25), 
+                        int(base*1.5),
+                        min(100, base*2)
+                    ]
+                else:
+                    # Other integer parameters
+                    param_grid[param_name] = [
+                        max(1, param_value - 3), 
+                        max(1, param_value - 1), 
                         param_value, 
-                        param_value + 2, 
-                        param_value + 5,
-                        param_value + 10
+                        param_value + 1, 
+                        param_value + 3
                     ]
             else:
-                # For float parameters, create more distributed values
-                if param_name in ['threshold', 'entry_threshold', 'exit_threshold']:
-                    # Threshold parameters - test different sensitivity levels
-                    param_grid[param_name] = [
-                        param_value * 0.5,  # More sensitive
-                        param_value * 0.75,
-                        param_value,        # Base
-                        param_value * 1.25,
-                        param_value * 1.5,  # Less sensitive
-                        param_value * 2.0
-                    ]
+                # For float parameters - optimized ranges
+                if param_name in ['breakout_threshold', 'entry_threshold']:
+                    # Threshold parameters: focus on practical ranges
+                    param_grid[param_name] = [0.005, 0.01, 0.015, 0.02, 0.025, 0.03]
+                elif param_name in ['exit_threshold']:
+                    # Exit thresholds: typically smaller than entry
+                    param_grid[param_name] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
                 elif param_name in ['factor', 'multiplier']:
-                    # Factor parameters
-                    param_grid[param_name] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5]
+                    # Factor parameters: reasonable multipliers
+                    param_grid[param_name] = [0.8, 1.0, 1.2, 1.5, 2.0, 2.5]
                 else:
-                    # General float parameters - wider range
+                    # General float parameters
                     param_grid[param_name] = [
-                        param_value * 0.5, 
+                        param_value * 0.6, 
                         param_value * 0.8, 
                         param_value, 
                         param_value * 1.2, 
-                        param_value * 1.5,
-                        param_value * 2.0
+                        param_value * 1.4
                     ]
         else:
-            # For non-numeric values, just use the single value
+            # For non-numeric values, use single value
             param_grid[param_name] = [param_value]
     
     return param_grid
@@ -247,11 +267,11 @@ def run_strategy_validation(
     print(f"\n🧪 Running 5-Layer validation for {strategy_name}")
     print("-" * 60)
     
-    # Create parameter grid for TesterCore
-    param_grid = create_param_grid_from_strategy_params(strategy_config['parameters'])
+    # Create optimized parameter grid for TesterCore
+    param_grid = create_optimized_param_grid(strategy_config['parameters'])
     
     print("   🔧 Initializing TesterCore for comprehensive validation...")
-    print(f"   📊 Parameter grid: {param_grid}")
+    print(f"   📊 Optimized parameter grid: {param_grid}")
     
     # Initialize TesterCore with proper configuration
     tester = TesterCore(
@@ -278,17 +298,34 @@ def run_strategy_validation(
         n_bootstrap=validation_config.bootstrap_samples
     )
     
-    # Get basic backtest for strategy report
-    print("   📈 Running basic backtest for strategy analysis...")
-    backtest_result = run_basic_backtest(
-        strategy_config['strategy_class'](strategy_config['parameters']),
+    # Determine best parameters to use for backtest report
+    best_params = strategy_config['parameters']  # Default fallback
+    
+    # Extract best parameters from validation results if available
+    if (hasattr(comprehensive_results, 'in_sample_optimization') and 
+        comprehensive_results.in_sample_optimization and 
+        'best_params' in comprehensive_results.in_sample_optimization):
+        best_params = comprehensive_results.in_sample_optimization['best_params']
+        print(f"   ✅ Using optimized parameters from validation: {best_params}")
+    elif (hasattr(comprehensive_results, 'best_parameters_used') and 
+          comprehensive_results.best_parameters_used):
+        best_params = comprehensive_results.best_parameters_used
+        print(f"   ✅ Using validated parameters: {best_params}")
+    else:
+        print(f"   ⚠️  Using default parameters (validation incomplete): {best_params}")
+    
+    # Get optimized backtest for strategy report
+    print("   📈 Running optimized backtest for strategy analysis...")
+    backtest_result = run_optimized_backtest(
+        strategy_config['strategy_class'],
+        best_params,
         ohlc_data, 
         validation_config
     )
     
-    # Calculate LSM metrics
+    # Calculate LSM metrics using optimal f from validation when available
     print("   💰 Calculating LSM metrics...")
-    lsm_result = calculate_lsm_metrics(backtest_result, validation_config)
+    lsm_result = calculate_lsm_metrics(backtest_result, comprehensive_results)
     
     # Only generate reports if validation has meaningful results
     strategy_safe_name = strategy_name.lower().replace(' ', '_').replace('-', '_')
@@ -320,21 +357,29 @@ def run_strategy_validation(
     else:
         print("   ⚠️  Skipping validation report - no validation layers passed")
     
-    # Generate basic strategy report if backtest was successful
+    # Generate strategy report if backtest was successful
     if backtest_result.num_trades > 0:
         print("   📈 Generating strategy report...")
         try:
             strategy_generator = StrategyReportGenerator()
             strategy_report_path = output_dir / f"{strategy_safe_name}_strategy_report.html"
             
+            # Pass comprehensive results if validation was successful
+            validation_results_to_pass = None
+            if (validation_successful and 
+                hasattr(comprehensive_results, 'layers_passed') and 
+                comprehensive_results.layers_passed > 0):
+                validation_results_to_pass = comprehensive_results
+                print(f"   📊 Including validation results in strategy report ({comprehensive_results.layers_passed}/{comprehensive_results.total_layers} layers passed)")
+            
             strategy_generator.generate_strategy_report(
                 backtest_result=backtest_result,
                 output_path=strategy_report_path,
                 ohlc_data=price_data,
                 lsm_result=lsm_result,
-                strategy_params=strategy_config['parameters'],
-                title=f"{strategy_name} - Strategy Analysis",
-                comprehensive_results=None  # Don't include failed validation results
+                strategy_params=best_params,  # Use optimized parameters
+                title=f"{strategy_name} - Optimized Strategy Analysis",
+                comprehensive_results=validation_results_to_pass
             )
             print(f"   ✅ Strategy report generated: {strategy_report_path.name}")
             

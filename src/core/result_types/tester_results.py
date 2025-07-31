@@ -988,7 +988,7 @@ class ComprehensiveResults:
         layer_details = self.get_validation_layer_details()
         
         for layer_name, details in layer_details.items():
-            if not details.get("passed", False) and details["status"] != "SKIPPED":
+            if not details.passed and details["status"] != "SKIPPED":
                 reasons = []
                 
                 if layer_name == "layer_1_optimization":

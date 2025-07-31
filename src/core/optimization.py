@@ -185,7 +185,6 @@ class StrategyOptimizer:
                     else:
                         # Calculate only the specified metrics
                         base_metrics = {}
-                        print(f"Calculating metrics: {metrics_to_calculate}")
                         for metric_type in metrics_to_calculate:
                             try:
                                 base_metrics[metric_type.value] = calculate_performance_metrics(trade_returns_array, metric_type, 'log')

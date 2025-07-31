@@ -20,7 +20,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 from src.core.optimization import StrategyOptimizer
 from src.core.strategies import MovingAverageCrossStrategy, BreakoutStrategy
 from src.core.backtest import Backtester
-from src.preprocessing import create_ohlc_data
+from src.preprocessing import create_ohlc_data, MetricType
 
 
 class TestParameterCombinationGeneration:
@@ -202,7 +202,7 @@ class TestStrategyOptimizerIntegration:
             'slow_window': [20, 30]
         }
         
-        result = optimizer.run_grid_search(param_grid, use_permutations=False)
+        result = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
         
         # Test result structure
         assert hasattr(result, 'best_params'), "Result should have best_params"
@@ -238,7 +238,7 @@ class TestStrategyOptimizerIntegration:
             'slow_window': [20, 30]  # Reasonable slow windows
         }
         
-        result = optimizer.run_grid_search(param_grid, use_permutations=False)
+        result = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
         
         # Test that optimization finds valid parameters
         assert result.best_params['fast_window'] < result.best_params['slow_window'], \
@@ -262,7 +262,7 @@ class TestStrategyOptimizerIntegration:
             'slow_window': [45]  # Very long windows for short data
         }
         
-        result = optimizer.run_grid_search(param_grid, use_permutations=False)
+        result = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
         
         # Test that optimization handles no-trade scenarios gracefully
         assert result.best_params is not None, "Should return best_params even with no trades"
@@ -278,14 +278,14 @@ class TestStrategyOptimizerIntegration:
         }
         
         # Test different objective metrics
-        metrics = ['romad', 'total_return', 'sharpe_ratio']
+        metrics = [MetricType.ROMAD, MetricType.TOTAL_RETURN, MetricType.SHARPE_RATIO]
         
         for metric in metrics:
-            result = optimizer.run_grid_search(param_grid, objective_metric=metric, use_permutations=False)
+            result = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], objective_metric=metric, use_permutations=False)
             
             # Test that result is valid for each metric
             assert result.best_params is not None, f"Should return valid result for {metric}"
-            assert metric in result.all_results.columns, f"Results should contain {metric} column"
+            assert metric.value in result.all_results.columns, f"Results should contain {metric.value} column"
     
     def test_permutation_mode_functionality(self):
         """Test that permutation mode works correctly."""
@@ -297,10 +297,10 @@ class TestStrategyOptimizerIntegration:
         }
         
         # Test with permutations enabled
-        result_perm = optimizer.run_grid_search(param_grid, use_permutations=True)
+        result_perm = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=True)
         
         # Test with permutations disabled
-        result_no_perm = optimizer.run_grid_search(param_grid, use_permutations=False)
+        result_no_perm = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
         
         # Both should return valid results
         assert result_perm.best_params is not None
@@ -319,8 +319,8 @@ class TestStrategyOptimizerIntegration:
         }
         
         # Run optimization twice
-        result1 = optimizer.run_grid_search(param_grid, use_permutations=False)
-        result2 = optimizer.run_grid_search(param_grid, use_permutations=False)
+        result1 = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
+        result2 = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
         
         # Results should be identical (testing caching behavior)
         assert result1.best_params == result2.best_params
@@ -356,7 +356,7 @@ class TestOptimizationEdgeCases:
             'slow_window': [15]  # Requires 15 periods, but only have 10
         }
         
-        result = optimizer.run_grid_search(param_grid, use_permutations=False)
+        result = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
         
         # Should handle gracefully (likely no trades generated)
         assert result.best_params is not None
@@ -373,7 +373,7 @@ class TestOptimizationEdgeCases:
         }
         
         # Should handle parameter validation errors gracefully
-        result = optimizer.run_grid_search(param_grid, use_permutations=False)
+        result = optimizer.run_grid_search(param_grid, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
         
         # Test that it handles validation errors
         assert result.all_results is not None

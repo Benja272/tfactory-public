@@ -21,7 +21,7 @@ from src.core.tester import (
     WindowType, monkey_test, multipletests, _generate_advanced_random_signals,
     _calculate_random_strategy_performance
 )
-from src.preprocessing import create_ohlc_data, compute_log_returns
+from src.preprocessing import create_ohlc_data, compute_log_returns, MetricType
 from src.core.result_types.tester_results import (
     WalkForwardResults, PermutationResults, WalkForwardPermutationResults,
     PositionSizingResults, MonkeyTestResults, ComprehensiveResults
@@ -42,7 +42,7 @@ class TestWalkForwardConfig:
         assert config.min_oos_size == 60
         assert config.dynamic_stepping is True
         assert config.commission_type == 'percentage'
-        assert config.metric == 'romad'
+        assert config.metric == MetricType.ROMAD
         assert config.alpha == 0.05
         assert config.n_permutations == 1000
         assert config.preserve_trend is False
@@ -57,7 +57,7 @@ class TestWalkForwardConfig:
             min_oos_size=50,
             dynamic_stepping=False,
             commission_type='fixed',
-            metric='sharpe',
+            metric=MetricType.SHARPE_RATIO,
             alpha=0.01,
             n_permutations=500,
             preserve_trend=True,
@@ -70,7 +70,7 @@ class TestWalkForwardConfig:
         assert config.min_oos_size == 50
         assert config.dynamic_stepping is False
         assert config.commission_type == 'fixed'
-        assert config.metric == 'sharpe'
+        assert config.metric == MetricType.SHARPE_RATIO
         assert config.alpha == 0.01
         assert config.n_permutations == 500
         assert config.preserve_trend is True
@@ -81,9 +81,9 @@ class TestWalkForwardConfig:
         config = WalkForwardConfig()
         
         # Test valid updates
-        config.update(train_size=300, metric='total_return')
+        config.update(train_size=300, metric=MetricType.TOTAL_RETURN)
         assert config.train_size == 300
-        assert config.metric == 'total_return'
+        assert config.metric == MetricType.TOTAL_RETURN
         
         # Test invalid parameter
         with pytest.raises(ValueError, match="Unknown configuration parameter: invalid_param"):
@@ -368,7 +368,7 @@ class TestMonkeyTest:
             strategy_func=self.simple_strategy_func,
             data=self.test_df,
             n_random_strategies=50,  # Small number for fast testing
-            metric='romad',
+            metric=MetricType.ROMAD,
             alpha=0.05,
             random_state=42
         )
@@ -408,7 +408,7 @@ class TestMonkeyTest:
             strategy_func=self.simple_strategy_func,
             data=self.test_df,
             n_random_strategies=20,
-            metric='total_return',
+            metric=MetricType.TOTAL_RETURN,
             alpha=0.05,
             random_state=42,
             config=config
@@ -460,7 +460,7 @@ class TestTesterCore:
                 train_size=120,  # Increased for more stable optimization
                 step_size=60,    # Reasonable step size
                 min_oos_size=40, # Sufficient for strategy evaluation
-                metric='total_return'  # Use simpler metric to avoid position sizing
+                metric=MetricType.TOTAL_RETURN  # Use simpler metric to avoid position sizing
             ),
             random_state=42
         )
@@ -631,7 +631,7 @@ class TestTesterCore:
                 train_size=120,
                 step_size=60,
                 min_oos_size=40,
-                metric='total_return'  # Use simple metric for basic test
+                metric=MetricType.TOTAL_RETURN  # Use simple metric for basic test
             ),
             random_state=42
         )
@@ -641,9 +641,9 @@ class TestTesterCore:
         original_run_grid_search = StrategyOptimizer.run_grid_search
         
         # Mock run_grid_search to disable permutations for basic testing
-        def mock_run_grid_search(self, param_grid, objective_metric='romad', use_permutations=True, **kwargs):
+        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
             # Force use_permutations=False for basic testing
-            return original_run_grid_search(self, param_grid, objective_metric, use_permutations=False, **kwargs)
+            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
         
         with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
             # This is a comprehensive test that may take time
@@ -678,7 +678,7 @@ class TestTesterCore:
                 train_size=120,
                 step_size=60,
                 min_oos_size=40,
-                metric='total_return'  # Use simple metric for precision test
+                metric=MetricType.TOTAL_RETURN  # Use simple metric for precision test
             ),
             random_state=42
         )
@@ -688,8 +688,8 @@ class TestTesterCore:
         original_run_grid_search = StrategyOptimizer.run_grid_search
         
         # Mock run_grid_search to disable permutations for precision testing
-        def mock_run_grid_search(self, param_grid, objective_metric='romad', use_permutations=True, **kwargs):
-            return original_run_grid_search(self, param_grid, objective_metric, use_permutations=False, **kwargs)
+        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
+            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
         
         with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
             results = precision_tester.run_walk_forward_test()
@@ -720,8 +720,8 @@ class TestTesterCore:
         original_run_grid_search = StrategyOptimizer.run_grid_search
         
         # Mock run_grid_search to disable permutations for configuration testing
-        def mock_run_grid_search(self, param_grid, objective_metric='romad', use_permutations=True, **kwargs):
-            return original_run_grid_search(self, param_grid, objective_metric, use_permutations=False, **kwargs)
+        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
+            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
         
         with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
             # Test FIXED window - Use smaller strategy windows and larger OOS size
@@ -730,7 +730,7 @@ class TestTesterCore:
                 step_size=50,    # Larger step size
                 window_type=WindowType.FIXED,
                 min_oos_size=50, # Increased to ensure sufficient data for signal generation
-                metric='total_return'  # Use simple metric
+                metric=MetricType.TOTAL_RETURN  # Use simple metric
             )
             
             tester_fixed = TesterCore(
@@ -750,7 +750,7 @@ class TestTesterCore:
                 step_size=50,
                 window_type=WindowType.INCREMENTAL,
                 min_oos_size=50, # Ensure sufficient data for signal generation
-                metric='total_return'  # Use simple metric
+                metric=MetricType.TOTAL_RETURN  # Use simple metric
             )
             
             tester_incremental = TesterCore(
@@ -941,7 +941,7 @@ class TestEdgeCases:
                 train_size=75,     # Increased from 50
                 step_size=30,      # Increased from 25
                 min_oos_size=25,   # Increased from 15 to ensure signals
-                metric='total_return'  # Use simple metric to avoid position sizing issues
+                metric=MetricType.TOTAL_RETURN  # Use simple metric to avoid position sizing issues
             ),
             random_state=42
         )
@@ -951,8 +951,8 @@ class TestEdgeCases:
         original_run_grid_search = StrategyOptimizer.run_grid_search
         
         # Mock run_grid_search to disable permutations for this test
-        def mock_run_grid_search(self, param_grid, objective_metric='romad', use_permutations=True, **kwargs):
-            return original_run_grid_search(self, param_grid, objective_metric, use_permutations=False, **kwargs)
+        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
+            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
         
         with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
             results = tester.run_walk_forward_test()
