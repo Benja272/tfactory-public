@@ -30,6 +30,19 @@ python examples/integrated_analysis_example.py
 python examples/regime_hmm_integrated_strategy.py
 ```
 
+### Cache Management Tools
+```bash
+# Inspect cache status and contents
+python cache/tools/cache_inspector.py
+
+# Clean old cache entries (30+ days)
+python cache/tools/cache_cleaner.py --dry-run
+python cache/tools/cache_cleaner.py --max-age-days 7
+
+# Emergency full cleanup (removes all cached strategies)
+python cache/tools/cache_cleaner.py --full-clean
+```
+
 
 
 
@@ -56,7 +69,11 @@ tfactory/
 ├── requirements.txt                    # Python dependencies
 ├── pytest.ini                         # Test configuration
 ├── config.json                         # Application configuration
-├── cache/                              # Data caching directory
+├── cache/                              # Persistent validation result caching
+│   └── tools/                          # Cache management CLI tools
+│       ├── cache_inspector.py          # Interactive cache exploration
+│       ├── cache_cleaner.py            # Cache cleanup and maintenance
+│       └── README.md                   # Tools documentation
 ├── test_cache/                         # Test data cache
 ├── test_outputs/                       # Generated test reports and screenshots
 ├── venv/                              # Python virtual environment
@@ -72,6 +89,12 @@ tfactory/
 │   │   ├── metrics.py                # Performance metrics (LSM focus)
 │   │   ├── position_sizing.py        # Ralph Vince LSM implementation
 │   │   ├── optimization.py           # Parameter optimization
+│   │   ├── cache/                    # Persistent result caching
+│   │   │   ├── __init__.py           # Cache module exports
+│   │   │   ├── strategy_cache.py     # Main caching engine
+│   │   │   ├── fingerprint.py        # Strategy fingerprinting
+│   │   │   ├── serialization.py      # Pickle + JSON serialization
+│   │   │   └── cache_manager.py      # Cache lifecycle management
 │   │   └── result_types/             # Typed result objects
 │   │       ├── backtest_results.py
 │   │       ├── metrics_results.py
@@ -186,8 +209,12 @@ tfactory/
 │   ├── phase7-dev-plan.mdc
 │   └── visualization_of_results.md
 │
-├── test_regime_template_visual.py    # Visual testing script
-└── test_gpu_vs_cpu_performance.py   # Performance testing
+├── tools/                            # Cache management utilities
+│   ├── cache_inspector.py           # Inspect cached results
+│   ├── cache_cleaner.py             # Clean old/invalid caches
+│   └── cache_migrator.py            # Version migration tools
+├── test_regime_template_visual.py   # Visual testing script
+└── test_gpu_vs_cpu_performance.py  # Performance testing
 ```
 
 **File Maintenance Rules:**
@@ -217,6 +244,15 @@ Do not simplify complex statistical implementation to pass over errors, if you f
 Do not maintain or create functions for backward compatibility.
 Do not return dicts, return objects with clear interfaces instead.
 Do not use typing Any for an interface
+Before any implementation make sure of readiung the necessary documentation and files.
+
+## Persistent Caching Rules
+Persistent caching implemented for computation-heavy phases (Phase 2, 4, 5, Monkey Test).
+Strategy fingerprinting based on: strategy_class + param_grid + data_metadata + config_hash.
+Data metadata includes: symbol, timeframe, start_date, end_date, n_rows (NOT actual OHLCV data).
+Hybrid storage: .pkl files for fast loading, .json files for human inspection.
+Optional integration via enable_persistent_cache parameter in TesterCore.
+Cache phases that require permutations/genetic algorithms, skip fast phases.
 
 Testing:
   For running tests you need to activate the venv enviroment first.

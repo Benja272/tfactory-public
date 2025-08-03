@@ -27,6 +27,7 @@ from .optimization import StrategyOptimizer
 from .metrics import calculate_performance_metrics, compute_hpr
 from ..preprocessing import create_ohlc_data, OHLCData
 from .position_sizing import find_optimal_f
+from .cache import StrategyCache, generate_strategy_fingerprint, StrategyFingerprint
 from .result_types.tester_results import (
     StatisticalTestResult,
     OOSPeriodResult, 
@@ -120,6 +121,10 @@ class WalkForwardConfig:
     
     # Optional monkey testing
     n_monkey_strategies: int = 1000
+    
+    # Persistent caching configuration
+    enable_persistent_cache: bool = True
+    cache_dir: str = "cache"
     
     def update(self, **kwargs):
         """Allow runtime configuration updates."""
@@ -485,7 +490,7 @@ class TesterCore:
             strategy_class: Strategy class to test
             param_grid: Parameter grid for optimization
             data: Historical OHLC data as OHLCData object
-            config: Walk-forward testing configuration
+            config: Walk-forward testing configuration (includes cache settings)
             sizing_config: Position sizing configuration
             random_state: Random seed for reproducibility
         """
@@ -510,6 +515,21 @@ class TesterCore:
         self._accumulated_returns = []     # Progressive accumulation
         self._signals_cache = {}           # (Period, Params) -> signals
         self._base_walk_forward_complete = False
+        
+        # Initialize persistent cache system
+        if self.config.enable_persistent_cache:
+            self._persistent_cache = StrategyCache(self.config.cache_dir)
+            self._strategy_fingerprint = generate_strategy_fingerprint(
+                strategy_class.__name__,
+                param_grid,
+                self._ohlc_data,
+                self.config,
+                self.sizing_config
+            )
+            print(f"Persistent cache enabled: {self._strategy_fingerprint.fingerprint}")
+        else:
+            self._persistent_cache = None
+            self._strategy_fingerprint = None
         
         # Initialize backtester for consistent configuration
         self._backtester_insample = Backtester(
@@ -543,7 +563,7 @@ class TesterCore:
             data: Historical OHLC DataFrame
             symbol: Symbol name for OHLCData creation
             timeframe: Data timeframe for OHLCData creation
-            config: Walk-forward testing configuration
+            config: Walk-forward testing configuration (includes cache settings)
             sizing_config: Position sizing configuration
             random_state: Random seed for reproducibility
             
@@ -848,6 +868,16 @@ class TesterCore:
         """
         print("Running bar permutation test for overfitting detection...")
         
+        # Check persistent cache first
+        if self._persistent_cache and self._strategy_fingerprint:
+            cached_result = self._persistent_cache.load_phase_result(
+                self._strategy_fingerprint, 
+                "phase_2_permutation"
+            )
+            if cached_result is not None:
+                print("   ✅ Loaded from persistent cache")
+                return cached_result
+        
         # Get permutation metric (should match the metric used for in-sample optimization)
         permutation_metric = overrides.get('permutation_metric', self.config.permutation_metric)
         print(f"   Using in-sample baseline: {in_sample_performance:.4f} ({permutation_metric})")
@@ -958,7 +988,7 @@ class TesterCore:
         print(f"   Effect size (Cohen's d): {effect_size:.4f}")
         print(f"   {interpretation}")
         
-        return PermutationResults(
+        result = PermutationResults(
             test_statistic=original_performance,
             p_value=p_value,
             confidence_interval=(ci_lower, ci_upper),
@@ -967,6 +997,20 @@ class TesterCore:
             n_samples=len(permuted_results),
             method=f"in_sample_overfitting_test_{'trend_preserving' if self.config.preserve_trend else 'full_shuffle'}"
         )
+        
+        # Save to persistent cache
+        if self._persistent_cache and self._strategy_fingerprint:
+            import time
+            # Calculate approximate computation time (this is a rough estimate)
+            computation_time = self.config.n_permutations * 0.05  # Rough estimate: 0.05s per permutation
+            self._persistent_cache.save_phase_result(
+                self._strategy_fingerprint,
+                "phase_2_permutation", 
+                result,
+                computation_time
+            )
+        
+        return result
     
     def run_walk_forward_permutation(self, **overrides) -> WalkForwardPermutationResults:
         """
@@ -986,6 +1030,16 @@ class TesterCore:
         """
         
         print("Running walk-forward permutation test with cached data...")
+        
+        # Check persistent cache first
+        if self._persistent_cache and self._strategy_fingerprint:
+            cached_result = self._persistent_cache.load_phase_result(
+                self._strategy_fingerprint, 
+                "phase_4_wf_permutation"
+            )
+            if cached_result is not None:
+                print("   ✅ Loaded from persistent cache")
+                return cached_result
         
         # Ensure base walk-forward has been run to populate caches
         if not self._base_walk_forward_complete:
@@ -1204,12 +1258,26 @@ class TesterCore:
         print(f"   Significant periods: {n_significant_periods}/{total_periods}")
         print(f"   Mean p-value: {mean_p_value:.4f}")
         
-        return WalkForwardPermutationResults(
+        result = WalkForwardPermutationResults(
             original_walk_forward=original_walk_forward,
             permutation_results=permutation_results,
             aggregate_analysis=aggregate_analysis,
             interpretation=interpretation
         )
+        
+        # Save to persistent cache
+        if self._persistent_cache and self._strategy_fingerprint:
+            # Estimate computation time based on periods and permutations
+            n_periods = len(permutation_results)
+            computation_time = n_periods * n_permutations * 0.02  # Rough estimate
+            self._persistent_cache.save_phase_result(
+                self._strategy_fingerprint,
+                "phase_4_wf_permutation", 
+                result,
+                computation_time
+            )
+        
+        return result
     
     def run_position_sizing_validation(self, **overrides) -> PositionSizingResults:
         """
@@ -1227,6 +1295,16 @@ class TesterCore:
             PositionSizingResults with comprehensive position sizing analysis
         """
         print("Running position sizing validation with cached trade returns...")
+        
+        # Check persistent cache first
+        if self._persistent_cache and self._strategy_fingerprint:
+            cached_result = self._persistent_cache.load_phase_result(
+                self._strategy_fingerprint, 
+                "phase_5_position_sizing"
+            )
+            if cached_result is not None:
+                print("   ✅ Loaded from persistent cache")
+                return cached_result
         
         # Ensure base walk-forward has been run to populate caches
         if not self._base_walk_forward_complete:
@@ -1472,7 +1550,7 @@ class TesterCore:
         print(f"   Mean benefit: {mean_benefit:.4f}")
         print(f"   Total accumulated trades: {len(self._accumulated_returns)}")
         
-        return PositionSizingResults(
+        result = PositionSizingResults(
             strategy_class=self.strategy_class.__name__,
             param_grid=self.param_grid,
             window_type=self.config.window_type.value,
@@ -1494,9 +1572,32 @@ class TesterCore:
             recommendation=recommendation,
             recommendation_reason=recommendation_reason
         )
+        
+        # Save to persistent cache
+        if self._persistent_cache and self._strategy_fingerprint:
+            # Estimate computation time based on periods with genetic algorithms
+            computation_time = periods_with_sizing * 2.0  # Rough estimate: 2s per period with sizing
+            self._persistent_cache.save_phase_result(
+                self._strategy_fingerprint,
+                "phase_5_position_sizing", 
+                result,
+                computation_time
+            )
+        
+        return result
     
     def run_monkey_test(self, **overrides) -> MonkeyTestResults:
         """Optional monkey test using cached baseline performance."""
+        
+        # Check persistent cache first
+        if self._persistent_cache and self._strategy_fingerprint:
+            cached_result = self._persistent_cache.load_phase_result(
+                self._strategy_fingerprint, 
+                "monkey_test"
+            )
+            if cached_result is not None:
+                print("   ✅ Loaded from persistent cache")
+                return cached_result
         
         # Get best parameters from cache or run optimization
         if self._optimization_cache:
@@ -1543,7 +1644,7 @@ class TesterCore:
             random_state=self.random_state
         )
         
-        return MonkeyTestResults(
+        result = MonkeyTestResults(
             original_performance=monkey_results['original_performance'],
             percentile_rank=monkey_results['percentile_rank'],
             p_value=monkey_results['p_value'],
@@ -1552,6 +1653,20 @@ class TesterCore:
             n_random_strategies=monkey_results['n_random_strategies'],
             recommendation=monkey_results['recommendation']
         )
+        
+        # Save to persistent cache
+        if self._persistent_cache and self._strategy_fingerprint:
+            # Estimate computation time based on number of random strategies
+            n_strategies = overrides.get('n_monkey_strategies', self.config.n_monkey_strategies)
+            computation_time = n_strategies * 0.01  # Rough estimate: 0.01s per random strategy
+            self._persistent_cache.save_phase_result(
+                self._strategy_fingerprint,
+                "monkey_test", 
+                result,
+                computation_time
+            )
+        
+        return result
     
     def run_comprehensive_validation(
         self,

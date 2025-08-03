@@ -174,20 +174,9 @@ Revolutionary LSM Implementation:
 - Genetic algorithm optimization for multi-asset portfolios
 - Advanced risk constraints (CAR and MaxDD)
 
-**src/tester.py** - Phase 5 ✅ (DEPRECATED - REPLACED BY WALK_FORWARD.PY)
-Legacy Functional Validation System (maintained for backward compatibility):
-- `permute_bars()` - **Sophisticated OHLC bar permutation** with trend preservation
-- `bar_permutation_test()` - Statistical permutation testing with full re-optimization
-- `monkey_test()` - Random strategy comparison testing
-- `walk_forward_test()` - **DEPRECATED**: Use `WalkForwardTester.run_walk_forward_test()`
-- `walk_forward_permutation()` - **DEPRECATED**: Use `WalkForwardTester.run_walk_forward_permutation()`
-- `walk_forward_position_sizing()` - **DEPRECATED**: Use `WalkForwardTester.run_position_sizing_validation()`
-- `comprehensive_robustness_test()` - **DEPRECATED**: Use `WalkForwardTester.run_comprehensive_validation()`
-- `WindowType` enum and `StatisticalResult` dataclass - Still used by new OOP framework
-
-**src/walk_forward.py** - Phase 5 ✅ (NEW OOP VALIDATION FRAMEWORK)
+**src/core/tester.py** - Phase 5 ✅ (OOP VALIDATION FRAMEWORK WITH PERSISTENT CACHING)
 Object-Oriented Walk-Forward Testing Infrastructure:
-- `WalkForwardTester` class - **Main validation framework with intelligent caching**
+- `TesterCore` class - **Main validation framework with intelligent caching**
 - `WalkForwardConfig` dataclass - Configuration management for testing parameters
 - `PositionSizingConfig` dataclass - Position sizing specific configuration
 - `ComprehensiveResults` dataclass - Structured results across all validation layers
@@ -196,6 +185,7 @@ Object-Oriented Walk-Forward Testing Infrastructure:
   - **~30% memory reduction** through intelligent result sharing
   - **Single-pass optimization** for all validation layers
   - **Cached trade returns** reused across permutation and position sizing tests
+  - **Persistent caching** for computation-heavy phases
 - **Core Methods**:
   - `run_comprehensive_validation()` - Complete 5-layer validation with caching
   - `run_walk_forward_test()` - Core walk-forward testing with cache population
@@ -203,6 +193,18 @@ Object-Oriented Walk-Forward Testing Infrastructure:
   - `run_walk_forward_permutation()` - OOS permutation with cached data
   - `run_position_sizing_validation()` - LSM validation with cached trade returns
   - `clear_cache()`, `get_cache_stats()` - Cache management utilities
+
+**src/core/cache/** - Phase 5 ✅ (PERSISTENT RESULT CACHING MODULE)
+Persistent Caching Infrastructure:
+- `strategy_cache.py` - **Main caching engine with hybrid pickle + JSON storage**
+- `fingerprint.py` - **Strategy fingerprinting based on metadata (NOT actual data)**
+- `serialization.py` - **Pickle + JSON serialization handlers**
+- `cache_manager.py` - **Cache lifecycle management and cleanup**
+- **Features**:
+  - **Lightweight fingerprinting** based on strategy class, parameters, data metadata, and configuration
+  - **Hybrid storage** with .pkl files for performance and .json for debugging
+  - **Selective caching** for computation-heavy phases (Phase 2, 4, 5, Monkey Test)
+  - **Optional integration** via enable_persistent_cache parameter
 
 **src/simulation/** - Phase 6 ✅ (ADVANCED STATISTICAL SIMULATION MODULE)
 Complete Statistical Simulation Framework:

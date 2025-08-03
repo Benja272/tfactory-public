@@ -194,4 +194,4 @@ cython_debug/
 .cursorindexingignore
 
 test_cache/
-cache/
+*.parquet
