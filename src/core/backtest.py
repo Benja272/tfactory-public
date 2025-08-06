@@ -6,7 +6,7 @@ All inputs are treated as log returns, not raw prices.
 Commission costs are calculated based on estimated trade size as percentage of initial capital.
 """
 
-from typing import Dict, Any, Optional, Union, Callable
+from typing import Dict, Any, Optional, Union, Callable, List
 import pandas as pd
 import numpy as np
 
@@ -79,6 +79,45 @@ class Backtester:
     
     def run_backtest(
         self,
+        signals: Union[pd.Series, List[pd.Series]],
+        log_returns: pd.Series,
+        slippage: Optional[float] = None,
+        commission: Optional[float] = None,
+        commission_type: Optional[str] = None,
+    ) -> Union[BacktestResult, List[BacktestResult]]:
+        """
+        Enhanced backtest with batch processing capability working with logarithmic differences
+        
+        Args:
+            signals: Trading signals (single Series or List of Series)
+                    Each signal series: 1 for buy, -1 for sell, 0 for hold
+            log_returns: Log return series for the asset
+            slippage: Override default slippage (applied only at entry/exit points)
+            commission: Override default commission
+            commission_type: Override default commission type
+            
+        Returns:
+            BacktestResult (for single signals) or List[BacktestResult] (for batch signals)
+            
+        Usage Examples:
+            # Single backtest (original usage)
+            result = backtester.run_backtest(signals_series, log_returns)
+            
+            # Batch backtest (new vectorized usage)  
+            batch_results = backtester.run_backtest([signals1, signals2, ..., signalsN], log_returns)
+        """
+        # Handle both single signals and batch signals
+        if isinstance(signals, pd.Series):
+            # Single backtest - original behavior
+            return self._run_single_backtest(signals, log_returns, slippage, commission, commission_type)
+        elif isinstance(signals, list):
+            # Batch backtest - new vectorized behavior
+            return self._run_batch_backtest(signals, log_returns, slippage, commission, commission_type)
+        else:
+            raise ValueError(f"Unsupported signals type: {type(signals)}. Expected pd.Series or List[pd.Series]")
+    
+    def _run_single_backtest(
+        self,
         signals: pd.Series,
         log_returns: pd.Series,
         slippage: Optional[float] = None,
@@ -86,18 +125,7 @@ class Backtester:
         commission_type: Optional[str] = None,
     ) -> BacktestResult:
         """
-        Enhanced backtest working with logarithmic differences
-        
-        Args:
-            signals: Trading signals (1 for buy, -1 for sell, 0 for hold)
-            log_returns: Log return series for the asset
-            slippage: Override default slippage (applied only at entry/exit points)
-            commission: Override default commission
-            commission_type: Override default commission type
-            exit_logic: Optional custom exit logic function
-            
-        Returns:
-            BacktestResult with comprehensive backtest results
+        Single backtest implementation (original functionality)
         """
         # Use instance defaults if not provided
         slippage = slippage if slippage is not None else self.slippage
@@ -108,7 +136,6 @@ class Backtester:
         aligned_signals, aligned_log_returns = align_signals_and_prices(signals, log_returns)
         
         # Run enhanced backtest with dynamic stepping
-        # NOTE: Slippage is now applied directly at entry/exit points, not pre-processed
         if self.dynamic_stepping:
             results = self._dynamic_stepping_backtest(
                 aligned_signals, aligned_log_returns, commission_type, slippage
@@ -117,6 +144,405 @@ class Backtester:
             results = self._simple_backtest(aligned_signals, aligned_log_returns, commission, slippage)
         
         return results
+    
+    def _run_batch_backtest(
+        self,
+        signals_list: List[pd.Series],
+        log_returns: pd.Series,
+        slippage: Optional[float] = None,
+        commission: Optional[float] = None,
+        commission_type: Optional[str] = None,
+    ) -> List[BacktestResult]:
+        """
+        Vectorized batch backtest implementation for high-performance processing
+        
+        This implementation leverages NumPy vectorization to process multiple signal
+        series simultaneously, providing significant speedup for large parameter spaces.
+        
+        Args:
+            signals_list: List of signal series
+            log_returns: Log return series for the asset
+            slippage: Override default slippage
+            commission: Override default commission
+            commission_type: Override default commission type
+            
+        Returns:
+            List of BacktestResult objects (one per signal series)
+        """
+        n_signals = len(signals_list)
+        
+        # Use instance defaults if not provided
+        slippage = slippage if slippage is not None else self.slippage
+        commission = commission if commission is not None else self.commission
+        commission_type = commission_type if commission_type is not None else self.commission_type
+        
+        # Pre-calculate commission cost percentage
+        commission_cost_pct = self._calculate_commission_cost_percentage()
+        
+        # For small batches, use sequential processing (no vectorization overhead)
+        if n_signals <= 10:
+            return self._run_sequential_batch(
+                signals_list, log_returns, slippage, commission, commission_type, commission_cost_pct
+            )
+        
+        # For large batches, use vectorized processing
+        return self._run_vectorized_batch(
+            signals_list, log_returns, slippage, commission, commission_type, commission_cost_pct
+        )
+    
+    def _run_sequential_batch(
+        self,
+        signals_list: List[pd.Series],
+        log_returns: pd.Series,
+        slippage: float,
+        commission: float,
+        commission_type: str,
+        commission_cost_pct: float
+    ) -> List[BacktestResult]:
+        """Sequential batch processing for small batches (no vectorization overhead)"""
+        results = []
+        
+        for i, signal_series in enumerate(signals_list):
+            try:
+                result = self._run_single_backtest(
+                    signal_series, log_returns, slippage, commission, commission_type
+                )
+                results.append(result)
+                
+            except Exception as e:
+                print(f"Skipping backtest {i}: {e}")
+                results.append(self._create_empty_result(commission_type))
+        
+        return results
+    
+    def _run_vectorized_batch(
+        self,
+        signals_list: List[pd.Series],
+        log_returns: pd.Series,
+        slippage: float,
+        commission: float,
+        commission_type: str,
+        commission_cost_pct: float
+    ) -> List[BacktestResult]:
+        """
+        Vectorized batch processing for large batches - true vectorization!
+        
+        This method aligns all signals to a common index and processes them
+        simultaneously using NumPy operations for maximum performance.
+        """
+        try:
+            # Step 1: Align all signals to common index with log_returns
+            aligned_signals_matrix, aligned_log_returns = self._align_batch_signals(
+                signals_list, log_returns
+            )
+            
+            # Step 2: Vectorized backtest processing
+            if self.dynamic_stepping:
+                results = self._vectorized_dynamic_stepping_backtest(
+                    aligned_signals_matrix, aligned_log_returns, slippage, commission_cost_pct, commission_type
+                )
+            else:
+                results = self._vectorized_simple_backtest(
+                    aligned_signals_matrix, aligned_log_returns, slippage, commission_cost_pct, commission_type
+                )
+            
+            return results
+            
+        except Exception as e:
+            print(f"Vectorized batch processing failed: {e}, falling back to sequential")
+            # Fallback to sequential processing
+            return self._run_sequential_batch(
+                signals_list, log_returns, slippage, commission, commission_type, commission_cost_pct
+            )
+    
+    def _align_batch_signals(
+        self, 
+        signals_list: List[pd.Series], 
+        log_returns: pd.Series
+    ) -> tuple[np.ndarray, pd.Series]:
+        """
+        Align all signal series to a common index with log_returns for vectorized processing
+        
+        Returns:
+            tuple: (signals_matrix, aligned_log_returns)
+                - signals_matrix: 2D array (n_periods, n_signals) 
+                - aligned_log_returns: aligned log returns series
+        """
+        # Find common index across all signals and returns
+        common_index = log_returns.index
+        for signals in signals_list:
+            common_index = common_index.intersection(signals.index)
+        
+        if len(common_index) == 0:
+            raise ValueError("No common dates found between signals and log returns")
+        
+        # Align log returns to common index
+        aligned_log_returns = log_returns.loc[common_index].sort_index()
+        
+        # Create signals matrix: rows = time periods, columns = strategies
+        n_periods = len(common_index)
+        n_signals = len(signals_list)
+        signals_matrix = np.zeros((n_periods, n_signals))
+        
+        for i, signals in enumerate(signals_list):
+            aligned_signals = signals.reindex(common_index, fill_value=0.0).sort_index()
+            signals_matrix[:, i] = aligned_signals.values
+        
+        return signals_matrix, aligned_log_returns
+    
+    def _vectorized_dynamic_stepping_backtest(
+        self,
+        signals_matrix: np.ndarray,
+        log_returns: pd.Series,
+        slippage: float,
+        commission_cost_pct: float,
+        commission_type: str
+    ) -> List[BacktestResult]:
+        """
+        Vectorized dynamic stepping backtest - processes all strategies simultaneously!
+        
+        This is where the real performance gain comes from - instead of looping through
+        each strategy sequentially, we process all strategies in parallel using NumPy
+        vectorized operations.
+        """
+        n_periods, n_strategies = signals_matrix.shape
+        log_returns_array = log_returns.values
+        
+        # Initialize vectorized state arrays for all strategies
+        position_active = np.zeros(n_strategies, dtype=bool)  # Track active positions
+        entry_cumulative = np.zeros(n_strategies)  # Cumulative returns for each strategy
+        
+        # Store results for each strategy
+        all_trade_returns = [[] for _ in range(n_strategies)]
+        all_trades = [[] for _ in range(n_strategies)]
+        entry_dates = [None] * n_strategies
+        
+        # Vectorized processing: process all strategies simultaneously per time period
+        for t in range(n_periods):
+            current_date = log_returns.index[t]
+            current_signals = signals_matrix[t, :]  # All strategy signals for this period
+            current_log_return = log_returns_array[t]
+            
+            # Vectorized exit logic - find strategies with sell signals and active positions
+            exit_mask = (current_signals < 0) & position_active
+            exit_indices = np.where(exit_mask)[0]
+            
+            # Process exits for multiple strategies simultaneously
+            if len(exit_indices) > 0:
+                # Vectorized exit processing
+                exit_returns_with_slippage = current_log_return - slippage
+                trade_returns = entry_cumulative[exit_indices] + exit_returns_with_slippage
+                total_commission_pct = 2 * commission_cost_pct
+                net_trade_returns = trade_returns - total_commission_pct
+                
+                # Store results for each exiting strategy
+                for i, idx in enumerate(exit_indices):
+                    all_trade_returns[idx].append(net_trade_returns[i])
+                    all_trades[idx].append(Trade(
+                        entry_date=entry_dates[idx],
+                        exit_date=current_date,
+                        gross_trade_return=trade_returns[i],
+                        commission_cost_pct=total_commission_pct,
+                        slippage_cost=2 * slippage,
+                        net_trade_return=net_trade_returns[i]
+                    ))
+                
+                # Reset state for exited strategies
+                position_active[exit_indices] = False
+                entry_cumulative[exit_indices] = 0.0
+                for idx in exit_indices:
+                    entry_dates[idx] = None
+            
+            # Vectorized entry logic - find strategies with buy signals and no active positions
+            entry_mask = (current_signals > 0) & (~position_active)
+            entry_indices = np.where(entry_mask)[0]
+            
+            # Process entries for multiple strategies simultaneously
+            if len(entry_indices) > 0:
+                entry_return_with_slippage = current_log_return - slippage
+                entry_cumulative[entry_indices] = entry_return_with_slippage
+                position_active[entry_indices] = True
+                for idx in entry_indices:
+                    entry_dates[idx] = current_date
+            
+            # Vectorized position holding - accumulate returns for all active positions
+            holding_mask = position_active & (current_signals == 0)
+            if np.any(holding_mask):
+                entry_cumulative[holding_mask] += current_log_return
+        
+        # Close any remaining open positions
+        still_active = np.where(position_active)[0]
+        if len(still_active) > 0:
+            final_date = log_returns.index[-1]
+            final_return_with_slippage = -slippage
+            total_commission_pct = 2 * commission_cost_pct
+            final_trade_returns = entry_cumulative[still_active] + final_return_with_slippage - total_commission_pct
+            
+            for i, idx in enumerate(still_active):
+                all_trade_returns[idx].append(final_trade_returns[i])
+                all_trades[idx].append(Trade(
+                    entry_date=entry_dates[idx],
+                    exit_date=final_date,
+                    gross_trade_return=entry_cumulative[idx] + final_return_with_slippage,
+                    commission_cost_pct=total_commission_pct,
+                    slippage_cost=2 * slippage,
+                    net_trade_return=final_trade_returns[i]
+                ))
+        
+        # Convert results to BacktestResult objects
+        results = []
+        for i in range(n_strategies):
+            trade_returns_array = np.array(all_trade_returns[i])
+            total_return = np.sum(trade_returns_array) if len(trade_returns_array) > 0 else 0.0
+            cumulative_returns = np.cumsum(trade_returns_array) if len(trade_returns_array) > 0 else np.array([])
+            
+            results.append(BacktestResult(
+                total_return=total_return,
+                trade_returns=trade_returns_array,
+                cumulative_returns=cumulative_returns,
+                trades=all_trades[i],
+                num_trades=len(all_trades[i]),
+                total_commission_costs=len(all_trades[i]) * 2 * commission_cost_pct,
+                total_slippage_costs=len(all_trades[i]) * 2 * slippage,
+                commission_cost_per_trade_pct=2 * commission_cost_pct,
+                slippage_cost_per_trade=2 * slippage,
+                commission_type=commission_type,
+                dynamic_stepping_used=True,
+                pl_array=trade_returns_array
+            ))
+        
+        return results
+    
+    def _vectorized_simple_backtest(
+        self,
+        signals_matrix: np.ndarray,
+        log_returns: pd.Series,
+        slippage: float,
+        commission_cost_pct: float,
+        commission_type: str
+    ) -> List[BacktestResult]:
+        """
+        Vectorized simple backtest (without dynamic stepping) - processes all strategies simultaneously
+        """
+        n_periods, n_strategies = signals_matrix.shape
+        log_returns_array = log_returns.values
+        
+        # Initialize vectorized state arrays
+        position_active = np.zeros(n_strategies, dtype=bool)
+        entry_cumulative = np.zeros(n_strategies)
+        
+        # Store results
+        all_trade_returns = [[] for _ in range(n_strategies)]
+        all_trades = [[] for _ in range(n_strategies)]
+        entry_dates = [None] * n_strategies
+        
+        # Vectorized processing
+        for t in range(n_periods):
+            current_date = log_returns.index[t]
+            current_signals = signals_matrix[t, :]
+            current_log_return = log_returns_array[t]
+            
+            # Exit processing
+            exit_mask = (current_signals < 0) & position_active
+            exit_indices = np.where(exit_mask)[0]
+            
+            if len(exit_indices) > 0:
+                exit_return_with_slippage = current_log_return - slippage
+                trade_returns = entry_cumulative[exit_indices] + exit_return_with_slippage
+                total_commission_pct = 2 * commission_cost_pct
+                net_trade_returns = trade_returns - total_commission_pct
+                
+                for i, idx in enumerate(exit_indices):
+                    all_trade_returns[idx].append(net_trade_returns[i])
+                    all_trades[idx].append(Trade(
+                        entry_date=entry_dates[idx],
+                        exit_date=current_date,
+                        gross_trade_return=trade_returns[i],
+                        commission_cost_pct=total_commission_pct,
+                        slippage_cost=2 * slippage,
+                        net_trade_return=net_trade_returns[i]
+                    ))
+                
+                position_active[exit_indices] = False
+                entry_cumulative[exit_indices] = 0.0
+                for idx in exit_indices:
+                    entry_dates[idx] = None
+            
+            # Entry processing (allows overlapping trades - no dynamic stepping)
+            entry_mask = (current_signals > 0) & (~position_active)
+            entry_indices = np.where(entry_mask)[0]
+            
+            if len(entry_indices) > 0:
+                entry_return_with_slippage = current_log_return - slippage
+                entry_cumulative[entry_indices] = entry_return_with_slippage
+                position_active[entry_indices] = True
+                for idx in entry_indices:
+                    entry_dates[idx] = current_date
+            
+            # Holding positions
+            holding_mask = position_active
+            if np.any(holding_mask):
+                entry_cumulative[holding_mask] += current_log_return
+        
+        # Close remaining positions
+        still_active = np.where(position_active)[0]
+        if len(still_active) > 0:
+            final_date = log_returns.index[-1]
+            final_return_with_slippage = -slippage
+            total_commission_pct = 2 * commission_cost_pct
+            
+            for idx in still_active:
+                final_trade_return = entry_cumulative[idx] + final_return_with_slippage - total_commission_pct
+                all_trade_returns[idx].append(final_trade_return)
+                all_trades[idx].append(Trade(
+                    entry_date=entry_dates[idx],
+                    exit_date=final_date,
+                    gross_trade_return=entry_cumulative[idx] + final_return_with_slippage,
+                    commission_cost_pct=total_commission_pct,
+                    slippage_cost=2 * slippage,
+                    net_trade_return=final_trade_return
+                ))
+        
+        # Convert to BacktestResult objects
+        results = []
+        for i in range(n_strategies):
+            trade_returns_array = np.array(all_trade_returns[i])
+            total_return = np.sum(trade_returns_array) if len(trade_returns_array) > 0 else 0.0
+            cumulative_returns = np.cumsum(trade_returns_array) if len(trade_returns_array) > 0 else np.array([])
+            
+            results.append(BacktestResult(
+                total_return=total_return,
+                trade_returns=trade_returns_array,
+                cumulative_returns=cumulative_returns,
+                trades=all_trades[i],
+                num_trades=len(all_trades[i]),
+                total_commission_costs=len(all_trades[i]) * 2 * commission_cost_pct,
+                total_slippage_costs=len(all_trades[i]) * 2 * slippage,
+                commission_cost_per_trade_pct=2 * commission_cost_pct,
+                slippage_cost_per_trade=2 * slippage,
+                commission_type=commission_type,
+                dynamic_stepping_used=False,
+                pl_array=trade_returns_array
+            ))
+        
+        return results
+    
+    def _create_empty_result(self, commission_type: str) -> BacktestResult:
+        """Create empty backtest result for failed backtests"""
+        return BacktestResult(
+            total_return=0.0,
+            trade_returns=np.array([]),
+            cumulative_returns=np.array([]),
+            trades=[],
+            num_trades=0,
+            total_commission_costs=0.0,
+            total_slippage_costs=0.0,
+            commission_cost_per_trade_pct=0.0,
+            slippage_cost_per_trade=0.0,
+            commission_type=commission_type,
+            dynamic_stepping_used=self.dynamic_stepping,
+            pl_array=np.array([])
+        )
     
     def _dynamic_stepping_backtest(
         self,

@@ -14,10 +14,10 @@ import pytest
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
-from typing import Dict, Any
+from typing import Dict, Any, Optional, List
 
 from src.core.backtest import Backtester
-from src.preprocessing import compute_log_returns, create_ohlc_data
+from src.preprocessing import compute_log_returns, create_ohlc_data, align_signals_and_prices
 from src.core.result_types.backtest_results import BacktestResult, Trade
 
 
@@ -435,4 +435,338 @@ class TestBacktester:
                 
                 # Test mathematical consistency
                 calculated_total = np.sum(result.trade_returns) if len(result.trade_returns) > 0 else 0.0
-                assert abs(result.total_return - calculated_total) < 1e-12 
+                assert abs(result.total_return - calculated_total) < 1e-12
+
+
+# ================================================================================
+# SEQUENTIAL IMPLEMENTATION FOR VALIDATION (PHASE 4 VECTORIZATION)
+# ================================================================================
+
+def _run_backtest_sequential(
+    backtester: Backtester,
+    signals: pd.Series,
+    log_returns: pd.Series,
+    slippage: Optional[float] = None,
+    commission: Optional[float] = None,
+    commission_type: Optional[str] = None,
+) -> BacktestResult:
+    """
+    Sequential implementation of run_backtest for validation purposes.
+    
+    This is the original implementation moved here for validation against
+    the new batch-enabled version in Phase 4 vectorization.
+    """
+    # Use instance defaults if not provided
+    slippage = slippage if slippage is not None else backtester.slippage
+    commission = commission if commission is not None else backtester.commission
+    commission_type = commission_type if commission_type is not None else backtester.commission_type
+    
+    # Align signals and log returns
+    aligned_signals, aligned_log_returns = align_signals_and_prices(signals, log_returns)
+    
+    # Run enhanced backtest with dynamic stepping
+    if backtester.dynamic_stepping:
+        results = _dynamic_stepping_backtest_sequential(
+            backtester, aligned_signals, aligned_log_returns, commission_type, slippage
+        )
+    else:
+        results = _simple_backtest_sequential(
+            backtester, aligned_signals, aligned_log_returns, commission, slippage
+        )
+    
+    return results
+
+
+def _dynamic_stepping_backtest_sequential(
+    backtester: Backtester,
+    signals: pd.Series,
+    log_returns: pd.Series,
+    commission_type: str,
+    slippage: float
+) -> BacktestResult:
+    """Sequential dynamic stepping backtest implementation for validation."""
+    position_active = False
+    
+    trade_returns = []
+    trades = []
+    
+    entry_date = None
+    entry_cumulative = 0.0
+    
+    # Calculate commission cost percentage once
+    commission_cost_pct = backtester._calculate_commission_cost_percentage()
+    
+    for current_date, current_log_return in log_returns.items():
+        current_signal = signals.get(current_date, 0.0)
+        
+        # Exit logic (close position) - always processed immediately
+        if current_signal < 0 and position_active:
+            # Apply slippage to exit return (slippage cost reduces the exit return)
+            exit_return_with_slippage = current_log_return - slippage
+            
+            # Calculate trade return including current period with slippage
+            trade_return = entry_cumulative + exit_return_with_slippage
+            
+            # Apply commission cost as percentage reduction (roundtrip = entry + exit)
+            total_commission_pct = 2 * commission_cost_pct  # Entry + Exit
+            net_trade_return = trade_return - total_commission_pct
+            
+            trade_returns.append(net_trade_return)
+            
+            trades.append(Trade(
+                entry_date=entry_date,  # type: ignore
+                exit_date=current_date,  # type: ignore
+                gross_trade_return=trade_return,
+                commission_cost_pct=total_commission_pct,
+                slippage_cost=2 * slippage,  # Entry + Exit slippage
+                net_trade_return=net_trade_return
+            ))
+            
+            position_active = False
+            entry_cumulative = 0.0
+            entry_date = None
+        
+        # Entry logic (open position) - only if no position is active
+        elif current_signal > 0 and not position_active:
+            # Apply slippage to entry return (slippage cost reduces the entry return)
+            entry_return_with_slippage = current_log_return - slippage
+            
+            # Start accumulating returns with slippage applied to entry
+            entry_cumulative = entry_return_with_slippage
+            position_active = True
+            entry_date = current_date
+        
+        # Continue holding position - accumulate returns with NO additional costs
+        elif position_active:
+            # Accumulate returns while holding position (no slippage or commission during holding)
+            entry_cumulative += current_log_return
+    
+    # Close any remaining position at the end
+    if position_active:
+        final_date = log_returns.index[-1]
+        
+        # Apply slippage to final exit (market close)
+        final_return_with_slippage = -slippage  # Only exit slippage, no market return
+        
+        # Apply commission cost
+        total_commission_pct = 2 * commission_cost_pct  # Entry + Exit
+        final_trade_return = entry_cumulative + final_return_with_slippage - total_commission_pct
+        
+        trade_returns.append(final_trade_return)
+        
+        trades.append(Trade(
+            entry_date=entry_date,  # type: ignore
+            exit_date=final_date,  # type: ignore
+            gross_trade_return=entry_cumulative + final_return_with_slippage,
+            commission_cost_pct=total_commission_pct,
+            slippage_cost=2 * slippage,  # Entry + Exit slippage
+            net_trade_return=final_trade_return
+        ))
+    
+    # Calculate performance metrics
+    trade_returns_array = np.array(trade_returns)
+    total_return = np.sum(trade_returns_array) if len(trade_returns_array) > 0 else 0.0
+    cumulative_returns = np.cumsum(trade_returns_array) if len(trade_returns_array) > 0 else np.array([])
+    total_commission_costs = len(trades) * 2 * commission_cost_pct  # Total commission percentage
+    total_slippage_costs = len(trades) * 2 * slippage  # Total slippage costs
+    
+    return BacktestResult(
+        total_return=total_return,
+        trade_returns=trade_returns_array,
+        cumulative_returns=cumulative_returns,
+        trades=trades,
+        num_trades=len(trades),
+        total_commission_costs=total_commission_costs,
+        total_slippage_costs=total_slippage_costs,
+        commission_cost_per_trade_pct=2 * commission_cost_pct,
+        slippage_cost_per_trade=2 * slippage,
+        commission_type=commission_type,
+        dynamic_stepping_used=True,
+        pl_array=trade_returns_array  # For LSM compatibility
+    )
+
+
+def _simple_backtest_sequential(
+    backtester: Backtester,
+    signals: pd.Series,
+    log_returns: pd.Series,
+    commission: float,
+    slippage: float
+) -> BacktestResult:
+    """Sequential simple backtest implementation for validation."""
+    position_active = False
+    
+    trade_returns = []
+    trades = []
+    
+    entry_date = None
+    entry_cumulative = 0.0
+    
+    # Calculate commission cost percentage once
+    commission_cost_pct = backtester._calculate_commission_cost_percentage()
+
+    for date in log_returns.index:
+        signal = signals.get(date, 0.0)
+        current_log_return = log_returns.at[date]
+
+        # Exit/Sell event (close position)
+        if signal < 0 and position_active:
+            # Apply slippage to exit return
+            exit_return_with_slippage = current_log_return - slippage
+            
+            # Complete the trade
+            trade_return = entry_cumulative + exit_return_with_slippage
+            
+            # Apply commission cost (roundtrip)
+            total_commission_pct = 2 * commission_cost_pct
+            net_trade_return = trade_return - total_commission_pct
+            
+            trade_returns.append(net_trade_return)
+            
+            trades.append(Trade(
+                entry_date=entry_date,  # type: ignore
+                exit_date=date,  # type: ignore
+                gross_trade_return=trade_return,
+                commission_cost_pct=total_commission_pct,
+                slippage_cost=2 * slippage,  # Entry + Exit slippage
+                net_trade_return=net_trade_return
+            ))
+            
+            position_active = False
+            entry_cumulative = 0.0
+            entry_date = None
+
+        # Entry/Buy event (open position) 
+        elif signal > 0 and not position_active:
+            # Apply slippage to entry return
+            entry_return_with_slippage = current_log_return - slippage
+            
+            # Start new position
+            entry_cumulative = entry_return_with_slippage
+            position_active = True
+            entry_date = date
+
+        # Continue holding position
+        elif position_active:
+            # Accumulate returns while holding position (no slippage during holding)
+            entry_cumulative += current_log_return
+        else:
+            # No position
+            pass
+
+    # If position is still open, close it
+    if position_active:
+        # Apply slippage to final exit
+        final_return_with_slippage = -slippage  # Only exit slippage, no market return
+        
+        total_commission_pct = 2 * commission_cost_pct
+        final_trade_return = entry_cumulative + final_return_with_slippage - total_commission_pct
+        trade_returns.append(final_trade_return)
+        
+        trades.append(Trade(
+            entry_date=entry_date,  # type: ignore
+            exit_date=log_returns.index[-1],  # type: ignore
+            gross_trade_return=entry_cumulative + final_return_with_slippage,
+            commission_cost_pct=total_commission_pct,
+            slippage_cost=2 * slippage,  # Entry + Exit slippage
+            net_trade_return=final_trade_return
+        ))
+
+    # Calculate results
+    trade_returns_array = np.array(trade_returns)
+    cumulative_returns = np.cumsum(trade_returns_array)
+    total_return = np.sum(trade_returns_array) if len(trade_returns_array) > 0 else 0.0
+    total_slippage_costs = len(trades) * 2 * slippage  # Total slippage costs
+    
+    return BacktestResult(
+        total_return=total_return,
+        trade_returns=trade_returns_array,
+        cumulative_returns=cumulative_returns,
+        trades=trades,
+        num_trades=len(trades),
+        total_commission_costs=len(trades) * 2 * commission_cost_pct,
+        total_slippage_costs=total_slippage_costs,
+        commission_cost_per_trade_pct=2 * commission_cost_pct,
+        slippage_cost_per_trade=2 * slippage,
+        commission_type=backtester.commission_type,
+        dynamic_stepping_used=False,
+        pl_array=trade_returns_array  # For LSM compatibility
+    )
+
+
+# ================================================================================
+# PHASE 4 VECTORIZATION VALIDATION TESTS
+# ================================================================================
+
+class TestBatchBacktestVectorization:
+    """Test suite for Phase 4 vectorized batch backtesting."""
+    
+    def setup_method(self):
+        """Set up test data for batch backtest validation."""
+        np.random.seed(42)
+        
+        # Create test data
+        dates = pd.date_range('2024-01-01', periods=50, freq='D')
+        base_prices = np.linspace(100.0, 120.0, len(dates))
+        noise = np.random.normal(0, 0.5, len(dates))
+        prices = base_prices + noise
+        
+        # Create OHLC data
+        self.test_data = pd.DataFrame({
+            'Open': prices * (1 + np.random.normal(0, 0.001, len(dates))),
+            'High': prices * (1 + np.abs(np.random.normal(0, 0.002, len(dates)))),
+            'Low': prices * (1 - np.abs(np.random.normal(0, 0.002, len(dates)))),
+            'Close': prices,
+            'Volume': np.random.randint(1000, 10000, len(dates))
+        }, index=dates)
+        
+        # Calculate log returns
+        self.log_returns = compute_log_returns(self.test_data['Close'])
+        
+        # Create multiple signal series for batch testing
+        self.signal_series_list = []
+        
+        # Signal 1: Simple alternating pattern
+        signals1 = pd.Series([1, 0, 0, -1, 0, 1, 0, 0, -1, 0] + [0] * 40, index=dates)
+        self.signal_series_list.append(signals1)
+        
+        # Signal 2: Different pattern
+        signals2 = pd.Series([0, 1, 0, 0, -1, 0, 0, 1, 0, -1] + [0] * 40, index=dates)
+        self.signal_series_list.append(signals2)
+        
+        # Signal 3: More frequent trading
+        signals3 = pd.Series([1, -1, 1, -1, 0, 0, 1, -1, 0, 0] + [0] * 40, index=dates)
+        self.signal_series_list.append(signals3)
+        
+        # Standard backtester
+        self.backtester = Backtester(
+            initial_capital=10000.0,
+            slippage=0.001,
+            commission=0.001,
+            commission_type='percentage',
+            dynamic_stepping=True
+        )
+    
+    def test_single_vs_batch_interface_compatibility(self):
+        """Test that single backtest interface still works with batch-enabled backtester."""
+        # Test single signal (original interface)
+        single_result = self.backtester.run_backtest(
+            self.signal_series_list[0], 
+            self.log_returns
+        )
+        
+        # Should return BacktestResult, not List[BacktestResult]
+        assert isinstance(single_result, BacktestResult)
+        assert hasattr(single_result, 'total_return')
+        assert hasattr(single_result, 'num_trades')
+        
+        # Test batch signals (new interface)
+        batch_results = self.backtester.run_backtest(
+            self.signal_series_list, 
+            self.log_returns
+        )
+        
+        # Should return List[BacktestResult]
+        assert isinstance(batch_results, list)
+        assert len(batch_results) == len(self.signal_series_list)
+        assert all(isinstance(result, BacktestResult) for result in batch_results) 

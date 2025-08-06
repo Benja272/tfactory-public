@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from ..preprocessing import OHLCData
+from ..logger_instance import validation_logger
 
 import cupy as cp
 
@@ -317,8 +318,8 @@ class MonteCarloEngine:
                 
                 permuted_datasets.append(permuted_ohlc)
             
-            if batch_end % 50 == 0:
-                print(f"   Batch progress: {batch_end}/{n_permutations} permutations completed")
+            if batch_end % 100 == 0:  # Less frequent updates
+                validation_logger.log_progress(f"Permutation progress: {batch_end}/{n_permutations} completed")
         
         return permuted_datasets
     

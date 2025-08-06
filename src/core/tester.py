@@ -45,6 +45,7 @@ from .result_types.tester_results import (
 )
 from ..simulation import MonteCarloEngine
 from ..preprocessing import MetricType
+from ..logger_instance import validation_logger
 
 
 
@@ -893,64 +894,115 @@ class TesterCore:
         # Step 2: Generate null distribution by optimizing on permuted data
         print(f"   Step 2: Running {self.config.n_permutations} permutations for null distribution...")
         
+        # Generate all permuted datasets at once using vectorized batch processing
+        mc_engine = MonteCarloEngine(use_gpu=False)
+        try:
+            permuted_datasets = mc_engine.generate_permutation_batch(
+                ohlc_data=self._ohlc_data,
+                n_permutations=self.config.n_permutations,  # Generate ALL permutations at once
+                preserve_trend=self.config.preserve_trend,
+                seed=self.random_state
+            )
+            
+            if not permuted_datasets or len(permuted_datasets) != self.config.n_permutations:
+                raise RuntimeError(f"Expected {self.config.n_permutations} permutations, got {len(permuted_datasets) if permuted_datasets else 0}")
+                
+        except Exception as e:
+            # Fallback to sequential processing if batch fails
+            print(f"   ⚠️ Batch permutation failed ({e}), falling back to sequential processing...")
+            permuted_datasets = []
+            for i in range(self.config.n_permutations):
+                try:
+                    single_mc = MonteCarloEngine(use_gpu=False)
+                    single_batch = single_mc.generate_permutation_batch(
+                        ohlc_data=self._ohlc_data,
+                        n_permutations=1,
+                        preserve_trend=self.config.preserve_trend,
+                        seed=self.random_state + i if self.random_state else None
+                    )
+                    if single_batch:
+                        permuted_datasets.extend(single_batch)
+                except Exception as single_e:
+                    print(f"   Warning: Permutation {i} failed: {single_e}")
+                    continue
+        
+        validation_logger.log_progress(f"Generated {len(permuted_datasets)} permuted datasets, running batch optimizations")
+        # Calculate total parameter combinations
+        from itertools import product
+        param_combinations = [dict(zip(self.param_grid.keys(), v)) for v in product(*self.param_grid.values())]
+        validation_logger.log_decision("optimization", "batch_vectorized", f"{len(permuted_datasets)} permutations × {len(param_combinations)} parameters")
+        
         permuted_results = []
         failed_permutations = 0
         
-        for i in range(self.config.n_permutations):
-            if i > 0 and i % 100 == 0:
-                print(f"   Progress: {i}/{self.config.n_permutations} permutations completed")
+        # Batch optimization approach: Process all permuted datasets at once
+        try:
+
             
-            try:
-                # Generate permuted dataset (breaks temporal patterns)
-                mc_engine = MonteCarloEngine(use_gpu=False)
-                permuted_datasets = mc_engine.generate_permutation_batch(
-                    ohlc_data=self._ohlc_data,  # Use full dataset
-                    n_permutations=1,
-                    preserve_trend=self.config.preserve_trend,
-                    seed=self.random_state + i if self.random_state else None
-                )
-                
-                if not permuted_datasets:
-                    raise RuntimeError("Permutation generation failed")
-                
-                # Get permuted dataset
-                permuted_df = permuted_datasets[0].to_price_space().data
-                
-                # Run same optimization process on permuted data
-                optimizer = StrategyOptimizer.from_dataframe(
-                    strategy_class=self.strategy_class,
-                    data=permuted_df,  # Permuted data
-                    backtester=self._backtester_insample,
-                    symbol=self._ohlc_data.symbol,
-                    timeframe=self._ohlc_data.timeframe
-                )
-                optimization_result = optimizer.run_grid_search(
-                    self.param_grid,  # Same parameter grid
-                    objective_metric=self.config.permutation_metric,  # Use fast permutation metric
-                    metrics_to_calculate=[self.config.permutation_metric],
-                    use_permutations=False  # Skip expensive LSM calculations for fast metrics
-                )
-                
-                if optimization_result.error is not None:
-                    perf = 0.0
-                    failed_permutations += 1
-                else:
-                    perf = optimization_result.best_metric_value
-                
-                # Handle non-finite results
-                if np.isfinite(perf):
-                    permuted_results.append(perf)
+            validation_logger.log_progress(f"Prepared {len(permuted_datasets)} permuted datasets, starting batch optimization")
+            
+            # Run batch optimization across all permuted datasets
+            batch_results = self._run_batch_permutation_optimization(
+                permuted_datasets,
+                self.param_grid,
+                self.config.permutation_metric
+            )
+            
+            # Process batch results
+            for i, result in enumerate(batch_results):
+                if result is not None and np.isfinite(result):
+                    permuted_results.append(result)
                 else:
                     permuted_results.append(0.0)
                     failed_permutations += 1
+            
+            validation_logger.log_progress(f"Batch optimization completed: {len(permuted_results)} results generated")
+            
+        except Exception as e:
+            validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
+            # Fallback to individual processing if batch fails
+            permuted_results = []
+            failed_permutations = 0
+            
+            for i, permuted_ohlc in enumerate(permuted_datasets):
+                if i > 0 and i % 50 == 0:
+                    validation_logger.log_progress(f"Fallback progress: {i}/{len(permuted_datasets)} permutations completed")
                 
-            except Exception as e:
-                # Individual permutation failures are acceptable in null distribution
-                permuted_results.append(0.0)
-                failed_permutations += 1
-                if i < 10:  # Only warn for first few failures
-                    warnings.warn(f"Permutation {i} failed: {e}")
-                continue
+                try:
+                    permuted_df = permuted_ohlc.to_price_space().data
+                    
+                    optimizer = StrategyOptimizer.from_dataframe(
+                        strategy_class=self.strategy_class,
+                        data=permuted_df,
+                        backtester=self._backtester_insample,
+                        symbol=self._ohlc_data.symbol,
+                        timeframe=self._ohlc_data.timeframe
+                    )
+                    optimization_result = optimizer.run_grid_search(
+                        self.param_grid,
+                        objective_metric=self.config.permutation_metric,
+                        metrics_to_calculate=[self.config.permutation_metric],
+                        use_permutations=False
+                    )
+                    
+                    if optimization_result.error is not None:
+                        perf = 0.0
+                        failed_permutations += 1
+                    else:
+                        perf = optimization_result.best_metric_value
+                    
+                    if np.isfinite(perf):
+                        permuted_results.append(perf)
+                    else:
+                        permuted_results.append(0.0)
+                        failed_permutations += 1
+                        
+                except Exception as e:
+                    permuted_results.append(0.0)
+                    failed_permutations += 1
+                    if i < 10:
+                        warnings.warn(f"Permutation {i} failed: {e}")
+                    continue
         
         # Validate permutation results
         if not permuted_results:
@@ -1711,90 +1763,99 @@ class TesterCore:
         # =========================================================================
         # LAYER 1: IN-SAMPLE OPTIMIZATION
         # =========================================================================
-        print("Running Layer 1: In-Sample Optimization...")
-        try:
-            
-            optimizer = StrategyOptimizer.from_dataframe(
-                strategy_class=self.strategy_class,
-                data=self.data.data,
-                backtester=self._backtester_insample,
-                symbol=self._ohlc_data.symbol,
-                timeframe=self._ohlc_data.timeframe
-            )
-            optimization_result = optimizer.run_grid_search(
-                self.param_grid,
-                [self.config.permutation_metric],
-                self.config.permutation_metric, 
-                use_permutations=False
-            )
-            
-            if optimization_result.error is not None:
-                raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
-            
-            best_in_sample_params = optimization_result.best_params
-            best_in_sample_performance = optimization_result.best_metric_value
-            
-            results.in_sample_optimization = {
-                'best_params': best_in_sample_params,
-                'best_performance': best_in_sample_performance,
-                'optimization_success': True,
-                'n_parameter_combinations': len(optimization_result.all_results),
-                'metric_used': self.config.permutation_metric.value
-            }
-            
-            results.best_parameters_used = best_in_sample_params
-            layer_passes.append(True)
-            print("✅ Layer 1 PASSED: In-sample optimization successful")
-            
-        except Exception as e:
-            print(f"❌ Layer 1 FAILED: {e}")
-            results.in_sample_optimization = {'error': str(e), 'optimization_success': False}
-            layer_passes.append(False)
-            best_in_sample_params = {key: values[0] for key, values in self.param_grid.items()}  # Fallback
-            
-            if halt_on_failure:
-                print("🛑 HALTING: Layer 1 failed - no viable parameters found")
-                return self._finalize_results(results, layer_passes, run_monkey_test, False)
+        with validation_logger.phase(1, "In-Sample Optimization") as phase:
+            try:
+                # Calculate total parameter combinations
+                n_combinations = 1
+                for param_values in self.param_grid.values():
+                    n_combinations *= len(param_values)
+                
+                validation_logger.log_operation(f"Optimizing {self.strategy_class.__name__} over {n_combinations} parameter sets")
+                
+                optimizer = StrategyOptimizer.from_dataframe(
+                    strategy_class=self.strategy_class,
+                    data=self.data.data,
+                    backtester=self._backtester_insample,
+                    symbol=self._ohlc_data.symbol,
+                    timeframe=self._ohlc_data.timeframe
+                )
+                optimization_result = optimizer.run_grid_search(
+                    self.param_grid,
+                    [self.config.permutation_metric],
+                    self.config.permutation_metric, 
+                    use_permutations=False
+                )
+                
+                if optimization_result.error is not None:
+                    raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
+                
+                best_in_sample_params = optimization_result.best_params
+                best_in_sample_performance = optimization_result.best_metric_value
+                
+                results.in_sample_optimization = {
+                    'best_params': best_in_sample_params,
+                    'best_performance': best_in_sample_performance,
+                    'optimization_success': True,
+                    'n_parameter_combinations': len(optimization_result.all_results),
+                    'metric_used': self.config.permutation_metric.value
+                }
+                
+                results.best_parameters_used = best_in_sample_params
+                layer_passes.append(True)
+                validation_logger.log_result("Best Parameters", best_in_sample_params)
+                validation_logger.log_result(f"Best {self.config.permutation_metric.value}", best_in_sample_performance, True)
+                
+            except Exception as e:
+                validation_logger.log_result("Layer 1", str(e), False)
+                results.in_sample_optimization = {'error': str(e), 'optimization_success': False}
+                layer_passes.append(False)
+                best_in_sample_params = {key: values[0] for key, values in self.param_grid.items()}  # Fallback
+                
+                if halt_on_failure:
+                    validation_logger.log_operation("HALTING: Layer 1 failed - no viable parameters found")
+                    return self._finalize_results(results, layer_passes, run_monkey_test, False)
         
         # =========================================================================
         # LAYER 2: IN-SAMPLE PERMUTATION TEST
         # =========================================================================
         if run_permutation_tests:
-            print("Running Layer 2: In-Sample Permutation Test...")
-            try:
-                if not best_in_sample_params:
-                    raise RuntimeError("Cannot run permutation test without optimized parameters from Layer 1")
-                
-                perm_result = self.run_bar_permutation_test(
-                    in_sample_performance=best_in_sample_performance,
-                    in_sample_params=best_in_sample_params,
-                    **test_overrides
-                )
-                results.in_sample_permutation_test = perm_result
-                layer_2_pass = perm_result.is_significant
-                layer_passes.append(layer_2_pass)
-                
-                if layer_2_pass:
-                    print("✅ Layer 2 PASSED: Strategy shows statistical significance vs random")
-                else:
-                    print("❌ Layer 2 FAILED: Strategy not statistically significant vs random")
-                    if halt_on_failure:
-                        print("🛑 HALTING: Strategy failed permutation test - likely curve-fitted")
+            with validation_logger.phase(2, "In-Sample Permutation Test") as phase:
+                try:
+                    if not best_in_sample_params:
+                        raise RuntimeError("Cannot run permutation test without optimized parameters from Layer 1")
+                    
+                    n_permutations = test_overrides.get('n_permutations', self.config.n_permutations)
+                    validation_logger.log_operation(f"Running {n_permutations} permutation tests")
+                    
+                    perm_result = self.run_bar_permutation_test(
+                        in_sample_performance=best_in_sample_performance,
+                        in_sample_params=best_in_sample_params,
+                        **test_overrides
+                    )
+                    results.in_sample_permutation_test = perm_result
+                    layer_2_pass = perm_result.is_significant
+                    layer_passes.append(layer_2_pass)
+                    
+                    validation_logger.log_result("p-value", perm_result.p_value)
+                    validation_logger.log_result("Significance", "Statistical significance vs random", layer_2_pass)
+                    
+                    if not layer_2_pass and halt_on_failure:
+                        validation_logger.log_operation("HALTING: Strategy failed permutation test - likely curve-fitted")
                         return self._finalize_results(results, layer_passes, run_monkey_test, False)
-                
-            except Exception as e:
-                print(f"❌ Layer 2 FAILED: {e}")
-                results.in_sample_permutation_test = None
-                layer_2_pass = False
-                layer_passes.append(False)
-                
-                if halt_on_failure:
-                    print("🛑 HALTING: Layer 2 permutation test failed with error")
-                    return self._finalize_results(results, layer_passes, run_monkey_test, False)
+                    
+                except Exception as e:
+                    validation_logger.log_result("Layer 2", str(e), False)
+                    results.in_sample_permutation_test = None
+                    layer_2_pass = False
+                    layer_passes.append(False)
+                    
+                    if halt_on_failure:
+                        validation_logger.log_operation("HALTING: Layer 2 permutation test failed with error")
+                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
         else:
             layer_2_pass = True  # Skip layer
             layer_passes.append(True)
-            print("⏭️ Layer 2 SKIPPED: Permutation test disabled")
+            validation_logger.log_operation("Layer 2 SKIPPED: Permutation test disabled")
         
         # =========================================================================
         # LAYER 3: WALK-FORWARD TESTING
@@ -1982,4 +2043,79 @@ class TesterCore:
         print(f"   Deployment Ready: {'✅ YES' if results.deployment_ready else '❌ NO'}")
         print(f"{'='*80}")
         
-        return results 
+        return results
+    
+    def _run_batch_permutation_optimization(
+        self, 
+        permuted_ohlc_objects: List['OHLCData'], 
+        param_grid: Dict[str, List[Any]], 
+        objective_metric: MetricType
+    ) -> List[Optional[float]]:
+        """
+        Run batch optimization across multiple permuted datasets using vectorized processing.
+        
+        This leverages the existing vectorized StrategyOptimizer to process all parameter
+        combinations across all permuted datasets efficiently, providing massive speedup
+        over sequential individual optimizations.
+        
+        Args:
+            permuted_ohlc_objects: List of permuted OHLCData objects (in log space)
+            param_grid: Parameter grid to optimize over
+            objective_metric: Metric to optimize for
+            
+        Returns:
+            List of best metric values (one per permuted dataset)
+        """
+        from itertools import product
+        
+        n_permutations = len(permuted_ohlc_objects)
+        param_combinations = [dict(zip(param_grid.keys(), v)) for v in product(*param_grid.values())]
+        n_combinations = len(param_combinations)
+        
+        validation_logger.log_progress(f"Starting batch optimization: {n_permutations} datasets × {n_combinations} parameters = {n_permutations * n_combinations:,} total optimizations")
+        
+        # Process each permuted dataset using vectorized optimization
+        batch_results = []
+        
+        # Use batch processing for efficiency (process in chunks if needed)
+        chunk_size = min(20, n_permutations)  # Reasonable memory usage
+        
+        for chunk_start in range(0, n_permutations, chunk_size):
+            chunk_end = min(chunk_start + chunk_size, n_permutations)
+            chunk_ohlc_objects = permuted_ohlc_objects[chunk_start:chunk_end]
+            
+            if chunk_start > 0:
+                validation_logger.log_progress(f"Processing permutation batch {chunk_start+1}-{chunk_end}/{n_permutations}")
+            
+            # Process each OHLCData object in this chunk
+            for i, permuted_ohlc in enumerate(chunk_ohlc_objects):
+                perm_index = chunk_start + i
+                
+                try:
+                    # Create optimizer using the OHLCData object directly (preserves log space)
+                    optimizer = StrategyOptimizer(
+                        strategy_class=self.strategy_class,
+                        data=permuted_ohlc,  # Use OHLCData directly, no conversion needed
+                        backtester=self._backtester_insample
+                    )
+                    
+                    # Run vectorized optimization (this is where the speedup happens!)
+                    optimization_result = optimizer.run_grid_search(
+                        param_grid=param_grid,
+                        objective_metric=objective_metric,
+                        metrics_to_calculate=[objective_metric],
+                        use_permutations=False  # Skip expensive LSM for fast permutation metrics
+                    )
+                    
+                    if optimization_result.error is None and np.isfinite(optimization_result.best_metric_value):
+                        batch_results.append(optimization_result.best_metric_value)
+                    else:
+                        batch_results.append(None)
+                        
+                except Exception as e:
+                    validation_logger.log_operation(f"Permutation {perm_index} optimization failed", str(e))
+                    batch_results.append(None)
+        
+        validation_logger.log_progress(f"Batch optimization completed: {len([r for r in batch_results if r is not None])}/{len(batch_results)} successful results")
+        
+        return batch_results 

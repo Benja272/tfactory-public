@@ -211,8 +211,8 @@ def max_drawdown(
     # Use vince_drawdown_risk to get permutation-based drawdown distribution
     from .position_sizing import vince_drawdown_risk
     
-    vince_result = vince_drawdown_risk(
-        log_returns_array=log_returns_array,
+    [vince_result] = vince_drawdown_risk(
+        log_returns_array=[log_returns_array],
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
@@ -472,7 +472,7 @@ def compute_portfolio_lsm_metrics(
     )
     
     if use_car:
-        vince_result = vince_drawdown_risk(
+        [vince_result] = vince_drawdown_risk(
             log_returns_array=portfolio_log_returns, 
             confidence=car_confidence,
             returns=True,  # Log returns, not P&L values
@@ -715,8 +715,8 @@ def calculate_max_drawdown_from_returns(
         # For simple returns, also use as returns
         use_returns = True
     
-    vince_result = vince_drawdown_risk(
-        log_returns_array=returns_array,
+    [vince_result] = vince_drawdown_risk(
+        log_returns_array=[returns_array],
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
@@ -757,7 +757,7 @@ def calculate_performance_metrics(
     Returns:
         Performance metric value
     """
-    if metric == 'romad':
+    if metric == MetricType.ROMAD:
         return calculate_romad_from_returns(
             returns, 
             return_type, 
@@ -767,11 +767,11 @@ def calculate_performance_metrics(
             periods_per_year=periods_per_year,
             ruin_threshold=ruin_threshold
         )
-    elif metric == 'sharpe':
+    elif metric == MetricType.SHARPE_RATIO:
         return calculate_sharpe_from_returns(returns, risk_free_rate)
-    elif metric == 'total_return':
+    elif metric == MetricType.TOTAL_RETURN:
         return calculate_total_return_from_returns(returns, return_type)
-    elif metric == 'max_drawdown':
+    elif metric == MetricType.MAX_DRAWDOWN:
         return calculate_max_drawdown_from_returns(
             returns, 
             return_type, 
@@ -782,5 +782,5 @@ def calculate_performance_metrics(
             ruin_threshold=ruin_threshold
         )
     else:
-        # Default to total return
-        return calculate_total_return_from_returns(returns, return_type) 
+        # Fallback for unknown metrics
+        raise ValueError(f"Unknown metric type: {metric}. Available metrics: {list(MetricType)}") 

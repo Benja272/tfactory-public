@@ -1,0 +1,33 @@
+{
+  "name": "CVX RSI Range",
+  "description": "RSI-based range trading strategy for CVX with frequency filtering to detect ranging market conditions",
+  "color": "#e74c3c",
+  "parameters": {
+    "rsi_period": 14,
+    "openness": 5,
+    "frequency_lookback": 50,
+    "min_frequency": 3,
+    "max_frequency": 8
+  },
+  "optimization_grid": {
+    "rsi_period": [10, 12, 14, 16, 20],
+    "openness": [2, 4, 5, 7, 10],
+    "frequency_lookback": [30, 40, 50, 60, 75],
+    "min_frequency": [2, 3, 4],
+    "max_frequency": [6, 8, 10, 12]
+  },
+  "validation_config": {
+    "symbol": "CVX",
+    "days_history": 730,
+    "permutation_tests": 1000,
+    "bootstrap_samples": 500,
+    "position_sizing_tests": 50
+  },
+  "strategy_info": {
+    "asset_class": "equity",
+    "market_condition": "ranging",
+    "time_horizon": "short_to_medium",
+    "risk_level": "medium",
+    "indicator_type": "momentum_oscillator"
+  }
+}

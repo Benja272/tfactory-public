@@ -43,6 +43,20 @@ python cache/tools/cache_cleaner.py --max-age-days 7
 python cache/tools/cache_cleaner.py --full-clean
 ```
 
+### Custom Strategy Development and Validation
+```bash
+# Validate specific custom strategy
+python src/scripts/strategy_validation_analysis.py --strategy custom --custom-strategy cvx_rsi_range --symbol CVX
+
+# Validate all custom strategies
+python src/scripts/strategy_validation_analysis.py --strategy custom
+
+# Validate all strategies (default + custom)
+python src/scripts/strategy_validation_analysis.py --strategy all
+
+# Reports are generated in: strategies/[strategy_name]/reports/
+```
+
 
 
 
@@ -77,6 +91,16 @@ tfactory/
 ├── test_cache/                         # Test data cache
 ├── test_outputs/                       # Generated test reports and screenshots
 ├── venv/                              # Python virtual environment
+├── strategies/                         # Custom strategy implementations
+│   └── [strategy_name]/               # Individual strategy folders
+│       ├── strategy/                  # Strategy implementation files
+│       │   └── *.py                   # Strategy class files
+│       ├── config/                    # Strategy configuration
+│       │   ├── strategy_config.json   # Strategy parameters and metadata
+│       │   └── validation_config.json # Validation settings
+│       └── reports/                   # Generated validation reports
+│           ├── *.html                 # HTML reports (ignored by git)
+│           └── *.json                 # JSON summaries (ignored by git)
 │
 ├── src/                               # Main source code
 │   ├── preprocessing.py               # Core OHLC data management

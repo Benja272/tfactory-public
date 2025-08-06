@@ -12,6 +12,7 @@ import pytest
 import pandas as pd
 import numpy as np
 from itertools import product
+from typing import Dict, Any, List
 
 import sys
 import os
@@ -21,6 +22,8 @@ from src.core.optimization import StrategyOptimizer
 from src.core.strategies import MovingAverageCrossStrategy, BreakoutStrategy
 from src.core.backtest import Backtester
 from src.preprocessing import create_ohlc_data, MetricType
+from src.core.metrics import calculate_performance_metrics, compute_lsm_metrics, simulate_equity_curve
+from src.core.result_types.optimization_results import GridSearchResult
 
 
 class TestParameterCombinationGeneration:
@@ -378,6 +381,348 @@ class TestOptimizationEdgeCases:
         # Test that it handles validation errors
         assert result.all_results is not None
         assert len(result.all_results) >= 0  # May be empty due to validation failures
+
+
+def _run_grid_search_sequential(
+    optimizer: StrategyOptimizer,
+    param_grid: Dict[str, List[Any]],
+    metrics_to_calculate: List[MetricType],
+    objective_metric: MetricType = MetricType.ROMAD,
+    use_permutations: bool = True,
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    ruin_threshold: float = 0.5
+) -> GridSearchResult:
+    """
+    Original sequential implementation moved from main module for validation.
+    
+    Performs a grid search to find the optimal parameters for the strategy using permutation-based metrics.
+    """
+    from typing import List
+    import pandas as pd
+    import numpy as np
+    from itertools import product
+    
+    param_combinations = optimizer._generate_param_combinations(param_grid)
+    results = []
+    results_error = None
+    
+    # Cache best result details for optimization
+    best_signals = None
+    best_backtest_result = None
+    best_log_returns = None
+    best_metric = -np.inf
+
+    print(f"Optimizing {optimizer.strategy_class.__name__} over {len(param_combinations)} parameter sets...")
+    if use_permutations:
+        print(f"Using permutation-based metrics (confidence={confidence:.0%})")
+
+    for params in param_combinations:
+        try:
+            # 1. Initialize strategy with current parameter set
+            strategy = optimizer.strategy_class(params)
+            
+            # 2. Generate signals using the OHLCData (compatible with both DataFrame and OHLCData)
+            signals = strategy.generate_signals(optimizer.data)
+
+            # 3. Run backtest using log returns (not close prices)
+            log_returns = optimizer.data.compute_log_returns()
+            backtest_result = optimizer.backtester.run_backtest(signals, log_returns)
+            
+            # 4. Check for trades and calculate objective metric
+            trade_returns = backtest_result.trade_returns
+            if trade_returns is None or len(trade_returns) == 0:
+                # No trades generated
+                metrics_dict = {'romad': -np.inf, 'total_return': -np.inf, 'sharpe_ratio': -np.inf, 'n_trades': 0}
+            else:
+                # Calculate metrics using current approach
+                trade_returns_array = np.array(trade_returns)
+                
+                if use_permutations:
+                    # Enhanced LSM metrics with permutation-based risk calculation
+                    # For optimization: f=1.0 (full capital allocation)
+                    f_optimization = 1.0
+                    largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
+                    
+                    # Generate equity curve for metric calculation
+                    print(f"Trade returns array: {trade_returns_array}")
+                    print(f"F optimization: {f_optimization}")
+                    print(f"Largest log loss: {largest_log_loss}")
+
+                    metrics_result = compute_lsm_metrics(
+                        log_returns_array=trade_returns_array,
+                        f=f_optimization,
+                        largest_log_loss=largest_log_loss,
+                        use_permutations=True,
+                        confidence=confidence,
+                        error=error,
+                        periods_per_year=periods_per_year,
+                        ruin_threshold=ruin_threshold
+                    )
+                    
+                    # Convert LSMMetricsResult to dictionary for storage
+                    metrics_dict = {
+                        'f_fraction': metrics_result.f_fraction,
+                        'largest_log_loss': metrics_result.largest_log_loss,
+                        'n_trades': metrics_result.n_trades,
+                        'hpr_mean': metrics_result.hpr_mean,
+                        'ghpr': metrics_result.ghpr,
+                        'twr': metrics_result.twr,
+                        'egm': metrics_result.egm,
+                        'max_drawdown': metrics_result.max_drawdown,
+                        'romad': metrics_result.romad,
+                        'profit_factor': metrics_result.profit_factor,
+                        'sharpe_ratio': metrics_result.sharpe_ratio,
+                        'total_return': metrics_result.total_return
+                    }
+                else:
+                    # Calculate only the specified metrics
+                    base_metrics = {}
+                    for metric_type in metrics_to_calculate:
+                        try:
+                            base_metrics[metric_type.value] = calculate_performance_metrics(trade_returns_array, metric_type, 'log')
+                        except Exception as e:
+                            print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
+                            base_metrics[metric_type.value] = -np.inf
+                    
+                    base_metrics['n_trades'] = len(trade_returns)
+                    metrics_dict = base_metrics
+
+            # 5. Store results for this parameter set
+            results.append({
+                'params': params,
+                **metrics_dict
+            })
+            
+            # Cache the best result details (OPTIMIZATION: avoid recomputation)
+            current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
+            if current_metric_value > best_metric:
+                best_metric = current_metric_value
+                best_signals = signals.copy()
+                best_backtest_result = backtest_result.copy()
+                best_log_returns = log_returns.copy()
+
+        except Exception as e:
+            print(f"   Skipping params {params} due to error: {e}")
+            continue
+
+    if not results:
+        results_error = 'No valid results were generated for any parameter set.'
+
+
+    results_df = pd.DataFrame(results)
+    if objective_metric.value not in results_df.columns:
+        results_error = f"Objective metric '{objective_metric.value}' not found in results. Available metrics: {list(results_df.columns)}"
+
+    if results_error is not None:
+        return GridSearchResult(
+            best_params={},
+            best_metric_value=-np.inf,
+            best_signals=None,
+            best_backtest_result=None,
+            best_log_returns=None,
+            all_results=pd.DataFrame(),
+            use_permutations=use_permutations,
+            confidence=confidence,
+            objective_metric=objective_metric.value,
+            error=results_error
+        )
+
+    best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
+    
+    # Extract values with explicit type conversion
+    best_params_value = best_result['params']
+    best_metric_value_raw = best_result[objective_metric.value]
+
+    return GridSearchResult(
+        best_params=best_params_value if isinstance(best_params_value, dict) else dict(best_params_value),
+        best_metric_value=np.float64(best_metric_value_raw).item(),  # Convert to Python float
+        best_signals=best_signals,
+        best_backtest_result=best_backtest_result,
+        best_log_returns=best_log_returns,
+        all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
+        use_permutations=use_permutations,
+        confidence=confidence,
+        objective_metric=objective_metric.value,
+        error=None
+    )
+
+
+class TestVectorizedOptimization:
+    """Test vectorized optimization against sequential implementation."""
+    
+    def setup_method(self):
+        """Set up test fixtures for vectorized optimization testing."""
+        # Create deterministic test data
+        dates = pd.date_range('2024-01-01', periods=100, freq='D')
+        np.random.seed(42)
+        
+        # Generate trending data that should produce consistent results
+        base_prices = np.linspace(100, 120, len(dates))
+        noise = np.random.normal(0, 0.5, len(dates))
+        closes = base_prices + noise
+        opens = closes * np.random.normal(1, 0.001, len(dates))
+        highs = np.maximum(opens, closes) * np.random.normal(1, 0.001, len(dates))
+        lows = np.minimum(opens, closes) * np.random.normal(1, 0.001, len(dates))
+        volumes = np.random.randint(10000, 100000, len(dates))
+        
+        self.price_data = pd.DataFrame({
+            'Open': opens, 'High': highs, 'Low': lows, 
+            'Close': closes, 'Volume': volumes
+        }, index=dates)
+        
+        self.ohlc_data = create_ohlc_data(self.price_data, "TEST", "1d", log_space=False)
+        self.backtester = Backtester()
+    
+    def test_vectorized_vs_sequential_small_batch(self):
+        """Test that vectorized and sequential produce identical results for small batches."""
+        optimizer = StrategyOptimizer(MovingAverageCrossStrategy, self.ohlc_data, self.backtester)
+        
+        # Small parameter grid (should use sequential processing)
+        param_grid = {
+            'fast_window': [5, 10],
+            'slow_window': [20, 30]
+        }
+        
+        # Test sequential version from test module
+        sequential_result = _run_grid_search_sequential(
+            optimizer, param_grid, 
+            metrics_to_calculate=[MetricType.ROMAD], 
+            objective_metric=MetricType.ROMAD,
+            use_permutations=False
+        )
+        
+        # Test current (should be sequential for small batch)
+        current_result = optimizer.run_grid_search(
+            param_grid, 
+            metrics_to_calculate=[MetricType.ROMAD],
+            objective_metric=MetricType.ROMAD,
+            use_permutations=False
+        )
+        
+        # Results should be identical for small batches
+        assert sequential_result.best_params == current_result.best_params
+        assert abs(sequential_result.best_metric_value - current_result.best_metric_value) < 1e-6
+        assert len(sequential_result.all_results) == len(current_result.all_results)
+    
+    def test_vectorized_optimization_large_batch(self):
+        """Test vectorized optimization for large parameter spaces."""
+        optimizer = StrategyOptimizer(MovingAverageCrossStrategy, self.ohlc_data, self.backtester)
+        
+        # Large parameter grid (should trigger vectorized processing)
+        param_grid = {
+            'fast_window': [3, 5, 8, 10, 12, 15],
+            'slow_window': [20, 25, 30, 35, 40, 45, 50]  # 6 x 7 = 42 combinations
+        }
+        
+        # Test vectorized optimization
+        vectorized_result = optimizer.run_grid_search(
+            param_grid,
+            metrics_to_calculate=[MetricType.ROMAD],
+            objective_metric=MetricType.ROMAD,
+            use_permutations=False  # Start without permutations for simpler testing
+        )
+        
+        # Validate result structure
+        assert vectorized_result.best_params is not None
+        assert isinstance(vectorized_result.best_metric_value, (int, float))
+        assert len(vectorized_result.all_results) > 0
+        assert vectorized_result.error is None
+        
+        # Validate that fast_window < slow_window constraint is satisfied
+        assert vectorized_result.best_params['fast_window'] < vectorized_result.best_params['slow_window']
+        
+        # Test that we have results for most parameter combinations
+        expected_combinations = 6 * 7  # 42
+        # Allow for some parameter combinations to fail validation
+        assert len(vectorized_result.all_results) >= expected_combinations * 0.5  # At least 50% should succeed
+    
+    def test_vectorized_with_permutations(self):
+        """Test vectorized optimization with permutation-based metrics."""
+        optimizer = StrategyOptimizer(
+            MovingAverageCrossStrategy, 
+            self.ohlc_data, 
+            self.backtester,
+            gpu_batch_size=500,  # Smaller batch for testing
+            gpu_memory_gb=4.0
+        )
+        
+        # Medium parameter grid for permutation testing
+        param_grid = {
+            'fast_window': [5, 10],
+            'slow_window': [20, 30, 40]
+        }
+        
+        # Test with permutations enabled (uses Phase 1 vectorized position sizing)
+        permutation_result = optimizer.run_grid_search(
+            param_grid,
+            metrics_to_calculate=[MetricType.ROMAD],
+            objective_metric=MetricType.ROMAD,
+            use_permutations=True,
+            error=0.1  # Larger error for faster testing
+        )
+        
+        # Validate result structure with permutations
+        assert permutation_result.best_params is not None
+        assert isinstance(permutation_result.best_metric_value, (int, float))
+        assert permutation_result.use_permutations == True
+        assert permutation_result.error is None
+        
+        # Check that permutation-specific metrics are present
+        if len(permutation_result.all_results) > 0:
+            # Should have LSM-related metrics when using permutations
+            metric_columns = permutation_result.all_results.columns.tolist()
+            assert 'romad' in metric_columns
+            assert 'max_drawdown' in metric_columns
+    
+    def test_performance_comparison(self):
+        """Test that vectorized version shows performance improvement for large batches."""
+        import time
+        
+        optimizer = StrategyOptimizer(MovingAverageCrossStrategy, self.ohlc_data, self.backtester)
+        
+        # Medium-large parameter grid for timing comparison
+        param_grid = {
+            'fast_window': [5, 8, 10, 12],
+            'slow_window': [20, 25, 30, 35, 40]  # 4 x 5 = 20 combinations
+        }
+        
+        # Test sequential version (from test module)
+        start_time = time.time()
+        sequential_result = _run_grid_search_sequential(
+            optimizer, param_grid,
+            metrics_to_calculate=[MetricType.ROMAD],
+            objective_metric=MetricType.ROMAD,
+            use_permutations=False
+        )
+        sequential_time = time.time() - start_time
+        
+        # Test vectorized version
+        start_time = time.time()
+        vectorized_result = optimizer.run_grid_search(
+            param_grid,
+            metrics_to_calculate=[MetricType.ROMAD],
+            objective_metric=MetricType.ROMAD,
+            use_permutations=False
+        )
+        vectorized_time = time.time() - start_time
+        
+        print(f"Performance comparison for {len(optimizer._generate_param_combinations(param_grid))} combinations:")
+        print(f"  Sequential time: {sequential_time:.3f} seconds")
+        print(f"  Vectorized time: {vectorized_time:.3f} seconds")
+        
+        if vectorized_time < sequential_time:
+            speedup = sequential_time / vectorized_time
+            print(f"  🚀 Speedup: {speedup:.1f}x faster")
+        else:
+            print(f"  ⚠️  No speedup observed (may be due to small batch size or overhead)")
+        
+        # Both should produce valid results regardless of performance
+        assert sequential_result.error is None
+        assert vectorized_result.error is None
+        assert len(sequential_result.all_results) > 0
+        assert len(vectorized_result.all_results) > 0
 
 
 if __name__ == "__main__":

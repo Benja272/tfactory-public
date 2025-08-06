@@ -195,3 +195,15 @@ cython_debug/
 
 test_cache/
 *.parquet
+
+# Trading Factory specific
+# Strategy development folders - ignore reports and temporary files
+strategies/*/reports/*.html
+strategies/*/reports/*.json
+strategies/*/reports/screenshots/
+strategies/*/.DS_Store
+strategies/*/temp/
+
+# Keep strategy configuration and implementation files
+!strategies/*/strategy/
+!strategies/*/config/

@@ -10,7 +10,7 @@ Maintains backward compatibility with DataFrame inputs.
 """
 
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Union
+from typing import Dict, Any, Union, List
 import pandas as pd
 import numpy as np
 
@@ -80,6 +80,41 @@ class Strategy(ABC):
             )
         else:
             raise ValueError(f"Unsupported data type: {type(data)}")
+    
+    def generate_signals_batch(
+        self, 
+        data: Union[OHLCData, pd.DataFrame], 
+        param_combinations: List[Dict[str, Any]]
+    ) -> List[pd.Series]:
+        """
+        Generate signals for multiple parameter combinations using vectorized processing.
+        
+        Default implementation provides sequential fallback for all strategies.
+        Subclasses can override for strategy-specific optimizations.
+        
+        Args:
+            data: OHLC data 
+            param_combinations: List of parameter dictionaries
+            
+        Returns:
+            List of signal series (one per parameter combination)
+        """
+        # Default implementation: sequential fallback
+        signals_list = []
+        for i, params in enumerate(param_combinations):
+            try:
+                # Create temporary strategy instance with these parameters
+                temp_strategy = self.__class__(params, color=self.color)
+                signals = temp_strategy.generate_signals(data)
+                signals_list.append(signals)
+            except Exception as e:
+                print(f"Skipping parameter set {i} {params}: {e}")
+                # Add empty signals series to maintain index alignment
+                ohlc_data = self._ensure_ohlc_data(data)
+                empty_signals = pd.Series(0, index=ohlc_data.index)
+                signals_list.append(empty_signals)
+        
+        return signals_list
 
 
 class MovingAverageCrossStrategy(Strategy):
@@ -156,6 +191,81 @@ class MovingAverageCrossStrategy(Strategy):
         signals = signals.fillna(0)  # Fill initial NaN values with 0
         
         return signals
+    
+    def generate_signals_batch(
+        self, 
+        data: Union[OHLCData, pd.DataFrame], 
+        param_combinations: List[Dict[str, Any]]
+    ) -> List[pd.Series]:
+        """
+        Vectorized signal generation for Moving Average Cross strategy.
+        
+        Optimizes by computing unique moving averages once and reusing them.
+        
+        Args:
+            data: OHLC data
+            param_combinations: List of parameter dictionaries
+            
+        Returns:
+            List of signal series (one per parameter combination)
+        """
+        ohlc_data = self._ensure_ohlc_data(data)
+        close_prices = ohlc_data['Close']
+        
+        # Extract unique parameter values for efficient computation
+        unique_fast_windows = set()
+        unique_slow_windows = set()
+        
+        for params in param_combinations:
+            if 'fast_window' in params and 'slow_window' in params:
+                unique_fast_windows.add(params['fast_window'])
+                unique_slow_windows.add(params['slow_window'])
+        
+        # Compute moving averages for all unique windows once (vectorized)
+        ma_cache = {}
+        for window in unique_fast_windows.union(unique_slow_windows):
+            ma_cache[window] = close_prices.rolling(window=window, min_periods=window).mean()
+        
+        # Generate signals for all combinations using cached moving averages
+        signals_list = []
+        for i, params in enumerate(param_combinations):
+            try:
+                # Validate parameters for this combination
+                if 'fast_window' not in params or 'slow_window' not in params:
+                    raise ValueError(f"Missing required parameters: {params}")
+                
+                fast_window = params['fast_window']
+                slow_window = params['slow_window']
+                
+                if fast_window >= slow_window:
+                    raise ValueError(f"fast_window ({fast_window}) must be < slow_window ({slow_window})")
+                
+                # Use cached moving averages
+                fast_ma = ma_cache[fast_window]
+                slow_ma = ma_cache[slow_window]
+                
+                # Generate signals based on crossover (same logic as single version)
+                signals = pd.Series(0, index=close_prices.index, dtype=int)
+                
+                # Buy signal: fast MA crosses above slow MA
+                buy_condition = (fast_ma > slow_ma) & (fast_ma.shift(1) <= slow_ma.shift(1))
+                signals[buy_condition] = 1
+                
+                # Sell signal: fast MA crosses below slow MA  
+                sell_condition = (fast_ma < slow_ma) & (fast_ma.shift(1) >= slow_ma.shift(1))
+                signals[sell_condition] = -1
+                
+                # Hold positions between crossovers
+                signals = signals.ffill()  # Forward fill to hold positions
+                signals = signals.fillna(0)  # Fill initial NaN values with 0
+                
+                signals_list.append(signals)
+                
+            except Exception as e:
+                print(f"Skipping MA parameters {i} {params}: {e}")
+                signals_list.append(pd.Series(0, index=ohlc_data.index))
+        
+        return signals_list
 
 
 class BreakoutStrategy(Strategy):

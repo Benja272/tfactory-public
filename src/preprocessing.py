@@ -18,6 +18,7 @@ class MetricType(Enum):
     ROMAD = "romad"                # Return over Maximum Drawdown (requires drawdown calculation)
     SHARPE_RATIO = "sharpe_ratio"  # Sharpe Ratio (fast calculation)
     TOTAL_RETURN = "total_return"  # Total return (fast calculation)
+    MAX_DRAWDOWN = "max_drawdown"  # Maximum Drawdown (requires drawdown calculation)
 
 @dataclass
 class OHLCData:

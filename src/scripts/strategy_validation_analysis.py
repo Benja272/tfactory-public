@@ -28,6 +28,7 @@ from src.core.tester import TesterCore
 from src.core.metrics import compute_lsm_metrics
 from src.visualization.generators.validation_generator import ValidationReportGenerator
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
+from src.logger_instance import validation_logger
 
 
 class ValidationConfig:
@@ -267,8 +268,13 @@ def run_strategy_validation(
     print(f"\n🧪 Running 5-Layer validation for {strategy_name}")
     print("-" * 60)
     
-    # Create optimized parameter grid for TesterCore
-    param_grid = create_optimized_param_grid(strategy_config['parameters'])
+    # Create parameter grid - use custom optimization grid if available
+    if 'optimization_grid' in strategy_config and strategy_config['optimization_grid']:
+        param_grid = strategy_config['optimization_grid']
+        print(f"   🎯 Using custom optimization grid from strategy config")
+    else:
+        param_grid = create_optimized_param_grid(strategy_config['parameters'])
+        print(f"   🔧 Using auto-generated parameter grid")
     
     print("   🔧 Initializing TesterCore for comprehensive validation...")
     print(f"   📊 Optimized parameter grid: {param_grid}")
@@ -583,6 +589,93 @@ def export_summary_json(validation_results: List[Dict[str, Any]], output_dir: Pa
         json.dump(summary_data, f, indent=2)
 
 
+def load_custom_strategies() -> List[Dict[str, Any]]:
+    """Load custom strategies from strategies/ folder structure."""
+    strategies = []
+    strategies_dir = Path('strategies')
+    
+    if not strategies_dir.exists():
+        print("   ⚠️  No strategies/ folder found, using default strategies only")
+        return strategies
+    
+    for strategy_folder in strategies_dir.iterdir():
+        if not strategy_folder.is_dir():
+            continue
+            
+        strategy_py_path = strategy_folder / 'strategy'
+        if not strategy_py_path.exists():
+            continue
+            
+        # Look for Python files in strategy subfolder
+        strategy_files = list(strategy_py_path.glob('*.py'))
+        if not strategy_files:
+            continue
+            
+        try:
+            # Import the strategy module dynamically
+            import importlib.util
+            import sys
+            
+            strategy_file = strategy_files[0]  # Take first .py file
+            module_name = f"custom_strategy_{strategy_folder.name}"
+            
+            spec = importlib.util.spec_from_file_location(module_name, strategy_file)
+            if spec is None or spec.loader is None:
+                print(f"   ❌ Failed to load module spec for {strategy_file}")
+                continue
+                
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+            
+            # Find Strategy class in module
+            strategy_class = None
+            for attr_name in dir(module):
+                attr = getattr(module, attr_name)
+                if (isinstance(attr, type) and 
+                    hasattr(attr, '__bases__') and 
+                    any('Strategy' in str(base) for base in attr.__bases__)):
+                    strategy_class = attr
+                    break
+            
+            if strategy_class is None:
+                print(f"   ⚠️  No Strategy class found in {strategy_file}")
+                continue
+            
+            # Load configuration if exists
+            config_path = strategy_folder / 'config' / 'strategy_config.json'
+            if config_path.exists():
+                with open(config_path, 'r') as f:
+                    config_data = json.load(f)
+            else:
+                # Use default configuration
+                config_data = {
+                    'name': strategy_folder.name.replace('_', ' ').title(),
+                    'parameters': {},
+                    'description': f'Custom strategy from {strategy_folder.name}',
+                    'color': '#17becf'
+                }
+            
+            strategy_config = {
+                'name': config_data.get('name', strategy_folder.name),
+                'strategy_class': strategy_class,
+                'parameters': config_data.get('parameters', {}),
+                'description': config_data.get('description', f'Custom strategy: {strategy_folder.name}'),
+                'color': config_data.get('color', '#17becf'),
+                'folder': strategy_folder,
+                'optimization_grid': config_data.get('optimization_grid', None)  # Include optimization grid if available
+            }
+            
+            strategies.append(strategy_config)
+            print(f"   ✅ Loaded custom strategy: {strategy_config['name']}")
+            
+        except Exception as e:
+            print(f"   ❌ Failed to load strategy from {strategy_folder}: {e}")
+            continue
+    
+    return strategies
+
+
 def add_custom_strategy(strategy_class: type, name: str, parameters: Dict[str, Any], 
                        description: str = "", color: str = "#17becf") -> Dict[str, Any]:
     """Helper function to add custom strategy configuration."""
@@ -600,8 +693,9 @@ def main():
     
     parser = argparse.ArgumentParser(description="Strategy Validation Analysis")
     parser.add_argument('--symbol', default='AAPL', help='Market symbol to analyze')
-    parser.add_argument('--strategy', choices=['ma', 'breakout', 'meanrev', 'all'], 
+    parser.add_argument('--strategy', choices=['ma', 'breakout', 'meanrev', 'custom', 'all'], 
                        default='all', help='Strategy to validate')
+    parser.add_argument('--custom-strategy', help='Specific custom strategy folder name to validate')
     parser.add_argument('--days', type=int, default=1095, help='Days of historical data')
     parser.add_argument('--config', help='JSON config file path')
     
@@ -621,8 +715,24 @@ def main():
             end_date=date.today()
         )
     
-    output_dir = Path('test_outputs') / f'{validation_config.symbol.lower()}_validation'
-    output_dir.mkdir(parents=True, exist_ok=True)
+    # Load custom strategies
+    print("🔍 Loading custom strategies...")
+    custom_strategies = load_custom_strategies()
+    
+    # Determine output directory based on strategy type
+    if args.strategy == 'custom' and args.custom_strategy:
+        # Output to specific custom strategy folder
+        custom_strategy_dir = Path('strategies') / args.custom_strategy
+        if custom_strategy_dir.exists():
+            output_dir = custom_strategy_dir / 'reports'
+            output_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            print(f"❌ Custom strategy folder not found: {args.custom_strategy}")
+            return 1
+    else:
+        # Use default test_outputs location
+        output_dir = Path('test_outputs') / f'{validation_config.symbol.lower()}_validation'
+        output_dir.mkdir(parents=True, exist_ok=True)
     
     print(f"📊 Symbol: {validation_config.symbol}")
     print(f"📅 Period: {validation_config.start_date} to {validation_config.end_date}")
@@ -637,13 +747,21 @@ def main():
     all_strategies = get_default_strategies()
     
     if args.strategy == 'all':
-        strategies_to_test = all_strategies
+        strategies_to_test = all_strategies + custom_strategies
     elif args.strategy == 'ma':
         strategies_to_test = [s for s in all_strategies if 'MovingAverage' in s['name']]
     elif args.strategy == 'breakout':
         strategies_to_test = [s for s in all_strategies if 'Breakout' in s['name']]
     elif args.strategy == 'meanrev':
         strategies_to_test = [s for s in all_strategies if 'MeanReversion' in s['name']]
+    elif args.strategy == 'custom':
+        if args.custom_strategy:
+            strategies_to_test = [s for s in custom_strategies if s.get('folder', Path()).name == args.custom_strategy]
+            if not strategies_to_test:
+                print(f"❌ Custom strategy not found: {args.custom_strategy}")
+                return 1
+        else:
+            strategies_to_test = custom_strategies
     
     print(f"\n🎯 Validating {len(strategies_to_test)} strategies")
     
