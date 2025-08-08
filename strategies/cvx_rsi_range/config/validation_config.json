@@ -11,5 +11,10 @@
   "permutation_tests": 1000,
   "walkforward_windows": 5,
   "bootstrap_samples": 500,
-  "position_sizing_tests": 50
+  "position_sizing_tests": 50,
+  "data_splitting": {
+    "insample_ratio": 0.10,
+    "oos_start_ratio": 0.10,
+    "minimum_oos_periods": 5
+  }
 }

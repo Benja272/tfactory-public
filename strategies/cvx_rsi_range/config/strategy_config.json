@@ -11,10 +11,10 @@
   },
   "optimization_grid": {
     "rsi_period": [10, 12, 14, 16, 20],
-    "openness": [2, 4, 5, 7, 10],
-    "frequency_lookback": [30, 40, 50, 60, 75],
-    "min_frequency": [2, 3, 4],
-    "max_frequency": [6, 8, 10, 12]
+    "openness": [2, 4, 7, 10],
+    "frequency_lookback": [30, 40, 50, 60],
+    "min_frequency": [2, 4],
+    "max_frequency": [6, 10]
   },
   "validation_config": {
     "symbol": "CVX",

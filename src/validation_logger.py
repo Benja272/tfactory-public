@@ -120,7 +120,7 @@ class ProgressTracker:
         self.show_bar = show_bar
         self.current = 0
         self.start_time = time.time()
-        self.last_update = 0
+        self.last_update = 0.0
         
     def update(self, increment: int = 1) -> Dict[str, Any]:
         """Update progress and return stats."""
@@ -301,7 +301,12 @@ class ValidationLogger:
     def log_progress(self, message: str):
         """Log progress information that should be visible in NORMAL level."""
         if self.config.level in [LogLevel.NORMAL, LogLevel.VERBOSE]:
-            progress_msg = f"  {Colors.ARROW} {message}"
+            # Add timestamp to progress messages if timing is enabled
+            if self.config.show_timing:
+                timestamp = time.strftime(self.config.timestamp_format)
+                progress_msg = f"  {Colors.ARROW} [{timestamp}] {message}"
+            else:
+                progress_msg = f"  {Colors.ARROW} {message}"
             self._print_and_log(progress_msg, Colors.CYAN)
     
     def log_result(self, result_type: str, value: Any, passed: Optional[bool] = None):

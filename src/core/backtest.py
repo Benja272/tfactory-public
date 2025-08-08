@@ -113,8 +113,6 @@ class Backtester:
         elif isinstance(signals, list):
             # Batch backtest - new vectorized behavior
             return self._run_batch_backtest(signals, log_returns, slippage, commission, commission_type)
-        else:
-            raise ValueError(f"Unsupported signals type: {type(signals)}. Expected pd.Series or List[pd.Series]")
     
     def _run_single_backtest(
         self,

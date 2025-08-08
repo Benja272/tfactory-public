@@ -48,7 +48,8 @@ class ValidationConfig:
         permutation_tests: int = 1000,
         walkforward_windows: int = 5,
         bootstrap_samples: int = 500,
-        position_sizing_tests: int = 50
+        position_sizing_tests: int = 50,
+        data_splitting: Dict[str, Any] = None
     ):
         self.symbol = symbol
         self.start_date = start_date or (date.today() - timedelta(days=1095))
@@ -64,6 +65,13 @@ class ValidationConfig:
         self.walkforward_windows = walkforward_windows
         self.bootstrap_samples = bootstrap_samples
         self.position_sizing_tests = position_sizing_tests
+        
+        # Data splitting configuration - use provided or defaults
+        self.data_splitting = data_splitting or {
+            "insample_ratio": 0.10,        # 10% oldest data for Layers 1-2
+            "oos_start_ratio": 0.10,       # Walk-forward starts at 10% point  
+            "minimum_oos_periods": 5       # Ensure adequate OOS testing
+        }
 
 
 def get_default_strategies() -> List[Dict[str, Any]]:
@@ -155,6 +163,8 @@ def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_co
     log_returns = ohlc_data.compute_log_returns()
     
     backtest_result = backtester.run_backtest(signals, log_returns)
+    if isinstance(backtest_result, list):
+        backtest_result = backtest_result[0]
     
     return backtest_result
 
@@ -279,11 +289,23 @@ def run_strategy_validation(
     print("   🔧 Initializing TesterCore for comprehensive validation...")
     print(f"   📊 Optimized parameter grid: {param_grid}")
     
-    # Initialize TesterCore with proper configuration
+    # Create WalkForwardConfig with data splitting parameters
+    from src.core.tester import WalkForwardConfig
+    
+    walk_forward_config = WalkForwardConfig(
+        insample_ratio=validation_config.data_splitting["insample_ratio"],
+        oos_start_ratio=validation_config.data_splitting["oos_start_ratio"], 
+        minimum_oos_periods=validation_config.data_splitting["minimum_oos_periods"],
+        n_permutations=validation_config.permutation_tests,
+        enable_persistent_cache=True
+    )
+    
+    # Initialize TesterCore with proper configuration including data splitting
     tester = TesterCore(
         strategy_class=strategy_config['strategy_class'],
         param_grid=param_grid,
         data=ohlc_data,
+        config=walk_forward_config,
         random_state=42
     )
     

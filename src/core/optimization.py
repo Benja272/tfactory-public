@@ -125,27 +125,9 @@ class StrategyOptimizer:
             
         except Exception as e:
             print(f"⚠️  Vectorized signal generation failed ({e}), falling back to sequential processing...")
-            
-            # Fallback to sequential processing
-            signals_list = []
-            for i, params in enumerate(param_combinations):
-                try:
-                    # Create strategy instance with these parameters
-                    strategy = self.strategy_class(params)
-                    
-                    # Generate signals using the OHLCData
-                    signals = strategy.generate_signals(self.data)
-                    signals_list.append(signals)
-                    
-                except Exception as e2:
-                    print(f"Skipping signal generation for parameter set {i} {params}: {e2}")
-                    # Add empty signals series to maintain index alignment
-                    empty_signals = pd.Series(0, index=self.data.index)
-                    signals_list.append(empty_signals)
-            
-            return signals_list
+            raise e
     
-    def _run_backtests_batch(self, signals_list: List[pd.Series]) -> List[np.ndarray]:
+    def _run_batch_backtests(self, signals_list: List[pd.Series]) -> List[np.ndarray]:
         """
         Run backtests for multiple signal series using batch processing.
         
@@ -211,13 +193,11 @@ class StrategyOptimizer:
         Returns:
             GridSearchResult with optimization results
         """
-        n_combinations = len(param_combinations)
-        
         # Step 1: Batch signal generation (vectorized when possible)
         all_signals = self._generate_signals_batch(param_combinations)
         
         # Step 2: Batch backtesting
-        all_trade_returns = self._run_backtests_batch(all_signals)
+        all_trade_returns = self._run_batch_backtests(all_signals)
         
         # Step 3: Batch position sizing and metrics (the big speedup from Phase 1!)
         if use_permutations and any(len(tr) > 0 for tr in all_trade_returns):
