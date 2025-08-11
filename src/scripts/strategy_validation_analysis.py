@@ -300,10 +300,29 @@ def run_strategy_validation(
         enable_persistent_cache=True
     )
     
-    # Initialize TesterCore with proper configuration including data splitting
-    tester = TesterCore(
+    # Create optimizer with strategy and parameter grid
+    from src.core.optimization import StrategyOptimizer
+    from src.core.backtest import Backtester
+    
+    backtester = Backtester(
+        initial_capital=validation_config.initial_capital,
+        estimated_trade_size_pct=validation_config.position_size_pct,
+        slippage=validation_config.slippage,
+        commission=validation_config.commission,
+        commission_type=validation_config.commission_type,
+        dynamic_stepping=False  # For in-sample optimization
+    )
+    
+    optimizer = StrategyOptimizer(
         strategy_class=strategy_config['strategy_class'],
         param_grid=param_grid,
+        backtester=backtester,
+        random_state=42
+    )
+    
+    # Initialize TesterCore with optimizer
+    tester = TesterCore(
+        optimizer=optimizer,
         data=ohlc_data,
         config=walk_forward_config,
         random_state=42
@@ -685,7 +704,8 @@ def load_custom_strategies() -> List[Dict[str, Any]]:
                 'description': config_data.get('description', f'Custom strategy: {strategy_folder.name}'),
                 'color': config_data.get('color', '#17becf'),
                 'folder': strategy_folder,
-                'optimization_grid': config_data.get('optimization_grid', None)  # Include optimization grid if available
+                'optimization_grid': config_data.get('optimization_grid', None),  # Include optimization grid if available
+                'validation_config': config_data.get('validation_config', {})  # Include validation config if available
             }
             
             strategies.append(strategy_config)
@@ -791,9 +811,43 @@ def main():
     
     for strategy_config in strategies_to_test:
         try:
+            # Use strategy-specific validation config if available
+            strategy_validation_config = validation_config
+            if 'validation_config' in strategy_config and strategy_config['validation_config']:
+                # Get valid ValidationConfig parameters
+                import inspect
+                valid_params = set(inspect.signature(ValidationConfig.__init__).parameters.keys()) - {'self'}
+                
+                # Filter strategy validation config to only include valid parameters
+                strategy_val_config = strategy_config['validation_config']
+                filtered_config = {k: v for k, v in strategy_val_config.items() if k in valid_params}
+                
+                # Handle days_history specially to calculate start_date
+                days_to_use = args.days  # Default to command line argument
+                if 'days_history' in strategy_val_config:
+                    # Strategy config takes precedence, unless --days was explicitly provided
+                    days_to_use = strategy_val_config['days_history']
+                    print(f"   📅 Using days_history from strategy config: {days_to_use} days")
+                    # If --days was explicitly provided (not default), use it as override
+                    if args.days != 1095:  # 1095 is the default
+                        days_to_use = args.days
+                        print(f"   📅 Overriding with --days argument: {args.days} days")
+                
+                # Merge strategy validation config with default config
+                config_dict = validation_config.__dict__.copy()
+                config_dict.update(filtered_config)
+                
+                # Update dates based on days_to_use
+                config_dict['start_date'] = date.today() - timedelta(days=days_to_use)
+                config_dict['end_date'] = date.today()
+                
+                strategy_validation_config = ValidationConfig(**config_dict)
+                print(f"   📋 Using custom validation config: n_permutations={strategy_validation_config.permutation_tests}")
+                print(f"   📊 Data period: {strategy_validation_config.start_date} to {strategy_validation_config.end_date}")
+            
             result = run_strategy_validation(
                 strategy_config=strategy_config,
-                validation_config=validation_config,
+                validation_config=strategy_validation_config,
                 ohlc_data=ohlc_data,
                 price_data=price_data,
                 output_dir=output_dir

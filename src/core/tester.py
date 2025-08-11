@@ -482,8 +482,7 @@ class TesterCore:
     
     def __init__(
         self,
-        strategy_class: type,
-        param_grid: Dict[str, List],
+        optimizer: 'StrategyOptimizer',
         data: OHLCData,
         config: Optional[WalkForwardConfig] = None,
         sizing_config: Optional[PositionSizingConfig] = None,
@@ -493,15 +492,14 @@ class TesterCore:
         Initialize the comprehensive Tester.
         
         Args:
-            strategy_class: Strategy class to test
-            param_grid: Parameter grid for optimization
+            optimizer: Configured optimizer instance with strategy class and parameters
             data: Historical OHLC data as OHLCData object
             config: Walk-forward testing configuration (includes cache settings)
             sizing_config: Position sizing configuration
             random_state: Random seed for reproducibility
         """
-        self.strategy_class = strategy_class
-        self.param_grid = param_grid
+        self.optimizer = optimizer
+        self.strategy_class = optimizer.strategy_class
         
         # Ensure data is in price space for strategy compatibility
         # Most strategies expect price space for calculations
@@ -526,8 +524,8 @@ class TesterCore:
         if self.config.enable_persistent_cache:
             self._persistent_cache = StrategyCache(self.config.cache_dir)
             self._strategy_fingerprint = generate_strategy_fingerprint(
-                strategy_class.__name__,
-                param_grid,
+                self.strategy_class.__name__,
+                optimizer.get_id(),  # Use optimizer's unique identifier
                 self._ohlc_data,
                 self.config,
                 self.sizing_config
@@ -551,45 +549,6 @@ class TesterCore:
         # Calculate data splitting boundaries based on configuration
         self._data_boundaries = self._calculate_data_boundaries()
     
-    @classmethod
-    def from_dataframe(
-        cls,
-        strategy_class: type,
-        param_grid: Dict[str, List],
-        data: pd.DataFrame,
-        symbol: str = "UNKNOWN",
-        timeframe: str = "1d",
-        config: Optional[WalkForwardConfig] = None,
-        sizing_config: Optional[PositionSizingConfig] = None,
-        random_state: Optional[int] = None
-    ) -> 'TesterCore':
-        """
-        Create Tester from DataFrame (backward compatibility).
-        
-        Args:
-            strategy_class: Strategy class to test
-            param_grid: Parameter grid for optimization
-            data: Historical OHLC DataFrame
-            symbol: Symbol name for OHLCData creation
-            timeframe: Data timeframe for OHLCData creation
-            config: Walk-forward testing configuration (includes cache settings)
-            sizing_config: Position sizing configuration
-            random_state: Random seed for reproducibility
-            
-        Returns:
-            Tester instance with OHLCData
-        """
-        # Convert DataFrame to OHLCData for optimal performance
-        ohlc_data = create_ohlc_data(data, symbol, timeframe, log_space=False)  # Start in price space
-        
-        return cls(
-            strategy_class=strategy_class,
-            param_grid=param_grid,
-            data=ohlc_data,
-            config=config,
-            sizing_config=sizing_config,
-            random_state=random_state
-        )
 
     def clear_cache(self):
         """Clear all cached results to free memory."""
@@ -781,14 +740,8 @@ class TesterCore:
             print(f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]")
             
             # STEP 1: Optimize parameters on training data (CACHE THIS)
-            optimizer = StrategyOptimizer.from_dataframe(
-                strategy_class=self.strategy_class,
-                data=train_data,
-                backtester=self._backtester_insample,
-                symbol=self._ohlc_data.symbol,
-                timeframe=self._ohlc_data.timeframe
-            )
-            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric, metrics_to_calculate=[self.config.metric])
+            train_ohlc = OHLCData(train_data, self._ohlc_data.symbol, self._ohlc_data.timeframe, is_log_space=False)
+            optimization_result = self.optimizer.optimize(train_ohlc)
             
             if optimization_result.error is not None:
                 raise RuntimeError(f"Optimization failed at period {period_idx + 1}: {optimization_result.error}")
@@ -1021,36 +974,28 @@ class TesterCore:
         if not permuted_datasets or len(permuted_datasets) != self.config.n_permutations:
             raise RuntimeError(f"Expected {self.config.n_permutations} permutations, got {len(permuted_datasets) if permuted_datasets else 0}")
         validation_logger.log_progress(f"Generated {len(permuted_datasets)} permuted datasets, running batch optimizations")
-        # Calculate total parameter combinations
-        from itertools import product
-        param_combinations = [dict(zip(self.param_grid.keys(), v)) for v in product(*self.param_grid.values())]
-        validation_logger.log_decision("optimization", "batch_vectorized", f"{len(permuted_datasets)} permutations × {len(param_combinations)} parameters")
+        # Use optimizer's interface for permutation testing
+        validation_logger.log_decision("optimization", "permutation_batch", f"{len(permuted_datasets)} permuted datasets")
         
         permuted_results = []
         failed_permutations = 0
         
-        # Batch optimization approach: Process all permuted datasets at once
+        # Use optimizer interface for permutation testing
         try:
-
+            validation_logger.log_progress(f"Running optimization on {len(permuted_datasets)} permuted datasets")
             
-            validation_logger.log_progress(f"Prepared {len(permuted_datasets)} permuted datasets, starting batch optimization")
+            # Run optimization on multiple datasets using optimizer interface
+            optimization_results = self.optimizer.optimize_multiple(permuted_datasets)
             
-            # Run batch optimization across all permuted datasets
-            batch_results = self._run_batch_permutation_optimization(
-                permuted_datasets,
-                self.param_grid,
-                self.config.permutation_metric
-            )
-            
-            # Process batch results
-            for i, result in enumerate(batch_results):
-                if result is not None and np.isfinite(result):
-                    permuted_results.append(result)
+            # Extract metric values, filtering for successful optimizations
+            for result in optimization_results:
+                if result.optimization_success and np.isfinite(result.best_metric_value):
+                    permuted_results.append(result.best_metric_value)
                 else:
                     permuted_results.append(0.0)
                     failed_permutations += 1
             
-            validation_logger.log_progress(f"Batch optimization completed: {len(permuted_results)} results generated")
+            validation_logger.log_progress(f"Optimization completed: {len(permuted_results)} results generated")
             
         except Exception as e:
             validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
@@ -1063,30 +1008,11 @@ class TesterCore:
                     validation_logger.log_progress(f"Fallback progress: {i}/{len(permuted_datasets)} permutations completed")
                 
                 try:
-                    permuted_df = permuted_ohlc.to_price_space().data
+                    # Use optimizer interface for permutation testing
+                    optimization_result = self.optimizer.optimize(permuted_ohlc)
                     
-                    optimizer = StrategyOptimizer.from_dataframe(
-                        strategy_class=self.strategy_class,
-                        data=permuted_df,
-                        backtester=self._backtester_insample,
-                        symbol=self._ohlc_data.symbol,
-                        timeframe=self._ohlc_data.timeframe
-                    )
-                    optimization_result = optimizer.run_grid_search(
-                        self.param_grid,
-                        objective_metric=self.config.permutation_metric,
-                        metrics_to_calculate=[self.config.permutation_metric],
-                        use_permutations=False
-                    )
-                    
-                    if optimization_result.error is not None:
-                        perf = 0.0
-                        failed_permutations += 1
-                    else:
-                        perf = optimization_result.best_metric_value
-                    
-                    if np.isfinite(perf):
-                        permuted_results.append(perf)
+                    if optimization_result.optimization_success and np.isfinite(optimization_result.best_metric_value):
+                        permuted_results.append(optimization_result.best_metric_value)
                     else:
                         permuted_results.append(0.0)
                         failed_permutations += 1
@@ -1698,7 +1624,7 @@ class TesterCore:
         
         result = PositionSizingResults(
             strategy_class=self.strategy_class.__name__,
-            param_grid=self.param_grid,
+            optimizer_id=self.optimizer.get_id(),
             window_type=self.config.window_type.value,
             min_trades_for_sizing=sizing_config.min_trades_for_sizing,
             position_sizing_config={
@@ -1751,15 +1677,8 @@ class TesterCore:
             first_period_result = self._optimization_cache[0]
             best_params = first_period_result['best_params']
         else:
-            # Run in-sample optimization to get best parameters
-            optimizer = StrategyOptimizer.from_dataframe(
-                strategy_class=self.strategy_class,
-                data=self.data.data,
-                backtester=self._backtester_insample,
-                symbol=self._ohlc_data.symbol,
-                timeframe=self._ohlc_data.timeframe
-            )
-            optimization_result = optimizer.run_grid_search(self.param_grid, objective_metric=self.config.metric, metrics_to_calculate=[self.config.metric])
+            # Run in-sample optimization to get best parameters using existing optimizer
+            optimization_result = self.optimizer.optimize(self.data)
             best_params = optimization_result.best_params
         
         # Create monkey strategy function
@@ -1865,7 +1784,7 @@ class TesterCore:
         """
         results = ComprehensiveResults(
             strategy_class=self.strategy_class.__name__,
-            param_grid=self.param_grid,
+            optimizer_id=self.optimizer.get_id(),
             in_sample_optimization={}
         )
         
@@ -1907,8 +1826,8 @@ class TesterCore:
         
         # Set placeholder optimization results (since we're skipping layer 1)
         if not results.best_parameters_used:
-            # Use default parameters as fallback
-            results.best_parameters_used = {key: values[0] for key, values in self.param_grid.items()}
+            # No meaningful fallback parameters available
+            results.best_parameters_used = {}
         
         results.in_sample_optimization = {
             'best_params': results.best_parameters_used,
@@ -1981,7 +1900,7 @@ class TesterCore:
         
         results = ComprehensiveResults(
             strategy_class=self.strategy_class.__name__,
-            param_grid=self.param_grid,
+            optimizer_id=self.optimizer.get_id(),
             in_sample_optimization={}
         )
         
@@ -2001,31 +1920,17 @@ class TesterCore:
         if start_from_layer <= 1:
             with validation_logger.phase(1, "In-Sample Optimization") as phase:
                 try:
-                    # Calculate total parameter combinations
-                    n_combinations = 1
-                    for param_values in self.param_grid.values():
-                        n_combinations *= len(param_values)
+                    # Note: Parameter combination count no longer logged to maintain modular design
                     
                     # Use in-sample data only (first 10% of dataset - oldest data)
                     insample_data = self._get_insample_data()
                     validation_logger.log_operation(
-                        f"Optimizing {self.strategy_class.__name__} over {n_combinations} parameter sets",
+                        f"Optimizing {self.strategy_class.__name__} with configured optimizer",
                         f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data)/len(self.data.data)*100:.1f}% of total)"
                     )
                     
-                    optimizer = StrategyOptimizer.from_dataframe(
-                        strategy_class=self.strategy_class,
-                        data=insample_data.data,  # Use only in-sample data
-                        backtester=self._backtester_insample,
-                        symbol=self._ohlc_data.symbol,
-                        timeframe=self._ohlc_data.timeframe
-                    )
-                    optimization_result = optimizer.run_grid_search(
-                        self.param_grid,
-                        [self.config.permutation_metric],
-                        self.config.permutation_metric, 
-                        use_permutations=False
-                    )
+                    # Use existing optimizer for in-sample optimization
+                    optimization_result = self.optimizer.optimize(insample_data)
                     
                     if optimization_result.error is not None:
                         raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
@@ -2050,7 +1955,7 @@ class TesterCore:
                     validation_logger.log_result("Layer 1", str(e), False)
                     results.in_sample_optimization = {'error': str(e), 'optimization_success': False}
                     layer_passes.append(False)
-                    best_in_sample_params = {key: values[0] for key, values in self.param_grid.items()}  # Fallback
+                    best_in_sample_params = {}  # No meaningful fallback available
                     
                     if halt_on_failure:
                         validation_logger.log_operation("HALTING: Layer 1 failed - no viable parameters found")
@@ -2065,9 +1970,9 @@ class TesterCore:
                     best_in_sample_params = cached_perm.best_params_used
                     results.best_parameters_used = best_in_sample_params
                 else:
-                    best_in_sample_params = {key: values[0] for key, values in self.param_grid.items()}
+                    best_in_sample_params = {}  # No meaningful fallback available
             else:
-                best_in_sample_params = {key: values[0] for key, values in self.param_grid.items()}
+                best_in_sample_params = {}  # No meaningful fallback available
             
             results.in_sample_optimization = {
                 'best_params': best_in_sample_params,
@@ -2345,77 +2250,4 @@ class TesterCore:
         
         return results
     
-    def _run_batch_permutation_optimization(
-        self, 
-        permuted_ohlc_objects: List['OHLCData'], 
-        param_grid: Dict[str, List[Any]], 
-        objective_metric: MetricType
-    ) -> List[Optional[float]]:
-        """
-        Run batch optimization across multiple permuted datasets using vectorized processing.
-        
-        This leverages the existing vectorized StrategyOptimizer to process all parameter
-        combinations across all permuted datasets efficiently, providing massive speedup
-        over sequential individual optimizations.
-        
-        Args:
-            permuted_ohlc_objects: List of permuted OHLCData objects (in log space)
-            param_grid: Parameter grid to optimize over
-            objective_metric: Metric to optimize for
-            
-        Returns:
-            List of best metric values (one per permuted dataset)
-        """
-        from itertools import product
-        
-        n_permutations = len(permuted_ohlc_objects)
-        param_combinations = [dict(zip(param_grid.keys(), v)) for v in product(*param_grid.values())]
-        n_combinations = len(param_combinations)
-        
-        validation_logger.log_progress(f"Starting batch optimization: {n_permutations} datasets × {n_combinations} parameters = {n_permutations * n_combinations:,} total optimizations")
-        
-        # Process each permuted dataset using vectorized optimization
-        batch_results = []
-        
-        # Use batch processing for efficiency (process in chunks if needed)
-        chunk_size = min(20, n_permutations)  # Reasonable memory usage
-        
-        for chunk_start in range(0, n_permutations, chunk_size):
-            chunk_end = min(chunk_start + chunk_size, n_permutations)
-            chunk_ohlc_objects = permuted_ohlc_objects[chunk_start:chunk_end]
-            
-            if chunk_start > 0:
-                validation_logger.log_progress(f"Processing permutation batch {chunk_start+1}-{chunk_end}/{n_permutations}")
-            
-            # Process each OHLCData object in this chunk
-            for i, permuted_ohlc in enumerate(chunk_ohlc_objects):
-                perm_index = chunk_start + i
-                
-                try:
-                    # Create optimizer using the OHLCData object directly (preserves log space)
-                    optimizer = StrategyOptimizer(
-                        strategy_class=self.strategy_class,
-                        data=permuted_ohlc,  # Use OHLCData directly, no conversion needed
-                        backtester=self._backtester_insample
-                    )
-                    
-                    # Run vectorized optimization (this is where the speedup happens!)
-                    optimization_result = optimizer.run_grid_search(
-                        param_grid=param_grid,
-                        objective_metric=objective_metric,
-                        metrics_to_calculate=[objective_metric],
-                        use_permutations=False  # Skip expensive LSM for fast permutation metrics
-                    )
-                    
-                    if optimization_result.error is None and np.isfinite(optimization_result.best_metric_value):
-                        batch_results.append(optimization_result.best_metric_value)
-                    else:
-                        batch_results.append(None)
-                        
-                except Exception as e:
-                    validation_logger.log_operation(f"Permutation {perm_index} optimization failed", str(e))
-                    batch_results.append(None)
-        
-        validation_logger.log_progress(f"Batch optimization completed: {len([r for r in batch_results if r is not None])}/{len(batch_results)} successful results")
-        
-        return batch_results 
+    # Removed unused _run_batch_permutation_optimization method - now using optimizer.optimize_multiple() 

@@ -19,7 +19,7 @@ class StrategyFingerprint:
     """Strategy fingerprint with metadata."""
     fingerprint: str
     strategy_class: str
-    param_grid: Dict[str, Any]
+    optimizer_id: str  # Unique identifier from optimizer
     data_metadata: Dict[str, Any]
     config_hash: str
     
@@ -87,23 +87,12 @@ def generate_config_hash(wf_config: "WalkForwardConfig", sizing_config: "Positio
     return hashlib.md5(config_str.encode()).hexdigest()[:6]
 
 
-def generate_param_hash(param_grid: Dict[str, Any]) -> str:
-    """
-    Generate hash from parameter grid.
-    
-    Args:
-        param_grid: Strategy parameter grid
-        
-    Returns:
-        Short hash string representing parameters
-    """
-    param_str = str(sorted(param_grid.items()))
-    return hashlib.md5(param_str.encode()).hexdigest()[:4]
+# generate_param_hash function removed - now using optimizer_id directly
 
 
 def generate_strategy_fingerprint(
     strategy_class: str,
-    param_grid: Dict[str, Any],
+    optimizer_id: str,
     ohlc_data: OHLCData,
     wf_config: "WalkForwardConfig",
     sizing_config: "PositionSizingConfig"
@@ -113,7 +102,7 @@ def generate_strategy_fingerprint(
     
     Args:
         strategy_class: Strategy class name
-        param_grid: Parameter grid dictionary
+        optimizer_id: Unique identifier from optimizer (includes param grid)
         ohlc_data: OHLC data object
         wf_config: Walk-forward configuration
         sizing_config: Position sizing configuration
@@ -127,14 +116,11 @@ def generate_strategy_fingerprint(
     # Generate configuration hash
     config_hash = generate_config_hash(wf_config, sizing_config)
     
-    # Generate parameter hash
-    param_hash = generate_param_hash(param_grid)
-    
-    # Create readable fingerprint
+    # Create readable fingerprint using optimizer_id (which already includes param info)
     fingerprint = (
         f"{strategy_class}_{data_metadata['symbol']}_{data_metadata['timeframe']}_"
         f"{data_metadata['start_date']}_{data_metadata['end_date']}_"
-        f"{data_metadata['n_rows']}rows_p{param_hash}_c{config_hash}"
+        f"{data_metadata['n_rows']}rows_opt{optimizer_id}_c{config_hash}"
     )
     
     # Ensure filesystem safety
@@ -143,7 +129,7 @@ def generate_strategy_fingerprint(
     return StrategyFingerprint(
         fingerprint=fingerprint,
         strategy_class=strategy_class,
-        param_grid=param_grid,
+        optimizer_id=optimizer_id,
         data_metadata=data_metadata,
         config_hash=config_hash
     )

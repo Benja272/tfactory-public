@@ -797,7 +797,7 @@ class PositionSizingSummary:
 class PositionSizingResults:
     """Results from position sizing validation."""
     strategy_class: str
-    param_grid: Dict[str, List]
+    optimizer_id: str  # Unique identifier for optimizer configuration
     window_type: str
     min_trades_for_sizing: int
     position_sizing_config: Dict[str, Any]  # Keep as dict for config
@@ -882,7 +882,7 @@ class ComprehensiveResults:
     
     # Configuration used
     strategy_class: str = ""
-    param_grid: Dict[str, List] = field(default_factory=dict)
+    optimizer_id: str = ""  # Unique identifier for optimizer configuration
     best_parameters_used: Dict[str, Any] = field(default_factory=dict)
     
     def get_validation_layer_details(self) -> Dict[str, ValidationLayerDetail]:

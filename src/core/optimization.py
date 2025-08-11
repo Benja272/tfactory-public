@@ -3,6 +3,7 @@ Strategy Optimization Module
 
 This module provides tools for optimizing the parameters of trading strategies.
 """
+from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Type, Union
 import pandas as pd
 import numpy as np
@@ -13,85 +14,168 @@ from .backtest import Backtester
 from .metrics import calculate_performance_metrics, compute_lsm_metrics, simulate_equity_curve
 from .position_sizing import vince_drawdown_risk  # Phase 1 integration
 from ..preprocessing import OHLCData, create_ohlc_data
-from .result_types.optimization_results import GridSearchResult
+from .result_types.optimization_results import OptimizationResult
 from ..preprocessing import MetricType
 from ..logger_instance import validation_logger
 
 
-class StrategyOptimizer:
+class BaseOptimizer(ABC):
     """
-    Orchestrates strategy parameter optimization using grid search.
+    Abstract base class for all optimization strategies.
     
-    Now uses OHLCData for type safety and optimal performance.
+    This interface defines the common methods that all optimizers must implement,
+    allowing TesterCore to work with different optimization methods without
+    tight coupling.
+    """
+    
+    def __init__(
+        self,
+        strategy_class: Type[Strategy],
+        backtester: Backtester,
+        objective_metric: MetricType = MetricType.ROMAD,
+        random_state: int = None
+    ):
+        """
+        Initialize base optimizer.
+        
+        Args:
+            strategy_class: Strategy class to optimize
+            backtester: Backtester instance for performance evaluation
+            objective_metric: Metric to optimize for
+            random_state: Random seed for reproducibility
+        """
+            
+        self.strategy_class = strategy_class
+        self.backtester = backtester
+        self.objective_metric = objective_metric
+        self.random_state = random_state
+    
+    @abstractmethod
+    def optimize(self, data: OHLCData) -> OptimizationResult:
+        """
+        Run optimization on the given data.
+        
+        Args:
+            data: OHLC data to optimize on
+            
+        Returns:
+            OptimizationResult with best parameters and performance metrics
+        """
+        pass
+    
+    @abstractmethod
+    def get_id(self) -> str:
+        """
+        Get a unique identifier for this optimizer configuration.
+        
+        Used for cache fingerprinting. Should include all parameters
+        that affect optimization behavior.
+        
+        Returns:
+            String identifier for this optimizer instance
+        """
+        pass
+    
+    def optimize_multiple(self, datasets: List[OHLCData], **kwargs) -> List[OptimizationResult]:
+        """
+        Optimize on multiple datasets (e.g., for permutation testing).
+        
+        Default implementation runs optimize() on each dataset sequentially.
+        Subclasses can override this for batch processing optimizations.
+        
+        Args:
+            datasets: List of OHLC datasets to optimize on
+            **kwargs: Additional arguments passed to optimize()
+            
+        Returns:
+            List of OptimizationResult objects, one per dataset
+        """
+        results = []
+        for data in datasets:
+            try:
+                result = self.optimize(data, **kwargs)
+                results.append(result)
+            except Exception as e:
+                # Create failed result
+                failed_result = OptimizationResult(
+                    best_params={},
+                    best_metric_value=-np.inf,
+                    best_signals=None,
+                    best_backtest_result=None,
+                    best_log_returns=None,
+                    optimization_success=False,
+                    n_evaluations=0,
+                    objective_metric=self.objective_metric.value,
+                    error=str(e)
+                )
+                results.append(failed_result)
+        return results
+
+
+class StrategyOptimizer(BaseOptimizer):
+    """
+    Grid search strategy parameter optimizer.
+    
+    This class provides grid search optimization and serves as the default
+    optimization strategy. Uses OHLCData for type safety and optimal performance.
     """
 
     def __init__(
         self, 
         strategy_class: Type[Strategy], 
-        data: OHLCData, 
+        param_grid: Dict[str, List],
         backtester: Backtester,
-        gpu_batch_size: int = 1000,      # NEW: GPU batch configuration
-        gpu_memory_gb: float = 8.0       # NEW: GPU memory limit
+        objective_metric: MetricType = MetricType.ROMAD,
+        gpu_batch_size: int = 1000,      # GPU batch configuration
+        gpu_memory_gb: float = 8.0,      # GPU memory limit
+        random_state: int = None
     ):
         """
-        Initializes the StrategyOptimizer with vectorized batch processing capabilities.
+        Initialize the StrategyOptimizer with grid search parameters.
 
         Args:
-            strategy_class (Type[Strategy]): The strategy class to be optimized.
-            data (OHLCData): Historical OHLC data for backtesting as OHLCData object.
-            backtester (Backtester): An instance of the Backtester class.
-            gpu_batch_size (int): Size of batches for GPU processing (Phase 1 integration)
-            gpu_memory_gb (float): Available GPU memory in GB for optimization
+            strategy_class: The strategy class to be optimized
+            param_grid: Parameter grid to search over
+            backtester: Backtester instance for performance evaluation
+            objective_metric: Metric to optimize for
+            gpu_batch_size: Size of batches for GPU processing
+            gpu_memory_gb: Available GPU memory in GB for optimization
+            random_state: Random seed for reproducibility
         """
-        if not issubclass(strategy_class, Strategy):
-            raise TypeError("strategy_class must be a subclass of Strategy.")
-        self.strategy_class = strategy_class
+        super().__init__(strategy_class, backtester, objective_metric, random_state)
         
-        # Ensure data is in price space for strategy compatibility
-        # Most strategies expect price space for calculations
-        self.data = data.to_price_space() if data.is_log_space else data
+        self.param_grid = param_grid
         
-        # Store original OHLCData for potential future optimizations
-        self._ohlc_data = data
-        
-        self.backtester = backtester
-        
-        # NEW: GPU acceleration parameters
+        # GPU acceleration parameters
         self.gpu_batch_size = gpu_batch_size
         self.gpu_memory_gb = gpu_memory_gb
     
-    @classmethod
-    def from_dataframe(
-        cls,
-        strategy_class: Type[Strategy],
-        data: pd.DataFrame,
-        backtester: Backtester,
-        symbol: str = "UNKNOWN",
-        timeframe: str = "1d"
-    ) -> 'StrategyOptimizer':
+    def get_id(self) -> str:
         """
-        Create StrategyOptimizer from DataFrame (backward compatibility).
+        Get unique identifier for grid search optimizer configuration.
         
-        Args:
-            strategy_class: The strategy class to be optimized
-            data: Historical OHLC DataFrame
-            backtester: An instance of the Backtester class
-            symbol: Symbol name for OHLCData creation
-            timeframe: Data timeframe for OHLCData creation
-            
         Returns:
-            StrategyOptimizer instance with OHLCData
+            String identifier including param grid and optimizer settings
         """
-        # Convert DataFrame to OHLCData for optimal performance
-        ohlc_data = create_ohlc_data(data, symbol, timeframe, log_space=False)  # Start in price space
+        import hashlib
+        import json
         
-        return cls(
-            strategy_class=strategy_class,
-            data=ohlc_data,
-            backtester=backtester,
-            gpu_batch_size=1000,  # Default GPU batch size
-            gpu_memory_gb=8.0     # Default GPU memory
-        )
+        # Create a deterministic representation of the parameter grid
+        param_grid_str = json.dumps(self.param_grid, sort_keys=True)
+        
+        # Include optimizer-specific settings
+        config_dict = {
+            'optimizer_type': 'grid_search',
+            'param_grid': param_grid_str,
+            'objective_metric': self.objective_metric.value,
+            'gpu_batch_size': self.gpu_batch_size,
+            'gpu_memory_gb': self.gpu_memory_gb,
+            'random_state': self.random_state
+        }
+        
+        config_str = json.dumps(config_dict, sort_keys=True)
+        return hashlib.md5(config_str.encode()).hexdigest()[:12]
+    
 
     def _generate_param_combinations(self, param_grid: Dict[str, List[Any]]) -> List[Dict[str, Any]]:
         """Generates a list of all parameter combinations from a grid."""
@@ -99,7 +183,7 @@ class StrategyOptimizer:
         values = param_grid.values()
         return [dict(zip(keys, v)) for v in product(*values)]
     
-    def _generate_signals_batch(self, param_combinations: List[Dict[str, Any]]) -> List[pd.Series]:
+    def _generate_signals_batch(self, param_combinations: List[Dict[str, Any]], data: OHLCData) -> List[pd.Series]:
         """
         Generate signals for multiple parameter combinations using vectorized batch processing.
         
@@ -118,7 +202,7 @@ class StrategyOptimizer:
             temp_strategy = self.strategy_class(param_combinations[0] if param_combinations else {})
             
             # Use the strategy's vectorized batch method for optimal performance
-            signals_list = temp_strategy.generate_signals_batch(self.data, param_combinations)
+            signals_list = temp_strategy.generate_signals_batch(data, param_combinations)
             
             validation_logger.log_operation(f"Used vectorized signal generation for {len(param_combinations)} parameter sets")
             return signals_list
@@ -127,17 +211,18 @@ class StrategyOptimizer:
             print(f"⚠️  Vectorized signal generation failed ({e}), falling back to sequential processing...")
             raise e
     
-    def _run_batch_backtests(self, signals_list: List[pd.Series]) -> List[np.ndarray]:
+    def _run_batch_backtests(self, signals_list: List[pd.Series], data: OHLCData) -> List[np.ndarray]:
         """
         Run backtests for multiple signal series using batch processing.
         
         Args:
             signals_list: List of signal series
+            data: OHLC data to use for backtesting
             
         Returns:
             List of trade returns arrays (one per signal series)
         """
-        log_returns = self.data.compute_log_returns()
+        log_returns = data.compute_log_returns()
         trade_returns_list = []
         
         for i, signals in enumerate(signals_list):
@@ -171,8 +256,9 @@ class StrategyOptimizer:
         confidence: float,
         error: float,
         periods_per_year: int,
-        ruin_threshold: float
-    ) -> GridSearchResult:
+        ruin_threshold: float,
+        data: OHLCData
+    ) -> OptimizationResult:
         """
         Run optimization using vectorized batch processing for improved performance.
         
@@ -194,10 +280,10 @@ class StrategyOptimizer:
             GridSearchResult with optimization results
         """
         # Step 1: Batch signal generation (vectorized when possible)
-        all_signals = self._generate_signals_batch(param_combinations)
+        all_signals = self._generate_signals_batch(param_combinations, data)
         
         # Step 2: Batch backtesting
-        all_trade_returns = self._run_batch_backtests(all_signals)
+        all_trade_returns = self._run_batch_backtests(all_signals, data)
         
         # Step 3: Batch position sizing and metrics (the big speedup from Phase 1!)
         if use_permutations and any(len(tr) > 0 for tr in all_trade_returns):
@@ -290,15 +376,14 @@ class StrategyOptimizer:
         
         # Assemble final result
         if not results:
-            return GridSearchResult(
+            return OptimizationResult(
                 best_params={},
                 best_metric_value=-np.inf,
                 best_signals=None,
                 best_backtest_result=None,
                 best_log_returns=None,
-                all_results=pd.DataFrame(),
-                use_permutations=use_permutations,
-                confidence=confidence,
+                optimization_success=False,
+                n_evaluations=0,
                 objective_metric=objective_metric.value,
                 error="No valid results generated in batch processing"
             )
@@ -306,48 +391,52 @@ class StrategyOptimizer:
         results_df = pd.DataFrame(results)
         best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
         
-        return GridSearchResult(
+        return OptimizationResult(
             best_params=best_result['params'],
             best_metric_value=float(best_result[objective_metric.value]),
             best_signals=best_signals,
             best_backtest_result=None,  # Would need reconstruction for full compatibility
-            best_log_returns=self.data.compute_log_returns(),
-            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
-            use_permutations=use_permutations,
-            confidence=confidence,
+            best_log_returns=data.compute_log_returns(),
+            optimization_success=True,
+            n_evaluations=len(results),
             objective_metric=objective_metric.value,
-            error=None
+            error=None,
+            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True)
         )
 
-    def run_grid_search(
+    def optimize(
         self,
-        param_grid: Dict[str, List[Any]],
-        metrics_to_calculate: List[MetricType],
-        objective_metric: MetricType = MetricType.ROMAD,
-        use_permutations: bool = True,
+        data: OHLCData,
+        metrics_to_calculate: List[MetricType] = None,
+        use_permutations: bool = False,
         confidence: float = 0.95,
         error: float = 0.01,
         periods_per_year: int = 365,
         ruin_threshold: float = 0.5
-    ) -> GridSearchResult:
+    ) -> OptimizationResult:
         """
-        Performs a grid search to find the optimal parameters for the strategy using permutation-based metrics.
+        Optimize strategy parameters on the given data using grid search.
 
         Args:
-            param_grid (Dict[str, List[Any]]): A dictionary where keys are parameter names
-                                              and values are lists of parameter values to test.
-            objective_metric (str): The metric from the backtest results to optimize for (e.g., 'romad').
-            use_permutations (bool): If True, use Monte Carlo permutations for drawdown calculations
-            confidence (float): Confidence level for permutation-based calculations
-            error (float): Error margin for Monte Carlo simulation
-            periods_per_year (int): Number of periods per year for annualization
-            ruin_threshold (float): Ruin threshold for vince_drawdown_risk
+            data: OHLC data to optimize on
+            metrics_to_calculate: List of metrics to calculate (defaults to objective_metric)
+            use_permutations: If True, use Monte Carlo permutations for drawdown calculations
+            confidence: Confidence level for permutation-based calculations
+            error: Error margin for Monte Carlo simulation
+            periods_per_year: Number of periods per year for annualization
+            ruin_threshold: Ruin threshold for vince_drawdown_risk
 
         Returns:
-            GridSearchResult: Results containing the best parameters, the best metric value,
-                             a DataFrame of all results, and cached signals/trade_returns for the best result.
+            OptimizationResult: Results containing the best parameters and performance metrics
         """
-        param_combinations = self._generate_param_combinations(param_grid)
+        # Ensure data is in price space for strategy compatibility
+        data = data.to_price_space() if data.is_log_space else data
+        
+        # Default metrics to calculate
+        if metrics_to_calculate is None:
+            metrics_to_calculate = [self.objective_metric]
+            
+        param_combinations = self._generate_param_combinations(self.param_grid)
         n_combinations = len(param_combinations)
         
         if use_permutations:
@@ -360,8 +449,9 @@ class StrategyOptimizer:
             # Use vectorized batch processing for significant speedup
             validation_logger.log_decision("processing", "vectorized", f">{100} combinations")
             return self._run_batch_optimization(
-                param_combinations, metrics_to_calculate, objective_metric,
-                use_permutations, confidence, error, periods_per_year, ruin_threshold
+                param_combinations, metrics_to_calculate, self.objective_metric,
+                use_permutations, confidence, error, periods_per_year, ruin_threshold,
+                data
             )
         else:
             # Use sequential processing for small parameter spaces (no overhead)
@@ -382,11 +472,11 @@ class StrategyOptimizer:
                 # 1. Initialize strategy with current parameter set
                 strategy = self.strategy_class(params)
                 
-                # 2. Generate signals using the OHLCData (compatible with both DataFrame and OHLCData)
-                signals = strategy.generate_signals(self.data)
+                # 2. Generate signals using the OHLCData
+                signals = strategy.generate_signals(data)
 
                 # 3. Run backtest using log returns (not close prices)
-                log_returns = self.data.compute_log_returns()
+                log_returns = data.compute_log_returns()
                 backtest_result = self.backtester.run_backtest(signals, log_returns)
                 
                 # 4. Check for trades and calculate objective metric
@@ -471,38 +561,153 @@ class StrategyOptimizer:
 
 
         results_df = pd.DataFrame(results)
-        if objective_metric.value not in results_df.columns:
-            results_error = f"Objective metric '{objective_metric.value}' not found in results. Available metrics: {list(results_df.columns)}"
+        if self.objective_metric.value not in results_df.columns:
+            results_error = f"Objective metric '{self.objective_metric.value}' not found in results. Available metrics: {list(results_df.columns)}"
 
         if results_error is not None:
-            return GridSearchResult(
+            return OptimizationResult(
                 best_params={},
                 best_metric_value=-np.inf,
                 best_signals=None,
                 best_backtest_result=None,
                 best_log_returns=None,
-                all_results=pd.DataFrame(),
-                use_permutations=use_permutations,
-                confidence=confidence,
-                objective_metric=objective_metric.value,
+                optimization_success=False,
+                n_evaluations=0,
+                objective_metric=self.objective_metric.value,
                 error=results_error
             )
 
-        best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
+        best_result = results_df.loc[results_df[self.objective_metric.value].idxmax()]
         
         # Extract values with explicit type conversion
         best_params_value = best_result['params']
-        best_metric_value_raw = best_result[objective_metric.value]
+        best_metric_value_raw = best_result[self.objective_metric.value]
 
-        return GridSearchResult(
+        return OptimizationResult(
             best_params=best_params_value if isinstance(best_params_value, dict) else dict(best_params_value),
             best_metric_value=np.float64(best_metric_value_raw).item(),  # Convert to Python float
             best_signals=best_signals,
             best_backtest_result=best_backtest_result,
             best_log_returns=best_log_returns,
-            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
-            use_permutations=use_permutations,
-            confidence=confidence,
-            objective_metric=objective_metric.value,
-            error=None
-        ) 
+            optimization_success=True,
+            n_evaluations=len(results),
+            objective_metric=self.objective_metric.value,
+            error=None,
+            all_results=results_df.sort_values(by=self.objective_metric.value, ascending=False).reset_index(drop=True)
+        )
+    
+    def optimize_multiple(self, datasets: List[OHLCData], **kwargs) -> List[OptimizationResult]:
+        """
+        Optimized batch processing for multiple datasets (e.g., permutation testing).
+        
+        Overrides the base class to provide intelligent batch processing for grid search.
+        Uses chunking and parallel processing when beneficial.
+        
+        Args:
+            datasets: List of OHLC datasets to optimize on
+            **kwargs: Additional arguments passed to optimize()
+            
+        Returns:
+            List of OptimizationResult objects, one per dataset
+        """
+        n_datasets = len(datasets)
+        param_combinations = self._generate_param_combinations(self.param_grid)
+        n_combinations = len(param_combinations)
+        
+        # Determine processing strategy based on total workload
+        total_optimizations = n_datasets * n_combinations
+        
+        if total_optimizations > 10000:  # Large workload: use chunked processing
+            validation_logger.log_decision(
+                "batch_processing", "chunked", 
+                f"{n_datasets} datasets × {n_combinations} parameters = {total_optimizations:,} total optimizations"
+            )
+            return self._optimize_multiple_chunked(datasets, **kwargs)
+        
+        elif n_datasets > 20:  # Medium workload: parallel processing
+            validation_logger.log_decision(
+                "batch_processing", "parallel", 
+                f"{n_datasets} datasets, {n_combinations} parameters each"
+            )
+            return self._optimize_multiple_parallel(datasets, **kwargs)
+        
+        else:  # Small workload: sequential processing
+            validation_logger.log_decision(
+                "batch_processing", "sequential", 
+                f"{n_datasets} datasets, {n_combinations} parameters each"
+            )
+            return super().optimize_multiple(datasets, **kwargs)
+    
+    def _optimize_multiple_chunked(self, datasets: List[OHLCData], chunk_size: int = 10, **kwargs) -> List[OptimizationResult]:
+        """
+        Process multiple datasets in chunks to manage memory usage.
+        
+        Args:
+            datasets: List of datasets to optimize
+            chunk_size: Number of datasets to process per chunk
+            **kwargs: Additional arguments for optimize()
+            
+        Returns:
+            List of optimization results
+        """
+        all_results = []
+        n_datasets = len(datasets)
+        
+        for chunk_start in range(0, n_datasets, chunk_size):
+            chunk_end = min(chunk_start + chunk_size, n_datasets)
+            chunk_datasets = datasets[chunk_start:chunk_end]
+            
+            validation_logger.log_progress(
+                f"Processing chunk {chunk_start//chunk_size + 1}/{(n_datasets + chunk_size - 1)//chunk_size}: datasets {chunk_start+1}-{chunk_end}"
+            )
+            
+            # Process chunk using parallel method
+            chunk_results = self._optimize_multiple_parallel(chunk_datasets, **kwargs)
+            all_results.extend(chunk_results)
+        
+        return all_results
+    
+    def _optimize_multiple_parallel(self, datasets: List[OHLCData], **kwargs) -> List[OptimizationResult]:
+        """
+        Process multiple datasets with optimized parallel-like processing.
+        
+        For now, this is still sequential but with optimized progress reporting.
+        Future enhancement: actual parallel processing using multiprocessing.
+        
+        Args:
+            datasets: List of datasets to optimize
+            **kwargs: Additional arguments for optimize()
+            
+        Returns:
+            List of optimization results
+        """
+        results = []
+        n_datasets = len(datasets)
+        
+        for i, data in enumerate(datasets):
+            if i > 0 and i % 10 == 0:
+                validation_logger.log_progress(f"Processed {i}/{n_datasets} datasets ({i/n_datasets:.1%})")
+            
+            try:
+                result = self.optimize(data, **kwargs)
+                results.append(result)
+            except Exception as e:
+                # Create failed result
+                failed_result = OptimizationResult(
+                    best_params={},
+                    best_metric_value=-np.inf,
+                    best_signals=None,
+                    best_backtest_result=None,
+                    best_log_returns=None,
+                    optimization_success=False,
+                    n_evaluations=0,
+                    objective_metric=self.objective_metric.value,
+                    error=f"Dataset {i} optimization failed: {e}"
+                )
+                results.append(failed_result)
+                validation_logger.log_operation(f"Dataset {i} failed", str(e))
+        
+        successful_count = sum(1 for r in results if r.optimization_success)
+        validation_logger.log_progress(f"Completed: {successful_count}/{n_datasets} successful optimizations")
+        
+        return results 
