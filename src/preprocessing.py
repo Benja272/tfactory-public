@@ -209,6 +209,55 @@ class OHLCData:
             self.timeframe,
             self.is_log_space
         )
+    
+    def slice_by_index(self, start_idx: int, end_idx: int) -> 'OHLCData':
+        """
+        Create a new OHLCData object from a slice of the current data using integer indices.
+        
+        This method provides a clean way to extract data ranges while preserving
+        all metadata (symbol, timeframe, log_space status) from the original object.
+        
+        Args:
+            start_idx: Starting index (inclusive) 
+            end_idx: Ending index (exclusive)
+            
+        Returns:
+            New OHLCData object containing the sliced data with preserved metadata
+            
+        Raises:
+            ValueError: If indices are invalid or out of bounds
+            
+        Example:
+            >>> # Instead of:
+            >>> sliced_df = ohlc_data.data.iloc[100:200].copy()
+            >>> new_ohlc = OHLCData(sliced_df, ohlc_data.symbol, ohlc_data.timeframe, ohlc_data.is_log_space)
+            >>> 
+            >>> # Use:
+            >>> new_ohlc = ohlc_data.slice_by_index(100, 200)
+        """
+        # Validate indices
+        n_rows = len(self.data)
+        if start_idx < 0:
+            start_idx = max(0, n_rows + start_idx)  # Support negative indexing
+        if end_idx < 0:
+            end_idx = max(0, n_rows + end_idx)  # Support negative indexing
+            
+        if start_idx >= n_rows:
+            raise ValueError(f"start_idx {start_idx} >= data length {n_rows}")
+        if end_idx > n_rows:
+            raise ValueError(f"end_idx {end_idx} > data length {n_rows}")
+        if start_idx >= end_idx:
+            raise ValueError(f"start_idx {start_idx} must be < end_idx {end_idx}")
+        
+        # Create slice and new OHLCData object
+        sliced_df = self.data.iloc[start_idx:end_idx].copy()
+        
+        return OHLCData(
+            data=sliced_df,
+            symbol=self.symbol,
+            timeframe=self.timeframe,
+            is_log_space=self.is_log_space
+        )
 
 
 @dataclass  

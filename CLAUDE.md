@@ -277,6 +277,7 @@ Data metadata includes: symbol, timeframe, start_date, end_date, n_rows (NOT act
 Hybrid storage: .pkl files for fast loading, .json files for human inspection.
 Optional integration via enable_persistent_cache parameter in TesterCore.
 Cache phases that require permutations/genetic algorithms, skip fast phases.
+When defining optional parameters as None, do it defining the type as Optional[Type].
 
 Testing:
   For running tests you need to activate the venv enviroment first.

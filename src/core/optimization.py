@@ -545,7 +545,7 @@ class StrategyOptimizer(BaseOptimizer):
                 })
                 
                 # Cache the best result details (OPTIMIZATION: avoid recomputation)
-                current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
+                current_metric_value = metrics_dict.get(self.objective_metric.value, -np.inf)
                 if current_metric_value > best_metric:
                     best_metric = current_metric_value
                     best_signals = signals.copy()

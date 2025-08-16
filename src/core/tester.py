@@ -16,6 +16,7 @@ Key Features:
 from typing import Dict, Any, Optional, List, Tuple, Callable, Union
 from dataclasses import dataclass, field
 from enum import Enum
+from uu import Error
 from scipy import stats
 import warnings
 import numpy as np
@@ -25,7 +26,7 @@ import pandas as pd
 from .backtest import Backtester
 from .optimization import StrategyOptimizer
 from .metrics import calculate_performance_metrics, compute_hpr
-from ..preprocessing import create_ohlc_data, OHLCData
+from ..preprocessing import OHLCData
 from .position_sizing import find_optimal_f
 from .cache import StrategyCache, generate_strategy_fingerprint, StrategyFingerprint
 from .result_types.tester_results import (
@@ -616,13 +617,9 @@ class TesterCore:
             OHLCData object containing only the in-sample portion (oldest data)
         """
         boundaries = self._data_boundaries
-        insample_df = self.data.data.iloc[boundaries['insample_start']:boundaries['insample_end']].copy()
-        
-        return OHLCData(
-            data=insample_df,
-            symbol=self.data.symbol,
-            timeframe=self.data.timeframe,
-            is_log_space=self.data.is_log_space
+        return self.data.slice_by_index(
+            boundaries['insample_start'], 
+            boundaries['insample_end']
         )
     
     def _get_oos_data(self) -> 'OHLCData':
@@ -633,13 +630,9 @@ class TesterCore:
             OHLCData object containing only the OOS portion (newer data)
         """
         boundaries = self._data_boundaries
-        oos_df = self.data.data.iloc[boundaries['oos_start']:boundaries['oos_end']].copy()
-        
-        return OHLCData(
-            data=oos_df,
-            symbol=self.data.symbol,
-            timeframe=self.data.timeframe,
-            is_log_space=self.data.is_log_space
+        return self.data.slice_by_index(
+            boundaries['oos_start'], 
+            boundaries['oos_end']
         )
     
     def get_data_split_info(self) -> Dict[str, Any]:
@@ -740,7 +733,7 @@ class TesterCore:
             print(f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]")
             
             # STEP 1: Optimize parameters on training data (CACHE THIS)
-            train_ohlc = OHLCData(train_data, self._ohlc_data.symbol, self._ohlc_data.timeframe, is_log_space=False)
+            train_ohlc = oos_data_full.slice_by_index(train_start, train_end)
             optimization_result = self.optimizer.optimize(train_ohlc)
             
             if optimization_result.error is not None:
@@ -763,14 +756,12 @@ class TesterCore:
             # STEP 2: Use cached signals and backtest results from optimization (OPTIMIZATION!)
             train_signals = optimization_result.best_signals
             train_backtest = optimization_result.best_backtest_result
-            train_log_returns = optimization_result.best_log_returns
                 
             print(f"   Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)")
             
             # CACHE: Store trade returns for position sizing
             if train_backtest is not None and hasattr(train_backtest, 'trade_returns') and len(train_backtest.trade_returns) > 0:
-                trade_returns = list(train_backtest.trade_returns)
-                self._trade_returns_cache[period_idx] = trade_returns
+                self._trade_returns_cache[period_idx] = list(train_backtest.trade_returns)
                 self._accumulated_returns.extend(trade_returns)
             else:
                 self._trade_returns_cache[period_idx] = []
@@ -787,7 +778,7 @@ class TesterCore:
             oos_strategy = self.strategy_class(best_params)
             oos_signals = oos_strategy.generate_signals(oos_data)
             # Create OHLCData object from OOS slice to properly compute log returns
-            oos_ohlc = OHLCData(oos_data, self.data.symbol, self.data.timeframe, self.data.is_log_space)
+            oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
             oos_log_returns = oos_ohlc.compute_log_returns()
             oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
             
@@ -986,7 +977,6 @@ class TesterCore:
             
             # Run optimization on multiple datasets using optimizer interface
             optimization_results = self.optimizer.optimize_multiple(permuted_datasets)
-            
             # Extract metric values, filtering for successful optimizations
             for result in optimization_results:
                 if result.optimization_success and np.isfinite(result.best_metric_value):
@@ -995,41 +985,15 @@ class TesterCore:
                     permuted_results.append(0.0)
                     failed_permutations += 1
             
+            if not permuted_results:
+                raise RuntimeError("CRITICAL: No valid permutation results generated")
             validation_logger.log_progress(f"Optimization completed: {len(permuted_results)} results generated")
+            if failed_permutations > self.config.n_permutations * 0.5:
+                warnings.warn(f"High permutation failure rate: {failed_permutations}/{self.config.n_permutations} failed")
             
         except Exception as e:
             validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
-            # Fallback to individual processing if batch fails
-            permuted_results = []
-            failed_permutations = 0
-            
-            for i, permuted_ohlc in enumerate(permuted_datasets):
-                if i > 0 and i % 50 == 0:
-                    validation_logger.log_progress(f"Fallback progress: {i}/{len(permuted_datasets)} permutations completed")
-                
-                try:
-                    # Use optimizer interface for permutation testing
-                    optimization_result = self.optimizer.optimize(permuted_ohlc)
-                    
-                    if optimization_result.optimization_success and np.isfinite(optimization_result.best_metric_value):
-                        permuted_results.append(optimization_result.best_metric_value)
-                    else:
-                        permuted_results.append(0.0)
-                        failed_permutations += 1
-                        
-                except Exception as e:
-                    permuted_results.append(0.0)
-                    failed_permutations += 1
-                    if i < 10:
-                        warnings.warn(f"Permutation {i} failed: {e}")
-                    continue
-        
-        # Validate permutation results
-        if not permuted_results:
-            raise RuntimeError("CRITICAL: No valid permutation results generated")
-        
-        if failed_permutations > self.config.n_permutations * 0.5:
-            warnings.warn(f"High permutation failure rate: {failed_permutations}/{self.config.n_permutations} failed")
+            raise Error("Multiple optimization failed")
         
         permuted_results = np.array(permuted_results)
         
@@ -1188,7 +1152,7 @@ class TesterCore:
             # Get OOS data for permutation
             oos_start = oos_result.oos_start
             oos_end = oos_result.oos_end
-            oos_data = self.data.data.iloc[oos_start:oos_end].copy()
+            oos_ohlc_data = self.data.slice_by_index(oos_start, oos_end)
             best_params = oos_result.best_params
             
             # Generate permutation distribution for this OOS period
@@ -1200,8 +1164,8 @@ class TesterCore:
             
             for perm_idx in range(n_permutations):
                 try:
-                    # Convert OOS DataFrame to OHLCData for permutation
-                    oos_ohlc_data = create_ohlc_data(oos_data, self._ohlc_data.symbol, self._ohlc_data.timeframe, log_space=False)
+                    # Use the already sliced OHLCData for permutation (no need to recreate)
+                    # oos_ohlc_data already available from above
                     
                     # Use simplified MonteCarloEngine API
                     mc_engine = MonteCarloEngine(use_gpu=False)
@@ -1480,11 +1444,9 @@ class TesterCore:
             else:
                 # Fallback: Run OOS backtest
                 print(f"   Period {period_idx + 1}: Cache miss, running OOS backtest")
-                oos_data = self.data.data.iloc[oos_start:oos_end].copy()
+                oos_ohlc = self.data.slice_by_index(oos_start, oos_end)
                 oos_strategy = self.strategy_class(best_params)
-                oos_signals = oos_strategy.generate_signals(oos_data)
-                # Create OHLCData object from OOS slice to properly compute log returns
-                oos_ohlc = OHLCData(oos_data, self.data.symbol, self.data.timeframe, self.data.is_log_space)
+                oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
                 oos_log_returns = oos_ohlc.compute_log_returns()
                 oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
                 

@@ -254,24 +254,36 @@ class RSIRangeStrategy(Strategy):
             else:
                 threshold_cache[openness] = (oversold_threshold, overbought_threshold)
         
-        # Step 4: Pre-calculate RSI cross frequencies (vectorized frequency analysis)
+        # Step 4: Pre-calculate ONLY the frequency combinations that are actually needed
         frequency_cache = {}
-        for period in unique_rsi_periods:
-            for openness in unique_openness_values:
-                for lookback in unique_frequency_lookbacks:
-                    cache_key = (period, openness, lookback)
-                    
-                    if period in rsi_cache and openness in threshold_cache:
-                        rsi_series = rsi_cache[period]
-                        oversold_threshold, overbought_threshold = threshold_cache[openness]
-                        
-                        try:
-                            frequency_cache[cache_key] = self._count_rsi_crosses(
-                                rsi_series, oversold_threshold, overbought_threshold, lookback
-                            )
-                        except Exception as e:
-                            print(f"Warning: Failed to calculate frequency for {cache_key}: {e}")
-                            frequency_cache[cache_key] = pd.Series(0, index=close_prices.index)
+        needed_combinations = set()
+        
+        # First pass: collect only the combinations that are actually used
+        for params in param_combinations:
+            rsi_period = params.get('rsi_period', 14)
+            openness = params.get('openness', 5)
+            frequency_lookback = params.get('frequency_lookback', 50)
+            needed_combinations.add((rsi_period, openness, frequency_lookback))
+        
+        print(f"🔄 Computing {len(needed_combinations)} needed frequency combinations (not {len(unique_rsi_periods) * len(unique_openness_values) * len(unique_frequency_lookbacks)} cartesian product)...")
+        
+        for i, (period, openness, lookback) in enumerate(needed_combinations):
+            if i % 10 == 0 or i < 5:
+                print(f"   Processing needed combination {i+1}/{len(needed_combinations)}: period={period}, openness={openness}, lookback={lookback}")
+            
+            cache_key = (period, openness, lookback)
+            
+            if period in rsi_cache and openness in threshold_cache:
+                rsi_series = rsi_cache[period]
+                oversold_threshold, overbought_threshold = threshold_cache[openness]
+                
+                try:
+                    frequency_cache[cache_key] = self._count_rsi_crosses(
+                        rsi_series, oversold_threshold, overbought_threshold, lookback
+                    )
+                except Exception as e:
+                    print(f"Warning: Failed to calculate frequency for {cache_key}: {e}")
+                    frequency_cache[cache_key] = pd.Series(0, index=close_prices.index)
         
         # Step 5: Batch signal generation using cached computations
         all_signals = []
