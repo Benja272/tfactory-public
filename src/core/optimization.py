@@ -315,6 +315,7 @@ class StrategyOptimizer(BaseOptimizer):
                 
                 if len(trade_returns_array) == 0:
                     # No trades generated
+                    print(f"   ⚠️  Parameter set {i+1}: No trades generated with params {params}")
                     metrics_dict = {
                         'romad': -np.inf, 
                         'total_return': -np.inf, 

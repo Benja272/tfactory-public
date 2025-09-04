@@ -6,6 +6,7 @@ Enables dependency-aware execution of individual validation layers with custom p
 """
 
 from typing import Dict, Any, List, Optional
+from pathlib import Path
 
 from .base.execution_context import LayerExecutionContext
 from .base.config_classes import (
@@ -26,6 +27,10 @@ from .layers import (
 )
 from ..cache import StrategyCache, generate_strategy_fingerprint
 from ..result_types.tester_results import ComprehensiveResults
+from ...visualization.generators.progressive_generator import (
+    ProgressiveValidationGenerator, 
+    LayerState
+)
 from ...preprocessing import OHLCData
 from ..optimization import StrategyOptimizer
 from ..backtest import Backtester
@@ -338,6 +343,9 @@ class ValidationOrchestrator:
     def run_comprehensive(
         self,
         include_monkey_test: bool = False,
+        interactive: bool = True,
+        progressive_reporting: bool = False,
+        progressive_report_path: Optional[str] = None,
         **layer_configs
     ) -> ComprehensiveResults:
         """
@@ -345,6 +353,9 @@ class ValidationOrchestrator:
         
         Args:
             include_monkey_test: Whether to include optional monkey test
+            interactive: Whether to ask for confirmation between layers (default: True)
+            progressive_reporting: Whether to generate progressive HTML reports
+            progressive_report_path: Path for progressive report (auto-generated if None)
             **layer_configs: Layer-specific configuration overrides
             
         Returns:
@@ -369,8 +380,16 @@ class ValidationOrchestrator:
         if include_monkey_test:
             layer_numbers.append(6)
         
-        # Execute all layers
-        all_results = self.run_layers(layer_numbers, **layer_configs)
+        # Execute layers with optional interactive confirmation
+        if interactive:
+            all_results = self._run_layers_interactive(
+                layer_numbers, 
+                progressive_reporting=progressive_reporting,
+                progressive_report_path=progressive_report_path,
+                **layer_configs
+            )
+        else:
+            all_results = self.run_layers(layer_numbers, **layer_configs)
         
         # Build comprehensive results object using the correct structure
         comprehensive_result = ComprehensiveResults(
@@ -390,6 +409,150 @@ class ValidationOrchestrator:
         
         print(f"Comprehensive validation completed: {comprehensive_result.robustness_rating}")
         return comprehensive_result
+    
+    def _run_layers_interactive(
+        self, 
+        layer_numbers: List[int], 
+        progressive_reporting: bool = False,
+        progressive_report_path: Optional[str] = None,
+        **layer_configs
+    ) -> Dict[int, Any]:
+        """
+        Execute layers with interactive confirmation between each layer.
+        
+        Args:
+            layer_numbers: List of layer numbers to execute
+            progressive_reporting: Enable progressive HTML report generation
+            progressive_report_path: Path for progressive report (auto-generated if None)
+            **layer_configs: Layer-specific configuration overrides
+            
+        Returns:
+            Dictionary mapping layer numbers to their results
+        """
+        results = {}
+        layer_names = {
+            1: "In-Sample Optimization",
+            2: "In-Sample Permutation Test", 
+            3: "Walk-Forward Testing",
+            4: "Walk-Forward Permutation Test",
+            5: "Position Sizing Validation",
+            6: "Monkey Test (Optional)"
+        }
+        
+        print(f"🔄 Interactive validation mode: Will ask for confirmation between layers")
+        
+        # Initialize progressive reporting if enabled
+        progressive_generator = None
+        if progressive_reporting:
+            progressive_generator = ProgressiveValidationGenerator()
+            
+            # Create strategy info for the progressive report
+            strategy_info = {
+                'name': self.strategy_class.__name__ if self.strategy_class else 'Strategy',
+                'description': f'Validation for {self.data.symbol}',
+                'symbol': self.data.symbol,
+                'data_rows': len(self.data.data),
+                'parameters': getattr(self, 'best_params', {})
+            }
+            
+            # Generate report path if not provided
+            if not progressive_report_path:
+                report_filename = f"{strategy_info['symbol']}_progressive_validation.html"
+                report_path = Path("reports") / report_filename
+            else:
+                report_path = Path(progressive_report_path)
+            
+            # Initialize the progressive report
+            progressive_generator.initialize_progressive_report(
+                output_path=report_path,
+                strategy_info=strategy_info,
+                layer_numbers=layer_numbers,
+                title=f"{strategy_info['name']} Progressive Validation"
+            )
+            print(f"📊 Progressive report initialized: {report_path}")
+        
+        for i, layer_number in enumerate(sorted(layer_numbers)):
+            layer_name = layer_names.get(layer_number, f"Layer {layer_number}")
+            
+            print(f"\n{'='*60}")
+            print(f"📊 LAYER {layer_number}: {layer_name}")
+            print(f"{'='*60}")
+            
+            if i == 0:
+                # Always run the first layer
+                print(f"🚀 Starting with Layer {layer_number}...")
+            else:
+                # Ask for confirmation for subsequent layers
+                while True:
+                    response = input(f"🤔 Layer {layer_number-1} completed. Continue with Layer {layer_number}? [y/n/q]: ").lower().strip()
+                    
+                    if response in ['y', 'yes']:
+                        print(f"✅ Proceeding with Layer {layer_number}...")
+                        break
+                    elif response in ['n', 'no']:
+                        print(f"⏹️  Stopping validation at user request before Layer {layer_number}")
+                        return results
+                    elif response in ['q', 'quit']:
+                        print("❌ Validation cancelled by user")
+                        return results
+                    else:
+                        print("   Please enter 'y' (yes), 'n' (no), or 'q' (quit)")
+            
+            # Get configuration for this layer
+            layer_config_key = f'layer_{layer_number}'
+            layer_config_params = layer_configs.get(layer_config_key, {})
+            
+            # Update progressive report - mark layer as running
+            if progressive_generator:
+                progressive_generator.update_layer_state(layer_number, LayerState.RUNNING)
+                
+            # Execute the layer
+            try:
+                result = self.run_layer(layer_number, **layer_config_params)
+                results[layer_number] = result
+                
+                # Update progressive report with results
+                if progressive_generator:
+                    progressive_generator.update_layer_result(layer_number, result)
+                
+                # Show brief result summary
+                if hasattr(result, 'recommendation'):
+                    status = "✅ PASSED" if result.recommendation == 'PASS' else "❌ FAILED"
+                    print(f"📋 Layer {layer_number} Result: {status}")
+                else:
+                    print(f"📋 Layer {layer_number} completed successfully")
+                    
+            except Exception as e:
+                print(f"❌ Layer {layer_number} failed with error: {e}")
+                
+                # Update progressive report with error
+                if progressive_generator:
+                    progressive_generator.update_layer_state(layer_number, LayerState.FAILED, str(e))
+                
+                # Ask if user wants to continue despite the error
+                while True:
+                    response = input(f"⚠️  Continue with remaining layers despite error? [y/n]: ").lower().strip()
+                    if response in ['y', 'yes']:
+                        # Store error result and continue
+                        results[layer_number] = {'error': str(e)}
+                        break
+                    elif response in ['n', 'no']:
+                        print("⏹️  Validation stopped due to layer error")
+                        return results
+                    else:
+                        print("   Please enter 'y' (yes) or 'n' (no)")
+        
+        print(f"\n🎉 Interactive validation completed! Executed {len(results)} layers")
+        
+        # Finalize progressive report if enabled
+        if progressive_generator:
+            try:
+                final_report_path = progressive_generator.finalize_progressive_report()
+                print(f"📊 Progressive report finalized: {final_report_path}")
+            except Exception as e:
+                print(f"⚠️  Failed to finalize progressive report: {e}")
+        
+        return results
     
     def _determine_overall_recommendation(self, results: Dict[int, Any]) -> str:
         """

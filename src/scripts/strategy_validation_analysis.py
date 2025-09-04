@@ -24,7 +24,7 @@ from src.core.data_fetcher import DataFetcher
 from src.preprocessing import create_ohlc_data
 from src.core.strategies import MovingAverageCrossStrategy, BreakoutStrategy, MeanReversionStrategy, Strategy
 from src.core.backtest import Backtester
-from src.core.tester import TesterCore
+from src.core.validation import ValidationOrchestrator
 from src.core.metrics import compute_lsm_metrics
 from src.visualization.generators.validation_generator import ValidationReportGenerator
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
@@ -270,7 +270,8 @@ def run_strategy_validation(
     validation_config: ValidationConfig,
     ohlc_data,
     price_data,
-    output_dir: Path
+    output_dir: Path,
+    interactive: bool = True
 ) -> Dict[str, Any]:
     """Run comprehensive validation for a single strategy."""
     
@@ -286,19 +287,32 @@ def run_strategy_validation(
         param_grid = create_optimized_param_grid(strategy_config['parameters'])
         print(f"   🔧 Using auto-generated parameter grid")
     
-    print("   🔧 Initializing TesterCore for comprehensive validation...")
+    print("   🔧 Initializing ValidationOrchestrator for comprehensive validation...")
     print(f"   📊 Optimized parameter grid: {param_grid}")
     
     # Create WalkForwardConfig with data splitting parameters
-    from src.core.tester import WalkForwardConfig
+    from src.core.validation import WalkForwardLayerConfig
     
-    walk_forward_config = WalkForwardConfig(
-        insample_ratio=validation_config.data_splitting["insample_ratio"],
-        oos_start_ratio=validation_config.data_splitting["oos_start_ratio"], 
-        minimum_oos_periods=validation_config.data_splitting["minimum_oos_periods"],
-        n_permutations=validation_config.permutation_tests,
-        enable_persistent_cache=True
-    )
+    # Pass walk-forward config through layer configurations instead of hardcoding
+    # The ValidationOrchestrator will use default WalkForwardLayerConfig values unless overridden
+    walkforward_layer_config = {
+        'min_oos_size': validation_config.data_splitting.get("minimum_oos_periods", 60),
+        'dynamic_stepping': True,
+        'commission_type': validation_config.commission_type
+    }
+    
+    # Add walkforward windows if available in validation config
+    if hasattr(validation_config, 'walkforward_windows') and validation_config.walkforward_windows:
+        # Use configuration to determine step size based on total data and windows
+        total_periods = len(ohlc_data.data)
+        train_ratio = validation_config.data_splitting.get("insample_ratio", 0.6)
+        train_periods = int(total_periods * train_ratio)
+        step_periods = train_periods // validation_config.walkforward_windows
+        
+        walkforward_layer_config.update({
+            'train_size': train_periods,
+            'step_size': step_periods
+        })
     
     # Create optimizer with strategy and parameter grid
     from src.core.optimization import StrategyOptimizer
@@ -320,11 +334,12 @@ def run_strategy_validation(
         random_state=42
     )
     
-    # Initialize TesterCore with optimizer
-    tester = TesterCore(
-        optimizer=optimizer,
+    # Initialize ValidationOrchestrator with optimizer
+    orchestrator = ValidationOrchestrator(
         data=ohlc_data,
-        config=walk_forward_config,
+        strategy_class=strategy_config['strategy_class'],
+        optimizer=optimizer,
+        enable_persistent_cache=True,
         random_state=42
     )
     
@@ -335,14 +350,18 @@ def run_strategy_validation(
     print("       Layer 4: Walk-forward permutation")
     print("       Layer 5: Position sizing optimization")
     
-    # Run the actual comprehensive validation with early termination
-    comprehensive_results = tester.run_comprehensive_validation(
-        apply_position_sizing=True,
-        run_permutation_tests=True,
-        run_monkey_test=False,
-        halt_on_failure=True,  # Halt on failure to save computation time
-        n_permutations=validation_config.permutation_tests,
-        n_bootstrap=validation_config.bootstrap_samples
+    # Set up progressive report path in the strategy's reports directory
+    progressive_report_path = output_dir / f"progressive_validation_{strategy_name.lower().replace(' ', '_')}.html"
+    
+    # Run comprehensive validation with configurable interactive mode and progressive reporting
+    comprehensive_results = orchestrator.run_comprehensive(
+        include_monkey_test=False,
+        interactive=interactive,  # Use the passed interactive flag
+        progressive_reporting=True,  # Enable progressive HTML report generation
+        progressive_report_path=str(progressive_report_path),  # Save to strategy's reports directory
+        layer_2={'n_permutations': validation_config.permutation_tests},  # Permutation layer
+        layer_3=walkforward_layer_config,  # Walk-forward layer
+        layer_4={'n_permutations': validation_config.permutation_tests},  # WF Permutation layer
     )
     
     # Determine best parameters to use for backtest report
@@ -740,6 +759,8 @@ def main():
     parser.add_argument('--custom-strategy', help='Specific custom strategy folder name to validate')
     parser.add_argument('--days', type=int, default=1095, help='Days of historical data')
     parser.add_argument('--config', help='JSON config file path')
+    parser.add_argument('--non-interactive', action='store_true', 
+                       help='Run all validation layers without asking for confirmation between layers')
     
     args = parser.parse_args()
     
@@ -850,7 +871,8 @@ def main():
                 validation_config=strategy_validation_config,
                 ohlc_data=ohlc_data,
                 price_data=price_data,
-                output_dir=output_dir
+                output_dir=output_dir,
+                interactive=not args.non_interactive  # Convert to interactive flag
             )
             validation_results.append(result)
             

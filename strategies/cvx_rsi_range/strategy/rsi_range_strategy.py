@@ -185,18 +185,16 @@ class RSIRangeStrategy(Strategy):
             elif current_position == 1:  # Long position
                 # Exit long: RSI crosses below overbought threshold
                 if rsi_crosses_below_overbought.iloc[i]:
-                    signals.iloc[i] = 0
+                    signals.iloc[i] = -1  # Exit signal for backtester
                     current_position = 0
-                else:
-                    signals.iloc[i] = 1  # Hold long
+                # While holding long position, no signal needed (backtester tracks position)
             
             elif current_position == -1:  # Short position
                 # Exit short: RSI crosses above oversold threshold
                 if rsi_crosses_above_oversold.iloc[i]:
-                    signals.iloc[i] = 0
+                    signals.iloc[i] = 1  # Exit signal for backtester  
                     current_position = 0
-                else:
-                    signals.iloc[i] = -1  # Hold short
+                # While holding short position, no signal needed (backtester tracks position)
         
         return signals
     
@@ -384,18 +382,16 @@ class RSIRangeStrategy(Strategy):
             elif current_position == 1:  # Long position
                 # Exit long: RSI crosses below overbought threshold
                 if crosses_below_values[i]:
-                    signals_values[i] = 0
+                    signals_values[i] = -1  # Exit signal for backtester
                     current_position = 0
-                else:
-                    signals_values[i] = 1  # Hold long
+                # While holding long position, no signal needed (backtester tracks position)
             
             elif current_position == -1:  # Short position
                 # Exit short: RSI crosses above oversold threshold
                 if crosses_above_values[i]:
-                    signals_values[i] = 0
+                    signals_values[i] = 1  # Exit signal for backtester
                     current_position = 0
-                else:
-                    signals_values[i] = -1  # Hold short
+                # While holding short position, no signal needed (backtester tracks position)
         
         # Update the pandas Series with computed values
         for i, val in enumerate(signals_values):
