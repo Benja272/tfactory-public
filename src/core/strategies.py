@@ -45,15 +45,36 @@ class Strategy(ABC):
         pass
     
     @abstractmethod
-    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
+    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
         """
-        Generate trading signals from OHLC data.
+        Generate entry/exit trading signals from OHLC data.
+        
+        This method generates clean entry/exit transitions for matrix backtesting.
+        The strategy handles position tracking internally to prevent double entries.
         
         Args:
             data: OHLCData object (preferred) or DataFrame (legacy compatibility)
             
         Returns:
-            Series of trading signals: 1 (buy), -1 (sell), 0 (hold)
+            DataFrame of trading signals: 1 (entry), -1 (exit), 0 (no action)
+            Always returns DataFrame format (single column acceptable)
+        """
+        pass
+    
+    @abstractmethod
+    def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
+        """
+        Generate position-holding signals from OHLC data.
+        
+        This method generates continuous position states for position sizing analysis
+        and trade validation. Shows what position the strategy would hold at each point.
+        
+        Args:
+            data: OHLCData object (preferred) or DataFrame (legacy compatibility)
+            
+        Returns:
+            DataFrame of position signals: 1 (long position), -1 (short position), 0 (flat)
+            Always returns DataFrame format (single column acceptable)
         """
         pass
     
@@ -85,9 +106,13 @@ class Strategy(ABC):
         self, 
         data: Union[OHLCData, pd.DataFrame], 
         param_combinations: List[Dict[str, Any]]
-    ) -> List[pd.Series]:
+    ) -> pd.DataFrame:
         """
-        Generate signals for multiple parameter combinations using vectorized processing.
+        Generate signals for multiple parameter combinations using matrix processing.
+        
+        This method returns a single DataFrame where columns represent different
+        parameter combinations and rows represent time periods - perfect for
+        matrix backtesting operations.
         
         Default implementation provides sequential fallback for all strategies.
         Subclasses can override for strategy-specific optimizations.
@@ -97,24 +122,38 @@ class Strategy(ABC):
             param_combinations: List of parameter dictionaries
             
         Returns:
-            List of signal series (one per parameter combination)
+            DataFrame with columns=strategies, rows=dates for matrix backtesting
         """
-        # Default implementation: sequential fallback
-        signals_list = []
+        ohlc_data = self._ensure_ohlc_data(data)
+        
+        # Initialize matrix: rows=dates, columns=parameter combinations
+        signals_matrix = pd.DataFrame(
+            index=ohlc_data.index,
+            columns=[f"strategy_{i}" for i in range(len(param_combinations))],
+            data=0,
+            dtype=int
+        )
+        
+        # Sequential fallback - populate each column
         for i, params in enumerate(param_combinations):
             try:
                 # Create temporary strategy instance with these parameters
                 temp_strategy = self.__class__(params, color=self.color)
-                signals = temp_strategy.generate_signals(data)
-                signals_list.append(signals)
+                signals_df = temp_strategy.generate_signals(data)
+                
+                # Extract first column if DataFrame, or convert Series to single column
+                if isinstance(signals_df, pd.DataFrame):
+                    signals_column = signals_df.iloc[:, 0]  # Take first column
+                else:
+                    signals_column = signals_df  # Should be Series for backwards compatibility
+                
+                signals_matrix.iloc[:, i] = signals_column.reindex(ohlc_data.index, fill_value=0)
+                
             except Exception as e:
                 print(f"Skipping parameter set {i} {params}: {e}")
-                # Add empty signals series to maintain index alignment
-                ohlc_data = self._ensure_ohlc_data(data)
-                empty_signals = pd.Series(0, index=ohlc_data.index)
-                signals_list.append(empty_signals)
+                # Column already initialized with zeros
         
-        return signals_list
+        return signals_matrix
 
 
 class MovingAverageCrossStrategy(Strategy):

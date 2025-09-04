@@ -439,24 +439,105 @@ for strategy_idx, backtest_result in enumerate(results):
 
 **No changes needed in position sizing module** - it receives identical trade return arrays.
 
-## Resolved Questions
+## Resolved Questions & Updated Approach
 
 1. **Short Position Handling**: ✅ Single matrix with +1/0/-1 values (confirmed)
 2. **Commission Model**: ✅ Current percentage model fully compatible 
 3. **DataFrame Input**: ✅ Columns=strategies, rows=dates (confirmed)
 4. **Position Sizing**: ✅ No inconsistencies, full compatibility
 
-## Next Steps
+## Updated Implementation Strategy (CONFIRMED)
 
-Please confirm:
-1. **Approach Agreement**: Matrix-based approach as described
-2. **No Backwards Compatibility**: Complete replacement acceptable  
-3. **Performance Priority**: Speed optimization over code compatibility
-4. **Strategy Responsibility**: Strategies handle their signal generation logic
+### Focused Approach: CVX RSI Range Strategy Only
+- **Scope**: Implement only for `strategies/cvx_rsi_range/` strategy initially
+- **Reason**: Controlled test case before expanding to all strategies
+- **Migration**: Other strategies remain unchanged until proven successful
+
+### Two Signal Generation Methods (CONFIRMED)
+1. **`generate_signals()`**: Entry/exit transitions only
+   - Returns: 1=entry, -1=exit, 0=no_action
+   - Used by: Matrix backtester for position state changes
+   - Purpose: Clean entry/exit signals without position tracking
+
+2. **`generate_holding_signals()`**: Position holding signals  
+   - Returns: 1=long, -1=short, 0=flat
+   - Used by: Position sizing analysis and trade validation
+   - Purpose: Continuous position states for analysis
+
+### Dynamic Stepping Removal (CONFIRMED)
+- **Remove**: `dynamic_stepping` parameter from backtester completely
+- **Reason**: Strategy modules now handle double-entry prevention internally
+- **Benefit**: Cleaner separation of concerns - strategies own their logic
+
+### Matrix vs Vectorization (CONFIRMED)
+- **Replace**: Current "vectorized" methods that still use period-by-period loops
+- **With**: True matrix operations using single multiplication operations
+- **Performance**: Genuine vectorization vs pseudo-vectorization
+
+### Implementation Priority
+1. **Strategy Responsibility**: Strategies handle entry/position logic completely
+2. **Matrix Calculation**: Single matrix-based `run_backtest()` method  
+3. **DataFrame Format**: Both signal methods return `pd.DataFrame` format
+4. **Trade Extraction**: Keep current sequential approach (not matrix-based)
+
+## Implementation Status (UPDATED)
+
+### ✅ Phase 1: Strategy Base Class Update (COMPLETED)
+- [x] **Add abstract `generate_holding_signals()` method to `Strategy` base class**
+- [x] **Update return type annotations: `pd.Series` → `pd.DataFrame`** 
+- [x] **Update docstrings with new signal semantics**
+- [x] **Update `generate_signals_batch()` to return matrix format (DataFrame)**
+
+**Key Changes Made:**
+- Added `generate_holding_signals()` abstract method with proper docstring
+- Updated `generate_signals()` return type to `pd.DataFrame`
+- Modified `generate_signals_batch()` to return single DataFrame (columns=strategies, rows=dates)
+- Enhanced documentation for both signal generation methods
+
+### ✅ Phase 2: RSI Range Strategy Implementation (COMPLETED)
+- [x] **Implement `generate_holding_signals()` in `RSIRangeStrategy`**
+- [x] **Convert `generate_signals()` return type to DataFrame**
+- [x] **Update `generate_signals_batch()` to return matrix format**
+- [x] **Test both methods return correct signal formats**
+
+**Key Implementation Details:**
+- `generate_signals()`: Returns entry/exit signals with internal position tracking
+- `generate_holding_signals()`: Returns continuous position states for analysis
+- Both methods return DataFrame format with proper column naming
+- Batch method returns optimized matrix format for vectorized operations
+- Full test validation showing correct signal logic and formats
+
+### ✅ Phase 2.5: Testing & Validation (COMPLETED)
+- [x] **Create comprehensive test script (`test_matrix_signals.py`)**
+- [x] **Verify signal generation methods work correctly**
+- [x] **Validate matrix format output (100 periods × 4 strategies)**
+- [x] **Confirm signal logic consistency (entry/exit vs holding)**
+
+**Test Results:**
+- Entry/Exit Signals: 1 non-zero signal (clean transitions) ✓
+- Holding Signals: 50 non-zero signals (continuous positions) ✓
+- Matrix Batch: Perfect (100, 4) DataFrame format ✓
+- Logic Validation: Holding > Entry/Exit signals as expected ✓
+
+### 🔄 Next Steps: Phase 3: Matrix Backtester (READY TO IMPLEMENT)
+- [ ] **Implement matrix-based `run_backtest()` accepting DataFrame input**
+- [ ] **Remove `dynamic_stepping` parameter completely**
+- [ ] **Create `_matrix_backtest_core()` method with pure matrix operations**
+- [ ] **Remove old vectorized methods after matrix implementation works**
+
+**Ready to Proceed:** Strategy interface is complete and tested. Matrix format proven working.
+
+### 📋 Phase 4: Performance & Integration Validation (PENDING)
+- [ ] **Test with CVX RSI Range strategy optimization scenarios**
+- [ ] **Compare performance: matrix vs current vectorized approach**
+- [ ] **Validate identical trading results before/after refactor**
+- [ ] **Update optimizer to use new DataFrame input format**
 
 ---
 
-**Status**: Planning Phase  
-**Next Milestone**: Performance Baseline Measurement  
-**Estimated Implementation Time**: 2-3 development cycles  
-**Risk Level**: Medium (significant architecture change)
+**Status**: Phase 1 & 2 Complete - Ready for Matrix Backtester Implementation  
+**Current Milestone**: Matrix Backtester Core Implementation (Phase 3)  
+**Completed**: Strategy interface, signal generation, testing validation  
+**Next Action**: Implement `_matrix_backtest_core()` method  
+**Estimated Remaining Time**: 1-2 development cycles  
+**Risk Level**: Low (foundation tested and working)

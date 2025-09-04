@@ -112,23 +112,26 @@ class RSIRangeStrategy(Strategy):
         
         return crosses
     
-    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
+    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
         """
-        Generate RSI range trading signals with frequency filtering.
+        Generate RSI range trading entry/exit signals with frequency filtering.
+        
+        This method generates clean entry/exit transitions for matrix backtesting.
+        Position tracking is handled internally to prevent double entries.
         
         Signal Logic:
         1. Calculate RSI with specified period
         2. Set thresholds: oversold = 30-openness, overbought = 70+openness
         3. Count RSI crosses in frequency_lookback window
         4. Only trade when cross frequency indicates ranging market
-        5. Buy when RSI crosses above oversold threshold
-        6. Sell when RSI crosses below overbought threshold
+        5. Entry when RSI crosses thresholds (with position tracking)
+        6. Exit when RSI crosses opposite thresholds
         
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
             
         Returns:
-            Series of signals: 1 (RSI oversold buy), -1 (RSI overbought sell), 0 (hold/no signal)
+            DataFrame of entry/exit signals: 1 (entry), -1 (exit), 0 (no action)
         """
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
@@ -196,9 +199,100 @@ class RSIRangeStrategy(Strategy):
                     current_position = 0
                 # While holding short position, no signal needed (backtester tracks position)
         
-        return signals
+        # Convert to DataFrame format for matrix backtesting
+        return signals.to_frame('signals')
     
-    def generate_signals_batch(self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]) -> List[pd.Series]:
+    def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
+        """
+        Generate RSI range trading position-holding signals for position sizing analysis.
+        
+        This method generates continuous position states showing what position the
+        strategy would hold at each time point, used for position sizing and trade validation.
+        
+        Signal Logic:
+        1. Calculate RSI with specified period
+        2. Set thresholds: oversold = 30-openness, overbought = 70+openness  
+        3. Count RSI crosses in frequency_lookback window
+        4. Only generate positions when cross frequency indicates ranging market
+        5. Hold long position when RSI is below overbought threshold after oversold cross
+        6. Hold short position when RSI is above oversold threshold after overbought cross
+        
+        Args:
+            data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
+            
+        Returns:
+            DataFrame of position signals: 1 (long position), -1 (short position), 0 (flat)
+        """
+        # Ensure we have OHLCData in price space
+        ohlc_data = self._ensure_ohlc_data(data)
+        
+        # Extract parameters
+        rsi_period = self.parameters['rsi_period']
+        openness = self.parameters['openness']
+        frequency_lookback = self.parameters['frequency_lookback']
+        min_frequency = self.parameters['min_frequency']
+        max_frequency = self.parameters['max_frequency']
+        
+        # Calculate RSI thresholds
+        oversold_threshold = 30 - openness
+        overbought_threshold = 70 + openness
+        
+        # Work with closing prices
+        close_prices = ohlc_data['Close']
+        
+        # Calculate RSI
+        rsi = self._calculate_rsi(close_prices, rsi_period)
+        
+        # Count RSI crosses for range detection
+        cross_frequency = self._count_rsi_crosses(rsi, oversold_threshold, overbought_threshold, frequency_lookback)
+        
+        # Use VectorBT's cross detection for signal generation
+        oversold_series = pd.Series(oversold_threshold, index=close_prices.index)
+        overbought_series = pd.Series(overbought_threshold, index=close_prices.index)
+        
+        # Detect RSI crosses using VectorBT
+        rsi_crosses_above_oversold = rsi.vbt.crossed_above(oversold_series)
+        rsi_crosses_below_overbought = rsi.vbt.crossed_below(overbought_series)
+        
+        # Apply frequency filter
+        frequency_mask = (cross_frequency >= min_frequency) & (cross_frequency <= max_frequency)
+        
+        # Initialize position signals (continuous position states)
+        positions = pd.Series(0, index=close_prices.index, dtype=int)
+        current_position = 0
+        
+        for i in range(1, len(rsi)):
+            if pd.isna(rsi.iloc[i]) or not frequency_mask.iloc[i]:
+                positions.iloc[i] = current_position  # Maintain current position
+                continue
+            
+            # Position logic: what position should we hold?
+            if current_position == 0:  # No position
+                # Enter long: RSI crosses above oversold threshold
+                if rsi_crosses_above_oversold.iloc[i]:
+                    current_position = 1
+                # Enter short: RSI crosses below overbought threshold
+                elif rsi_crosses_below_overbought.iloc[i]:
+                    current_position = -1
+            
+            elif current_position == 1:  # Long position
+                # Exit long: RSI crosses below overbought threshold
+                if rsi_crosses_below_overbought.iloc[i]:
+                    current_position = 0
+                # Continue holding long position
+            
+            elif current_position == -1:  # Short position
+                # Exit short: RSI crosses above oversold threshold
+                if rsi_crosses_above_oversold.iloc[i]:
+                    current_position = 0
+                # Continue holding short position
+            
+            positions.iloc[i] = current_position
+        
+        # Convert to DataFrame format for matrix operations
+        return positions.to_frame('holding_signals')
+    
+    def generate_signals_batch(self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]) -> pd.DataFrame:
         """
         Vectorized signal generation for RSI Range strategy with comprehensive optimization.
         
@@ -283,8 +377,13 @@ class RSIRangeStrategy(Strategy):
                     print(f"Warning: Failed to calculate frequency for {cache_key}: {e}")
                     frequency_cache[cache_key] = pd.Series(0, index=close_prices.index)
         
-        # Step 5: Batch signal generation using cached computations
-        all_signals = []
+        # Step 5: Batch signal generation using cached computations - Matrix format
+        signals_matrix = pd.DataFrame(
+            index=close_prices.index,
+            columns=[f"strategy_{i}" for i in range(len(param_combinations))],
+            data=0,
+            dtype=int
+        )
         
         for i, params in enumerate(param_combinations):
             try:
@@ -312,21 +411,24 @@ class RSIRangeStrategy(Strategy):
                         cross_frequency, min_frequency, max_frequency, close_prices.index
                     )
                     
-                    all_signals.append(signals)
+                    # Populate matrix column
+                    signals_matrix.iloc[:, i] = signals.reindex(close_prices.index, fill_value=0)
+                    
                 else:
                     print(f"Warning: Missing cached data for combination {i}, falling back to sequential")
                     # Fallback to sequential processing
                     temp_strategy = RSIRangeStrategy(params)
-                    signals = temp_strategy.generate_signals(ohlc_data)
-                    all_signals.append(signals)
+                    signals_df = temp_strategy.generate_signals(ohlc_data)
+                    
+                    # Extract first column if DataFrame
+                    signals_column = signals_df.iloc[:, 0] if isinstance(signals_df, pd.DataFrame) else signals_df
+                    signals_matrix.iloc[:, i] = signals_column.reindex(close_prices.index, fill_value=0)
                     
             except Exception as e:
                 print(f"Error processing parameter combination {i}: {e}")
-                # Return empty signals for failed combinations
-                empty_signals = pd.Series(0, index=close_prices.index, dtype=int)
-                all_signals.append(empty_signals)
+                # Column already initialized with zeros
         
-        return all_signals
+        return signals_matrix
     
     def _generate_signals_from_cache(
         self, 
