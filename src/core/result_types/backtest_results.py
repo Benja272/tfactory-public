@@ -88,16 +88,10 @@ class Trade:
 
 @dataclass
 class BacktestResult:
-    """Results from backtesting execution."""
+    """Results from matrix-based backtesting execution - simplified and fast."""
     
-    # Performance metrics
+    # Core performance metrics
     total_return: float
-    trade_returns: np.ndarray
-    cumulative_returns: np.ndarray
-    
-    # Trade details
-    trades: List[Trade]
-    num_trades: int
     
     # Cost analysis
     total_commission_costs: float
@@ -107,25 +101,53 @@ class BacktestResult:
     
     # Configuration metadata
     commission_type: str
-    dynamic_stepping_used: bool
     
-    # Legacy compatibility
-    pl_array: np.ndarray  # For LSM compatibility
+    # Legacy compatibility - minimal for position sizing
+    pl_array: np.ndarray  # For LSM compatibility - contains [total_return] or []
     
     def __post_init__(self):
         """Validate result fields after initialization."""
-        if self.num_trades != len(self.trades):
-            raise ValueError("num_trades must match length of trades list")
-        if len(self.trade_returns) != len(self.trades):
-            raise ValueError("trade_returns length must match number of trades")
-        if self.num_trades > 0 and len(self.cumulative_returns) != len(self.trades):
-            raise ValueError("cumulative_returns length must match number of trades")
         if self.total_commission_costs < 0:
             raise ValueError("total_commission_costs must be non-negative")
         if self.total_slippage_costs < 0:
             raise ValueError("total_slippage_costs must be non-negative")
         if self.commission_type not in ['percentage', 'fixed']:
             raise ValueError("commission_type must be 'percentage' or 'fixed'")
+    
+    @property
+    def total_costs(self) -> float:
+        """Total trading costs (commission + slippage)."""
+        return self.total_commission_costs + self.total_slippage_costs
+    
+    @property
+    def net_return_after_costs(self) -> float:
+        """Net return after all costs."""
+        return self.total_return - self.total_costs
+    
+    def copy(self) -> 'BacktestResult':
+        """Create a deep copy of the BacktestResult."""
+        return copy.deepcopy(self)
+
+
+@dataclass
+class DetailedTradeAnalysis:
+    """Detailed trade analysis result from extract_trades() method."""
+    
+    # Trade details
+    trades: List[Trade]
+    trade_returns: np.ndarray
+    cumulative_returns: np.ndarray
+    
+    # Performance metrics
+    total_return: float
+    num_trades: int
+    
+    def __post_init__(self):
+        """Validate fields after initialization."""
+        if self.num_trades != len(self.trades):
+            raise ValueError("num_trades must match length of trades list")
+        if len(self.trade_returns) != len(self.trades):
+            raise ValueError("trade_returns length must match number of trades")
     
     @property
     def winning_trades(self) -> List[Trade]:
@@ -163,100 +185,4 @@ class BacktestResult:
         """Worst single trade return."""
         if self.num_trades == 0:
             return 0.0
-        return float(np.min(self.trade_returns))
-    
-    @property
-    def total_costs(self) -> float:
-        """Total trading costs (commission + slippage)."""
-        return self.total_commission_costs + self.total_slippage_costs
-    
-    @property
-    def performance_summary(self) -> Dict[str, Union[float, int]]:
-        """Summary of key performance metrics."""
-        return {
-            'total_return': self.total_return,
-            'num_trades': self.num_trades,
-            'win_rate': self.win_rate,
-            'average_trade_return': self.average_trade_return,
-            'best_trade': self.best_trade_return,
-            'worst_trade': self.worst_trade_return,
-            'total_costs': self.total_costs,
-            'net_return_after_costs': self.total_return - self.total_costs
-        }
-    
-    def copy(self) -> 'BacktestResult':
-        """Create a deep copy of the BacktestResult."""
-        return copy.deepcopy(self)
-    
-    def to_series(self) -> pd.Series:
-        """Convert cumulative returns to pandas Series with timestamps for plotting."""
-        if len(self.cumulative_returns) == 0:
-            return pd.Series(dtype=float)
-        
-        # Create timestamps based on trade dates
-        if self.trades and len(self.trades) > 0:
-            # Use trade exit dates as timestamps
-            timestamps = [trade.exit_date for trade in self.trades]
-            
-            # Validate that lengths match - this should never happen in a correct backtest
-            if len(timestamps) != len(self.cumulative_returns):
-                raise ValueError(
-                    f"BacktestResult data inconsistency: {len(self.trades)} trades "
-                    f"but {len(self.cumulative_returns)} cumulative returns. "
-                    f"This indicates a bug in the backtest logic."
-                )
-            
-            return pd.Series(self.cumulative_returns, index=timestamps, name='cumulative_returns')
-        else:
-            # Fallback to integer index if no trades
-            return pd.Series(self.cumulative_returns, name='cumulative_returns')
-    
-    def get_trade_timestamps(self) -> pd.Series:
-        """Get trade entry/exit timestamps for overlay plotting."""
-        if not self.trades:
-            return pd.Series(dtype='datetime64[ns]')
-        
-        trade_data = []
-        for i, trade in enumerate(self.trades):
-            trade_data.append({
-                'entry_date': trade.entry_date,
-                'exit_date': trade.exit_date,
-                'return': trade.net_trade_return,
-                'trade_id': i
-            })
-        
-        df = pd.DataFrame(trade_data)
-        return df
-    
-    def filter_by_dates(self, start_date: pd.Timestamp, end_date: pd.Timestamp) -> 'BacktestResult':
-        """Return subset of backtest result for date range."""
-        if not self.trades:
-            return self.copy()
-        
-        # Filter trades within date range
-        filtered_trades = [
-            trade for trade in self.trades 
-            if start_date <= trade.exit_date <= end_date
-        ]
-        
-        if not filtered_trades:
-            # Return empty result
-            empty_result = self.copy()
-            empty_result.trades = []
-            empty_result.num_trades = 0
-            empty_result.trade_returns = np.array([])
-            empty_result.cumulative_returns = np.array([])
-            return empty_result
-        
-        # Recalculate metrics for filtered period
-        filtered_returns = np.array([trade.net_trade_return for trade in filtered_trades])
-        filtered_cumulative = np.cumprod(1 + filtered_returns) - 1
-        
-        result = self.copy()
-        result.trades = filtered_trades
-        result.num_trades = len(filtered_trades)
-        result.trade_returns = filtered_returns
-        result.cumulative_returns = filtered_cumulative
-        result.total_return = filtered_cumulative[-1] if len(filtered_cumulative) > 0 else 0.0
-        
-        return result 
+        return float(np.min(self.trade_returns)) 
