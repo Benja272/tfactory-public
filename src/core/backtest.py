@@ -238,45 +238,52 @@ class Backtester:
             strategy_net_returns = net_returns_subset[:, i]  # Already includes costs
             strategy_signals = signals_subset[:, i]
             
-            # Find trade boundaries by detecting signal changes
-            signal_changes = np.diff(strategy_signals, prepend=0)
-            change_points = np.where(signal_changes != 0)[0]
-            
+            # Extract trades by tracking position changes - handles -1 as both exit and entry
             trades = []
             trade_returns = []
             
-            # Process trades in pairs (entry -> exit)
-            i_trade = 0
-            while i_trade < len(change_points) - 1:
-                entry_idx = change_points[i_trade]
-                exit_idx = change_points[i_trade + 1] - 1  # Include the exit signal period
-                
-                # Sum net returns between entry and exit (inclusive)
-                trade_net_return = np.sum(strategy_net_returns[entry_idx:exit_idx + 1])
-                
-                # Create trade object with dates
-                trades.append(Trade(
-                    entry_date=dates[entry_idx],
-                    exit_date=dates[exit_idx],
-                    gross_trade_return=trade_net_return,  # Net returns already include costs
-                    commission_cost_pct=0.0,  # Costs already applied in matrix
-                    slippage_cost=0.0,  # Costs already applied in matrix  
-                    net_trade_return=trade_net_return
-                ))
-                
-                trade_returns.append(trade_net_return)
-                i_trade += 2  # Skip to next entry signal
+            # Track position state through signal processing
+            current_position = 0  # 0=flat, 1=long, -1=short
+            trade_start_idx = None
             
-            # Handle unclosed position (strategy ended with active position)
-            if len(change_points) > 0 and len(change_points) % 2 == 1:
-                # Last change was an entry, position never closed
-                entry_idx = change_points[-1]
-                final_idx = len(strategy_signals) - 1
+            for i in range(len(strategy_signals)):
+                current_signal = strategy_signals[i]
                 
-                trade_net_return = np.sum(strategy_net_returns[entry_idx:final_idx + 1])
+                # Signal change detected
+                if current_signal != current_position:
+                    
+                    # Close existing position if we have one
+                    if current_position != 0 and trade_start_idx is not None:
+                        # Calculate returns from trade start to current period
+                        trade_end_idx = i - 1  # Previous period was last of the trade
+                        trade_net_return = np.sum(strategy_net_returns[trade_start_idx:trade_end_idx + 1])
+                        
+                        trades.append(Trade(
+                            entry_date=dates[trade_start_idx],
+                            exit_date=dates[trade_end_idx],
+                            gross_trade_return=trade_net_return,  # Net returns already include costs
+                            commission_cost_pct=0.0,  # Costs already applied in matrix
+                            slippage_cost=0.0,  # Costs already applied in matrix  
+                            net_trade_return=trade_net_return
+                        ))
+                        
+                        trade_returns.append(trade_net_return)
+                    
+                    # Open new position if signal is non-zero
+                    if current_signal != 0:
+                        current_position = current_signal
+                        trade_start_idx = i
+                    else:
+                        current_position = 0
+                        trade_start_idx = None
+            
+            # Handle position still open at end of data
+            if current_position != 0 and trade_start_idx is not None:
+                final_idx = len(strategy_signals) - 1
+                trade_net_return = np.sum(strategy_net_returns[trade_start_idx:final_idx + 1])
                 
                 trades.append(Trade(
-                    entry_date=dates[entry_idx],
+                    entry_date=dates[trade_start_idx],
                     exit_date=dates[final_idx],
                     gross_trade_return=trade_net_return,
                     commission_cost_pct=0.0,  # Costs already applied
