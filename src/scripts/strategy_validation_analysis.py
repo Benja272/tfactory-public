@@ -152,26 +152,66 @@ def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_co
         estimated_trade_size_pct=validation_config.position_size_pct,
         slippage=validation_config.slippage,
         commission=validation_config.commission,
-        commission_type=validation_config.commission_type,
-        dynamic_stepping=True
+        commission_type=validation_config.commission_type
     )
     
     # Use optimal parameters from validation
     optimized_strategy = strategy_class(best_params)
     price_space_data = ohlc_data.to_price_space()
-    signals = optimized_strategy.generate_signals(price_space_data.data)
+    # Pass OHLCData object directly to strategy for proper interface compatibility
+    signals = optimized_strategy.generate_signals(price_space_data)
     log_returns = ohlc_data.compute_log_returns()
     
-    backtest_result = backtester.run_backtest(signals, log_returns)
-    if isinstance(backtest_result, list):
-        backtest_result = backtest_result[0]
+    # Run matrix backtest
+    matrix_results = backtester.run_backtest(signals, log_returns)
+    if isinstance(matrix_results, list):
+        backtest_result = matrix_results[0]  # Get first strategy result
+    else:
+        backtest_result = matrix_results
     
-    return backtest_result
+    # Extract detailed trades for professional validation
+    # Matrix backtesting separates fast aggregate metrics from detailed trade analysis
+    detailed_trades = backtester.extract_trades([0])  # Extract trades for strategy 0
+    trade_analysis = detailed_trades[0]  # Get DetailedTradeAnalysis for strategy 0
+    
+    # Create a combined result that maintains professional validation compatibility
+    # This preserves the mathematical rigor of individual trade analysis
+    class BacktestResult:
+        def __init__(self, matrix_result, trade_analysis):
+            # Matrix aggregate metrics (fast)
+            self.total_return = matrix_result.total_return
+            self.total_commission_costs = matrix_result.total_commission_costs
+            self.total_slippage_costs = matrix_result.total_slippage_costs
+            self.commission_cost_per_trade_pct = matrix_result.commission_cost_per_trade_pct
+            self.slippage_cost_per_trade = matrix_result.slippage_cost_per_trade
+            self.commission_type = matrix_result.commission_type
+            self.net_return_after_costs = matrix_result.net_return_after_costs
+            self.total_costs = matrix_result.total_costs
+            
+            # Detailed trade analysis (professional validation)
+            self.num_trades = trade_analysis.num_trades
+            self.trade_returns = trade_analysis.trade_returns  # Individual trade returns
+            self.trades = trade_analysis.trades  # Individual Trade objects
+            self.cumulative_returns = trade_analysis.cumulative_returns
+            
+            # LSM compatibility - use detailed trade returns for position sizing
+            self.pl_array = trade_analysis.trade_returns  # Professional: actual trade returns, not simplified
+            
+            # Professional validation properties
+            self.winning_trades = trade_analysis.winning_trades
+            self.losing_trades = trade_analysis.losing_trades
+            self.win_rate = trade_analysis.win_rate
+            self.average_trade_return = trade_analysis.average_trade_return
+            self.best_trade_return = trade_analysis.best_trade_return
+            self.worst_trade_return = trade_analysis.worst_trade_return
+    
+    return BacktestResult(backtest_result, trade_analysis)
 
 
 def calculate_lsm_metrics(backtest_result, comprehensive_results=None):
     """Calculate LSM metrics using optimal f from validation when available."""
     
+    # Professional validation: use detailed trade returns for LSM calculations
     if backtest_result.num_trades > 0 and len(backtest_result.trade_returns) > 0:
         try:
             trade_returns_array = np.array(backtest_result.trade_returns)
@@ -297,7 +337,6 @@ def run_strategy_validation(
     # The ValidationOrchestrator will use default WalkForwardLayerConfig values unless overridden
     walkforward_layer_config = {
         'min_oos_size': validation_config.data_splitting.get("minimum_oos_periods", 60),
-        'dynamic_stepping': True,
         'commission_type': validation_config.commission_type
     }
     
@@ -323,8 +362,7 @@ def run_strategy_validation(
         estimated_trade_size_pct=validation_config.position_size_pct,
         slippage=validation_config.slippage,
         commission=validation_config.commission,
-        commission_type=validation_config.commission_type,
-        dynamic_stepping=False  # For in-sample optimization
+        commission_type=validation_config.commission_type
     )
     
     optimizer = StrategyOptimizer(
@@ -575,6 +613,7 @@ def generate_summary_html(validation_results: List[Dict[str, Any]], symbol: str)
         ready_text = "✅ Ready for Deployment" if result['deployment_ready'] else "⚠️ Requires Further Development"
         score = result['overall_score'] * 100
         total_return = result['backtest_result'].total_return * 100
+        # Professional validation: use actual trade count from detailed analysis
         num_trades = result['backtest_result'].num_trades
         
         html += f"""

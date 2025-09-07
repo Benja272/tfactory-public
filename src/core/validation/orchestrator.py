@@ -124,6 +124,24 @@ class ValidationOrchestrator:
         print(f"ValidationOrchestrator initialized for {strategy_class.__name__}")
         print(f"Data: {data.symbol} ({total_rows} rows), Cache: {'enabled' if self.persistent_cache else 'disabled'}")
     
+    def configure_phase_reports(
+        self, 
+        enable: bool = True, 
+        output_dir: Optional[Path] = None,
+        strategy_name: Optional[str] = None
+    ) -> None:
+        """
+        Configure phase-specific report generation.
+        
+        Args:
+            enable: Whether to generate phase reports
+            output_dir: Directory for report output
+            strategy_name: Name of the strategy being validated
+        """
+        self.context.enable_phase_reports = enable
+        self.context.output_dir = output_dir
+        self.context.strategy_name = strategy_name or self.strategy_class.__name__
+    
     def _initialize_layers(self) -> Dict[int, Any]:
         """Initialize all validation layers."""
         return {
@@ -514,10 +532,15 @@ class ValidationOrchestrator:
                 # Update progressive report with results
                 if progressive_generator:
                     progressive_generator.update_layer_result(layer_number, result)
+                    
+                    # Link to detailed phase report if available
+                    if isinstance(result, dict) and result.get('detailed_report_path'):
+                        layer_info = progressive_generator.layers[layer_number]
+                        layer_info.set_detailed_report(result['detailed_report_path'])
                 
                 # Show brief result summary
-                if hasattr(result, 'recommendation'):
-                    status = "✅ PASSED" if result.recommendation == 'PASS' else "❌ FAILED"
+                if isinstance(result, dict) and result.get('recommendation'):
+                    status = "✅ PASSED" if result['recommendation'] == 'PASS' else "❌ FAILED"
                     print(f"📋 Layer {layer_number} Result: {status}")
                 else:
                     print(f"📋 Layer {layer_number} completed successfully")

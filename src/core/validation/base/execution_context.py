@@ -7,6 +7,7 @@ all shared state and dependencies needed by validation layers.
 
 from dataclasses import dataclass
 from typing import Dict, Any, Optional
+from pathlib import Path
 from ...cache import StrategyCache, StrategyFingerprint
 from ....preprocessing import OHLCData
 
@@ -40,6 +41,11 @@ class LayerExecutionContext:
     # Backtester instances (from original TesterCore)
     backtester_insample: Optional[Any] = None  # Backtester
     backtester_oos: Optional[Any] = None       # Backtester
+    
+    # Phase report generation settings
+    enable_phase_reports: bool = False
+    output_dir: Optional[Path] = None
+    strategy_name: Optional[str] = None
     
     def get_memory_cache(self) -> Dict[str, Any]:
         """Get or create memory cache."""

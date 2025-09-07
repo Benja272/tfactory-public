@@ -13,8 +13,8 @@
   "bootstrap_samples": 500,
   "position_sizing_tests": 50,
   "data_splitting": {
-    "insample_ratio": 0.10,
-    "oos_start_ratio": 0.10,
+    "insample_ratio": 0.20,
+    "oos_start_ratio": 0.20,
     "minimum_oos_periods": 5
   }
 }

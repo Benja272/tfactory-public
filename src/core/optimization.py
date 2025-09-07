@@ -32,7 +32,7 @@ class BaseOptimizer(ABC):
         self,
         strategy_class: Type[Strategy],
         backtester: Backtester,
-        objective_metric: MetricType = MetricType.ROMAD,
+        objective_metric: MetricType = MetricType.SHARPE_RATIO,
         random_state: int = None
     ):
         """
@@ -125,7 +125,7 @@ class StrategyOptimizer(BaseOptimizer):
         strategy_class: Type[Strategy], 
         param_grid: Dict[str, List],
         backtester: Backtester,
-        objective_metric: MetricType = MetricType.ROMAD,
+        objective_metric: MetricType = MetricType.SHARPE_RATIO,
         gpu_batch_size: int = 1000,      # GPU batch configuration
         gpu_memory_gb: float = 8.0,      # GPU memory limit
         random_state: int = None
@@ -183,7 +183,7 @@ class StrategyOptimizer(BaseOptimizer):
         values = param_grid.values()
         return [dict(zip(keys, v)) for v in product(*values)]
     
-    def _generate_signals_batch(self, param_combinations: List[Dict[str, Any]], data: OHLCData) -> List[pd.Series]:
+    def _generate_signals_batch(self, param_combinations: List[Dict[str, Any]], data: OHLCData) -> pd.DataFrame:
         """
         Generate signals for multiple parameter combinations using vectorized batch processing.
         
@@ -211,39 +211,32 @@ class StrategyOptimizer(BaseOptimizer):
             print(f"⚠️  Vectorized signal generation failed ({e}), falling back to sequential processing...")
             raise e
     
-    def _run_batch_backtests(self, signals_list: List[pd.Series], data: OHLCData) -> List[np.ndarray]:
+    def _run_batch_backtests(self, signals_df: pd.DataFrame, data: OHLCData) -> List[np.ndarray]:
         """
         Run backtests for multiple signal series using batch processing.
         
         Args:
-            signals_list: List of signal series
+            signals_df: DataFrame of signals (columns = parameter combinations, rows = dates)
             data: OHLC data to use for backtesting
             
         Returns:
-            List of trade returns arrays (one per signal series)
+            List of trade returns arrays (one per signal column)
         """
         log_returns = data.compute_log_returns()
-        trade_returns_list = []
         
-        for i, signals in enumerate(signals_list):
-            try:
-                # Run backtest for this signal series
-                backtest_result = self.backtester.run_backtest(signals, log_returns)
-                
-                # Extract trade returns
-                trade_returns = backtest_result.trade_returns
-                if trade_returns is None or len(trade_returns) == 0:
-                    # No trades generated - use empty array
-                    trade_returns_array = np.array([])
-                else:
-                    trade_returns_array = np.array(trade_returns)
-                
-                trade_returns_list.append(trade_returns_array)
-                
-            except Exception as e:
-                print(f"Skipping backtest {i}: {e}")
-                # Add empty array to maintain index alignment
-                trade_returns_list.append(np.array([]))
+        # Run matrix backtest for all strategies at once
+        backtest_results = self.backtester.run_backtest(signals_df, log_returns)
+        
+        # Extract trade returns for each strategy
+        trade_returns_list = []
+        for result in backtest_results:
+            # Use the total_return as a single trade return for now
+            # TODO: Implement proper trade extraction if needed
+            if result.total_return != 0:
+                trade_returns_array = np.array([result.total_return])
+            else:
+                trade_returns_array = np.array([])
+            trade_returns_list.append(trade_returns_array)
         
         return trade_returns_list
     
@@ -304,76 +297,97 @@ class StrategyOptimizer(BaseOptimizer):
         # Step 4: Assemble results
         results = []
         best_signals = None
-        best_backtest_result = None
-        best_log_returns = None
         best_metric = -np.inf
         vince_idx = 0  # Index for vince_results
         
+        # Statistics tracking
+        no_trades_count = 0
+        total_params = len(param_combinations)
+        
         for i, params in enumerate(param_combinations):
-            try:
-                trade_returns_array = all_trade_returns[i]
-                
-                if len(trade_returns_array) == 0:
-                    # No trades generated
-                    print(f"   ⚠️  Parameter set {i+1}: No trades generated with params {params}")
+            trade_returns_array = all_trade_returns[i]
+            
+            if len(trade_returns_array) == 0:
+                # No trades generated
+                no_trades_count += 1
+                print(f"   ⚠️  Parameter set {i+1}: No trades generated with params {params}")
+                metrics_dict = {
+                    'romad': -np.inf, 
+                    'total_return': -np.inf, 
+                    'sharpe_ratio': -np.inf, 
+                    'n_trades': 0
+                }
+            else:
+                if use_permutations:
+                    # Use results from vectorized position sizing
+                    vince_result = vince_results[vince_idx]
+                    vince_idx += 1
+                    # Calculate additional metrics for compatibility
+                    f_optimization = 1.0
+                    largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
+                    
+                    # Build metrics dictionary using vince results
                     metrics_dict = {
-                        'romad': -np.inf, 
-                        'total_return': -np.inf, 
-                        'sharpe_ratio': -np.inf, 
-                        'n_trades': 0
+                        'f_fraction': f_optimization,
+                        'largest_log_loss': largest_log_loss,
+                        'n_trades': len(trade_returns_array),
+                        'max_drawdown': vince_result.max_dd,
+                        'romad': vince_result.rrr if not np.isnan(vince_result.rrr) else -np.inf,
+                        'car': vince_result.car,
+                        'total_return': np.exp(np.sum(trade_returns_array)) - 1,
+                        'sharpe_ratio': np.mean(trade_returns_array) / np.std(trade_returns_array) if np.std(trade_returns_array) > 0 else 0
                     }
                 else:
-                    if use_permutations:
-                        # Use results from vectorized position sizing
-                        vince_result = vince_results[vince_idx]
-                        vince_idx += 1
-                        
-                        # Calculate additional metrics for compatibility
-                        f_optimization = 1.0
-                        largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
-                        
-                        # Build metrics dictionary using vince results
-                        metrics_dict = {
-                            'f_fraction': f_optimization,
-                            'largest_log_loss': largest_log_loss,
-                            'n_trades': len(trade_returns_array),
-                            'max_drawdown': vince_result.max_dd,
-                            'romad': vince_result.rrr if not np.isnan(vince_result.rrr) else -np.inf,
-                            'car': vince_result.car,
-                            'total_return': np.exp(np.sum(trade_returns_array)) - 1,
-                            'sharpe_ratio': np.mean(trade_returns_array) / np.std(trade_returns_array) if np.std(trade_returns_array) > 0 else 0
-                        }
-                    else:
-                        # Calculate only specified metrics (non-permutation mode)
-                        base_metrics = {}
-                        for metric_type in metrics_to_calculate:
-                            try:
-                                base_metrics[metric_type.value] = calculate_performance_metrics(
-                                    trade_returns_array, metric_type, 'log'
-                                )
-                            except Exception as e:
-                                print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
-                                base_metrics[metric_type.value] = -np.inf
-                        
-                        base_metrics['n_trades'] = len(trade_returns_array)
-                        metrics_dict = base_metrics
-                
-                # Store results for this parameter set
-                results.append({
-                    'params': params,
-                    **metrics_dict
-                })
-                
-                # Track best result for caching
-                current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
-                if current_metric_value > best_metric:
-                    best_metric = current_metric_value
-                    best_signals = all_signals[i].copy()
-                    # Note: best_backtest_result would need to be reconstructed for full compatibility
+                    # Calculate only specified metrics (non-permutation mode)
+                    base_metrics = {}
+                    for metric_type in metrics_to_calculate:
+                        try:
+                            metric_value = calculate_performance_metrics(
+                                trade_returns_array, metric_type, 'log'
+                            )
+                            # Debug logging for all metric values (especially Sharpe ratios)
+                            if metric_type.value == 'sharpe_ratio':
+                                print(f"   📊 Param {i+1}: Sharpe = {metric_value:.6f}, trades = {len(trade_returns_array)}")
+                                print(f"       Returns: mean={np.mean(trade_returns_array):.6f}, std={np.std(trade_returns_array):.6f}")
+                                if len(trade_returns_array) <= 5:  # Show actual returns for small arrays
+                                    print(f"       Actual returns: {trade_returns_array}")
+                            
+                            # Debug logging for NaN values
+                            if np.isnan(metric_value):
+                                print(f"   🐛 DEBUG: NaN detected for {metric_type.value}")
+                                print(f"       Trade returns: {trade_returns_array}")
+                                print(f"       Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}")
+                                print(f"       Length: {len(trade_returns_array)}")
+                            base_metrics[metric_type.value] = metric_value
+                        except Exception as e:
+                            print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
+                            base_metrics[metric_type.value] = -np.inf
                     
-            except Exception as e:
-                print(f"   Skipping result assembly for params {i} {params}: {e}")
-                continue
+                    base_metrics['n_trades'] = len(trade_returns_array)
+                    metrics_dict = base_metrics
+            
+            # Store results for this parameter set
+            results.append({
+                'params': params,
+                **metrics_dict
+            })
+            
+            # Track best result for caching
+            current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
+            if current_metric_value > best_metric:
+                best_metric = current_metric_value
+                # Extract the column as a Series for the best signals
+                best_signals = all_signals.iloc[:, i].copy()
+                # Note: best_backtest_result would need to be reconstructed for full compatibility
+        
+        # Log statistical summary
+        successful_params = total_params - no_trades_count
+        success_rate = (successful_params / total_params) * 100 if total_params > 0 else 0
+        
+        print(f"\n📊 Parameter Set Statistics:")
+        print(f"   Total parameter combinations tested: {total_params}")
+        print(f"   ✅ Generated trades: {successful_params} ({success_rate:.1f}%)")
+        print(f"   ⚠️  No trades generated: {no_trades_count} ({100-success_rate:.1f}%)")
         
         # Assemble final result
         if not results:
@@ -392,6 +406,13 @@ class StrategyOptimizer(BaseOptimizer):
         results_df = pd.DataFrame(results)
         best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
         
+        # Debug logging for final best result
+        print(f"   🔍 DEBUG: Best result analysis:")
+        print(f"       Objective metric ({objective_metric.value}): {best_result[objective_metric.value]}")
+        if 'sharpe_ratio' in best_result:
+            print(f"       Best Sharpe ratio: {best_result['sharpe_ratio']}")
+        print(f"       Best params: {best_result['params']}")
+        
         return OptimizationResult(
             best_params=best_result['params'],
             best_metric_value=float(best_result[objective_metric.value]),
@@ -408,7 +429,7 @@ class StrategyOptimizer(BaseOptimizer):
     def optimize(
         self,
         data: OHLCData,
-        metrics_to_calculate: List[MetricType] = None,
+        metrics_to_calculate: List[MetricType] = [MetricType.SHARPE_RATIO],
         use_permutations: bool = False,
         confidence: float = 0.95,
         error: float = 0.01,
@@ -433,12 +454,7 @@ class StrategyOptimizer(BaseOptimizer):
         # Ensure data is in price space for strategy compatibility
         data = data.to_price_space() if data.is_log_space else data
         
-        # Default metrics to calculate
-        if metrics_to_calculate is None:
-            metrics_to_calculate = [self.objective_metric]
-            
         param_combinations = self._generate_param_combinations(self.param_grid)
-        n_combinations = len(param_combinations)
         
         if use_permutations:
             validation_logger.log_decision("metrics", "permutation-based", f"confidence={confidence:.0%}")
@@ -446,155 +462,12 @@ class StrategyOptimizer(BaseOptimizer):
             validation_logger.log_decision("metrics", "standard", "standard metric calculation")
         
         # Choose optimization method based on parameter space size
-        if n_combinations > 100:
             # Use vectorized batch processing for significant speedup
-            validation_logger.log_decision("processing", "vectorized", f">{100} combinations")
-            return self._run_batch_optimization(
-                param_combinations, metrics_to_calculate, self.objective_metric,
-                use_permutations, confidence, error, periods_per_year, ruin_threshold,
-                data
-            )
-        else:
-            # Use sequential processing for small parameter spaces (no overhead)
-            validation_logger.log_decision("processing", "sequential", f"<= {100} combinations")
-        
-        # Sequential processing (original implementation)
-        results = []
-        results_error = None
-        
-        # Cache best result details for optimization
-        best_signals = None
-        best_backtest_result = None
-        best_log_returns = None
-        best_metric = -np.inf
-
-        for params in param_combinations:
-            try:
-                # 1. Initialize strategy with current parameter set
-                strategy = self.strategy_class(params)
-                
-                # 2. Generate signals using the OHLCData
-                signals = strategy.generate_signals(data)
-
-                # 3. Run backtest using log returns (not close prices)
-                log_returns = data.compute_log_returns()
-                backtest_result = self.backtester.run_backtest(signals, log_returns)
-                
-                # 4. Check for trades and calculate objective metric
-                trade_returns = backtest_result.trade_returns
-                if trade_returns is None or len(trade_returns) == 0:
-                    # No trades generated
-                    metrics_dict = {'romad': -np.inf, 'total_return': -np.inf, 'sharpe_ratio': -np.inf, 'n_trades': 0}
-                else:
-                    # Calculate metrics using current approach
-                    trade_returns_array = np.array(trade_returns)
-                    
-                    if use_permutations:
-                        # Enhanced LSM metrics with permutation-based risk calculation
-                        # For optimization: f=1.0 (full capital allocation)
-                        f_optimization = 1.0
-                        largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
-                        
-                        # Generate equity curve for metric calculation
-                        print(f"Trade returns array: {trade_returns_array}")
-                        print(f"F optimization: {f_optimization}")
-                        print(f"Largest log loss: {largest_log_loss}")
-
-                        metrics_result = compute_lsm_metrics(
-                            log_returns_array=trade_returns_array,
-                            f=f_optimization,
-                            largest_log_loss=largest_log_loss,
-                            use_permutations=True,
-                            confidence=confidence,
-                            error=error,
-                            periods_per_year=periods_per_year,
-                            ruin_threshold=ruin_threshold
-                        )
-                        
-                        # Convert LSMMetricsResult to dictionary for storage
-                        metrics_dict = {
-                            'f_fraction': metrics_result.f_fraction,
-                            'largest_log_loss': metrics_result.largest_log_loss,
-                            'n_trades': metrics_result.n_trades,
-                            'hpr_mean': metrics_result.hpr_mean,
-                            'ghpr': metrics_result.ghpr,
-                            'twr': metrics_result.twr,
-                            'egm': metrics_result.egm,
-                            'max_drawdown': metrics_result.max_drawdown,
-                            'romad': metrics_result.romad,
-                            'profit_factor': metrics_result.profit_factor,
-                            'sharpe_ratio': metrics_result.sharpe_ratio,
-                            'total_return': metrics_result.total_return
-                        }
-                    else:
-                        # Calculate only the specified metrics
-                        base_metrics = {}
-                        for metric_type in metrics_to_calculate:
-                            try:
-                                base_metrics[metric_type.value] = calculate_performance_metrics(trade_returns_array, metric_type, 'log')
-                            except Exception as e:
-                                print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
-                                base_metrics[metric_type.value] = -np.inf
-                        
-                        base_metrics['n_trades'] = len(trade_returns)
-                        metrics_dict = base_metrics
-
-                # 5. Store results for this parameter set
-                results.append({
-                    'params': params,
-                    **metrics_dict
-                })
-                
-                # Cache the best result details (OPTIMIZATION: avoid recomputation)
-                current_metric_value = metrics_dict.get(self.objective_metric.value, -np.inf)
-                if current_metric_value > best_metric:
-                    best_metric = current_metric_value
-                    best_signals = signals.copy()
-                    best_backtest_result = backtest_result.copy()
-                    best_log_returns = log_returns.copy()
-
-            except Exception as e:
-                print(f"   Skipping params {params} due to error: {e}")
-                continue
-
-        if not results:
-            results_error = 'No valid results were generated for any parameter set.'
-
-
-        results_df = pd.DataFrame(results)
-        if self.objective_metric.value not in results_df.columns:
-            results_error = f"Objective metric '{self.objective_metric.value}' not found in results. Available metrics: {list(results_df.columns)}"
-
-        if results_error is not None:
-            return OptimizationResult(
-                best_params={},
-                best_metric_value=-np.inf,
-                best_signals=None,
-                best_backtest_result=None,
-                best_log_returns=None,
-                optimization_success=False,
-                n_evaluations=0,
-                objective_metric=self.objective_metric.value,
-                error=results_error
-            )
-
-        best_result = results_df.loc[results_df[self.objective_metric.value].idxmax()]
-        
-        # Extract values with explicit type conversion
-        best_params_value = best_result['params']
-        best_metric_value_raw = best_result[self.objective_metric.value]
-
-        return OptimizationResult(
-            best_params=best_params_value if isinstance(best_params_value, dict) else dict(best_params_value),
-            best_metric_value=np.float64(best_metric_value_raw).item(),  # Convert to Python float
-            best_signals=best_signals,
-            best_backtest_result=best_backtest_result,
-            best_log_returns=best_log_returns,
-            optimization_success=True,
-            n_evaluations=len(results),
-            objective_metric=self.objective_metric.value,
-            error=None,
-            all_results=results_df.sort_values(by=self.objective_metric.value, ascending=False).reset_index(drop=True)
+        validation_logger.log_decision("processing", "vectorized", f">{100} combinations")
+        return self._run_batch_optimization(
+            param_combinations, metrics_to_calculate, self.objective_metric,
+            use_permutations, confidence, error, periods_per_year, ruin_threshold,
+            data
         )
     
     def optimize_multiple(self, datasets: List[OHLCData], **kwargs) -> List[OptimizationResult]:

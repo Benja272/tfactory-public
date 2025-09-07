@@ -5,11 +5,13 @@ This layer performs parameter optimization on in-sample data (first 10% of datas
 Extracted from TesterCore.run_comprehensive_validation() lines 1882-1947.
 """
 
-from typing import Dict, Any
+from typing import Dict, Any, Optional
+from pathlib import Path
 from ..base.layer_base import BaseValidationLayer
 from ..base.execution_context import LayerExecutionContext
 from ..base.config_classes import OptimizationLayerConfig
 from ....logger_instance import validation_logger
+from ....visualization.generators.phase_generators import OptimizationReportGenerator
 
 
 class OptimizationLayer(BaseValidationLayer):
@@ -26,7 +28,7 @@ class OptimizationLayer(BaseValidationLayer):
     def _execute_layer(
         self, 
         context: LayerExecutionContext, 
-        config: OptimizationLayerConfig = None,
+        config: OptimizationLayerConfig,
         **layer_params
     ) -> Dict[str, Any]:
         """
@@ -40,9 +42,6 @@ class OptimizationLayer(BaseValidationLayer):
         Returns:
             Dictionary with optimization results
         """
-        # Use provided config or create default
-        if config is None:
-            config = OptimizationLayerConfig()
         
         # Override config with any provided layer_params
         for key, value in layer_params.items():
@@ -77,6 +76,13 @@ class OptimizationLayer(BaseValidationLayer):
                     'optimization_result': optimization_result  # Store full result for other layers
                 }
                 
+                # Generate Phase 1 detailed report if enabled and output directory available
+                if hasattr(context, 'enable_phase_reports') and context.enable_phase_reports:
+                    if hasattr(context, 'output_dir') and context.output_dir:
+                        report_path = self._generate_phase_report(context, optimization_result)
+                        if report_path:
+                            result['detailed_report_path'] = report_path.name  # Store relative path
+                
                 validation_logger.log_result("Best Parameters", best_in_sample_params)
                 validation_logger.log_result(f"Best {config.metric.value}", best_in_sample_performance, True)
                 
@@ -95,6 +101,52 @@ class OptimizationLayer(BaseValidationLayer):
                 
                 # Still return the error result for debugging, but raise the exception
                 raise RuntimeError(f"Layer 1 optimization failed: {str(e)}")
+    
+    def _generate_phase_report(
+        self, 
+        context: LayerExecutionContext, 
+        optimization_result
+    ) -> Optional[Path]:
+        """
+        Generate detailed Phase 1 optimization report.
+        
+        Args:
+            context: Execution context with strategy info
+            optimization_result: Results from optimization
+            
+        Returns:
+            Path to generated report or None if failed
+        """
+        try:
+            # Create report generator
+            report_generator = OptimizationReportGenerator()
+            
+            # Build strategy info for report
+            strategy_info = {
+                'name': getattr(context, 'strategy_name', 'Unknown Strategy'),
+                'description': f'Phase 1 optimization using {context.optimizer.__class__.__name__}',
+                'parameters': optimization_result.best_params
+            }
+            
+            # Generate report path
+            strategy_safe_name = strategy_info['name'].replace(' ', '_').lower()
+            report_path = context.output_dir / f"{strategy_safe_name}_phase1_optimization.html"
+            
+            # Generate the report
+            generated_path = report_generator.generate_phase_report(
+                optimization_result=optimization_result,
+                output_path=report_path,
+                strategy_info=strategy_info,
+                ohlc_data=context.data,  # Original data for price charts
+                title=f"{strategy_info['name']} - Phase 1: In-Sample Optimization"
+            )
+            
+            validation_logger.log_operation(f"Generated Phase 1 report: {generated_path.name}")
+            return generated_path
+            
+        except Exception as e:
+            validation_logger.log_operation(f"Failed to generate Phase 1 report: {str(e)}")
+            return None
     
     def _estimate_computation_time(self) -> float:
         """Estimate computation time for caching metadata."""

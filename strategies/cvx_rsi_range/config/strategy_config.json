@@ -18,7 +18,7 @@
   },
   "validation_config": {
     "symbol": "CVX",
-    "days_history": 730,
+    "days_history": 1000,
     "permutation_tests": 200,
     "bootstrap_samples": 500,
     "position_sizing_tests": 50

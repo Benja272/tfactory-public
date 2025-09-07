@@ -217,6 +217,37 @@
         font-size: 0.8em;
         margin-left: 10px;
     }
+    
+    /* Phase Report Button */
+    .layer-actions {
+        margin-top: 15px;
+        text-align: center;
+    }
+
+    .btn-detailed-report {
+        display: inline-block;
+        padding: 10px 20px;
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        text-decoration: none;
+        border-radius: 25px;
+        font-weight: bold;
+        font-size: 0.9em;
+        transition: transform 0.2s ease;
+        box-shadow: 0 2px 8px rgba(102, 126, 234, 0.3);
+    }
+
+    .btn-detailed-report:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        text-decoration: none;
+        color: white;
+    }
+
+    .btn-detailed-report:before {
+        content: "📊 ";
+        margin-right: 5px;
+    }
 </style>
 {% endblock %}
 
@@ -286,6 +317,15 @@
         {% if layer.duration %}
         <div class="layer-timing">
             <strong>Execution time:</strong> {{ "%.2f"|format(layer.duration) }} seconds
+        </div>
+        {% endif %}
+        
+        <!-- NEW: Add "View Detailed Report" button -->
+        {% if layer.detailed_report_path %}
+        <div class="layer-actions">
+            <a href="{{ layer.detailed_report_path }}" class="btn-detailed-report" target="_blank">
+                View {{ layer.layer_name }} Report
+            </a>
         </div>
         {% endif %}
         

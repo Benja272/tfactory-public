@@ -34,6 +34,7 @@ class LayerInfo:
         self.start_time: Optional[datetime] = None
         self.end_time: Optional[datetime] = None
         self.error_message: Optional[str] = None
+        self.detailed_report_path: Optional[str] = None
         
     def start(self):
         """Mark layer as running."""
@@ -68,6 +69,10 @@ class LayerInfo:
     def is_complete(self) -> bool:
         """Check if layer is in a terminal state."""
         return self.state in [LayerState.COMPLETED, LayerState.FAILED, LayerState.SKIPPED]
+    
+    def set_detailed_report(self, report_path: str):
+        """Set path to detailed phase report."""
+        self.detailed_report_path = report_path
 
 
 class ProgressiveValidationGenerator(BaseGenerator):
