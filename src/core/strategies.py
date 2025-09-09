@@ -266,7 +266,7 @@ class MovingAverageCrossStrategy(Strategy):
             ma_cache[window] = close_prices.rolling(window=window, min_periods=window).mean()
         
         # Generate signals for all combinations using cached moving averages
-        signals_list = []
+        signals_dict = {}
         for i, params in enumerate(param_combinations):
             try:
                 # Validate parameters for this combination
@@ -298,13 +298,52 @@ class MovingAverageCrossStrategy(Strategy):
                 signals = signals.ffill()  # Forward fill to hold positions
                 signals = signals.fillna(0)  # Fill initial NaN values with 0
                 
-                signals_list.append(signals)
+                signals_dict[i] = signals
                 
             except Exception as e:
                 print(f"Skipping MA parameters {i} {params}: {e}")
-                signals_list.append(pd.Series(0, index=ohlc_data.index))
+                signals_dict[i] = pd.Series(0, index=ohlc_data.index)
         
-        return signals_list
+        # Return DataFrame instead of list of Series
+        return pd.DataFrame(signals_dict)
+    
+    def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
+        """
+        Generate position-holding signals for MovingAverageCrossStrategy.
+        
+        Shows continuous position state based on moving average relationship:
+        - 1: Fast MA > Slow MA (hold long position)
+        - 0: Fast MA <= Slow MA (hold flat position)
+        
+        Args:
+            data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
+            
+        Returns:
+            DataFrame with holding signals (1, 0) indicating position state
+        """
+        # Ensure we have OHLCData in price space
+        ohlc_data = self._ensure_ohlc_data(data)
+        
+        # Extract parameters
+        fast_window = self.parameters['fast_window']
+        slow_window = self.parameters['slow_window']
+        
+        # Work with closing prices (in price space)
+        close_prices = ohlc_data['Close']
+        
+        # Calculate simple moving averages on prices
+        fast_ma = close_prices.rolling(window=fast_window, min_periods=fast_window).mean()
+        slow_ma = close_prices.rolling(window=slow_window, min_periods=slow_window).mean()
+        
+        # Generate holding signals based on MA relationship
+        holding_signals = pd.DataFrame(index=close_prices.index)
+        holding_signals['position'] = 0  # Default to flat
+        
+        # Long position when fast MA > slow MA
+        long_condition = fast_ma > slow_ma
+        holding_signals.loc[long_condition, 'position'] = 1
+        
+        return holding_signals
 
 
 class BreakoutStrategy(Strategy):

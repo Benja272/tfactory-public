@@ -105,24 +105,12 @@ class ValidationOrchestrator:
         self.context.backtester_insample = Backtester(commission_type='percentage')
         self.context.backtester_oos = Backtester(commission_type='percentage')
         
-        # Calculate data boundaries for context
-        total_rows = len(data.data)
-        insample_end = max(1, int(total_rows * 0.10))  # First 10% for in-sample
-        oos_start = insample_end  # OOS starts where in-sample ends
-        
-        self.context.data_boundaries = {
-            'total_rows': total_rows,
-            'insample_start': 0,
-            'insample_end': insample_end,
-            'oos_start': oos_start,
-            'oos_end': total_rows
-        }
-        
         # Initialize validation layers
         self.layers = self._initialize_layers()
         
         print(f"ValidationOrchestrator initialized for {strategy_class.__name__}")
-        print(f"Data: {data.symbol} ({total_rows} rows), Cache: {'enabled' if self.persistent_cache else 'disabled'}")
+        print(f"Data: {data.symbol} ({len(data.data)} rows), Cache: {'enabled' if self.persistent_cache else 'disabled'}")
+        print(f"⚠️  Data boundaries not set. Use configure_data_boundaries() to set in-sample/OOS splits.")
     
     def configure_phase_reports(
         self, 
@@ -141,6 +129,44 @@ class ValidationOrchestrator:
         self.context.enable_phase_reports = enable
         self.context.output_dir = output_dir
         self.context.strategy_name = strategy_name or self.strategy_class.__name__
+    
+    def configure_data_boundaries(
+        self, 
+        insample_ratio: float = 0.60,
+        oos_start_ratio: Optional[float] = None
+    ) -> None:
+        """
+        Configure data boundaries for in-sample and out-of-sample testing.
+        
+        Args:
+            insample_ratio: Ratio of data to use for in-sample testing (0.0-1.0)
+            oos_start_ratio: Ratio where OOS testing starts (defaults to insample_ratio)
+        """
+        if not (0.0 < insample_ratio < 1.0):
+            raise ValueError(f"insample_ratio must be between 0.0 and 1.0, got {insample_ratio}")
+        
+        if oos_start_ratio is None:
+            oos_start_ratio = insample_ratio
+        
+        if not (0.0 <= oos_start_ratio < 1.0):
+            raise ValueError(f"oos_start_ratio must be between 0.0 and 1.0, got {oos_start_ratio}")
+        
+        # Calculate data boundaries
+        total_rows = len(self.data.data)
+        insample_end = max(1, int(total_rows * insample_ratio))
+        oos_start = max(1, int(total_rows * oos_start_ratio))
+        
+        self.context.data_boundaries = {
+            'total_rows': total_rows,
+            'insample_start': 0,
+            'insample_end': insample_end,
+            'oos_start': oos_start,
+            'oos_end': total_rows
+        }
+        
+        print(f"📊 Data boundaries configured:")
+        print(f"   In-sample: {insample_end} rows ({insample_ratio*100:.1f}% of data)")
+        print(f"   OOS: {total_rows - oos_start} rows ({(1-oos_start_ratio)*100:.1f}% of data)")
     
     def _initialize_layers(self) -> Dict[int, Any]:
         """Initialize all validation layers."""

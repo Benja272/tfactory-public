@@ -33,7 +33,7 @@ class BaseOptimizer(ABC):
         strategy_class: Type[Strategy],
         backtester: Backtester,
         objective_metric: MetricType = MetricType.SHARPE_RATIO,
-        random_state: int = None
+        random_state: int = 0
     ):
         """
         Initialize base optimizer.
@@ -229,11 +229,15 @@ class StrategyOptimizer(BaseOptimizer):
         
         # Extract trade returns for each strategy
         trade_returns_list = []
-        for result in backtest_results:
-            # Use the total_return as a single trade return for now
-            # TODO: Implement proper trade extraction if needed
-            if result.total_return != 0:
-                trade_returns_array = np.array([result.total_return])
+        
+        # Extract individual trades for all strategies at once
+        all_trades_dict = self.backtester.extract_trades(list(range(len(backtest_results))))
+        
+        for i in range(len(backtest_results)):
+            # Use the individual trade returns, not total return
+            trade_analysis = all_trades_dict[i]
+            if len(trade_analysis.trade_returns) > 0:
+                trade_returns_array = np.array(trade_analysis.trade_returns)
             else:
                 trade_returns_array = np.array([])
             trade_returns_list.append(trade_returns_array)

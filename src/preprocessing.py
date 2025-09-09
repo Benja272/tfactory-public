@@ -171,11 +171,11 @@ class OHLCData:
         
         if self.is_log_space:
             # Already in log space - just take differences (super fast!)
-            return self.data[price_col].diff().dropna()
+            return self.data[price_col].diff()
         else:
             # Convert to log space first, then take differences
             log_data = self.to_log_space()
-            return log_data.data[price_col].diff().dropna()
+            return log_data.data[price_col].diff()
     
     # Backward compatibility methods
     @property

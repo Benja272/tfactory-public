@@ -381,6 +381,14 @@ def run_strategy_validation(
         random_state=42
     )
     
+    # Configure phase reports for individual layer analysis
+    orchestrator.configure_phase_reports(
+        enable=True,
+        output_dir=output_dir,
+        strategy_name=strategy_name
+    )
+    print("   📊 Phase reports configured - individual layer reports will be generated")
+    
     print("   🧪 Running comprehensive 5-layer validation...")
     print("       Layer 1: In-sample optimization")
     print("       Layer 2: Permutation testing") 

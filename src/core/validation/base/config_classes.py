@@ -21,9 +21,6 @@ class WindowType(Enum):
 class OptimizationLayerConfig:
     """Configuration for Layer 1: In-sample optimization."""
     
-    # Data configuration
-    insample_ratio: float = 0.10  # Use first 10% of data for in-sample
-    
     # Optimization configuration
     metric: MetricType = MetricType.SHARPE_RATIO
     commission_type: str = 'percentage'

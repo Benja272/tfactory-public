@@ -28,15 +28,9 @@ from ..preprocessing import OHLCData, MetricType
 from .result_types.optimization_results import OptimizationResult
 from ..logger_instance import validation_logger
 
-# Optional scikit-optimize import
-try:
-    from skopt import Optimizer
-    from skopt.space import Integer, Real, Categorical
-    from skopt.utils import dimensions_aslist
-    SKOPT_AVAILABLE = True
-except ImportError:
-    SKOPT_AVAILABLE = False
-    Optimizer = None
+from skopt import Optimizer
+from skopt.space import Integer, Real, Categorical
+from skopt.utils import dimensions_aslist
 
 
 class ExplorationMethod(Enum):
@@ -56,8 +50,6 @@ class ParameterDefinition:
     
     def to_skopt_dimension(self):
         """Convert to scikit-optimize dimension"""
-        if not SKOPT_AVAILABLE:
-            raise ImportError("scikit-optimize not available")
             
         if self.param_type == 'integer':
             return Integer(low=self.range_or_choices[0], high=self.range_or_choices[1], name=self.name)
@@ -103,8 +95,6 @@ class ParameterSpace:
     
     def to_skopt_dimensions(self):
         """Convert to scikit-optimize search space"""
-        if not SKOPT_AVAILABLE:
-            raise ImportError("scikit-optimize not available")
         return [param.to_skopt_dimension() for param in self.parameters.values()]
     
     def sample_for_exploration(self, n_samples: int, method: ExplorationMethod = ExplorationMethod.GRID) -> List[Dict[str, Any]]:
@@ -142,7 +132,7 @@ class ParameterSpace:
         for name, param_def in self.parameters.items():
             if param_def.param_type == 'integer':
                 min_val, max_val = param_def.range_or_choices
-                param_values[name] = np.linspace(min_val, max_val, values_per_param, dtype=int)
+                param_values[name] = np.linspace(min_val, max_val, values_per_param).astype(int)
             elif param_def.param_type == 'real':
                 min_val, max_val = param_def.range_or_choices
                 param_values[name] = np.linspace(min_val, max_val, values_per_param)
@@ -156,7 +146,13 @@ class ParameterSpace:
         
         # Convert to parameter dictionaries
         for combo in combinations[:n_samples]:
-            sample = {param_names[i]: combo[i] for i in range(len(param_names))}
+            sample = {}
+            for i in range(len(param_names)):
+                value = combo[i]
+                # Convert numpy types to Python native types
+                if hasattr(value, 'item'):
+                    value = value.item()
+                sample[param_names[i]] = value
             samples.append(sample)
         
         return samples
@@ -224,7 +220,7 @@ class HybridBayesianOptimizer(BaseOptimizer):
         bo_batch_size: int = 5,
         exploration_method: ExplorationMethod = ExplorationMethod.GRID,
         objective_metric: MetricType = MetricType.SHARPE_RATIO,
-        random_state: Optional[int] = None,
+        random_state: int = 0,
         # Bayesian optimization settings
         base_estimator: str = 'gp',
         acquisition_function: str = 'EI',
@@ -267,8 +263,6 @@ class HybridBayesianOptimizer(BaseOptimizer):
         self.n_initial_points = n_initial_points
         
         # Check scikit-optimize availability
-        if not SKOPT_AVAILABLE:
-            raise ImportError("scikit-optimize is required for HybridBayesianOptimizer. Install with: pip install scikit-optimize")
     
     def get_id(self) -> str:
         """Get unique identifier for hybrid optimizer configuration"""
@@ -329,14 +323,14 @@ class HybridBayesianOptimizer(BaseOptimizer):
             best_strategy = self.strategy_class(best_params)
             best_signals = best_strategy.generate_signals(data)
             log_returns = data.compute_log_returns()
-            best_backtest = self.backtester.run_backtest(best_signals, log_returns)
+            [best_backtest] = self.backtester.run_backtest(best_signals, log_returns)
             
             validation_logger.log_operation(f"Best parameters found: {best_params}, score: {best_score:.4f}")
             
             return OptimizationResult(
                 best_params=best_params,
                 best_metric_value=best_score,
-                best_signals=best_signals,
+                best_signals=best_signals[0],
                 best_backtest_result=best_backtest,
                 best_log_returns=log_returns,
                 optimization_success=True,
@@ -398,12 +392,13 @@ class HybridBayesianOptimizer(BaseOptimizer):
         if not isinstance(all_backtest_results, list):
             raise RuntimeError(f"Expected list of BacktestResult from batch processing, got {type(all_backtest_results)}")
         
+        trades = self.backtester.extract_trades([i for i in range(len(all_backtest_results))])
         for i, (params, backtest_result) in enumerate(zip(param_combinations, all_backtest_results)):
             try:
                 # REQUIRE MINIMUM 1 TRADE for testing (can be increased for production)
-                if backtest_result.trade_returns is not None and len(backtest_result.trade_returns) >= 1:
+                if trades[i].total_return is not None and len(trades[i].trade_returns) >= 1:
                     score = calculate_performance_metrics(
-                        backtest_result.trade_returns, 
+                        trades[i].trade_returns, 
                         self.objective_metric, 
                         'log'
                     )
@@ -477,10 +472,14 @@ class HybridBayesianOptimizer(BaseOptimizer):
             next_points = []
             param_names = list(self.parameter_space.parameters.keys())
             
+            if not next_points_skopt:
+                validation_logger.log_operation(f"BO iteration {iteration + 1} skipped, no valid points to evaluate")
+                continue
+            
             for point_skopt in next_points_skopt:
                 params = {}
                 for i, param_name in enumerate(param_names):
-                    params[param_name] = point_skopt[i]
+                    params[param_name] = point_skopt[i] if point_skopt is not None else None
                 next_points.append(params)
             
             # Use batch processing to evaluate all points at once
@@ -492,6 +491,10 @@ class HybridBayesianOptimizer(BaseOptimizer):
                 # Step 2: Batch backtesting
                 batch_backtest_results = self.backtester.run_backtest(batch_signals, data.compute_log_returns())
                 
+                if not batch_backtest_results:
+                    validation_logger.log_operation(f"BO iteration {iteration + 1} skipped, no valid points to evaluate")
+                    continue
+                
                 # Step 3: Extract scores from batch results
                 next_scores = []
                 valid_next_points = []
@@ -501,12 +504,13 @@ class HybridBayesianOptimizer(BaseOptimizer):
                 if not isinstance(batch_backtest_results, list):
                     raise RuntimeError(f"Expected list of BacktestResult from batch processing, got {type(batch_backtest_results)}")
                 
+                trades = self.backtester.extract_trades([i for i in range(len(batch_backtest_results))])
                 for i, (params, point_skopt, backtest_result) in enumerate(zip(next_points, next_points_skopt, batch_backtest_results)):
                     try:
                         # REQUIRE MINIMUM 5 TRADES for meaningful statistical analysis
-                        if backtest_result.trade_returns is not None and len(backtest_result.trade_returns) >= 5:
+                        if trades[i].total_return is not None and len(trades[i].trade_returns) >= 5:
                             score = calculate_performance_metrics(
-                                backtest_result.trade_returns, 
+                                trades[i].trade_returns, 
                                 self.objective_metric, 
                                 'log'
                             )
