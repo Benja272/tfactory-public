@@ -8,6 +8,8 @@ all shared state and dependencies needed by validation layers.
 from dataclasses import dataclass
 from typing import Dict, Any, Optional
 from pathlib import Path
+
+from src.core.optimization import BaseOptimizer
 from ...cache import StrategyCache, StrategyFingerprint
 from ....preprocessing import OHLCData
 
@@ -24,7 +26,7 @@ class LayerExecutionContext:
     # Core data and strategy
     data: OHLCData
     strategy_class: type
-    optimizer: Any  # StrategyOptimizer - avoid circular import
+    optimizer:  BaseOptimizer
     
     # Caching infrastructure
     persistent_cache: Optional[StrategyCache] = None

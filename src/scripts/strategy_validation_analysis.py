@@ -381,6 +381,12 @@ def run_strategy_validation(
         random_state=42
     )
     
+    # Configure data boundaries using the validation config data splitting parameters
+    orchestrator.configure_data_boundaries(
+        insample_ratio=validation_config.data_splitting.get("insample_ratio", 0.10),
+        oos_start_ratio=validation_config.data_splitting.get("oos_start_ratio", 0.10)
+    )
+    
     # Configure phase reports for individual layer analysis
     orchestrator.configure_phase_reports(
         enable=True,
@@ -518,7 +524,7 @@ def run_strategy_validation(
         'validation_report_path': validation_report_path,
         'strategy_report_path': strategy_report_path,
         'deployment_ready': comprehensive_results.deployment_ready,
-        'overall_score': comprehensive_results.layers_passed / comprehensive_results.total_layers
+        'overall_score': comprehensive_results.layers_passed / comprehensive_results.total_layers if comprehensive_results.total_layers > 0 else 0.0
     }
 
 

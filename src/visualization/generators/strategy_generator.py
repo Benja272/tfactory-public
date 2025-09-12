@@ -173,11 +173,24 @@ class StrategyReportGenerator(BaseGenerator):
         config = {}
         if self.strategy_color:
             config['line_color'] = self.strategy_color
+        
+        # Extract equity series
+        equity_series = backtest_result.to_series()
+        
+        # Extract buy/sell timestamps from trades
+        buy_timestamps = []
+        sell_timestamps = []
+        
+        if backtest_result.trades:
+            for trade in backtest_result.trades:
+                buy_timestamps.append(trade.entry_date)
+                sell_timestamps.append(trade.exit_date)
             
         figure = ChartFactory.create_equity_curve(
-            backtest_result,
+            equity_series=equity_series,
+            buy_timestamps=buy_timestamps,
+            sell_timestamps=sell_timestamps,
             title="Strategy Equity Curve",
-            show_trades=True,
             config=config
         )
         return self.serialize_chart(figure)
@@ -199,9 +212,19 @@ class StrategyReportGenerator(BaseGenerator):
         if self.strategy_color:
             config['line_color'] = self.strategy_color
         
+        # Extract buy/sell timestamps from trades
+        buy_timestamps = []
+        sell_timestamps = []
+        
+        if backtest_result.trades:
+            for trade in backtest_result.trades:
+                buy_timestamps.append(trade.entry_date)
+                sell_timestamps.append(trade.exit_date)
+        
         figure = ChartFactory.create_price_chart_with_trades(
-            backtest_result,
-            price_data=close_prices,  # Use Close prices
+            price_data=close_prices,
+            buy_timestamps=buy_timestamps,
+            sell_timestamps=sell_timestamps,
             title="Asset Price with Trade Signals",
             config=config
         )
@@ -209,8 +232,11 @@ class StrategyReportGenerator(BaseGenerator):
     
     def _create_drawdown_chart(self, backtest_result: BacktestResult) -> str:
         """Create drawdown chart."""
+        # Extract equity series for drawdown calculation
+        equity_series = backtest_result.to_series()
+        
         figure = ChartFactory.create_drawdown_chart(
-            backtest_result,
+            equity_series=equity_series,
             title="Strategy Drawdown"
         )
         return self.serialize_chart(figure)

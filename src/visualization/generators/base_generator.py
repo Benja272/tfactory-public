@@ -150,10 +150,12 @@ class BaseGenerator:
         Dict[str, Any]
             Default context variables for templates
         """
+        current_time = datetime.now()
         return {
             'title': title,
             'subtitle': subtitle,
-            'timestamp': datetime.now(),
+            'timestamp': current_time,
+            'generated_at': current_time,  # Alias for phase report templates
             'metadata': {
                 'generator': 'Trading Factory',
                 'version': '1.0.0'

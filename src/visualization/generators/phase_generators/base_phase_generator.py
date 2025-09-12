@@ -22,7 +22,30 @@ class BasePhaseGenerator(BaseGenerator):
     
     def __init__(self, template_dir: Optional[str] = None):
         """Initialize base phase generator."""
-        super().__init__(template_dir)
+        # Phase generators need access to both phase_reports and parent templates
+        # for template inheritance (base.html is in parent directory)
+        if template_dir is None:
+            from pathlib import Path
+            current_dir = Path(__file__).parent.parent.parent
+            parent_templates = str(current_dir / "templates")
+            # Initialize with parent directory first, then override with custom loader
+            super().__init__(parent_templates)
+            
+            # Create custom loader that searches both phase_reports and parent templates
+            from jinja2 import Environment, FileSystemLoader
+            template_paths = [
+                str(current_dir / "templates" / "phase_reports"),  # Phase-specific templates
+                str(current_dir / "templates")  # Parent templates (base.html, etc.)
+            ]
+            self.env = Environment(
+                loader=FileSystemLoader(template_paths),
+                autoescape=True,
+                trim_blocks=True,
+                lstrip_blocks=True
+            )
+        else:
+            super().__init__(template_dir)
+        
         self.phase_number: Optional[int] = None
         self.phase_name: Optional[str] = None
     
@@ -59,7 +82,7 @@ class BasePhaseGenerator(BaseGenerator):
         self,
         phase_results: Any,
         strategy_info: Dict[str, Any],
-        title: Optional[str] = None
+        title: str
     ) -> Dict[str, Any]:
         """
         Get common template context for phase reports.

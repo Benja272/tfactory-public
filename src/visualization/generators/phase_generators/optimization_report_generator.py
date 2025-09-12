@@ -92,12 +92,20 @@ class OptimizationReportGenerator(BasePhaseGenerator):
             'parameter_sensitivity': self._create_parameter_sensitivity(optimization_result)
         })
         
-        # Add price chart if OHLC data available
-        if ohlc_data and optimization_result.best_backtest_result:
-            context['price_chart_with_trades'] = self._create_price_chart_with_trades(
-                optimization_result.best_backtest_result, 
+        # Add price chart if OHLC data and best signals available
+        if ohlc_data and optimization_result.best_signals is not None:
+            context['price_chart_with_trades'] = self._create_price_chart_from_signals(
+                optimization_result.best_signals,
+                optimization_result.best_log_returns,
                 ohlc_data
             )
+            
+            # Add equity curve from best signals if log returns available
+            if optimization_result.best_log_returns is not None:
+                context['equity_chart_optimized'] = self._create_equity_chart_from_returns(
+                    optimization_result.best_log_returns,
+                    optimization_result.best_signals
+                )
         
         # Generate report using optimization template
         return self.generate_report('optimization_report.html', output_path, context)
@@ -149,17 +157,16 @@ class OptimizationReportGenerator(BasePhaseGenerator):
     
     def _create_backtest_analysis(self, result: 'OptimizationResult') -> Dict[str, Any]:
         """Create backtest analysis from optimization result."""
-        if not result.best_backtest_result:
+        if (result.best_signals is None or result.best_log_returns is None or 
+            (hasattr(result.best_signals, 'empty') and result.best_signals.empty) or
+            (hasattr(result.best_log_returns, 'empty') and result.best_log_returns.empty)):
             return {'available': False}
-        
-        backtest_result = result.best_backtest_result
         
         analysis = {
             'available': True,
-            'equity_chart': self._create_equity_chart(backtest_result),
-            'drawdown_chart': self._create_drawdown_chart(backtest_result),
-            'performance_metrics': self._extract_performance_metrics(backtest_result),
-            'trade_analysis': self._create_trade_analysis(backtest_result)
+            'equity_chart': self._create_equity_chart_from_returns(result.best_log_returns, result.best_signals),
+            'performance_metrics': self._extract_performance_metrics_from_signals(result),
+            'note': 'Analysis generated from optimization signals and returns'
         }
         
         return analysis
@@ -181,88 +188,111 @@ class OptimizationReportGenerator(BasePhaseGenerator):
             'note': 'Parameter sensitivity analysis would be implemented with optimization history data'
         }
     
-    def _create_equity_chart(self, backtest_result: 'BacktestResult') -> str:
-        """Create equity curve chart."""
-        figure = ChartFactory.create_equity_curve(
-            backtest_result,
-            title="Optimized Strategy Equity Curve",
-            show_trades=True
-        )
-        return self.serialize_chart(figure)
-    
-    def _create_drawdown_chart(self, backtest_result: 'BacktestResult') -> str:
-        """Create drawdown chart.""" 
-        figure = ChartFactory.create_drawdown_chart(
-            backtest_result,
-            title="Strategy Drawdown Analysis"
-        )
-        return self.serialize_chart(figure)
-    
-    def _create_price_chart_with_trades(
-        self, 
-        backtest_result: 'BacktestResult', 
-        ohlc_data: 'OHLCData'
-    ) -> str:
-        """Create price chart with trade overlays."""
-        # Convert to price space for chart
-        price_ohlc = ohlc_data.to_price_space()
-        close_prices = price_ohlc.data['Close']
-        
-        figure = ChartFactory.create_price_chart_with_trades(
-            backtest_result,
-            price_data=close_prices,
-            title="Asset Price with Optimized Strategy Signals"
-        )
-        return self.serialize_chart(figure)
-    
-    def _extract_performance_metrics(self, backtest_result: 'BacktestResult') -> Dict[str, Any]:
-        """Extract performance metrics from backtest result."""
-        if not backtest_result.cumulative_returns or len(backtest_result.cumulative_returns) == 0:
+    def _extract_performance_metrics_from_signals(self, result: 'OptimizationResult') -> Dict[str, Any]:
+        """Extract performance metrics from optimization results."""
+        if (result.best_log_returns is None or result.best_signals is None or
+            (hasattr(result.best_log_returns, 'empty') and result.best_log_returns.empty) or
+            (hasattr(result.best_signals, 'empty') and result.best_signals.empty)):
             return {}
         
-        # Calculate basic metrics
-        total_return = backtest_result.total_return
+        # Use the strategy returns directly from optimization
+        strategy_returns = result.best_log_returns.dropna()
+        signals = result.best_signals
         
-        # Calculate metrics from trade data
-        metrics = {}
-        if backtest_result.trades and len(backtest_result.trades) > 0:
-            trade_returns = [trade.gross_trade_return for trade in backtest_result.trades]
-            winning_trades = [r for r in trade_returns if r > 0]
-            
-            metrics = {
-                'total_return': total_return,
-                'total_trades': len(trade_returns),
-                'winning_trades': len(winning_trades),
-                'win_rate': len(winning_trades) / len(trade_returns) if trade_returns else 0.0,
-                'average_trade_return': np.mean(trade_returns) if trade_returns else 0.0,
-                'best_trade': max(trade_returns) if trade_returns else 0.0,
-                'worst_trade': min(trade_returns) if trade_returns else 0.0
-            }
+        if len(strategy_returns) == 0:
+            return {}
+        
+        # Calculate metrics from the strategy returns
+        total_return = strategy_returns.sum()
+        num_signals = len([s for s in signals if s != 0])
+        winning_returns = strategy_returns[strategy_returns > 0]
+        
+        metrics = {
+            'total_return': total_return,
+            'num_signals': num_signals,
+            'winning_periods': len(winning_returns),
+            'win_rate': len(winning_returns) / len(strategy_returns) if len(strategy_returns) > 0 else 0.0,
+            'average_return': strategy_returns.mean(),
+            'best_return': strategy_returns.max(),
+            'worst_return': strategy_returns.min()
+        }
         
         return self._format_phase_metrics(metrics)
     
-    def _create_trade_analysis(self, backtest_result: 'BacktestResult') -> Optional[Dict[str, Any]]:
-        """Create trade analysis section."""
-        if not backtest_result.trades or len(backtest_result.trades) == 0:
-            return None
+    def _create_price_chart_from_signals(
+        self, 
+        best_signals: pd.Series, 
+        best_log_returns: Optional[pd.Series],
+        ohlc_data: 'OHLCData'
+    ) -> str:
+        """Create price chart with signal triangles (green=buy, red=sell)."""
+        # Get in-sample data only (same period as signals)
+        insample_data_length = len(best_signals)
+        insample_ohlc = ohlc_data.slice_by_index(0, insample_data_length)
         
-        trades = backtest_result.trades
-        trade_returns = [trade.gross_trade_return for trade in trades]
-        trade_durations = [(trade.exit_date - trade.entry_date).days for trade in trades]
+        # Convert to price space for chart
+        price_ohlc = insample_ohlc.to_price_space()
+        close_prices = price_ohlc.data['Close']
         
-        winning_trades = [r for r in trade_returns if r > 0]
-        losing_trades = [r for r in trade_returns if r < 0]
+        # Extract buy and sell timestamps from signals
+        buy_timestamps = []
+        sell_timestamps = []
         
-        return {
-            'total_trades': len(trade_returns),
-            'winning_trades': len(winning_trades),
-            'losing_trades': len(losing_trades),
-            'win_rate': len(winning_trades) / len(trade_returns) if trade_returns else 0.0,
-            'average_win': np.mean(winning_trades) if winning_trades else 0.0,
-            'average_loss': np.mean(losing_trades) if losing_trades else 0.0,
-            'average_duration': np.mean(trade_durations) if trade_durations else 0.0,
-            'profit_factor': abs(np.sum(winning_trades) / np.sum(losing_trades)) if losing_trades else float('inf')
-        }
+        for date, signal in best_signals.items():
+            if signal == 1:  # Buy signal
+                buy_timestamps.append(date)
+            elif signal == -1:  # Sell signal
+                sell_timestamps.append(date)
+        
+        # Use ChartFactory to create price chart with signal overlays
+        figure = ChartFactory.create_price_chart_with_trades(
+            price_data=close_prices,
+            buy_timestamps=buy_timestamps,
+            sell_timestamps=sell_timestamps,
+            title="Asset Price with Optimized Strategy Signals (In-Sample)"
+        )
+        return self.serialize_chart(figure)
+    
+    def _create_equity_chart_from_returns(
+        self,
+        log_returns: pd.Series,
+        signals: pd.Series
+    ) -> str:
+        """Create equity curve from log returns and signals."""
+        # Calculate cumulative returns from log returns and signals
+        strategy_returns = []
+        cumulative_equity = [1.0]  # Start with $1
+        
+        for i in range(1, len(log_returns)):
+            if i < len(signals):
+                signal = signals.iloc[i-1] if i-1 >= 0 else 0  # Previous signal
+                log_return = log_returns.iloc[i]
+                
+                if pd.isna(log_return) or signal == 0:
+                    strategy_return = 0.0  # No position
+                else:
+                    strategy_return = signal * log_return  # Long (1) or short (-1)
+                
+                strategy_returns.append(strategy_return)
+                cumulative_equity.append(cumulative_equity[-1] * np.exp(strategy_return))
+            else:
+                strategy_returns.append(0.0)
+                cumulative_equity.append(cumulative_equity[-1])
+        
+        # Create equity curve series
+        equity_series = pd.Series(
+            cumulative_equity[1:],  # Skip initial $1
+            index=log_returns.index[1:] if len(log_returns.index) > 1 else log_returns.index
+        )
+        
+        # Create equity chart
+        figure = ChartFactory.create_line_chart(
+            equity_series,
+            title="Equity Curve - Optimized Strategy (In-Sample)",
+            y_label="Cumulative Return"
+        )
+        return self.serialize_chart(figure)
+    
     
     def _create_placeholder_chart(self, title: str) -> str:
         """Create placeholder chart for features not yet implemented."""

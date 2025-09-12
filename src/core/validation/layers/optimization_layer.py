@@ -12,6 +12,7 @@ from ..base.execution_context import LayerExecutionContext
 from ..base.config_classes import OptimizationLayerConfig
 from ....logger_instance import validation_logger
 from ....visualization.generators.phase_generators.optimization_report_generator import OptimizationReportGenerator
+from src.core.result_types.optimization_results import OptimizationResult
 
 
 class OptimizationLayer(BaseValidationLayer):
@@ -79,12 +80,18 @@ class OptimizationLayer(BaseValidationLayer):
                 # Generate Phase 1 detailed report if enabled and output directory available
                 if context.enable_phase_reports and context.output_dir:
                     validation_logger.log_operation("Generating Phase 1 report...")
-                    report_path = self._generate_phase_report(context, optimization_result)
-                    if report_path:
-                        validation_logger.log_operation(f"Phase 1 report generated: {report_path}")
-                        result['detailed_report_path'] = str(report_path)  # Store full path for debugging
-                    else:
-                        validation_logger.log_operation("Phase 1 report generation failed")
+                    try:
+                        report_path = self._generate_phase_report(context, optimization_result)
+                        if report_path:
+                            validation_logger.log_operation(f"Phase 1 report generated: {report_path}")
+                            result['detailed_report_path'] = str(report_path)  # Store full path for debugging
+                        else:
+                            validation_logger.log_operation("Phase 1 report generation returned None")
+                    except Exception as e:
+                        validation_logger.log_operation(f"Phase 1 report generation failed with error: {e}")
+                        print(f"DEBUG: Report generation exception: {e}")
+                        import traceback
+                        traceback.print_exc()
                 
                 validation_logger.log_result("Best Parameters", best_in_sample_params)
                 validation_logger.log_result(f"Best {config.metric.value}", best_in_sample_performance, True)
@@ -108,7 +115,7 @@ class OptimizationLayer(BaseValidationLayer):
     def _generate_phase_report(
         self, 
         context: LayerExecutionContext, 
-        optimization_result
+        optimization_result: OptimizationResult
     ) -> Optional[Path]:
         """
         Generate detailed Phase 1 optimization report.
@@ -150,6 +157,10 @@ class OptimizationLayer(BaseValidationLayer):
             return generated_path
             
         except Exception as e:
+            print(f"DEBUG: Exception caught in _generate_phase_report: {e}")
+            print(f"DEBUG: Exception type: {type(e)}")
+            import traceback
+            traceback.print_exc()
             validation_logger.log_operation(f"Failed to generate Phase 1 report: {str(e)}")
             return None
     

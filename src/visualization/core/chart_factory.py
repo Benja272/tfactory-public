@@ -9,8 +9,7 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from typing import Optional, List, Union
-from src.core.result_types.backtest_results import BacktestResult
+from typing import Optional, List
 
 
 class ChartFactory:
@@ -29,23 +28,93 @@ class ChartFactory:
     }
     
     @staticmethod
+    def _create_buy_signal_scatter(
+        timestamps: List[pd.Timestamp],
+        y_values: List[float],
+        chart_config: dict,
+        hover_label: str = "Buy Signal"
+    ) -> go.Scatter:
+        """Create buy signal scatter trace (green triangles)."""
+        return go.Scatter(
+            x=timestamps,
+            y=y_values,
+            mode='markers',
+            name='Buy Signal',
+            marker=dict(
+                symbol='triangle-up',
+                size=chart_config['trade_marker_size'] + 4,
+                color=chart_config['positive_color'],
+                line=dict(width=2, color='white')
+            ),
+            hovertemplate=f'<b>{hover_label}:</b> %{{x}}<br>' +
+                         '<b>Value:</b> %{y:.2f}<br>' +
+                         '<extra></extra>'
+        )
+    
+    @staticmethod
+    def _create_sell_signal_scatter(
+        timestamps: List[pd.Timestamp],
+        y_values: List[float],
+        chart_config: dict,
+        hover_label: str = "Sell Signal"
+    ) -> go.Scatter:
+        """Create sell signal scatter trace (red triangles)."""
+        return go.Scatter(
+            x=timestamps,
+            y=y_values,
+            mode='markers',
+            name='Sell Signal',
+            marker=dict(
+                symbol='triangle-down',
+                size=chart_config['trade_marker_size'] + 4,
+                color=chart_config['negative_color'],
+                line=dict(width=2, color='white')
+            ),
+            hovertemplate=f'<b>{hover_label}:</b> %{{x}}<br>' +
+                         '<b>Value:</b> %{y:.2f}<br>' +
+                         '<extra></extra>'
+        )
+    
+    @staticmethod
+    def _find_matching_values(
+        timestamps: List[pd.Timestamp],
+        data_series: pd.Series
+    ) -> List[float]:
+        """Find matching values in data series for given timestamps."""
+        values = []
+        for timestamp in timestamps:
+            try:
+                matching_data = data_series.loc[data_series.index <= timestamp]
+                if len(matching_data) > 0:
+                    value = matching_data.iloc[-1]
+                else:
+                    value = data_series.iloc[0] if len(data_series) > 0 else 0
+                values.append(value)
+            except (IndexError, KeyError):
+                continue
+        return values
+    
+    @staticmethod
     def create_equity_curve(
-        backtest_result: BacktestResult,
-        title: Optional[str] = None,
-        show_trades: bool = True,
+        equity_series: pd.Series,
+        buy_timestamps: List[pd.Timestamp],
+        sell_timestamps: List[pd.Timestamp],
+        title: str,
         config: Optional[dict] = None
     ) -> go.Figure:
         """
-        Create an interactive equity curve chart from backtest results.
+        Create an interactive equity curve chart.
         
         Parameters
         ----------
-        backtest_result : BacktestResult
-            The backtest result object containing performance data
-        title : str, optional
-            Chart title (auto-generated if None)
-        show_trades : bool, default True
-            Whether to overlay trade markers
+        equity_series : pd.Series
+            Equity curve data (cumulative returns)
+        buy_timestamps : List[pd.Timestamp]
+            List of buy signal timestamps
+        sell_timestamps : List[pd.Timestamp]
+            List of sell signal timestamps
+        title : str
+            Chart title
         config : dict, optional
             Chart styling configuration
             
@@ -57,20 +126,17 @@ class ChartFactory:
         # Merge configuration
         chart_config = {**ChartFactory.DEFAULT_CONFIG, **(config or {})}
         
-        # Get equity curve data
-        equity_series = backtest_result.to_series()
-        
         if equity_series.empty:
             # Create empty chart for no data case
             fig = go.Figure()
             fig.add_annotation(
-                text="No trading data available",
+                text="No equity data available",
                 xref="paper", yref="paper",
                 x=0.5, y=0.5, showarrow=False,
                 font=dict(size=16)
             )
             fig.update_layout(
-                title="Equity Curve - No Data",
+                title=title,
                 width=chart_config['width'],
                 height=chart_config['height'],
                 template=chart_config['theme']
@@ -97,67 +163,31 @@ class ChartFactory:
                          '<extra></extra>'
         ))
         
-        # Add trade markers if requested
-        if show_trades and backtest_result.trades:
-            trade_data = backtest_result.get_trade_timestamps()
-            
-            if isinstance(trade_data, pd.DataFrame) and not trade_data.empty:
-                # Add entry markers
-                fig.add_trace(go.Scatter(
-                    x=trade_data['entry_date'],
-                    y=[equity_pct.loc[equity_pct.index <= date].iloc[-1] 
-                       if not equity_pct.loc[equity_pct.index <= date].empty else 0
-                       for date in trade_data['entry_date']],
-                    mode='markers',
-                    name='Trade Entry',
-                    marker=dict(
-                        symbol='triangle-up',
-                        size=chart_config['trade_marker_size'],
-                        color=chart_config['positive_color']
-                    ),
-                    hovertemplate='<b>Entry:</b> %{x}<br>' +
-                                 '<b>Portfolio:</b> %{y:.2f}%<br>' +
-                                 '<extra></extra>'
-                ))
-                
-                # Add exit markers with return info
-                exit_colors = [
-                    chart_config['positive_color'] if ret > 0 
-                    else chart_config['negative_color']
-                    for ret in trade_data['return']
-                ]
-                
-                fig.add_trace(go.Scatter(
-                    x=trade_data['exit_date'],
-                    y=[equity_pct.loc[equity_pct.index <= date].iloc[-1] 
-                       if not equity_pct.loc[equity_pct.index <= date].empty else 0
-                       for date in trade_data['exit_date']],
-                    mode='markers',
-                    name='Trade Exit',
-                    marker=dict(
-                        symbol='triangle-down',
-                        size=chart_config['trade_marker_size'],
-                        color=exit_colors
-                    ),
-                    customdata=trade_data['return'] * 100,  # Convert to percentage
-                    hovertemplate='<b>Exit:</b> %{x}<br>' +
-                                 '<b>Portfolio:</b> %{y:.2f}%<br>' +
-                                 '<b>Trade Return:</b> %{customdata:.2f}%<br>' +
-                                 '<extra></extra>'
-                ))
+        # Add buy signal markers
+        buy_equity_values = ChartFactory._find_matching_values(buy_timestamps, equity_pct)
+        if buy_timestamps and buy_equity_values:
+            fig.add_trace(ChartFactory._create_buy_signal_scatter(
+                buy_timestamps[:len(buy_equity_values)],
+                buy_equity_values,
+                chart_config,
+                "Buy Signal"
+            ))
+        
+        # Add sell signal markers
+        sell_equity_values = ChartFactory._find_matching_values(sell_timestamps, equity_pct)
+        if sell_timestamps and sell_equity_values:
+            fig.add_trace(ChartFactory._create_sell_signal_scatter(
+                sell_timestamps[:len(sell_equity_values)],
+                sell_equity_values,
+                chart_config,
+                "Sell Signal"
+            ))
         
         # Calculate performance metrics for subtitle
-        total_return_pct = backtest_result.total_return * 100
-        num_trades = backtest_result.num_trades
-        win_rate = backtest_result.win_rate * 100
+        total_return_pct = (equity_series.iloc[-1] - equity_series.iloc[0]) * 100 if len(equity_series) > 1 else 0
+        num_signals = len(buy_timestamps) + len(sell_timestamps)
         
-        # Generate title
-        if title is None:
-            title = f"Strategy Equity Curve"
-        
-        subtitle = (f"Total Return: {total_return_pct:.2f}% | "
-                   f"Trades: {num_trades} | "
-                   f"Win Rate: {win_rate:.1f}%")
+        subtitle = f"Total Return: {total_return_pct:.2f}% | Signals: {num_signals}"
         
         # Update layout
         fig.update_layout(
@@ -194,24 +224,27 @@ class ChartFactory:
     
     @staticmethod
     def create_price_chart_with_trades(
-        backtest_result: BacktestResult,
-        price_data: Optional[pd.Series] = None,
-        title: Optional[str] = None,
+        price_data: pd.Series,
+        buy_timestamps: List[pd.Timestamp],
+        sell_timestamps: List[pd.Timestamp],
+        title: str,
         config: Optional[dict] = None
     ) -> go.Figure:
         """
         Create price chart with trade entry/exit overlays.
         
-        This shows the actual asset price movements with trade markers,
-        providing context for why trades were taken at specific price levels.
+        This shows the actual asset price movements with signal markers,
+        providing context for when trades were signaled at specific price levels.
         
         Parameters
         ----------
-        backtest_result : BacktestResult
-            Backtest results containing trade data
-        price_data : pd.Series, optional
-            Asset price data (Close prices). If None, attempts to extract from backtest_result
-        title : str, optional
+        price_data : pd.Series
+            Asset price data (Close prices) with datetime index
+        buy_timestamps : List[pd.Timestamp]
+            List of timestamps for buy signals (green triangles)
+        sell_timestamps : List[pd.Timestamp]
+            List of timestamps for sell signals (red triangles)
+        title : str
             Chart title
         config : dict, optional
             Chart styling configuration
@@ -219,15 +252,9 @@ class ChartFactory:
         Returns
         -------
         go.Figure
-            Interactive price chart with trade overlays
+            Interactive price chart with trade signal overlays
         """
         chart_config = {**ChartFactory.DEFAULT_CONFIG, **(config or {})}
-        
-        
-        # Price data must be provided explicitly - not stored in backtest result
-        if price_data is None:
-            price_data = pd.Series()
-        
         
         if price_data.empty:
             # Create empty chart
@@ -243,7 +270,6 @@ class ChartFactory:
         # Create figure
         fig = go.Figure()
         
-        
         # Add price line
         fig.add_trace(go.Scatter(
             x=price_data.index,
@@ -256,99 +282,35 @@ class ChartFactory:
                          '<extra></extra>'
         ))
         
-        # Add trade markers if available
-        if backtest_result.trades:
-            trade_data = backtest_result.get_trade_timestamps()
-            
-            if isinstance(trade_data, pd.DataFrame) and not trade_data.empty:
-                # Get trade prices (entry/exit prices)
-                entry_prices = []
-                exit_prices = []
-                
-                for i, trade_row in trade_data.iterrows():
-                    # Find closest price data points
-                    entry_date = trade_row['entry_date']
-                    exit_date = trade_row['exit_date']
-                    
-                    # Get entry price
-                    try:
-                        # Find closest price point to entry date
-                        matching_prices = price_data.loc[price_data.index <= entry_date]
-                        if len(matching_prices) > 0:
-                            entry_price = matching_prices.iloc[-1]
-                        else:
-                            # No data before entry date, use first available
-                            entry_price = price_data.iloc[0]
-                        entry_prices.append(entry_price)
-                    except (IndexError, KeyError):
-                        # Fallback to nearby price
-                        entry_price = price_data.iloc[0] if len(price_data) > 0 else 100
-                        entry_prices.append(entry_price)
-                    
-                    # Get exit price  
-                    try:
-                        exit_price = price_data.loc[price_data.index <= exit_date].iloc[-1]
-                        exit_prices.append(exit_price)
-                    except (IndexError, KeyError):
-                        # Fallback calculation
-                        exit_price = entry_price * (1 + trade_row['return'])
-                        exit_prices.append(exit_price)
-                
-                # Add entry markers
-                fig.add_trace(go.Scatter(
-                    x=trade_data['entry_date'],
-                    y=entry_prices,
-                    mode='markers',
-                    name='Trade Entry',
-                    marker=dict(
-                        symbol='triangle-up',
-                        size=chart_config['trade_marker_size'] + 4,  # Nicely sized
-                        color=chart_config['positive_color'],  # Green
-                        line=dict(width=2, color='white')  # White border
-                    ),
-                    hovertemplate='<b>Entry:</b> %{x}<br>' +
-                                 '<b>Price:</b> $%{y:.2f}<br>' +
-                                 '<extra></extra>'
-                ))
-                
-                # Add exit markers with color coding
-                exit_colors = [
-                    chart_config['positive_color'] if ret > 0 
-                    else chart_config['negative_color']
-                    for ret in trade_data['return']
-                ]
-                
-                fig.add_trace(go.Scatter(
-                    x=trade_data['exit_date'],
-                    y=exit_prices,
-                    mode='markers',
-                    name='Trade Exit',
-                    marker=dict(
-                        symbol='triangle-down',
-                        size=chart_config['trade_marker_size'] + 4,  # Nicely sized
-                        color=exit_colors,  # Red for losses, green for wins
-                        line=dict(width=2, color='white')  # White border
-                    ),
-                    customdata=trade_data['return'] * 100,
-                    hovertemplate='<b>Exit:</b> %{x}<br>' +
-                                 '<b>Price:</b> $%{y:.2f}<br>' +
-                                 '<b>Trade Return:</b> %{customdata:.2f}%<br>' +
-                                 '<extra></extra>'
-                ))
+        # Add buy signals (green triangles)
+        buy_prices = ChartFactory._find_matching_values(buy_timestamps, price_data)
+        if buy_timestamps and buy_prices:
+            fig.add_trace(ChartFactory._create_buy_signal_scatter(
+                buy_timestamps[:len(buy_prices)],
+                buy_prices,
+                chart_config,
+                "Buy Signal"
+            ))
         
-        # Generate title and subtitle
-        if title is None:
-            title = "Asset Price with Trade Signals"
+        # Add sell signals (red triangles)  
+        sell_prices = ChartFactory._find_matching_values(sell_timestamps, price_data)
+        if sell_timestamps and sell_prices:
+            fig.add_trace(ChartFactory._create_sell_signal_scatter(
+                sell_timestamps[:len(sell_prices)],
+                sell_prices,
+                chart_config,
+                "Sell Signal"
+            ))
         
+        # Generate subtitle
         # Calculate price change percentage
         if len(price_data) > 1:
-            # For price space, calculate percentage change
             price_change = ((price_data.iloc[-1] / price_data.iloc[0]) - 1) * 100
         else:
             price_change = 0
             
-        num_trades = backtest_result.num_trades
-        subtitle = f"Price Change: {price_change:+.2f}% | Trades: {num_trades}"
+        num_signals = len(buy_timestamps) + len(sell_timestamps)
+        subtitle = f"Price Change: {price_change:+.2f}% | Signals: {num_signals}"
         
         # Update layout
         fig.update_layout(
@@ -377,9 +339,11 @@ class ChartFactory:
     
     @staticmethod
     def create_dual_axis_chart(
-        backtest_result: BacktestResult,
-        price_data: Optional[pd.Series] = None,
-        title: Optional[str] = None,
+        price_data: pd.Series,
+        equity_series: pd.Series,
+        buy_timestamps: List[pd.Timestamp],
+        sell_timestamps: List[pd.Timestamp],
+        title: str,
         config: Optional[dict] = None
     ) -> go.Figure:
         """
@@ -387,11 +351,15 @@ class ChartFactory:
         
         Parameters
         ----------
-        backtest_result : BacktestResult
-            Backtest results
-        price_data : pd.Series, optional
+        price_data : pd.Series
             Asset price data
-        title : str, optional
+        equity_series : pd.Series
+            Portfolio equity curve data
+        buy_timestamps : List[pd.Timestamp]
+            Buy signal timestamps
+        sell_timestamps : List[pd.Timestamp]
+            Sell signal timestamps
+        title : str
             Chart title
         config : dict, optional
             Chart configuration
@@ -403,22 +371,22 @@ class ChartFactory:
         """
         chart_config = {**ChartFactory.DEFAULT_CONFIG, **(config or {})}
         
-        # Get data
-        equity_series = backtest_result.to_series()
-        if price_data is None:
-            # Try to get price data from backtest result
-            if hasattr(backtest_result, 'price_data') and backtest_result.price_data is not None:
-                price_data = backtest_result.price_data
-            else:
-                # No price data available - return empty chart
-                fig = go.Figure()
-                fig.add_annotation(
-                    text="No price data available",
-                    xref="paper", yref="paper",
-                    x=0.5, y=0.5, showarrow=False,
-                    font=dict(size=16)
-                )
-                return fig
+        if price_data.empty or equity_series.empty:
+            # No data available - return empty chart
+            fig = go.Figure()
+            fig.add_annotation(
+                text="No data available",
+                xref="paper", yref="paper",
+                x=0.5, y=0.5, showarrow=False,
+                font=dict(size=16)
+            )
+            fig.update_layout(
+                title=title,
+                width=chart_config['width'],
+                height=chart_config['height'],
+                template=chart_config['theme']
+            )
+            return fig
         
         # Create subplot with secondary y-axis
         fig = make_subplots(specs=[[{"secondary_y": True}]])
@@ -451,25 +419,29 @@ class ChartFactory:
         )
         
         # Add trade markers on price chart
-        if backtest_result.trades:
-            trade_data = backtest_result.get_trade_timestamps()
-            if isinstance(trade_data, pd.DataFrame) and not trade_data.empty:
-                # Entry markers
-                entry_prices = [price_data.loc[price_data.index <= date].iloc[-1] 
-                               if not price_data.loc[price_data.index <= date].empty else price_data.iloc[0]
-                               for date in trade_data['entry_date']]
-                
-                fig.add_trace(
-                    go.Scatter(
-                        x=trade_data['entry_date'],
-                        y=entry_prices,
-                        mode='markers',
-                        name='Trade Entry',
-                        marker=dict(symbol='triangle-up', size=8, color='green'),
-                        hovertemplate='<b>Entry:</b> %{x}<br><b>Price:</b> $%{y:.2f}<extra></extra>'
-                    ),
-                    secondary_y=False
-                )
+        buy_prices = ChartFactory._find_matching_values(buy_timestamps, price_data)
+        if buy_timestamps and buy_prices:
+            fig.add_trace(
+                ChartFactory._create_buy_signal_scatter(
+                    buy_timestamps[:len(buy_prices)],
+                    buy_prices,
+                    chart_config,
+                    "Buy Signal"
+                ),
+                secondary_y=False
+            )
+        
+        sell_prices = ChartFactory._find_matching_values(sell_timestamps, price_data)
+        if sell_timestamps and sell_prices:
+            fig.add_trace(
+                ChartFactory._create_sell_signal_scatter(
+                    sell_timestamps[:len(sell_prices)],
+                    sell_prices,
+                    chart_config,
+                    "Sell Signal"
+                ),
+                secondary_y=False
+            )
         
         # Set axis titles
         fig.update_xaxes(title_text="Date")
@@ -478,7 +450,7 @@ class ChartFactory:
         
         # Update layout
         fig.update_layout(
-            title=title or "Asset Price vs Portfolio Performance",
+            title=title,
             width=chart_config['width'],
             height=chart_config['height'],
             template=chart_config['theme'],
@@ -489,8 +461,8 @@ class ChartFactory:
     
     @staticmethod
     def create_drawdown_chart(
-        backtest_result: BacktestResult,
-        title: Optional[str] = None,
+        equity_series: pd.Series,
+        title: str,
         config: Optional[dict] = None
     ) -> go.Figure:
         """
@@ -498,9 +470,9 @@ class ChartFactory:
         
         Parameters
         ----------
-        backtest_result : BacktestResult
-            The backtest result object
-        title : str, optional
+        equity_series : pd.Series
+            Equity curve data (cumulative returns)
+        title : str
             Chart title
         config : dict, optional
             Chart styling configuration
@@ -513,15 +485,18 @@ class ChartFactory:
         # Merge configuration
         chart_config = {**ChartFactory.DEFAULT_CONFIG, **(config or {})}
         
-        # Get equity curve
-        equity_series = backtest_result.to_series()
-        
         if equity_series.empty:
             fig = go.Figure()
             fig.add_annotation(
                 text="No data available for drawdown calculation",
                 xref="paper", yref="paper",
                 x=0.5, y=0.5, showarrow=False
+            )
+            fig.update_layout(
+                title=title,
+                width=chart_config['width'],
+                height=chart_config['height'] // 2,
+                template=chart_config['theme']
             )
             return fig
         
@@ -552,10 +527,6 @@ class ChartFactory:
         
         # Calculate max drawdown for subtitle
         max_drawdown = drawdown.min()
-        
-        if title is None:
-            title = "Strategy Drawdown"
-        
         subtitle = f"Maximum Drawdown: {max_drawdown:.2f}%"
         
         fig.update_layout(
