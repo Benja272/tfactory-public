@@ -4,13 +4,13 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ title }} - Trading Factory</title>
-    
+
     <!-- Plotly.js from CDN for interactive charts -->
     <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
-    
-    <!-- Trading Factory CSS -->
-    <link rel="stylesheet" href="../../src/visualization/static/css/trading.css">
-    
+
+    <!-- Trading Factory CSS (dynamic path based on output location) -->
+    <link rel="stylesheet" href="{{ css_path }}">
+
     <!-- Additional CSS blocks for page-specific styles -->
     {% block extra_css %}{% endblock %}
 </head>
@@ -21,16 +21,17 @@
             {% if subtitle %}
                 <p class="subtitle">{{ subtitle }}</p>
             {% endif %}
-            
+
             <!-- Navigation menu -->
             <nav class="main-nav">
                 {% block navigation %}
+                {% if nav_links %}
                 <ul class="nav-list">
-                    <li><a href="index.html">Overview</a></li>
-                    <li><a href="strategy_report.html">Strategy Analysis</a></li>
-                    <li><a href="regime_analysis.html">Regime Analysis</a></li>
-                    <li><a href="validation_dashboard.html">Validation</a></li>
+                    {% for link in nav_links %}
+                    <li><a href="{{ link.href }}"{% if link.active %} class="active"{% endif %}>{{ link.label }}</a></li>
+                    {% endfor %}
                 </ul>
+                {% endif %}
                 {% endblock %}
             </nav>
         </div>

@@ -1,389 +1,229 @@
 ---
 description: Project Structure Guidelines
-globs: 
+globs:
 alwaysApply: false
 ---
 # Project Structure Guidelines
+
+**Last Updated: 2026-01-17**
 
 ## Actual Project Structure (Current Implementation)
 
 ```
 tfactory/
 ├── src/
-│   ├── __init__.py                    # Comprehensive module exports with type hints
-│   ├── preprocessing.py               # OHLCData/MultiMarketOHLC with log space optimization
+│   ├── __init__.py                    # Module exports
+│   ├── preprocessing.py               # OHLCData class, log returns computation
+│   ├── logger_instance.py             # Logging configuration
+│   ├── validation_logger.py           # Validation-specific logging
+│   ├── progress_tracker.py            # Progress tracking utilities
+│   │
 │   ├── core/                          # Core trading infrastructure
-│   │   ├── __init__.py               # Core module exports
-│   │   ├── data_fetcher.py           # Multi-source data reconciliation system
-│   │   ├── backtest.py              # Dynamic stepping backtesting engine
-│   │   ├── strategies.py            # Type-safe strategy framework
-│   │   ├── optimization.py          # Strategy parameter optimization with caching
-│   │   ├── metrics.py               # LSM metrics with permutation-based calculations
-│   │   ├── position_sizing.py       # Ralph Vince LSM with K-means empirical distributions
-│   │   ├── tester.py                # 5-layer validation system with intelligent caching
-│   │   └── result_types/            # Type-safe result objects (eliminates dict returns)
-│   │       ├── backtest_results.py  # Backtesting result objects
-│   │       ├── metrics_results.py   # Metrics calculation results
-│   │       ├── optimization_results.py # Strategy optimization results
-│   │       ├── position_sizing_results.py # Position sizing results
-│   │       └── tester_results.py    # Validation framework results
-│   ├── simulation/                   # Advanced statistical simulation suite
-│   │   ├── __init__.py              # Simulation module exports
-│   │   ├── bootstrap_engine.py      # Bootstrap testing with autocorrelation detection
-│   │   ├── monte_carlo_engine.py    # Trading-specific Monte Carlo simulations
-│   │   ├── romano_wolf.py           # Romano-Wolf FWER control procedures
-│   │   ├── westfall_young.py        # Enhanced FWER with correlation-aware resampling
-│   │   ├── multiple_testing.py      # Unified multiple testing controller
-│   │   ├── hypothesis_families.py   # Pre-defined hypothesis testing families
-│   │   ├── statistical_tests.py     # Core statistical calculations and power analysis
-│   │   ├── confidence_intervals.py  # Advanced confidence intervals (BC, BCa)
-│   │   ├── autocorr_detection.py    # Automatic bootstrap method selection
-│   │   ├── advanced_optimization.py # GPU acceleration and performance optimization
-│   │   └── sampling_methods.py      # Advanced sampling techniques
-│   ├── analysis/                     # HMM regime detection and market analysis
-│   │   ├── __init__.py              # Analysis module exports
-│   │   ├── regime_detection.py      # HMM-based regime identification
-│   │   ├── features.py              # OHLCV feature engineering for HMM
-│   │   ├── persistence_analysis.py  # Regime transition and persistence testing
-│   │   ├── seasonality_analysis.py  # Seasonal pattern detection and analysis
-│   │   ├── cross_timeframe.py       # Multi-timeframe regime analysis
-│   │   └── statistical_validation.py # Statistical validation of regime results
-│   └── visualization/               # Interactive visualization and reporting
-│       ├── __init__.py              # Visualization module exports
-│       ├── core/                    # Core chart creation and static exports
-│       │   ├── __init__.py          # Core visualization exports
-│       │   ├── chart_factory.py     # Plotly chart creation factory
-│       │   └── export_utils.py      # PNG/PDF static export utilities
-│       ├── charts/                  # Specialized chart modules
-│       │   ├── __init__.py          # Chart modules exports
-│       │   ├── metrics_charts.py    # LSM and performance metric charts
-│       │   └── regime_charts.py     # Regime analysis visualization
-│       ├── generators/              # Jinja2-based HTML report generators
-│       │   ├── __init__.py          # Generator exports
-│       │   ├── base_generator.py    # Base template rendering engine
-│       │   └── strategy_generator.py # Strategy report generator
-│       ├── templates/               # HTML templates for reports
-│       │   ├── base.html            # Base template with Plotly.js integration
-│       │   └── strategy_report.html # Comprehensive strategy analysis template
-│       └── static/                  # CSS and static assets
-│           └── css/
-│               └── trading.css      # Trading visualization styles
-├── examples/                     # Comprehensive example suite
-│   ├── integrated_analysis_example.py      # Complete workflow demonstration
-│   ├── regime_hmm_integrated_strategy.py   # HMM regime-based trading
-│   ├── phase7_1_statn_example.py          # Statistical validation example
-│   ├── bootstrap_validation_example.py     # Bootstrap testing demonstration
-│   └── multi_asset_portfolio_example.py    # Portfolio optimization example
-├── tests/                        # Comprehensive test suite
-│   ├── unit/                    # Unit tests for individual modules
-│   │   ├── test_data_fetcher.py
-│   │   ├── test_preprocessing.py
-│   │   ├── test_backtest.py
-│   │   ├── test_strategies.py
-│   │   ├── test_metrics.py
-│   │   ├── test_position_sizing.py
-│   │   ├── test_tester.py
-│   │   ├── test_optimization.py
-│   │   └── test_regime_detection.py
-│   └── integration/             # Integration tests
-│       ├── test_end_to_end_validation.py
-│       ├── test_multi_source_data.py
-│       ├── test_lsm_position_sizing_validation.py
-│       ├── test_regime_integrated_workflow.py
-│       ├── test_bootstrap_statistical_validation.py
-│       └── test_comprehensive_pipeline.py
-├── requirements.txt              # Complete dependency specification
-├── README.md                     # Comprehensive library documentation
-├── CLAUDE.md                     # Claude Code development instructions
-├── trading_library_spec.md       # Main technical specification
-└── docs/                         # Documentation files
-    ├── project-overview.mdc      # High-level project overview
-    ├── project-structure.mdc     # This file - project organization
-    ├── data-and-preprocessing.mdc # Data handling documentation
-    ├── backtesting-and-metrics.mdc # Backtesting and metrics guide
-    ├── position-sizing.mdc       # Position sizing implementation
-    ├── validation-and-testing.mdc # Validation framework guide
-    └── hmm-regime-detection.mdc  # Regime detection documentation
+│   │   ├── __init__.py
+│   │   ├── data_fetcher.py            # Multi-source market data acquisition
+│   │   ├── backtest.py                # Matrix-based backtesting engine
+│   │   ├── strategies.py              # Strategy base class with batch generation
+│   │   ├── tester.py                  # Legacy TesterCore (see validation/)
+│   │   ├── metrics.py                 # LSM performance metrics
+│   │   ├── position_sizing.py         # Ralph Vince LSM with GPU acceleration
+│   │   ├── optimization.py            # Vectorized parameter optimization
+│   │   ├── hybrid_bayesian_optimizer.py # Bayesian + VectorBT optimizer
+│   │   │
+│   │   ├── cache/                     # Persistent result caching
+│   │   │   ├── __init__.py
+│   │   │   ├── strategy_cache.py      # Main caching engine
+│   │   │   ├── fingerprint.py         # Strategy fingerprinting
+│   │   │   ├── serialization.py       # Pickle + JSON serialization
+│   │   │   └── cache_manager.py       # Cache lifecycle management
+│   │   │
+│   │   ├── result_types/              # Typed result objects
+│   │   │   ├── __init__.py
+│   │   │   ├── backtest_results.py
+│   │   │   ├── metrics_results.py
+│   │   │   ├── optimization_results.py
+│   │   │   ├── position_sizing_results.py
+│   │   │   ├── tester_results.py
+│   │   │   └── matrix_backtest_cache.py
+│   │   │
+│   │   └── validation/                # Modular 5-layer validation system
+│   │       ├── __init__.py            # ValidationOrchestrator export
+│   │       ├── orchestrator.py        # Main validation orchestrator
+│   │       ├── base/
+│   │       │   ├── __init__.py
+│   │       │   ├── layer_base.py      # Abstract validation layer
+│   │       │   ├── execution_context.py
+│   │       │   └── config_classes.py  # Layer configuration dataclasses
+│   │       └── layers/
+│   │           ├── __init__.py
+│   │           ├── optimization_layer.py     # Layer 1
+│   │           ├── permutation_layer.py      # Layer 2
+│   │           ├── walk_forward_layer.py     # Layer 3
+│   │           ├── wf_permutation_layer.py   # Layer 4
+│   │           ├── position_sizing_layer.py  # Layer 5
+│   │           └── monkey_test_layer.py      # Optional
+│   │
+│   ├── analysis/                      # HMM regime detection & market analysis
+│   │   ├── __init__.py
+│   │   ├── regime_detection.py        # HMM-based regime identification
+│   │   ├── features.py                # OHLCV feature engineering
+│   │   ├── persistence_analysis.py    # Regime transition analysis
+│   │   ├── seasonality_analysis.py    # Seasonal pattern detection
+│   │   ├── statistical_validation.py  # Statistical validation
+│   │   └── cross_timeframe.py         # Multi-timeframe analysis
+│   │
+│   ├── simulation/                    # Statistical simulation framework
+│   │   ├── __init__.py
+│   │   ├── bootstrap_engine.py        # Bootstrap testing
+│   │   ├── monte_carlo_engine.py      # Monte Carlo simulation
+│   │   ├── romano_wolf.py             # Romano-Wolf FWER control
+│   │   ├── westfall_young.py          # Westfall-Young procedure
+│   │   ├── multiple_testing.py        # Multiple testing controller
+│   │   ├── hypothesis_families.py     # Pre-defined hypothesis families
+│   │   ├── statistical_tests.py       # Core statistical tests
+│   │   ├── confidence_intervals.py    # CI methods (percentile, BC, BCa)
+│   │   ├── autocorr_detection.py      # Autocorrelation detection
+│   │   └── advanced_optimization.py   # GPU acceleration
+│   │
+│   ├── visualization/                 # Interactive visualization & reporting
+│   │   ├── __init__.py
+│   │   ├── core/
+│   │   │   ├── __init__.py
+│   │   │   ├── chart_factory.py       # Plotly chart creation
+│   │   │   └── export_utils.py        # Export utilities
+│   │   ├── charts/
+│   │   │   ├── __init__.py
+│   │   │   ├── metrics_charts.py
+│   │   │   ├── regime_charts.py
+│   │   │   └── validation_charts.py
+│   │   ├── generators/
+│   │   │   ├── __init__.py
+│   │   │   ├── base_generator.py
+│   │   │   ├── strategy_generator.py
+│   │   │   ├── regime_generator.py
+│   │   │   ├── validation_generator.py
+│   │   │   ├── comparison_generator.py
+│   │   │   ├── progressive_generator.py
+│   │   │   └── phase_generators/
+│   │   │       ├── __init__.py
+│   │   │       ├── base_phase_generator.py
+│   │   │       └── optimization_report_generator.py
+│   │   ├── templates/
+│   │   │   ├── base.html
+│   │   │   ├── strategy_report.html
+│   │   │   ├── validation_report.html
+│   │   │   ├── progressive_validation.html
+│   │   │   ├── regime_analysis.html
+│   │   │   ├── custom_demo.html
+│   │   │   └── phase_reports/
+│   │   ├── static/css/
+│   │   │   └── trading.css
+│   │   └── reports/
+│   │       └── __init__.py
+│   │
+│   └── scripts/                       # Production analysis scripts
+│       ├── strategy_validation_analysis.py
+│       └── strategy_comparison_analysis.py
+│
+├── strategies/                        # Custom strategy implementations
+│   ├── cvx_rsi_range/
+│   ├── momentum_breakout/
+│   └── simple_ma_crossover.py
+│
+├── examples/                          # Usage examples by phase
+├── tests/
+│   ├── integration/
+│   └── unit/
+├── docs/                              # Documentation
+├── research/                          # Research notes
+└── cache/tools/                       # Cache management utilities
 ```
 
-## Module Implementation Status and Key Functions
+## Module Implementation Status
 
-### ✅ IMPLEMENTED MODULES
+### Core Modules ✅
 
-**src/core/data_fetcher.py** - Advanced Multi-Source System ✅
-- `DataFetcher` class with intelligent source selection and reconciliation
-- **Multi-Source Support**: Alpha Vantage, Tiingo, Yahoo Finance, CCXT
-- **Advanced Features**: 
-  - `DataSourceConfig` for source-specific configuration
-  - Automatic discrepancy detection and reconciliation
-  - Intelligent caching system with TTL
-  - Priority-based source selection
-  - Returns `OHLCData` objects by default for optimal performance
-- **Data Quality**: Comprehensive validation, gap detection, outlier identification
+**src/preprocessing.py**
+- `OHLCData` - Core data container with log returns
+- `compute_log_returns()` - Log return computation
 
-**src/preprocessing.py** - Phase 1 ✅
-- `compute_log_returns()` - Convert prices to logarithmic returns
-- `align_signals_and_prices()` - Temporal synchronization
-- `validate_data_quality()` - Data validation utilities
-- `fill_missing_data()` - Missing data handling
+**src/core/data_fetcher.py**
+- `DataFetcher` - Multi-source data acquisition (yfinance, CCXT)
+- Intelligent caching with TTL
+- Returns `OHLCData` objects
 
-**src/strategies.py** - Phase 1-4 ✅
-- `Strategy` base class for modular strategy development
+**src/core/backtest.py**
+- `Backtester` - Matrix-based backtesting
+- Vectorized batch processing (2.6x-3x speedup)
+- Dynamic stepping for lookahead prevention
+
+**src/core/strategies.py**
+- `Strategy` - Abstract base class
 - `MovingAverageCrossStrategy` - MA cross implementation
-- `BreakoutStrategy` - Breakout strategy implementation
-- Clean signal generation interface with `generate_signals()`
+- `generate_signals()` / `generate_signals_batch()` methods
 
-**src/optimization.py** - Phase 4 ✅
-- `StrategyOptimizer` class for parameter optimization
-- `run_grid_search()` - Grid search optimization with multiple metrics
-- Integration with backtesting and LSM metrics
-- Comprehensive parameter validation
+**src/core/optimization.py**
+- `StrategyOptimizer` - Vectorized parameter optimization
+- Automatic method selection (Sequential vs Vectorized)
+- 40%+ speedup for large parameter spaces
 
-**src/backtest.py** - Phase 1-5 ✅ (ENHANCED)
-- `Backtester` class with advanced features:
-  - **Dynamic stepping** for lookahead bias prevention
-  - **Flexible commissions** (percentage and fixed-cost)
-  - **Enhanced cost modeling** with realistic trade execution
-  - `run_backtest()` returns detailed trade-level data
-  - Full integration with log returns and LSM metrics
+**src/core/metrics.py**
+- LSM metrics: HPR, GHPR, TWR, EGM
+- `vince_drawdown_risk()` - Monte Carlo drawdown analysis
+- RoMaD, profit factor, Sharpe ratio
 
-**src/metrics.py** - Phase 2-3 ✅ (COMPREHENSIVE)
-Core LSM Functions:
-- `compute_hpr()` - Holding Period Returns calculation
-- `geometric_mean()` - Geometric mean of returns  
-- `compute_ghpr()` - Geometric Holding Period Returns
-- `compute_weighted_ghpr()` - Enhanced GHPR with empirical probabilities
-- `time_weighted_return()` - TWR calculations
-- `max_drawdown()` - Maximum drawdown calculation
-- `vince_drawdown_risk()` - **Complete Vince drawdown engine with Monte Carlo**
-- `romad()` - Return over Maximum Drawdown
-- `profit_factor()` - Profit factor calculation
-- `sharpe_ratio()` - Sharpe ratio
-- `compute_lsm_metrics()` - Complete LSM analysis
-- `compute_portfolio_lsm_metrics()` - Portfolio-level LSM with empirical distributions
-- `simulate_equity_curve()` - Equity curve simulation from P&L
+**src/core/position_sizing.py**
+- `find_optimal_f()` - Ralph Vince LSM optimization
+- K-means empirical distributions
+- GPU acceleration (1.9x speedup for large batches)
 
-**src/position_sizing.py** - Phase 3 ✅ (ENHANCED WITH EMPIRICAL DISTRIBUTIONS)
-Revolutionary LSM Implementation:
-- `find_optimal_f()` - **Unified position sizing for single/multi-asset**
-- `create_empirical_distribution()` - K-means clustering for realistic P&L distributions
-- `generate_scenario_combinations()` - Combinatorial scenario analysis
-- `compute_empirical_ghpr()` - GHPR calculation with empirical probability weighting (HPR^P_i)
-- `simulate_aggregate_equity()` - Portfolio equity simulation
-- `compute_joint_hpr()` - Joint HPR calculation for multiple systems
-- Genetic algorithm optimization for multi-asset portfolios
-- Advanced risk constraints (CAR and MaxDD)
+### Validation Module ✅
 
-**src/core/tester.py** - Phase 5 ✅ (OOP VALIDATION FRAMEWORK WITH PERSISTENT CACHING)
-Object-Oriented Walk-Forward Testing Infrastructure:
-- `TesterCore` class - **Main validation framework with intelligent caching**
-- `WalkForwardConfig` dataclass - Configuration management for testing parameters
-- `PositionSizingConfig` dataclass - Position sizing specific configuration
-- `ComprehensiveResults` dataclass - Structured results across all validation layers
-- **Performance Optimizations**:
-  - **~50% faster execution** by eliminating redundant backtests
-  - **~30% memory reduction** through intelligent result sharing
-  - **Single-pass optimization** for all validation layers
-  - **Cached trade returns** reused across permutation and position sizing tests
-  - **Persistent caching** for computation-heavy phases
-- **Core Methods**:
-  - `run_comprehensive_validation()` - Complete 5-layer validation with caching
-  - `run_walk_forward_test()` - Core walk-forward testing with cache population
-  - `run_bar_permutation_test()` - Permutation testing using cached baselines
-  - `run_walk_forward_permutation()` - OOS permutation with cached data
-  - `run_position_sizing_validation()` - LSM validation with cached trade returns
-  - `clear_cache()`, `get_cache_stats()` - Cache management utilities
+**src/core/validation/** - Modular 5-layer system
+- `ValidationOrchestrator` - Main entry point
+- Layer 1: In-sample optimization
+- Layer 2: Permutation test
+- Layer 3: Walk-forward testing
+- Layer 4: WF permutation
+- Layer 5: Position sizing
+- Optional: Monkey test
 
-**src/core/cache/** - Phase 5 ✅ (PERSISTENT RESULT CACHING MODULE)
-Persistent Caching Infrastructure:
-- `strategy_cache.py` - **Main caching engine with hybrid pickle + JSON storage**
-- `fingerprint.py` - **Strategy fingerprinting based on metadata (NOT actual data)**
-- `serialization.py` - **Pickle + JSON serialization handlers**
-- `cache_manager.py` - **Cache lifecycle management and cleanup**
-- **Features**:
-  - **Lightweight fingerprinting** based on strategy class, parameters, data metadata, and configuration
-  - **Hybrid storage** with .pkl files for performance and .json for debugging
-  - **Selective caching** for computation-heavy phases (Phase 2, 4, 5, Monkey Test)
-  - **Optional integration** via enable_persistent_cache parameter
+### Analysis Module ✅
 
-**src/simulation/** - Phase 6 ✅ (ADVANCED STATISTICAL SIMULATION MODULE)
-Complete Statistical Simulation Framework:
-- `bootstrap_engine.py` - **Bootstrap testing with autocorrelation detection and GPU acceleration**
-- `romano_wolf.py` - **Romano-Wolf FWER control and Benjamini-Hochberg FDR**
-- `westfall_young.py` - **Enhanced FWER procedures with correlation-aware resampling**
-- `multiple_testing.py` - **Unified multiple testing controller with StrategyValidator**
-- `hypothesis_families.py` - **Pre-defined hypothesis families for trading scenarios**
-- `statistical_tests.py` - **Core statistical calculations and power analysis**
-- `confidence_intervals.py` - **Advanced confidence intervals (percentile, BC, BCa)**
-- `autocorr_detection.py` - **Automatic method selection based on data characteristics**
-- `advanced_optimization.py` - **GPU acceleration and performance optimization**
-- `monte_carlo_engine.py` - **Monte Carlo simulation engine for trading-specific permutation testing**
+**src/analysis/** - HMM Regime Detection
+- `RegimeDetector` - 3-state HMM with BIC model selection
+- `FeatureConfig` - Configurable feature engineering
+- `TransitionAnalyzer` - Persistence analysis
+- Seasonality and cross-timeframe analysis
 
-**Key Features**:
-- **Bootstrap Engine**: Distribution-free testing with automatic simple/block/stationary bootstrap selection
-- **Multiple Testing**: Romano-Wolf step-down, Westfall-Young enhanced procedures, Adaptive FDR
-- **Strategy Validation**: Unified interface for validating multiple trading strategies
-- **GPU Acceleration**: Optional CUDA acceleration for large-scale operations
-- **Performance Optimization**: Parallel processing and memory management for large hypothesis sets
-- **Hypothesis Families**: Returns vs zero, pairwise comparisons, best vs rest testing scenarios
+### Simulation Module ✅
 
-### ❌ NOT IMPLEMENTED MODULES
+**src/simulation/** - Statistical Testing
+- `BootstrapEngine` - Distribution-free testing
+- `MonteCarloEngine` - Permutation testing
+- Romano-Wolf / Westfall-Young FWER control
+- GPU acceleration support
 
-**src/analysis.py** - Future Phase 7-8
-- Seasonality analysis placeholder
-- Volatility regime detection
-- Advanced statistical analysis methods
+### Visualization Module ✅
 
-**src/utils.py** - Not needed yet
-- Would contain general helpers (YAML config, logging, date utilities)
-- Current implementation doesn't require separate utilities
-
-## Enhanced Features Implemented
-
-### 🧪 Advanced Statistical Simulation (Phase 6)
-- **Bootstrap testing** with automatic method selection based on autocorrelation
-- **Multiple testing** with Romano-Wolf FWER and enhanced Westfall-Young procedures
-- **Strategy validation** with unified interface for testing multiple strategies
-- **GPU acceleration** for large-scale bootstrap and permutation operations
-- **Advanced confidence intervals** with bias-corrected and accelerated methods
-- **Hypothesis families** for common trading strategy testing scenarios
-
-### 🚀 Dynamic Stepping (Phase 5)
-- **Lookahead bias prevention** in out-of-sample testing
-- Configurable lookahead periods
-- Automatic signal gap insertion after trades
-- Used in walk-forward testing phases only (NOT in-sample optimization)
-
-### 💰 Advanced Commission Modeling (Phase 5)
-- **Percentage-based commissions** (e.g., 0.1% per trade)
-- **Fixed-cost commissions** (e.g., $10 per trade)
-- Proper commission calculation per trade side (entry + exit)
-- Realistic trade execution cost modeling
-
-### 📊 Empirical Distribution LSM (Phase 3)
-- **K-means clustering** of historical P&L for realistic scenario distributions
-- **Empirical probabilities P_i** from cluster frequencies
-- **Joint probability modeling** across multiple systems
-- **HPR^P_i weighting** - each HPR raised to its empirical probability
-- **Scenario combinations** for comprehensive risk assessment
-
-### 🔬 5-Layer Validation Framework (Phase 5)
-1. **In-Sample Optimization** - Parameter grid search
-2. **In-Sample Permutation** - Strategy vs permuted data with re-optimization
-3. **Walk-Forward Testing** - Out-of-sample validation with dynamic stepping
-4. **Walk-Forward Permutation** - OOS robustness testing
-5. **LSM Position Sizing** - Final validation with empirical distributions
-
-### 📈 Vince Drawdown Engine (Phase 2-3)
-- **Monte Carlo simulations** for drawdown distribution
-- **CAR (Current Account Risk)** calculation at specified confidence levels
-- **RRR (Risk-Return Ratio)** calculation
-- **Ruin risk assessment** with configurable thresholds
-- Full integration with LSM position sizing optimization
-
-## Current Example Files (Phase 1-6)
-
-**examples/phase1_basic_example.py**
-- Basic data fetching and preprocessing
-- Simple backtesting demonstration
-- Introduction to log returns
-
-**examples/phase2_lsm_validation.py** 
-- Complete LSM metrics validation
-- Vince drawdown engine testing
-- Mathematical formula verification
-
-**examples/phase3_usage_example.py**
-- Single-asset position sizing
-- LSM optimization demonstration
-- Performance metrics analysis
-
-**examples/phase3_position_sizing_validation.py**
-- Enhanced LSM with empirical distributions
-- Multi-asset optimization testing
-- K-means clustering validation
-
-**examples/phase4_optimization_example.py**
-- Parameter optimization workflows
-- Grid search with multiple metrics
-- Strategy performance comparison
-
-**examples/phase5_enhanced_validation.py**
-- **Complete 5-layer validation demonstration**
-- Dynamic stepping and commission modeling
-- LSM integration as final validation
-- Comprehensive robustness assessment
-
-**examples/phase5_robustness_validation.py**
-- Advanced validation techniques
-- Statistical significance testing  
-- Walk-forward permutation analysis
-
-**examples/phase6_1_bootstrap_example.py**
-- Bootstrap testing with autocorrelation detection
-- Automatic method selection demonstration
-- Statistical significance testing with power analysis
-
-**examples/phase6_2_romano_wolf_example.py**
-- Romano-Wolf FWER control demonstration
-- Multiple strategy testing with enhanced statistical rigor
-- Comparison of FWER vs FDR approaches
-
-## Dependencies (Current requirements.txt)
-
-```
-pandas>=1.3.0
-numpy>=1.21.0
-scipy>=1.7.0
-scikit-learn>=1.0.0
-yfinance>=0.1.74
-ccxt>=2.0.0
-vectorbt>=0.25.0
-PyGAD>=3.0.0
-pytest>=7.0.0          # For testing framework
-cupy>=12.0.0           # For GPU acceleration (optional)
-```
+**src/visualization/** - HTML Reports
+- Plotly-based interactive charts
+- Jinja2 HTML templates
+- Strategy, validation, regime reports
+- Progressive validation reports
 
 ## Key Architectural Decisions
 
-### 1. Unified Position Sizing Function
-- Single `find_optimal_f()` handles both single and multi-asset optimization
-- Empirical distribution approach using K-means clustering
-- Probability-weighted GHPR calculations (HPR^P_i)
-- Genetic algorithm for multi-system optimization
+1. **OHLCData everywhere** - All modules use `preprocessing.OHLCData`
+2. **No dict returns** - All functions return typed result objects
+3. **Modular validation** - Layers can run independently
+4. **GPU optional** - Automatic fallback to CPU
+5. **Persistent caching** - Fingerprint-based cache for heavy computations
 
-### 2. Enhanced Backtesting Architecture
-- Dynamic stepping for lookahead prevention in OOS testing only
-- Flexible commission modeling (percentage vs fixed)
-- Integration with log returns throughout
-- Detailed trade-level data collection for LSM validation
+## Development Status
 
-### 3. 5-Layer Validation System
-- Progressive validation layers from in-sample to LSM
-- Re-optimization approach in permutation testing
-- Statistical significance testing at each layer
-- LSM position sizing as final validation gate
-
-### 4. Advanced Statistical Simulation (Phase 6)
-- Bootstrap testing with automatic method selection
-- Multiple testing procedures for strategy comparison
-- GPU acceleration for large-scale operations
-- Unified strategy validation interface
-
-### 5. Modular Design Principles
-- Clean separation of concerns between modules
-- Strategy pattern for pluggable trading strategies
-- Comprehensive metrics integration
-- Extensive example-driven documentation
-
-## Development Status Summary
-
-- **Phase 1** ✅ Complete - Basic infrastructure
-- **Phase 2** ✅ Complete - LSM metrics with Vince engine
-- **Phase 3** ✅ Complete - Enhanced position sizing with empirical distributions
-- **Phase 4** ✅ Complete - Parameter optimization framework
-- **Phase 5** ✅ Complete - 5-layer validation system with LSM integration
-- **Phase 6** ✅ Complete - Advanced statistical simulation with bootstrap testing and multiple testing procedures
-- **Phase 7-8** ⏳ Future - Seasonality and advanced analysis
-
-The project has successfully implemented a comprehensive algorithmic trading framework with state-of-the-art LSM position sizing, empirical distribution modeling, rigorous 5-layer validation system, and advanced statistical simulation capabilities for enhanced strategy validation.
+- **Phase 1-7**: ✅ Complete
+- **Vectorization**: ✅ All 4 phases complete
+- **Tester Modularization**: ✅ 100% complete
+- **Persistent Caching**: ✅ Complete
+- **Matrix Backtesting**: ⚠️ Phase 3 pending
+- **Hybrid Bayesian Optimizer**: ⚠️ Implemented but not fully integrated

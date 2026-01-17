@@ -327,12 +327,15 @@ class HybridBayesianOptimizer(BaseOptimizer):
             
             validation_logger.log_operation(f"Best parameters found: {best_params}, score: {best_score:.4f}")
             
+            # Calculate strategy returns (pre-filtered: signal * log_return)
+            best_strategy_returns = best_signals[0] * log_returns
+            
             return OptimizationResult(
                 best_params=best_params,
                 best_metric_value=best_score,
                 best_signals=best_signals[0],
                 best_backtest_result=best_backtest,
-                best_log_returns=log_returns,
+                best_strategy_returns=best_strategy_returns,
                 optimization_success=True,
                 n_evaluations=len(X_all),
                 objective_metric=self.objective_metric.value,

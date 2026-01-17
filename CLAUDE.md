@@ -72,17 +72,73 @@ The library depends on several key packages:
 - **pytest**: Testing framework
 
 
+## Log Returns - Critical Design Decision
+
+**The entire library uses LOG RETURNS internally, not simple returns.**
+
+### Why Log Returns?
+- **Additive property**: `log(P2/P0) = log(P2/P1) + log(P1/P0)` - cumulative returns are just sums
+- **Numerical stability**: Better for long time series and extreme values
+- **Statistical properties**: More normally distributed, suitable for statistical tests
+- **Performance**: Faster matrix operations (sum instead of product)
+
+### Where Log Returns Are Used
+| Component | Data Type | Notes |
+|-----------|-----------|-------|
+| `OHLCData` | Log space by default | `is_log_space=True` |
+| `Backtester.run_backtest()` | Expects log returns | Input: `log_returns` series |
+| `BacktestResult.total_return` | Sum of log returns | NOT a simple return |
+| `DetailedTradeAnalysis.trade_returns` | Individual log returns | Per-trade log returns |
+| `DetailedTradeAnalysis.cumulative_returns` | Cumsum of log returns | NOT equity curve |
+| `OptimizationResult.best_strategy_returns` | Log returns series | Signal * log_return |
+
+### Conversion Formulas
+When displaying to users or creating reports, convert to simple returns:
+
+```python
+import numpy as np
+
+# Single log return to simple return
+simple_return = np.exp(log_return) - 1
+
+# Total return from sum of log returns
+total_log = np.sum(log_returns)
+total_simple = np.exp(total_log) - 1
+
+# Cumulative returns (equity curve)
+cumulative_log = np.cumsum(log_returns)
+cumulative_simple = np.exp(cumulative_log) - 1
+
+# Max drawdown (calculate in log space, then convert)
+running_max_log = np.maximum.accumulate(cumulative_log)
+drawdown_log = running_max_log - cumulative_log
+max_drawdown_log = np.max(drawdown_log)
+max_drawdown_simple = 1 - np.exp(-max_drawdown_log)
+```
+
+### Common Mistakes to Avoid
+1. **DON'T** call `pct_change()` on cumulative log returns - they're already returns
+2. **DON'T** treat `total_return` as a percentage directly - it's a log return
+3. **DON'T** divide cumulative returns to get drawdown - use the log space formula
+4. **DON'T** multiply log returns by 100 for display - convert first with `exp(x) - 1`
+
+### Strategy Signal Generation
+Strategies receive price-space data via `ohlc_data.to_price_space()` for signal generation (indicators like RSI, MA need actual prices), but the backtester uses log returns for P&L calculation.
+
+
 ## Complete Project File Structure
 
 **IMPORTANT: Keep this section updated whenever files are added, removed, or moved.**
+**Last Updated: 2026-01-17**
 
 ```
 tfactory/
 ├── CLAUDE.md                           # This guidance file (keep updated!)
 ├── README.md                           # Project documentation
 ├── requirements.txt                    # Python dependencies
-├── pytest.ini                         # Test configuration
+├── pytest.ini                          # Test configuration
 ├── config.json                         # Application configuration
+│
 ├── cache/                              # Persistent validation result caching
 │   └── tools/                          # Cache management CLI tools
 │       ├── cache_inspector.py          # Interactive cache exploration
@@ -90,155 +146,195 @@ tfactory/
 │       └── README.md                   # Tools documentation
 ├── test_cache/                         # Test data cache
 ├── test_outputs/                       # Generated test reports and screenshots
-├── venv/                              # Python virtual environment
+│
 ├── strategies/                         # Custom strategy implementations
-│   └── [strategy_name]/               # Individual strategy folders
-│       ├── strategy/                  # Strategy implementation files
-│       │   └── *.py                   # Strategy class files
-│       ├── config/                    # Strategy configuration
-│       │   ├── strategy_config.json   # Strategy parameters and metadata
-│       │   └── validation_config.json # Validation settings
-│       └── reports/                   # Generated validation reports
-│           ├── *.html                 # HTML reports (ignored by git)
-│           └── *.json                 # JSON summaries (ignored by git)
+│   ├── cvx_rsi_range/                  # CVX RSI Range strategy
+│   │   ├── strategy/                   # Strategy implementation
+│   │   ├── config/                     # Strategy configuration
+│   │   └── reports/                    # Generated reports
+│   ├── momentum_breakout/              # Momentum Breakout strategy
+│   └── simple_ma_crossover.py          # Simple MA crossover strategy
 │
-├── src/                               # Main source code
-│   ├── preprocessing.py               # Core OHLC data management
-│   ├── core/                          # Core trading library
-│   │   ├── __init__.py
-│   │   ├── data_fetcher.py           # Market data acquisition
-│   │   ├── backtest.py               # Backtesting engine
-│   │   ├── strategies.py             # Strategy framework
-│   │   ├── tester.py                 # 5-layer validation system
-│   │   ├── metrics.py                # Performance metrics (LSM focus)
-│   │   ├── position_sizing.py        # Ralph Vince LSM implementation
-│   │   ├── optimization.py           # Parameter optimization
-│   │   ├── cache/                    # Persistent result caching
-│   │   │   ├── __init__.py           # Cache module exports
-│   │   │   ├── strategy_cache.py     # Main caching engine
-│   │   │   ├── fingerprint.py        # Strategy fingerprinting
-│   │   │   ├── serialization.py      # Pickle + JSON serialization
-│   │   │   └── cache_manager.py      # Cache lifecycle management
-│   │   └── result_types/             # Typed result objects
-│   │       ├── backtest_results.py
-│   │       ├── metrics_results.py
-│   │       ├── optimization_results.py
-│   │       ├── position_sizing_results.py
-│   │       └── tester_results.py
+├── src/                                # Main source code
+│   ├── __init__.py
+│   ├── preprocessing.py                # OHLCData class, log returns
+│   ├── logger_instance.py              # Logging configuration
+│   ├── validation_logger.py            # Validation-specific logging
+│   ├── progress_tracker.py             # Progress tracking utilities
 │   │
-│   ├── analysis/                      # Market analysis modules
+│   ├── core/                           # Core trading library
 │   │   ├── __init__.py
-│   │   ├── regime_detection.py       # HMM regime detection
-│   │   ├── features.py               # Feature engineering
-│   │   ├── persistence_analysis.py   # Regime transition analysis
-│   │   ├── seasonality_analysis.py   # Seasonal patterns
-│   │   ├── statistical_validation.py # Statistical validation
-│   │   └── cross_timeframe.py        # Multi-timeframe analysis
+│   │   ├── data_fetcher.py             # Multi-source market data acquisition
+│   │   ├── backtest.py                 # Matrix-based backtesting engine
+│   │   ├── strategies.py               # Strategy framework (base class)
+│   │   ├── tester.py                   # Legacy TesterCore (see validation/)
+│   │   ├── metrics.py                  # LSM performance metrics
+│   │   ├── position_sizing.py          # Ralph Vince LSM with GPU acceleration
+│   │   ├── optimization.py             # Vectorized parameter optimization
+│   │   ├── hybrid_bayesian_optimizer.py # Bayesian + VectorBT optimizer
+│   │   │
+│   │   ├── cache/                      # Persistent result caching
+│   │   │   ├── __init__.py
+│   │   │   ├── strategy_cache.py       # Main caching engine
+│   │   │   ├── fingerprint.py          # Strategy fingerprinting
+│   │   │   ├── serialization.py        # Pickle + JSON serialization
+│   │   │   └── cache_manager.py        # Cache lifecycle management
+│   │   │
+│   │   ├── result_types/               # Typed result objects
+│   │   │   ├── __init__.py
+│   │   │   ├── backtest_results.py
+│   │   │   ├── metrics_results.py
+│   │   │   ├── optimization_results.py
+│   │   │   ├── position_sizing_results.py
+│   │   │   ├── tester_results.py
+│   │   │   └── matrix_backtest_cache.py # Matrix backtest caching
+│   │   │
+│   │   └── validation/                 # Modular 5-layer validation system
+│   │       ├── __init__.py             # ValidationOrchestrator export
+│   │       ├── orchestrator.py         # Main validation orchestrator
+│   │       ├── base/
+│   │       │   ├── __init__.py
+│   │       │   ├── layer_base.py       # Abstract validation layer
+│   │       │   ├── execution_context.py # Shared execution context
+│   │       │   └── config_classes.py   # Layer configuration dataclasses
+│   │       └── layers/
+│   │           ├── __init__.py
+│   │           ├── optimization_layer.py     # Layer 1: In-sample optimization
+│   │           ├── permutation_layer.py      # Layer 2: Permutation test
+│   │           ├── walk_forward_layer.py     # Layer 3: Walk-forward testing
+│   │           ├── wf_permutation_layer.py   # Layer 4: WF permutation
+│   │           ├── position_sizing_layer.py  # Layer 5: Position sizing
+│   │           └── monkey_test_layer.py      # Optional: Monkey test
 │   │
-│   ├── simulation/                    # Statistical simulation
+│   ├── analysis/                       # HMM regime detection & market analysis
 │   │   ├── __init__.py
-│   │   ├── bootstrap_engine.py       # Bootstrap testing
-│   │   ├── romano_wolf.py           # FWER control
-│   │   ├── monte_carlo_engine.py    # Monte Carlo simulation
-│   │   ├── advanced_optimization.py # GPU acceleration
-│   │   ├── autocorr_detection.py    # Autocorrelation detection
-│   │   ├── confidence_intervals.py  # Statistical intervals
-│   │   ├── hypothesis_families.py   # Hypothesis testing
-│   │   ├── multiple_testing.py      # Multiple testing correction
-│   │   ├── statistical_tests.py     # Core statistical tests
-│   │   └── westfall_young.py        # Westfall-Young procedure
+│   │   ├── regime_detection.py         # HMM-based regime identification
+│   │   ├── features.py                 # OHLCV feature engineering
+│   │   ├── persistence_analysis.py     # Regime transition analysis
+│   │   ├── seasonality_analysis.py     # Seasonal pattern detection
+│   │   ├── statistical_validation.py   # Statistical validation integration
+│   │   └── cross_timeframe.py          # Multi-timeframe analysis
 │   │
-│   └── visualization/                 # Visualization and reporting
-│       ├── __init__.py
-│       ├── charts/                   # Chart factories
-│       │   ├── __init__.py
-│       │   ├── metrics_charts.py     # Performance charts
-│       │   └── regime_charts.py      # Regime analysis charts
-│       ├── generators/               # HTML report generators
-│       │   ├── __init__.py
-│       │   ├── base_generator.py     # Base Jinja2 generator
-│       │   ├── strategy_generator.py # Strategy reports
-│       │   ├── regime_generator.py   # Regime reports
-│       │   └── comparison_generator.py # Multi-strategy comparison reports
-│       ├── templates/                # Jinja2 HTML templates
-│       │   ├── base.html            # Base template
-│       │   ├── strategy_report.html # Strategy analysis
-│       │   ├── regime_analysis.html # Regime analysis
-│       │   └── custom_demo.html     # Demo template
-│       ├── static/css/              # CSS styling
-│       │   └── trading.css          # Main stylesheet
-│       ├── core/                    # Core visualization utilities
-│       │   ├── __init__.py
-│       │   ├── chart_factory.py     # Chart creation utilities
-│       │   └── export_utils.py      # Export utilities
-│       └── reports/                 # Report utilities
-│           └── __init__.py
+│   ├── simulation/                     # Statistical simulation framework
+│   │   ├── __init__.py
+│   │   ├── bootstrap_engine.py         # Bootstrap testing with autocorr detection
+│   │   ├── monte_carlo_engine.py       # Monte Carlo simulation
+│   │   ├── romano_wolf.py              # Romano-Wolf FWER control
+│   │   ├── westfall_young.py           # Westfall-Young procedure
+│   │   ├── multiple_testing.py         # Multiple testing controller
+│   │   ├── hypothesis_families.py      # Pre-defined hypothesis families
+│   │   ├── statistical_tests.py        # Core statistical tests
+│   │   ├── confidence_intervals.py     # CI methods (percentile, BC, BCa)
+│   │   ├── autocorr_detection.py       # Autocorrelation detection
+│   │   └── advanced_optimization.py    # GPU acceleration
+│   │
+│   ├── visualization/                  # Interactive visualization & reporting
+│   │   ├── __init__.py
+│   │   ├── core/
+│   │   │   ├── __init__.py
+│   │   │   ├── chart_factory.py        # Plotly chart creation
+│   │   │   └── export_utils.py         # PNG/PDF export utilities
+│   │   ├── charts/
+│   │   │   ├── __init__.py
+│   │   │   ├── metrics_charts.py       # Performance metric charts
+│   │   │   ├── regime_charts.py        # Regime analysis charts
+│   │   │   └── validation_charts.py    # Validation result charts
+│   │   ├── generators/
+│   │   │   ├── __init__.py
+│   │   │   ├── base_generator.py       # Base Jinja2 generator
+│   │   │   ├── strategy_generator.py   # Strategy reports
+│   │   │   ├── regime_generator.py     # Regime reports
+│   │   │   ├── validation_generator.py # Validation reports
+│   │   │   ├── comparison_generator.py # Multi-strategy comparison
+│   │   │   ├── progressive_generator.py # Progressive validation reports
+│   │   │   └── phase_generators/       # Phase-specific generators
+│   │   │       ├── __init__.py
+│   │   │       ├── base_phase_generator.py
+│   │   │       └── optimization_report_generator.py
+│   │   ├── templates/
+│   │   │   ├── base.html
+│   │   │   ├── strategy_report.html
+│   │   │   ├── validation_report.html
+│   │   │   ├── progressive_validation.html
+│   │   │   ├── regime_analysis.html
+│   │   │   ├── custom_demo.html
+│   │   │   └── phase_reports/          # Phase-specific templates
+│   │   ├── static/css/
+│   │   │   └── trading.css
+│   │   └── reports/
+│   │       └── __init__.py
+│   │
+│   └── scripts/                        # Production analysis scripts
+│       ├── strategy_validation_analysis.py   # Single strategy validation
+│       └── strategy_comparison_analysis.py   # Multi-strategy comparison
 │
-├── examples/                          # Usage examples and demos
-│   ├── README_regime_analysis.md     # Regime analysis documentation
-│   ├── phase2_lsm_validation.py      # LSM validation example
+├── examples/                           # Usage examples (organized by phase)
+│   ├── phase2_lsm_validation.py
+│   ├── phase3_usage_example.py
 │   ├── phase3_position_sizing_validation.py
-│   ├── phase3_usage_example.py       # Basic strategy example
 │   ├── phase4_optimization_example.py
-│   ├── phase5_enhanced_validation.py # Complete validation workflow
+│   ├── phase4_validation_comprehensive_example.py
+│   ├── phase5_enhanced_validation.py
 │   ├── phase5_robustness_validation.py
 │   ├── phase6_1_bootstrap_example.py
-│   ├── phase6_2_romano_wolf_example.py # Statistical validation
+│   ├── phase6_2_romano_wolf_example.py
 │   ├── phase7_1_simple_test.py
-│   ├── phase7_1_statn_example.py     # Comprehensive demo
+│   ├── phase7_1_statn_example.py
 │   ├── phase7_2_simple_test.py
 │   ├── phase7_2_statistical_validation.py
-│   ├── phase7_3_comprehensive_seasonality.py
 │   ├── phase7_3_simple_test.py
-│   ├── integrated_analysis_example.py # Complete analysis workflow
-│   ├── regime_hmm_integrated_strategy.py # Regime-based strategy
+│   ├── phase7_3_comprehensive_seasonality.py
+│   ├── integrated_analysis_example.py
+│   ├── regime_hmm_integrated_strategy.py
 │   └── cross_timeframe_example.py
 │
-├── tests/                            # Test suites
-│   ├── integration/                  # Integration tests
+├── tests/
+│   ├── integration/
 │   │   ├── test_bootstrap_statistical_validation.py
 │   │   ├── test_comprehensive_robustness_pipeline.py
+│   │   ├── test_comprehensive_visualization_with_real_data.py
 │   │   ├── test_hmm_regime_statistical_integration.py
 │   │   ├── test_integrated_analysis_workflow.py
 │   │   ├── test_lsm_position_sizing_validation.py
+│   │   ├── test_persistent_cache_integration.py
 │   │   ├── test_regime_analysis_template.py
 │   │   └── test_romano_wolf_fwer_control.py
-│   └── unit/                         # Unit tests
+│   └── unit/
 │       ├── test_advanced_methods.py
 │       ├── test_backtest.py
+│       ├── test_cache_fingerprint.py
+│       ├── test_cache_serialization.py
 │       ├── test_data_fetcher.py
 │       ├── test_metrics_lsm.py
 │       ├── test_optimization.py
+│       ├── test_position_sizing.py
 │       ├── test_preprocessing.py
 │       ├── test_simulation.py
 │       ├── test_strategies.py
 │       └── test_tester_core.py
 │
-├── docs/                             # Documentation
-│   ├── MINIMUM_SAMPLE_SIZE_VALIDATIONS.md
-│   ├── backtesting-and-metrics.mdc
+├── docs/                               # Documentation
+│   ├── project-overview.mdc            # Core architecture overview
+│   ├── development-phases.mdc          # Phase 1-7 implementation status
+│   ├── general.mdc                     # Coding guidelines
+│   ├── project-structure.mdc           # Project structure (this section)
 │   ├── data-and-preprocessing.mdc
-│   ├── development-phases.mdc
-│   ├── general.mdc
-│   ├── hmm-regime-detection.mdc
+│   ├── backtesting-and-metrics.mdc
 │   ├── position-sizing.mdc
-│   ├── project-overview.mdc
-│   ├── project-structure.mdc
 │   ├── validation-and-testing.mdc
-│   └── visualization-module-implementation-plan.md
+│   ├── hmm-regime-detection.mdc
+│   ├── visualization-module-implementation-plan.md
+│   ├── persistent-caching-implementation-plan.md
+│   ├── tester-modularization-implementation-plan.md
+│   ├── hybrid-vectorbt-bayesian-optimization.md
+│   ├── matrix-backtesting-refactor.md
+│   └── MINIMUM_SAMPLE_SIZE_VALIDATIONS.md
 │
-├── research/                         # Research notes and analysis
-│   ├── EDGE-bid-ask-spread-estimator.mdc
-│   ├── analysis-module-review.mdc
-│   ├── phase7-dev-plan.mdc
-│   └── visualization_of_results.md
-│
-├── tools/                            # Cache management utilities
-│   ├── cache_inspector.py           # Inspect cached results
-│   ├── cache_cleaner.py             # Clean old/invalid caches
-│   └── cache_migrator.py            # Version migration tools
-├── test_regime_template_visual.py   # Visual testing script
-└── test_gpu_vs_cpu_performance.py  # Performance testing
+└── research/                           # Research notes and analysis
+    ├── phase7-dev-plan.mdc             # HMM regime detection plan
+    ├── analysis-module-review.mdc      # Statistical test review
+    ├── vectorization-implementation-plan-updated.md
+    └── EDGE-bid-ask-spread-estimator.mdc
 ```
 
 **File Maintenance Rules:**

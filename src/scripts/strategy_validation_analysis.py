@@ -14,6 +14,7 @@ from typing import Dict, Any, List
 import argparse
 import json
 import numpy as np
+import pandas as pd
 
 # Add project root to path for imports
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -204,7 +205,7 @@ def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_co
             self.average_trade_return = trade_analysis.average_trade_return
             self.best_trade_return = trade_analysis.best_trade_return
             self.worst_trade_return = trade_analysis.worst_trade_return
-    
+
     return BacktestResult(backtest_result, trade_analysis)
 
 
@@ -561,8 +562,10 @@ def create_summary_report(validation_results: List[Dict[str, Any]], output_dir: 
         print("\n   🚀 Strategies Ready for Deployment:")
         for result in sorted(deployment_ready_strategies, key=lambda x: x['overall_score'], reverse=True):
             score = result['overall_score'] * 100
-            total_return = result['backtest_result'].total_return * 100
-            print(f"      • {result['strategy_name']}: {score:.1f}% validation score, {total_return:.2f}% return")
+            # total_return is log return, convert to simple return for display
+            log_return = result['backtest_result'].total_return
+            simple_return = (np.exp(log_return) - 1) * 100
+            print(f"      • {result['strategy_name']}: {score:.1f}% validation score, {simple_return:.2f}% return")
     else:
         print("\n   ⚠️  No strategies passed all validation requirements")
 
@@ -626,7 +629,9 @@ def generate_summary_html(validation_results: List[Dict[str, Any]], symbol: str)
         ready_class = "ready" if result['deployment_ready'] else "not-ready"
         ready_text = "✅ Ready for Deployment" if result['deployment_ready'] else "⚠️ Requires Further Development"
         score = result['overall_score'] * 100
-        total_return = result['backtest_result'].total_return * 100
+        # total_return is log return, convert to simple return for display
+        log_return = result['backtest_result'].total_return
+        total_return = (np.exp(log_return) - 1) * 100
         # Professional validation: use actual trade count from detailed analysis
         num_trades = result['backtest_result'].num_trades
         

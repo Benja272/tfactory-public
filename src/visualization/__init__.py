@@ -13,7 +13,7 @@ The module is organized into:
 """
 
 # Core chart creation
-from .core.chart_factory import ChartFactory
+from .core.chart_factory import ChartFactory, ChartType
 from .charts.metrics_charts import MetricsCharts 
 from .charts.regime_charts import RegimeCharts
 
@@ -26,6 +26,7 @@ from .generators import BaseGenerator, StrategyReportGenerator
 __all__ = [
     # Chart creation
     'ChartFactory',
+    'ChartType',
     'MetricsCharts', 
     'RegimeCharts',
     

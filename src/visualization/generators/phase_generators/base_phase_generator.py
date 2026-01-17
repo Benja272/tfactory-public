@@ -126,8 +126,14 @@ class BasePhaseGenerator(BaseGenerator):
         """
         formatted = {}
         for metric, value in metrics.items():
+            is_percentage = 'rate' in metric.lower() or 'ratio' in metric.lower()
+            
             if isinstance(value, float):
-                if abs(value) < 0.01:
+                if is_percentage:
+                    # Convert decimal to percentage (0.75 -> 75.00)
+                    percentage_value = value * 100
+                    display_value = f"{percentage_value:.2f}"
+                elif abs(value) < 0.01:
                     display_value = f"{value:.4f}"
                 else:
                     display_value = f"{value:.2f}"
@@ -137,6 +143,6 @@ class BasePhaseGenerator(BaseGenerator):
             formatted[metric] = {
                 'value': value,
                 'display_value': display_value,
-                'is_percentage': 'rate' in metric.lower() or 'ratio' in metric.lower()
+                'is_percentage': is_percentage
             }
         return formatted

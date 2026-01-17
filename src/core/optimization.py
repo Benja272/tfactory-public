@@ -102,7 +102,7 @@ class BaseOptimizer(ABC):
                     best_metric_value=-np.inf,
                     best_signals=None,
                     best_backtest_result=None,
-                    best_log_returns=None,
+                    best_strategy_returns=None,
                     optimization_success=False,
                     n_evaluations=0,
                     objective_metric=self.objective_metric.value,
@@ -417,12 +417,16 @@ class StrategyOptimizer(BaseOptimizer):
             print(f"       Best Sharpe ratio: {best_result['sharpe_ratio']}")
         print(f"       Best params: {best_result['params']}")
         
+        # Get strategy returns directly from the best backtest (reuse calculated returns)
+        log_returns = data.compute_log_returns()
+        best_strategy_returns = best_signals * log_returns  # Pre-filtered strategy returns
+        
         return OptimizationResult(
             best_params=best_result['params'],
             best_metric_value=float(best_result[objective_metric.value]),
             best_signals=best_signals,
             best_backtest_result=None,  # Would need reconstruction for full compatibility
-            best_log_returns=data.compute_log_returns(),
+            best_strategy_returns=best_strategy_returns,
             optimization_success=True,
             n_evaluations=len(results),
             objective_metric=objective_metric.value,

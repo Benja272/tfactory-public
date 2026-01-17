@@ -23,9 +23,9 @@ class OptimizationResult:
     # Core optimization results
     best_params: Dict[str, Any]
     best_metric_value: float
-    best_signals: Optional[pd.Series]
+    best_signals: Optional[pd.Series]  # For signal visualization in charts
     best_backtest_result: Optional[BacktestResult]
-    best_log_returns: Optional[pd.Series]
+    best_strategy_returns: Optional[pd.Series]  # Pre-filtered strategy returns
     
     # Optimization metadata
     optimization_success: bool
@@ -62,7 +62,7 @@ class OptimizationResult:
             best_metric_value=self.best_metric_value,
             best_signals=self.best_signals.copy() if self.best_signals is not None else None,
             best_backtest_result=self.best_backtest_result,  # Note: not deep copied
-            best_log_returns=self.best_log_returns.copy() if self.best_log_returns is not None else None,
+            best_strategy_returns=self.best_strategy_returns.copy() if self.best_strategy_returns is not None else None,
             optimization_success=self.optimization_success,
             n_evaluations=self.n_evaluations,
             objective_metric=self.objective_metric,

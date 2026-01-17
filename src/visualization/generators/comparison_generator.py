@@ -280,38 +280,52 @@ class ComparisonReportGenerator(BaseGenerator):
         metrics = {}
         
         # Extract key metrics for each strategy
+        # Note: trade_returns are LOG RETURNS from backtester
         strategy_metrics = {}
         for result in strategy_results:
             br = result.backtest_result
-            
-            # Calculate additional metrics
-            returns_series = br.to_series()
-            daily_returns = returns_series.pct_change().dropna()
-            
-            # Sharpe ratio
-            if len(daily_returns) > 0 and daily_returns.std() > 0:
-                sharpe_ratio = daily_returns.mean() / daily_returns.std() * np.sqrt(252)
-            else:
-                sharpe_ratio = 0.0
-            
-            # Max drawdown
-            rolling_max = returns_series.expanding().max()
-            drawdown = (returns_series - rolling_max) / rolling_max
-            max_drawdown = drawdown.min()
-            
+            trade_returns_array = np.array(br.trade_returns) if br.trade_returns is not None else np.array([])
+
+            if len(trade_returns_array) == 0:
+                strategy_metrics[result.name] = {
+                    'total_return': 0.0, 'annual_return': 0.0, 'sharpe_ratio': 0.0,
+                    'max_drawdown': 0.0, 'win_rate': 0.0, 'total_trades': 0,
+                    'total_commission': 0.0, 'total_slippage': 0.0
+                }
+                continue
+
+            # Total return: convert log sum to simple return
+            total_log_return = float(np.sum(trade_returns_array))
+            total_return = np.exp(total_log_return) - 1
+
+            # Annualized return
+            years = 1.0
+            if br.trades and len(br.trades) > 1:
+                time_diff = br.trades[-1].exit_date - br.trades[0].entry_date
+                years = time_diff.days / 365.25 if time_diff.days > 0 else 1.0
+            annual_return = (1 + total_return) ** (1 / years) - 1 if years > 0 else 0.0
+
+            # Sharpe ratio from log returns
+            trades_per_year = len(trade_returns_array) / years if years > 0 else len(trade_returns_array)
+            mean_ret = np.mean(trade_returns_array)
+            std_ret = np.std(trade_returns_array, ddof=1)
+            sharpe_ratio = (mean_ret / std_ret) * np.sqrt(trades_per_year) if std_ret > 0 else 0.0
+
+            # Max drawdown in log space
+            cumulative_log = np.cumsum(trade_returns_array)
+            running_max_log = np.maximum.accumulate(cumulative_log)
+            drawdown_log = running_max_log - cumulative_log
+            max_drawdown_log = float(np.max(drawdown_log)) if len(drawdown_log) > 0 else 0.0
+            max_drawdown = 1 - np.exp(-max_drawdown_log)
+
             # Win rate
-            if br.trades and len(br.trades) > 0:
-                trade_returns = [trade.gross_trade_return for trade in br.trades]
-                winning_trades = [r for r in trade_returns if r > 0]
-                win_rate = len(winning_trades) / len(trade_returns)
-            else:
-                win_rate = 0.0
-            
+            win_rate = len(trade_returns_array[trade_returns_array > 0]) / len(trade_returns_array)
+
             strategy_metrics[result.name] = {
-                'total_return': br.total_return,
-                'annual_return': self._calculate_annual_return(br, daily_returns),
+                'total_return': total_return,
+                'annual_return': annual_return,
                 'sharpe_ratio': sharpe_ratio,
-                'max_drawdown': abs(max_drawdown),
+                'max_drawdown': max_drawdown,
                 'win_rate': win_rate,
                 'total_trades': br.num_trades,
                 'total_commission': br.total_commission_costs,
@@ -367,23 +381,39 @@ class ComparisonReportGenerator(BaseGenerator):
         return rankings
     
     def _compute_correlations(self, strategy_results: List[StrategyResult]) -> Dict[str, Any]:
-        """Compute correlation analysis between strategies."""
+        """Compute correlation analysis between strategies.
+
+        Uses trade_returns (log returns) directly for correlation.
+        """
         if len(strategy_results) < 2:
             return {}
-        
-        # Get return series for each strategy
+
+        # Get trade returns for each strategy (log returns)
         return_series = {}
         for result in strategy_results:
-            returns = result.backtest_result.to_series().pct_change().dropna()
-            return_series[result.name] = returns
-        
-        # Create correlation matrix
+            br = result.backtest_result
+            if br.trade_returns is not None and len(br.trade_returns) > 0:
+                # Use trade exit dates as index
+                if br.trades and len(br.trades) == len(br.trade_returns):
+                    exit_dates = [trade.exit_date for trade in br.trades]
+                    return_series[result.name] = pd.Series(br.trade_returns, index=exit_dates)
+                else:
+                    return_series[result.name] = pd.Series(br.trade_returns)
+
+        if len(return_series) < 2:
+            return {}
+
+        # Create correlation matrix - align by date where possible
         df = pd.DataFrame(return_series)
         correlation_matrix = df.corr()
-        
+
+        # Get upper triangle values for average
+        upper_tri = correlation_matrix.values[np.triu_indices_from(correlation_matrix.values, k=1)]
+        avg_corr = float(np.nanmean(upper_tri)) if len(upper_tri) > 0 else 0.0
+
         return {
             'correlation_matrix': correlation_matrix.to_dict(),
-            'average_correlation': correlation_matrix.values[np.triu_indices_from(correlation_matrix.values, k=1)].mean()
+            'average_correlation': avg_corr
         }
     
     def _generate_reports(
@@ -467,19 +497,34 @@ class ComparisonReportGenerator(BaseGenerator):
         self.save_html(html_content, output_path)
     
     def _create_performance_comparison_chart(self, strategy_results: List[StrategyResult]) -> go.Figure:
-        """Create performance comparison chart with consistent colors."""
+        """Create performance comparison chart with consistent colors.
+
+        Converts cumulative log returns to simple returns for display.
+        """
         fig = go.Figure()
-        
-        # Add equity curves for each strategy with consistent colors
+
         for result in strategy_results:
-            equity_series = result.backtest_result.to_series()
-            equity_pct = equity_series * 100
-            
-            # Get consistent color for this strategy
+            br = result.backtest_result
+
+            # Convert cumulative log returns to simple returns
+            if br.cumulative_returns is not None and len(br.cumulative_returns) > 0:
+                cumulative_simple = np.exp(br.cumulative_returns) - 1
+                equity_pct = cumulative_simple * 100
+
+                # Build index from trade exit dates
+                if br.trades and len(br.trades) == len(br.cumulative_returns):
+                    exit_dates = [trade.exit_date for trade in br.trades]
+                    index = exit_dates
+                else:
+                    index = range(len(cumulative_simple))
+            else:
+                equity_pct = [0.0]
+                index = [0]
+
             strategy_color = self.strategy_colors.get(result.name, '#1f77b4')
-            
+
             fig.add_trace(go.Scatter(
-                x=equity_series.index,
+                x=index,
                 y=equity_pct,
                 mode='lines',
                 name=result.name,
@@ -489,7 +534,7 @@ class ComparisonReportGenerator(BaseGenerator):
                              '<b>Return:</b> %{y:.2f}%<br>' +
                              '<extra></extra>'
             ))
-        
+
         fig.update_layout(
             title="Strategy Performance Comparison",
             xaxis_title="Date",
@@ -499,7 +544,7 @@ class ComparisonReportGenerator(BaseGenerator):
             template='plotly_white',
             hovermode='x unified'
         )
-        
+
         return fig
     
     def _create_metrics_comparison_chart(self, comparison_metrics: Dict[str, Any]) -> go.Figure:

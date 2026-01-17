@@ -13,6 +13,7 @@ from typing import Dict, Any, Optional, Union, List, TYPE_CHECKING
 from pathlib import Path
 import pandas as pd
 import numpy as np
+from src.visualization.core.chart_factory import ChartType
 
 from .base_phase_generator import BasePhaseGenerator
 from src.visualization.core.chart_factory import ChartFactory
@@ -96,15 +97,14 @@ class OptimizationReportGenerator(BasePhaseGenerator):
         if ohlc_data and optimization_result.best_signals is not None:
             context['price_chart_with_trades'] = self._create_price_chart_from_signals(
                 optimization_result.best_signals,
-                optimization_result.best_log_returns,
+                optimization_result.best_strategy_returns,
                 ohlc_data
             )
             
-            # Add equity curve from best signals if log returns available
-            if optimization_result.best_log_returns is not None:
+            # Add equity curve from best strategy returns if available
+            if optimization_result.best_strategy_returns is not None:
                 context['equity_chart_optimized'] = self._create_equity_chart_from_returns(
-                    optimization_result.best_log_returns,
-                    optimization_result.best_signals
+                    optimization_result.best_strategy_returns
                 )
         
         # Generate report using optimization template
@@ -157,14 +157,14 @@ class OptimizationReportGenerator(BasePhaseGenerator):
     
     def _create_backtest_analysis(self, result: 'OptimizationResult') -> Dict[str, Any]:
         """Create backtest analysis from optimization result."""
-        if (result.best_signals is None or result.best_log_returns is None or 
+        if (result.best_signals is None or result.best_strategy_returns is None or 
             (hasattr(result.best_signals, 'empty') and result.best_signals.empty) or
-            (hasattr(result.best_log_returns, 'empty') and result.best_log_returns.empty)):
+            (hasattr(result.best_strategy_returns, 'empty') and result.best_strategy_returns.empty)):
             return {'available': False}
         
         analysis = {
             'available': True,
-            'equity_chart': self._create_equity_chart_from_returns(result.best_log_returns, result.best_signals),
+            'equity_chart': self._create_equity_chart_from_returns(result.best_strategy_returns),
             'performance_metrics': self._extract_performance_metrics_from_signals(result),
             'note': 'Analysis generated from optimization signals and returns'
         }
@@ -189,40 +189,53 @@ class OptimizationReportGenerator(BasePhaseGenerator):
         }
     
     def _extract_performance_metrics_from_signals(self, result: 'OptimizationResult') -> Dict[str, Any]:
-        """Extract performance metrics from optimization results."""
-        if (result.best_log_returns is None or result.best_signals is None or
-            (hasattr(result.best_log_returns, 'empty') and result.best_log_returns.empty) or
+        """Extract performance metrics from optimization results.
+
+        Note: best_strategy_returns are LOG RETURNS. Convert to simple returns for display.
+        """
+        if (result.best_strategy_returns is None or result.best_signals is None or
+            (hasattr(result.best_strategy_returns, 'empty') and result.best_strategy_returns.empty) or
             (hasattr(result.best_signals, 'empty') and result.best_signals.empty)):
             return {}
-        
-        # Use the strategy returns directly from optimization
-        strategy_returns = result.best_log_returns.dropna()
+
+        # Use the pre-filtered strategy returns directly from optimization (log returns)
+        strategy_returns = result.best_strategy_returns.dropna()
         signals = result.best_signals
-        
+
         if len(strategy_returns) == 0:
             return {}
-        
-        # Calculate metrics from the strategy returns
-        total_return = strategy_returns.sum()
+
+        # Total return: sum of log returns, convert to simple return
+        total_log_return = strategy_returns.sum()
+        total_return = np.exp(total_log_return) - 1  # Convert to simple return
+
         num_signals = len([s for s in signals if s != 0])
-        winning_returns = strategy_returns[strategy_returns > 0]
-        
+
+        # Only consider non-zero strategy returns for win rate calculation
+        non_zero_returns = strategy_returns[strategy_returns != 0]
+        winning_returns = non_zero_returns[non_zero_returns > 0]
+
+        # Convert individual returns from log to simple for display
+        avg_log = non_zero_returns.mean() if len(non_zero_returns) > 0 else 0.0
+        best_log = non_zero_returns.max() if len(non_zero_returns) > 0 else 0.0
+        worst_log = non_zero_returns.min() if len(non_zero_returns) > 0 else 0.0
+
         metrics = {
             'total_return': total_return,
             'num_signals': num_signals,
             'winning_periods': len(winning_returns),
-            'win_rate': len(winning_returns) / len(strategy_returns) if len(strategy_returns) > 0 else 0.0,
-            'average_return': strategy_returns.mean(),
-            'best_return': strategy_returns.max(),
-            'worst_return': strategy_returns.min()
+            'win_rate': len(winning_returns) / len(non_zero_returns) if len(non_zero_returns) > 0 else 0.0,
+            'average_return': np.exp(avg_log) - 1 if avg_log != 0 else 0.0,
+            'best_return': np.exp(best_log) - 1 if best_log != 0 else 0.0,
+            'worst_return': np.exp(worst_log) - 1 if worst_log != 0 else 0.0
         }
-        
+
         return self._format_phase_metrics(metrics)
     
     def _create_price_chart_from_signals(
         self, 
         best_signals: pd.Series, 
-        best_log_returns: Optional[pd.Series],
+        best_strategy_returns: Optional[pd.Series],
         ohlc_data: 'OHLCData'
     ) -> str:
         """Create price chart with signal triangles (green=buy, red=sell)."""
@@ -244,47 +257,38 @@ class OptimizationReportGenerator(BasePhaseGenerator):
             elif signal == -1:  # Sell signal
                 sell_timestamps.append(date)
         
-        # Use ChartFactory to create price chart with signal overlays
+        # Use ChartFactory to create candlestick chart with signal overlays
         figure = ChartFactory.create_price_chart_with_trades(
             price_data=close_prices,
             buy_timestamps=buy_timestamps,
             sell_timestamps=sell_timestamps,
-            title="Asset Price with Optimized Strategy Signals (In-Sample)"
+            title="Asset Price with Optimized Strategy Signals (In-Sample)",
+            chart_type=ChartType.CANDLESTICK,
+            ohlc_data=price_ohlc.data[['Open', 'High', 'Low', 'Close']]
         )
         return self.serialize_chart(figure)
     
     def _create_equity_chart_from_returns(
         self,
-        log_returns: pd.Series,
-        signals: pd.Series
+        strategy_returns: pd.Series,
     ) -> str:
-        """Create equity curve from log returns and signals."""
-        # Calculate cumulative returns from log returns and signals
-        strategy_returns = []
-        cumulative_equity = [1.0]  # Start with $1
-        
-        for i in range(1, len(log_returns)):
-            if i < len(signals):
-                signal = signals.iloc[i-1] if i-1 >= 0 else 0  # Previous signal
-                log_return = log_returns.iloc[i]
-                
-                if pd.isna(log_return) or signal == 0:
-                    strategy_return = 0.0  # No position
-                else:
-                    strategy_return = signal * log_return  # Long (1) or short (-1)
-                
-                strategy_returns.append(strategy_return)
-                cumulative_equity.append(cumulative_equity[-1] * np.exp(strategy_return))
-            else:
-                strategy_returns.append(0.0)
-                cumulative_equity.append(cumulative_equity[-1])
-        
-        # Create equity curve series
-        equity_series = pd.Series(
-            cumulative_equity[1:],  # Skip initial $1
-            index=log_returns.index[1:] if len(log_returns.index) > 1 else log_returns.index
-        )
-        
+        """
+        Create equity curve from pre-filtered strategy returns.
+
+        Note: strategy_returns are LOG RETURNS (signal * log_return).
+        For log returns, cumulative equity = exp(cumsum(log_returns)).
+        """
+        # Filter NaN values
+        returns = strategy_returns.fillna(0.0)
+
+        # For log returns: cumulative sum then exp() to get equity multiplier
+        cumulative_log = returns.cumsum()
+        equity_multiplier = np.exp(cumulative_log)
+
+        # Create equity curve series (as percentage return from 1.0)
+        # equity_multiplier of 1.02 means 2% total return
+        equity_series = pd.Series(equity_multiplier, index=strategy_returns.index)
+
         # Create equity chart
         figure = ChartFactory.create_line_chart(
             equity_series,

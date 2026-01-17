@@ -114,78 +114,99 @@ class StrategyReportGenerator(BaseGenerator):
         return self.generate_report('strategy_report.html', output_path, context)
     
     def _extract_strategy_metrics(self, backtest_result: BacktestResult) -> Dict[str, float]:
-        """Extract key strategy metrics for summary display."""
-        if backtest_result.cumulative_returns is None or len(backtest_result.cumulative_returns) == 0:
+        """Extract key strategy metrics for summary display.
+
+        Note: trade_returns are LOG RETURNS (from backtester using log_returns).
+        - Sum of log returns = total log return
+        - To convert to simple return: exp(log_return) - 1
+        """
+        trade_returns = backtest_result.trade_returns
+        if trade_returns is None or len(trade_returns) == 0:
             return {}
-        
-        returns_series = backtest_result.to_series()
-        daily_returns = returns_series.pct_change().dropna()
-        
-        # Calculate basic metrics
-        # Use total_return directly from backtest_result instead of recalculating incorrectly
-        total_return = backtest_result.total_return
-        
-        # Calculate annualized return properly using trade data timeframe
+
+        trade_returns_array = np.array(trade_returns)
+
+        # Total return: sum of log returns, then convert to simple return
+        total_log_return = float(np.sum(trade_returns_array))
+        total_return = np.exp(total_log_return) - 1  # Convert to simple return for display
+
+        # Calculate annualized return using trade data timeframe
+        annual_return = 0.0
+        years = 0.0
         if backtest_result.trades and len(backtest_result.trades) > 1:
-            # Calculate actual time period from first to last trade
             first_trade = backtest_result.trades[0]
             last_trade = backtest_result.trades[-1]
             time_diff = last_trade.exit_date - first_trade.entry_date
             years = time_diff.days / 365.25
-            annual_return = (1 + total_return) ** (1 / years) - 1 if years > 0 else 0.0
-        else:
-            annual_return = 0.0
-        
-        # Sharpe ratio (assuming 252 trading days)
-        if len(daily_returns) > 1:
-            sharpe_ratio = daily_returns.mean() / daily_returns.std() * np.sqrt(252)
-        else:
-            sharpe_ratio = 0.0
-        
-        # Max drawdown
-        cumulative = returns_series
-        rolling_max = cumulative.expanding().max()
-        drawdown = (cumulative - rolling_max) / rolling_max
-        max_drawdown = drawdown.min()
-        
+            if years > 0:
+                # Annualize using simple return
+                annual_return = (1 + total_return) ** (1 / years) - 1
+
+        # Sharpe ratio from log returns (annualized by trades per year)
+        sharpe_ratio = 0.0
+        if len(trade_returns_array) > 1 and years > 0:
+            trades_per_year = len(trade_returns_array) / years
+            mean_return = np.mean(trade_returns_array)
+            std_return = np.std(trade_returns_array, ddof=1)
+            if std_return > 0:
+                sharpe_ratio = (mean_return / std_return) * np.sqrt(trades_per_year)
+
+        # Max drawdown in log space: cumsum of log returns, then running max - current
+        cumulative_log = np.cumsum(trade_returns_array)
+        running_max_log = np.maximum.accumulate(cumulative_log)
+        drawdown_log = running_max_log - cumulative_log  # Drawdown in log terms
+        max_drawdown_log = float(np.max(drawdown_log)) if len(drawdown_log) > 0 else 0.0
+        # Convert to simple drawdown percentage: 1 - exp(-drawdown_log)
+        max_drawdown = 1 - np.exp(-max_drawdown_log)
+
         # Trade statistics
-        if backtest_result.trades and len(backtest_result.trades) > 0:
-            trade_returns = [trade.gross_trade_return for trade in backtest_result.trades]
-            winning_trades = [r for r in trade_returns if r > 0]
-            win_rate = len(winning_trades) / len(trade_returns) if trade_returns else 0.0
-            total_trades = len(trade_returns)
-        else:
-            win_rate = 0.0
-            total_trades = 0
-        
+        winning_trades = trade_returns_array[trade_returns_array > 0]
+        win_rate = len(winning_trades) / len(trade_returns_array)
+        total_trades = len(trade_returns_array)
+
         return {
             'total_return': total_return,
             'annual_return': annual_return,
             'sharpe_ratio': sharpe_ratio,
-            'max_drawdown': abs(max_drawdown),
+            'max_drawdown': max_drawdown,
             'win_rate': win_rate,
             'total_trades': total_trades
         }
     
     def _create_equity_chart(self, backtest_result: BacktestResult) -> str:
-        """Create equity curve chart with consistent colors."""
-        # Create config with strategy color if available
+        """Create equity curve chart with consistent colors.
+
+        Note: trade_returns/cumulative_returns are LOG RETURNS.
+        ChartFactory expects simple returns, so we convert: exp(log_return) - 1
+        """
         config = {}
         if self.strategy_color:
             config['line_color'] = self.strategy_color
-        
-        # Extract equity series
-        equity_series = backtest_result.to_series()
-        
+
+        # Get cumulative log returns and convert to simple returns
+        if backtest_result.cumulative_returns is None or len(backtest_result.cumulative_returns) == 0:
+            equity_series = pd.Series([0.0])
+        else:
+            # cumulative_returns is cumsum of log returns
+            # Convert to simple cumulative returns: exp(cumsum_log) - 1
+            cumulative_log = backtest_result.cumulative_returns
+            cumulative_simple = np.exp(cumulative_log) - 1
+
+            # Build index from trade exit dates
+            if backtest_result.trades and len(backtest_result.trades) > 0:
+                exit_dates = [trade.exit_date for trade in backtest_result.trades]
+                equity_series = pd.Series(cumulative_simple, index=exit_dates)
+            else:
+                equity_series = pd.Series(cumulative_simple)
+
         # Extract buy/sell timestamps from trades
         buy_timestamps = []
         sell_timestamps = []
-        
         if backtest_result.trades:
             for trade in backtest_result.trades:
                 buy_timestamps.append(trade.entry_date)
                 sell_timestamps.append(trade.exit_date)
-            
+
         figure = ChartFactory.create_equity_curve(
             equity_series=equity_series,
             buy_timestamps=buy_timestamps,
@@ -231,10 +252,23 @@ class StrategyReportGenerator(BaseGenerator):
         return self.serialize_chart(figure)
     
     def _create_drawdown_chart(self, backtest_result: BacktestResult) -> str:
-        """Create drawdown chart."""
-        # Extract equity series for drawdown calculation
-        equity_series = backtest_result.to_series()
-        
+        """Create drawdown chart.
+
+        Note: ChartFactory.create_drawdown_chart expects simple cumulative returns.
+        We convert from log returns: exp(cumsum_log) - 1
+        """
+        if backtest_result.cumulative_returns is None or len(backtest_result.cumulative_returns) == 0:
+            equity_series = pd.Series([0.0])
+        else:
+            cumulative_log = backtest_result.cumulative_returns
+            cumulative_simple = np.exp(cumulative_log) - 1
+
+            if backtest_result.trades and len(backtest_result.trades) > 0:
+                exit_dates = [trade.exit_date for trade in backtest_result.trades]
+                equity_series = pd.Series(cumulative_simple, index=exit_dates)
+            else:
+                equity_series = pd.Series(cumulative_simple)
+
         figure = ChartFactory.create_drawdown_chart(
             equity_series=equity_series,
             title="Strategy Drawdown"
@@ -296,21 +330,27 @@ class StrategyReportGenerator(BaseGenerator):
         return self.serialize_chart(figure)
     
     def _create_rolling_performance_chart(self, backtest_result: BacktestResult) -> str:
-        """Create rolling performance metrics chart."""
-        # For trade-based data, rolling metrics don't make much sense
-        # Instead, show cumulative performance over time
+        """Create rolling performance metrics chart.
+
+        Shows cumulative simple returns over trade sequence.
+        """
         if not backtest_result.trades or len(backtest_result.trades) < 3:
-            # Create a simple placeholder chart
-            dummy_data = pd.Series([0.0, 0.0, 0.0], 
-                                 index=pd.date_range('2024-01-01', periods=3, freq='D'))
+            dummy_data = pd.Series([0.0, 0.0, 0.0],
+                                   index=pd.date_range('2024-01-01', periods=3, freq='D'))
             figure = ChartFactory.create_line_chart(
                 dummy_data,
                 title="Rolling Performance (Insufficient Data)",
                 y_label="Performance"
             )
         else:
-            # Show cumulative returns over trade sequence
-            cumulative_series = backtest_result.to_series()
+            # Convert cumulative log returns to simple returns for display
+            if backtest_result.cumulative_returns is not None and len(backtest_result.cumulative_returns) > 0:
+                cumulative_simple = np.exp(backtest_result.cumulative_returns) - 1
+                exit_dates = [trade.exit_date for trade in backtest_result.trades]
+                cumulative_series = pd.Series(cumulative_simple, index=exit_dates)
+            else:
+                cumulative_series = pd.Series([0.0])
+
             figure = ChartFactory.create_line_chart(
                 cumulative_series,
                 title="Cumulative Performance Over Trades",
@@ -363,25 +403,54 @@ class StrategyReportGenerator(BaseGenerator):
         }
     
     def _create_risk_analysis(self, backtest_result: BacktestResult) -> Optional[Dict[str, Any]]:
-        """Create risk analysis section."""
-        returns_series = backtest_result.to_series().pct_change().dropna()
-        
-        if len(returns_series) < 30:  # Need sufficient data
+        """Create risk analysis section.
+
+        Uses trade_returns (log returns) directly for risk metrics.
+        Log returns are approximately normally distributed, suitable for VaR/ES.
+        """
+        trade_returns = backtest_result.trade_returns
+        if trade_returns is None or len(trade_returns) < 10:
             return None
-        
-        # Calculate risk metrics
-        var_95 = returns_series.quantile(0.05)  # 5th percentile for 95% VaR
-        expected_shortfall = returns_series[returns_series <= var_95].mean()
-        annual_volatility = returns_series.std() * np.sqrt(252)
-        downside_returns = returns_series[returns_series < 0]
-        downside_deviation = downside_returns.std() * np.sqrt(252) if len(downside_returns) > 0 else 0.0
-        
+
+        returns_array = np.array(trade_returns)
+
+        # Annualization factor based on trades per year
+        years = 1.0
+        if backtest_result.trades and len(backtest_result.trades) > 1:
+            first_trade = backtest_result.trades[0]
+            last_trade = backtest_result.trades[-1]
+            time_diff = last_trade.exit_date - first_trade.entry_date
+            years = time_diff.days / 365.25 if time_diff.days > 0 else 1.0
+        trades_per_year = len(returns_array) / years if years > 0 else len(returns_array)
+
+        # VaR at 95% - 5th percentile of returns
+        var_95_log = np.percentile(returns_array, 5)
+        var_95 = 1 - np.exp(var_95_log)  # Convert to simple return loss
+
+        # Expected Shortfall (CVaR) - mean of returns below VaR
+        tail_returns = returns_array[returns_array <= var_95_log]
+        if len(tail_returns) > 0:
+            es_log = np.mean(tail_returns)
+            expected_shortfall = 1 - np.exp(es_log)
+        else:
+            expected_shortfall = var_95
+
+        # Annualized volatility from log returns
+        annual_volatility = np.std(returns_array, ddof=1) * np.sqrt(trades_per_year)
+
+        # Downside deviation (semi-deviation of negative returns)
+        downside_returns = returns_array[returns_array < 0]
+        if len(downside_returns) > 1:
+            downside_deviation = np.std(downside_returns, ddof=1) * np.sqrt(trades_per_year)
+        else:
+            downside_deviation = 0.0
+
         return {
             'var_95': abs(var_95),
             'expected_shortfall': abs(expected_shortfall),
             'annual_volatility': annual_volatility,
             'downside_deviation': downside_deviation,
-            'risk_chart': None  # Could implement risk metrics chart
+            'risk_chart': None
         }
         
     

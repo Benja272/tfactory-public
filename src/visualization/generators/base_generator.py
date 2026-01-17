@@ -211,6 +211,82 @@ class BaseGenerator:
         
         return output_path
     
+    def _discover_nav_links(self, output_path: Path) -> List[Dict[str, Any]]:
+        """
+        Discover available HTML reports in the same directory for navigation.
+
+        Parameters
+        ----------
+        output_path : Path
+            Absolute path to the output HTML file
+
+        Returns
+        -------
+        List[Dict[str, Any]]
+            List of navigation link dicts with 'href', 'label', and 'active' keys
+        """
+        output_dir = output_path.parent
+        current_file = output_path.name
+
+        # Map common report patterns to friendly labels
+        label_patterns = {
+            'phase1_optimization': 'Phase 1: Optimization',
+            'phase2': 'Phase 2: Permutation',
+            'phase3': 'Phase 3: Walk-Forward',
+            'phase4': 'Phase 4: WF Permutation',
+            'phase5': 'Phase 5: Position Sizing',
+            'strategy_report': 'Strategy Analysis',
+            'progressive_validation': 'Progressive Validation',
+            'validation_summary': 'Validation Summary',
+            'regime_analysis': 'Regime Analysis',
+            'comparison': 'Comparison',
+        }
+
+        nav_links = []
+        if output_dir.exists():
+            html_files = sorted(output_dir.glob('*.html'))
+            for html_file in html_files:
+                filename = html_file.name
+                # Generate label from filename
+                label = filename.replace('.html', '').replace('_', ' ').title()
+                # Check for pattern matches
+                for pattern, friendly_label in label_patterns.items():
+                    if pattern in filename.lower():
+                        label = friendly_label
+                        break
+
+                nav_links.append({
+                    'href': filename,
+                    'label': label,
+                    'active': filename == current_file
+                })
+
+        return nav_links
+
+    def _calculate_css_path(self, output_path: Path) -> str:
+        """
+        Calculate relative path from output file to CSS file.
+
+        Parameters
+        ----------
+        output_path : Path
+            Absolute path to the output HTML file
+
+        Returns
+        -------
+        str
+            Relative path from output file to trading.css
+        """
+        css_file = Path(__file__).parent.parent / "static" / "css" / "trading.css"
+        css_file = css_file.resolve()
+
+        try:
+            relative_path = os.path.relpath(css_file, output_path.parent)
+            return relative_path
+        except ValueError:
+            # Different drives on Windows - fall back to absolute path
+            return css_file.as_posix()
+
     def generate_report(
         self,
         template_name: str,
@@ -219,9 +295,9 @@ class BaseGenerator:
     ) -> Path:
         """
         Generate complete HTML report.
-        
+
         High-level method that combines template rendering and file output.
-        
+
         Parameters
         ----------
         template_name : str
@@ -230,15 +306,23 @@ class BaseGenerator:
             Output file path
         context : Dict[str, Any]
             Template context variables
-            
+
         Returns
         -------
         Path
             Absolute path to generated report
         """
+        output_path = Path(output_path).resolve()
+
+        # Add dynamic CSS path to context
+        context['css_path'] = self._calculate_css_path(output_path)
+
+        # Add navigation links (discover existing reports in same directory)
+        context['nav_links'] = self._discover_nav_links(output_path)
+
         # Render template
         html_content = self.render_template(template_name, context)
-        
+
         # Save to file
         return self.save_html(html_content, output_path)
     

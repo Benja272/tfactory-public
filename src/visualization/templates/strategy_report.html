@@ -21,7 +21,7 @@
                 <div class="stat-value text-mono">{{ strategy_metrics['annual_return'] | percentage }}</div>
             </div>
             <div class="stat-card {% if strategy_metrics['sharpe_ratio'] > 1 %}positive{% elif strategy_metrics['sharpe_ratio'] > 0 %}neutral{% else %}negative{% endif %}">
-                <div class="stat-label">Sharpe Ratio</div>
+                <div class="stat-label">Sharpe Ratio (Annualized)</div>
                 <div class="stat-value text-mono">{{ strategy_metrics['sharpe_ratio'] | number(3) }}</div>
             </div>
             <div class="stat-card {% if strategy_metrics['max_drawdown'] < 0.1 %}positive{% elif strategy_metrics['max_drawdown'] < 0.2 %}neutral{% else %}negative{% endif %}">

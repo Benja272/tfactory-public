@@ -9,7 +9,16 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from typing import Optional, List
+from typing import Optional, List, Union
+from enum import Enum
+
+
+class ChartType(Enum):
+    """Supported chart types for price visualization."""
+    LINE = 'line'
+    CANDLESTICK = 'candlestick'
+    OHLC = 'ohlc'
+    BAR = 'bar'
 
 
 class ChartFactory:
@@ -24,7 +33,15 @@ class ChartFactory:
         'positive_color': '#2ca02c',
         'negative_color': '#d62728',
         'trade_marker_size': 8,
-        'font_size': 12
+        'font_size': 12,
+        # Candlestick colors - more distinguishable from signal markers
+        'candle_bullish_color': '#26a69a',     # Teal/cyan for bullish candles
+        'candle_bearish_color': '#ef5350',     # Light red for bearish candles  
+        'candle_bullish_fill': '#4db6ac',      # Lighter teal for candle bodies
+        'candle_bearish_fill': '#e57373',      # Lighter red for candle bodies
+        # Signal marker colors - high contrast
+        'buy_signal_color': '#00e676',         # Bright green for buy signals
+        'sell_signal_color': '#ff1744'         # Bright red for sell signals
     }
     
     @staticmethod
@@ -43,7 +60,7 @@ class ChartFactory:
             marker=dict(
                 symbol='triangle-up',
                 size=chart_config['trade_marker_size'] + 4,
-                color=chart_config['positive_color'],
+                color=chart_config.get('buy_signal_color', '#00e676'),
                 line=dict(width=2, color='white')
             ),
             hovertemplate=f'<b>{hover_label}:</b> %{{x}}<br>' +
@@ -67,7 +84,7 @@ class ChartFactory:
             marker=dict(
                 symbol='triangle-down',
                 size=chart_config['trade_marker_size'] + 4,
-                color=chart_config['negative_color'],
+                color=chart_config.get('sell_signal_color', '#ff1744'),
                 line=dict(width=2, color='white')
             ),
             hovertemplate=f'<b>{hover_label}:</b> %{{x}}<br>' +
@@ -228,6 +245,8 @@ class ChartFactory:
         buy_timestamps: List[pd.Timestamp],
         sell_timestamps: List[pd.Timestamp],
         title: str,
+        chart_type: Union[ChartType, str] = ChartType.LINE,
+        ohlc_data: Optional[pd.DataFrame] = None,
         config: Optional[dict] = None
     ) -> go.Figure:
         """
@@ -246,6 +265,11 @@ class ChartFactory:
             List of timestamps for sell signals (red triangles)
         title : str
             Chart title
+        chart_type : Union[ChartType, str], default ChartType.LINE
+            Type of chart to create ('line', 'candlestick', 'ohlc', 'bar')
+        ohlc_data : pd.DataFrame, optional
+            OHLC data required for candlestick and OHLC charts.
+            Must have columns: ['Open', 'High', 'Low', 'Close'] with datetime index
         config : dict, optional
             Chart styling configuration
             
@@ -270,17 +294,80 @@ class ChartFactory:
         # Create figure
         fig = go.Figure()
         
-        # Add price line
-        fig.add_trace(go.Scatter(
-            x=price_data.index,
-            y=price_data.values,
-            mode='lines',
-            name='Asset Price',
-            line=dict(color=chart_config['line_color'], width=2),
-            hovertemplate='<b>Date:</b> %{x}<br>' +
-                         '<b>Price:</b> $%{y:.2f}<br>' +
-                         '<extra></extra>'
-        ))
+        # Convert chart_type to string if it's an enum
+        chart_type_str = chart_type.value if isinstance(chart_type, ChartType) else chart_type
+        
+        # Add price data based on chart type
+        if chart_type_str == ChartType.CANDLESTICK.value:
+            if ohlc_data is None or ohlc_data.empty:
+                raise ValueError("ohlc_data is required for candlestick charts")
+            
+            # Ensure required columns exist
+            required_cols = ['Open', 'High', 'Low', 'Close']
+            missing_cols = [col for col in required_cols if col not in ohlc_data.columns]
+            if missing_cols:
+                raise ValueError(f"ohlc_data missing required columns: {missing_cols}")
+            
+            fig.add_trace(go.Candlestick(
+                x=ohlc_data.index,
+                open=ohlc_data['Open'],
+                high=ohlc_data['High'],
+                low=ohlc_data['Low'],
+                close=ohlc_data['Close'],
+                name='Price',
+                increasing_line_color=chart_config.get('candle_bullish_color', '#26a69a'),
+                decreasing_line_color=chart_config.get('candle_bearish_color', '#ef5350'),
+                increasing_fillcolor=chart_config.get('candle_bullish_fill', '#4db6ac'),
+                decreasing_fillcolor=chart_config.get('candle_bearish_fill', '#e57373'),
+                line=dict(width=1),
+                hoverinfo='x+y'
+            ))
+            
+        elif chart_type_str == ChartType.OHLC.value:
+            if ohlc_data is None or ohlc_data.empty:
+                raise ValueError("ohlc_data is required for OHLC charts")
+            
+            # Ensure required columns exist
+            required_cols = ['Open', 'High', 'Low', 'Close']
+            missing_cols = [col for col in required_cols if col not in ohlc_data.columns]
+            if missing_cols:
+                raise ValueError(f"ohlc_data missing required columns: {missing_cols}")
+            
+            fig.add_trace(go.Ohlc(
+                x=ohlc_data.index,
+                open=ohlc_data['Open'],
+                high=ohlc_data['High'],
+                low=ohlc_data['Low'],
+                close=ohlc_data['Close'],
+                name='Price',
+                increasing_line_color=chart_config.get('candle_bullish_color', '#26a69a'),
+                decreasing_line_color=chart_config.get('candle_bearish_color', '#ef5350'),
+                line=dict(width=2),
+                hoverinfo='x+y'
+            ))
+            
+        elif chart_type_str == ChartType.BAR.value:
+            fig.add_trace(go.Bar(
+                x=price_data.index,
+                y=price_data.values,
+                name='Price',
+                marker_color=chart_config['line_color'],
+                hovertemplate='<b>Date:</b> %{x}<br>' +
+                             '<b>Price:</b> $%{y:.2f}<br>' +
+                             '<extra></extra>'
+            ))
+            
+        else:  # Default to line chart
+            fig.add_trace(go.Scatter(
+                x=price_data.index,
+                y=price_data.values,
+                mode='lines',
+                name='Asset Price',
+                line=dict(color=chart_config['line_color'], width=2),
+                hovertemplate='<b>Date:</b> %{x}<br>' +
+                             '<b>Price:</b> $%{y:.2f}<br>' +
+                             '<extra></extra>'
+            ))
         
         # Add buy signals (green triangles)
         buy_prices = ChartFactory._find_matching_values(buy_timestamps, price_data)
