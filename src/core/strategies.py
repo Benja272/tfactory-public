@@ -420,8 +420,53 @@ class BreakoutStrategy(Strategy):
         # Downward breakout: price falls below rolling min by threshold
         downward_breakout = close_prices < (rolling_min - adaptive_threshold)
         signals[downward_breakout] = -1
-        
+
         return signals
+
+    def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
+        """
+        Generate position-holding signals for BreakoutStrategy.
+
+        Shows continuous position state based on breakout detection:
+        - 1: Close price above rolling high + adaptive threshold (upward breakout)
+        - -1: Close price below rolling low - adaptive threshold (downward breakout)
+        - 0: No breakout (flat)
+
+        Uses forward-fill to maintain position after a breakout until the opposite
+        signal or a return to the range.
+
+        Args:
+            data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
+
+        Returns:
+            DataFrame with holding signals (1, -1, 0) indicating position state
+        """
+        ohlc_data = self._ensure_ohlc_data(data)
+
+        lookback_window = self.parameters['lookback_window']
+        breakout_threshold = self.parameters['breakout_threshold']
+
+        high_prices = ohlc_data['High']
+        low_prices = ohlc_data['Low']
+        close_prices = ohlc_data['Close']
+
+        rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max()
+        rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min()
+
+        price_returns = close_prices.pct_change()
+        rolling_vol = price_returns.rolling(window=lookback_window, min_periods=lookback_window).std()
+        adaptive_threshold = breakout_threshold * rolling_vol * close_prices
+
+        holding_signals = pd.DataFrame(index=close_prices.index)
+        holding_signals['position'] = 0
+
+        upward_breakout = close_prices > (rolling_max + adaptive_threshold)
+        downward_breakout = close_prices < (rolling_min - adaptive_threshold)
+
+        holding_signals.loc[upward_breakout, 'position'] = 1
+        holding_signals.loc[downward_breakout, 'position'] = -1
+
+        return holding_signals
 
 
 class MeanReversionStrategy(Strategy):
@@ -519,5 +564,62 @@ class MeanReversionStrategy(Strategy):
                     current_position = 0
                 else:
                     signals.iloc[i] = -1  # Hold short
-        
-        return signals 
+
+        return signals
+
+    def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
+        """
+        Generate position-holding signals for MeanReversionStrategy.
+
+        Shows continuous position state based on Z-score mean reversion logic:
+        - 1: Long position (Z-score below -entry_threshold, held until Z > -exit_threshold)
+        - -1: Short position (Z-score above entry_threshold, held until Z < exit_threshold)
+        - 0: Flat (no position)
+
+        Uses the same stateful logic as generate_signals() to track positions
+        through entry and exit thresholds.
+
+        Args:
+            data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
+
+        Returns:
+            DataFrame with holding signals (1, -1, 0) indicating position state
+        """
+        ohlc_data = self._ensure_ohlc_data(data)
+
+        lookback_window = self.parameters['lookback_window']
+        entry_threshold = self.parameters['entry_threshold']
+        exit_threshold = self.parameters['exit_threshold']
+
+        close_prices = ohlc_data['Close']
+
+        rolling_mean = close_prices.rolling(window=lookback_window, min_periods=lookback_window).mean()
+        rolling_std = close_prices.rolling(window=lookback_window, min_periods=lookback_window).std()
+
+        z_score = (close_prices - rolling_mean) / rolling_std
+
+        holding_signals = pd.DataFrame(index=close_prices.index)
+        holding_signals['position'] = 0
+        current_position = 0
+
+        for i in range(len(z_score)):
+            if pd.isna(z_score.iloc[i]):
+                continue
+
+            z = z_score.iloc[i]
+
+            if current_position == 0:
+                if z < -entry_threshold:
+                    current_position = 1
+                elif z > entry_threshold:
+                    current_position = -1
+            elif current_position == 1:
+                if z > -exit_threshold:
+                    current_position = 0
+            elif current_position == -1:
+                if z < exit_threshold:
+                    current_position = 0
+
+            holding_signals.iloc[i, 0] = current_position
+
+        return holding_signals

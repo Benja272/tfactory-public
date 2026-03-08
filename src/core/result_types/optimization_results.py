@@ -13,6 +13,66 @@ from .backtest_results import BacktestResult
 
 
 @dataclass
+class OptimizationTimings:
+    """Timing breakdown for optimization pipeline phases."""
+    signal_generation_s: float = 0.0
+    backtesting_s: float = 0.0
+    trade_extraction_s: float = 0.0
+    metrics_calculation_s: float = 0.0
+    position_sizing_s: float = 0.0
+    total_s: float = 0.0
+
+    @property
+    def bottleneck(self) -> str:
+        """Return the name of the slowest phase."""
+        phases = {
+            'signal_generation': self.signal_generation_s,
+            'backtesting': self.backtesting_s,
+            'trade_extraction': self.trade_extraction_s,
+            'metrics_calculation': self.metrics_calculation_s,
+            'position_sizing': self.position_sizing_s,
+        }
+        return max(phases, key=phases.get)
+
+    @property
+    def bottleneck_pct(self) -> float:
+        """Percentage of total time spent in the bottleneck phase."""
+        if self.total_s == 0:
+            return 0.0
+        phases = [
+            self.signal_generation_s, self.backtesting_s,
+            self.trade_extraction_s, self.metrics_calculation_s,
+            self.position_sizing_s,
+        ]
+        return max(phases) / self.total_s * 100
+
+    def summary(self, n_params: int = 0, n_bars: int = 0) -> str:
+        """Format timing breakdown as a human-readable string."""
+        header = "Optimization timing"
+        if n_params or n_bars:
+            parts = []
+            if n_params:
+                parts.append(f"{n_params} params")
+            if n_bars:
+                parts.append(f"{n_bars} bars")
+            header += f" ({', '.join(parts)})"
+
+        lines = [f"{header}:"]
+        phases = [
+            ('Signal generation', 'signal_generation', self.signal_generation_s),
+            ('Backtesting', 'backtesting', self.backtesting_s),
+            ('Trade extraction', 'trade_extraction', self.trade_extraction_s),
+            ('Metrics/assembly', 'metrics_calculation', self.metrics_calculation_s),
+            ('Position sizing', 'position_sizing', self.position_sizing_s),
+        ]
+        for label, key, duration in phases:
+            pct = (duration / self.total_s * 100) if self.total_s > 0 else 0
+            marker = " <- bottleneck" if key == self.bottleneck else ""
+            lines.append(f"  {label:20s} {duration:6.2f}s ({pct:4.1f}%){marker}")
+        return '\n'.join(lines)
+
+
+@dataclass
 class OptimizationResult:
     """
     Unified result object returned by all optimizers.
@@ -35,6 +95,12 @@ class OptimizationResult:
     
     # Optional detailed results (primarily for grid search)
     all_results: Optional[pd.DataFrame] = None
+
+    # Timing breakdown for bottleneck analysis
+    timings: Optional[OptimizationTimings] = None
+
+    # Number of param sets filtered by min_trades_for_metric threshold
+    n_filtered_by_min_trades: int = 0
     
     @property
     def is_successful(self) -> bool:
@@ -67,7 +133,8 @@ class OptimizationResult:
             n_evaluations=self.n_evaluations,
             objective_metric=self.objective_metric,
             error=self.error,
-            all_results=self.all_results.copy() if self.all_results is not None else None
+            all_results=self.all_results.copy() if self.all_results is not None else None,
+            timings=self.timings
         )
 
 
@@ -81,6 +148,8 @@ class OptimizationLayerResult:
     metric_used: str
     optimization_result: OptimizationResult
     detailed_report_path: Optional[str] = None
+    best_n_trades: int = 0           # Trade count of best strategy
+    adaptive_min_trades: int = 0     # Adaptive threshold used for filtering
 
 
 # Backward compatibility alias

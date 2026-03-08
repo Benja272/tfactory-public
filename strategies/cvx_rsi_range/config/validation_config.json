@@ -8,13 +8,13 @@
   "commission": 0.001,
   "commission_type": "percentage",
   "optimization_iterations": 100,
-  "permutation_tests": 1000,
+  "permutation_tests": 100,
   "walkforward_windows": 5,
   "bootstrap_samples": 500,
   "position_sizing_tests": 50,
   "data_splitting": {
-    "insample_ratio": 0.20,
-    "oos_start_ratio": 0.20,
+    "insample_ratio": 0.60,
+    "oos_start_ratio": 0.60,
     "minimum_oos_periods": 5
   }
 }

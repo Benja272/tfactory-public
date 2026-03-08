@@ -12,6 +12,7 @@ Key benefits:
 - Seamless integration with existing validation pipeline
 """
 
+import time
 import numpy as np
 import pandas as pd
 from typing import Dict, Any, List, Type, Optional, Tuple, Union
@@ -25,7 +26,7 @@ from .strategies import Strategy
 from .backtest import Backtester
 from .metrics import calculate_performance_metrics
 from ..preprocessing import OHLCData, MetricType
-from .result_types.optimization_results import OptimizationResult
+from .result_types.optimization_results import OptimizationResult, OptimizationTimings
 from ..logger_instance import validation_logger
 
 from skopt import Optimizer
@@ -97,23 +98,24 @@ class ParameterSpace:
         """Convert to scikit-optimize search space"""
         return [param.to_skopt_dimension() for param in self.parameters.values()]
     
-    def sample_for_exploration(self, n_samples: int, method: ExplorationMethod = ExplorationMethod.GRID) -> List[Dict[str, Any]]:
+    def sample_for_exploration(self, n_samples: int, method: ExplorationMethod = ExplorationMethod.GRID, seed: int = 42) -> List[Dict[str, Any]]:
         """
         Generate parameter combinations for initial exploration.
-        
+
         Args:
             n_samples: Number of samples to generate
             method: Sampling method to use
-            
+            seed: Random seed for reproducibility
+
         Returns:
             List of parameter dictionaries
         """
         if method == ExplorationMethod.GRID:
             return self._generate_grid_samples(n_samples)
         elif method == ExplorationMethod.RANDOM:
-            return self._generate_random_samples(n_samples)
+            return self._generate_random_samples(n_samples, seed=seed)
         elif method == ExplorationMethod.LATIN_HYPERCUBE:
-            return self._generate_lhs_samples(n_samples)
+            return self._generate_lhs_samples(n_samples, seed=seed)
         else:
             raise ValueError(f"Unknown exploration method: {method}")
     
@@ -157,31 +159,54 @@ class ParameterSpace:
         
         return samples
     
-    def _generate_random_samples(self, n_samples: int) -> List[Dict[str, Any]]:
+    def _generate_random_samples(self, n_samples: int, seed: int = 42) -> List[Dict[str, Any]]:
         """Generate random samples"""
         samples = []
-        np.random.seed(42)  # For reproducibility
+        rng = np.random.RandomState(seed)
         
         for _ in range(n_samples):
             sample = {}
             for name, param_def in self.parameters.items():
                 if param_def.param_type == 'integer':
                     min_val, max_val = param_def.range_or_choices
-                    sample[name] = np.random.randint(min_val, max_val + 1)
+                    sample[name] = rng.randint(min_val, max_val + 1)
                 elif param_def.param_type == 'real':
                     min_val, max_val = param_def.range_or_choices
-                    sample[name] = np.random.uniform(min_val, max_val)
+                    sample[name] = rng.uniform(min_val, max_val)
                 else:  # categorical
                     choices = param_def.range_or_choices
-                    sample[name] = np.random.choice(choices)
+                    sample[name] = rng.choice(choices)
             samples.append(sample)
         
         return samples
     
-    def _generate_lhs_samples(self, n_samples: int) -> List[Dict[str, Any]]:
-        """Generate Latin Hypercube samples (simplified implementation)"""
-        # For now, use random sampling - can implement proper LHS later
-        return self._generate_random_samples(n_samples)
+    def _generate_lhs_samples(self, n_samples: int, seed: int = 42) -> List[Dict[str, Any]]:
+        """Generate Latin Hypercube samples using scipy.stats.qmc."""
+        from scipy.stats.qmc import LatinHypercube
+
+        param_names = list(self.parameters.keys())
+        n_params = len(param_names)
+
+        sampler = LatinHypercube(d=n_params, seed=seed)
+        unit_samples = sampler.random(n=n_samples)
+
+        samples = []
+        for row in unit_samples:
+            sample = {}
+            for j, name in enumerate(param_names):
+                param_def = self.parameters[name]
+                if param_def.param_type == 'integer':
+                    min_val, max_val = param_def.range_or_choices
+                    sample[name] = int(np.round(min_val + row[j] * (max_val - min_val)))
+                elif param_def.param_type == 'real':
+                    min_val, max_val = param_def.range_or_choices
+                    sample[name] = min_val + row[j] * (max_val - min_val)
+                else:  # categorical
+                    choices = param_def.range_or_choices
+                    idx = min(int(row[j] * len(choices)), len(choices) - 1)
+                    sample[name] = choices[idx]
+            samples.append(sample)
+        return samples
     
     def validate_parameters(self, params: Dict[str, Any]) -> bool:
         """Validate parameter combination"""
@@ -204,11 +229,14 @@ class ParameterSpace:
 class HybridBayesianOptimizer(BaseOptimizer):
     """
     Hybrid VectorBT + Scikit-Optimize Bayesian optimizer.
-    
+
     This optimizer combines fast vectorized exploration with intelligent Bayesian refinement
     for efficient parameter optimization. Uses the same backtester for both phases to ensure
     consistency.
     """
+
+    # Minimum trades required for meaningful metric calculation (e.g. Sharpe needs std)
+    MIN_TRADES_FOR_METRICS = 5
     
     def __init__(
         self,
@@ -297,39 +325,61 @@ class HybridBayesianOptimizer(BaseOptimizer):
             OptimizationResult with best parameters and performance metrics
         """
         validation_logger.log_operation(f"Starting hybrid optimization with {self.initial_samples} exploration samples + {self.bo_iterations} BO iterations")
-        
+
+        # Ensure data is in price space for strategy compatibility
+        data = data.to_price_space() if data.is_log_space else data
+
         try:
+            t_start = time.perf_counter()
+
             # Phase 1: Initial exploration using parameter sampling
             validation_logger.log_progress("Phase 1: Parameter space exploration")
             X_init, y_init = self._run_exploration_phase(data)
-            
+
             if not X_init or not y_init:
                 raise RuntimeError("Exploration phase failed to generate valid results")
-            
-            validation_logger.log_progress(f"Exploration completed: {len(X_init)} samples, best score: {max(y_init):.4f}")
-            
+
+            t_exploration = time.perf_counter()
+            validation_logger.log_progress(f"Exploration completed: {len(X_init)} samples, best score: {max(y_init):.4f} ({t_exploration - t_start:.2f}s)")
+
             # Phase 2: Bayesian refinement
             validation_logger.log_progress("Phase 2: Bayesian optimization refinement")
             X_all, y_all = self._run_bayesian_refinement(X_init, y_init, data)
-            
-            validation_logger.log_progress(f"Optimization completed: {len(X_all)} total evaluations")
-            
+
+            t_refinement = time.perf_counter()
+            validation_logger.log_progress(f"Optimization completed: {len(X_all)} total evaluations ({t_refinement - t_exploration:.2f}s)")
+
             # Find best result
             best_idx = np.argmax(y_all)
             best_params = X_all[best_idx]
             best_score = y_all[best_idx]
-            
+
             # Generate final signals and backtest with best parameters
             best_strategy = self.strategy_class(best_params)
             best_signals = best_strategy.generate_signals(data)
             log_returns = data.compute_log_returns()
             [best_backtest] = self.backtester.run_backtest(best_signals, log_returns)
-            
+
+            t_end = time.perf_counter()
             validation_logger.log_operation(f"Best parameters found: {best_params}, score: {best_score:.4f}")
             
             # Calculate strategy returns (pre-filtered: signal * log_return)
             best_strategy_returns = best_signals[0] * log_returns
-            
+
+            # Build timing breakdown (exploration = signal gen + backtest, refinement = metrics/position)
+            timings = OptimizationTimings(
+                signal_generation_s=t_exploration - t_start,
+                backtesting_s=t_refinement - t_exploration,
+                metrics_calculation_s=t_end - t_refinement,
+                total_s=t_end - t_start,
+            )
+            validation_logger.log_progress(
+                f"Hybrid optimization timing: exploration={timings.signal_generation_s:.2f}s, "
+                f"refinement={timings.backtesting_s:.2f}s, "
+                f"finalization={timings.metrics_calculation_s:.2f}s, "
+                f"total={timings.total_s:.2f}s"
+            )
+
             return OptimizationResult(
                 best_params=best_params,
                 best_metric_value=best_score,
@@ -339,7 +389,8 @@ class HybridBayesianOptimizer(BaseOptimizer):
                 optimization_success=True,
                 n_evaluations=len(X_all),
                 objective_metric=self.objective_metric.value,
-                error=None
+                error=None,
+                timings=timings,
             )
             
         except Exception as e:
@@ -350,7 +401,7 @@ class HybridBayesianOptimizer(BaseOptimizer):
                 best_metric_value=-np.inf,
                 best_signals=None,
                 best_backtest_result=None,
-                best_log_returns=None,
+                best_strategy_returns=None,
                 optimization_success=False,
                 n_evaluations=0,
                 objective_metric=self.objective_metric.value,
@@ -366,8 +417,9 @@ class HybridBayesianOptimizer(BaseOptimizer):
         """
         # Generate parameter combinations
         param_combinations = self.parameter_space.sample_for_exploration(
-            self.initial_samples, 
-            self.exploration_method
+            self.initial_samples,
+            self.exploration_method,
+            seed=self.random_state
         )
         
         validation_logger.log_progress(f"Generated {len(param_combinations)} parameter combinations for exploration")
@@ -398,8 +450,8 @@ class HybridBayesianOptimizer(BaseOptimizer):
         trades = self.backtester.extract_trades([i for i in range(len(all_backtest_results))])
         for i, (params, backtest_result) in enumerate(zip(param_combinations, all_backtest_results)):
             try:
-                # REQUIRE MINIMUM 1 TRADE for testing (can be increased for production)
-                if trades[i].total_return is not None and len(trades[i].trade_returns) >= 1:
+                # Require minimum trades for statistically meaningful metrics (e.g. Sharpe needs std)
+                if trades[i].total_return is not None and len(trades[i].trade_returns) >= self.MIN_TRADES_FOR_METRICS:
                     score = calculate_performance_metrics(
                         trades[i].trade_returns, 
                         self.objective_metric, 
@@ -510,8 +562,8 @@ class HybridBayesianOptimizer(BaseOptimizer):
                 trades = self.backtester.extract_trades([i for i in range(len(batch_backtest_results))])
                 for i, (params, point_skopt, backtest_result) in enumerate(zip(next_points, next_points_skopt, batch_backtest_results)):
                     try:
-                        # REQUIRE MINIMUM 5 TRADES for meaningful statistical analysis
-                        if trades[i].total_return is not None and len(trades[i].trade_returns) >= 5:
+                        # Require minimum trades for statistically meaningful metrics
+                        if trades[i].total_return is not None and len(trades[i].trade_returns) >= self.MIN_TRADES_FOR_METRICS:
                             score = calculate_performance_metrics(
                                 trades[i].trade_returns, 
                                 self.objective_metric, 
@@ -525,7 +577,7 @@ class HybridBayesianOptimizer(BaseOptimizer):
                                 next_scores.append(-np.inf)
                                 valid_next_points.append(params)
                         else:
-                            # Less than 10 trades - assign very low score
+                            # Less than MIN_TRADES_FOR_METRICS trades - assign very low score
                             next_scores.append(-np.inf)
                             valid_next_points.append(params)
                     except Exception as e:
@@ -533,22 +585,20 @@ class HybridBayesianOptimizer(BaseOptimizer):
                         next_scores.append(-np.inf)
                         valid_next_points.append(params)
                 
-                # Tell optimizer the results (only finite scores)
-                finite_scores = []
-                finite_points_skopt = []
+                # Tell optimizer and accumulate only finite-score results
+                skipped_count = 0
                 for i, score in enumerate(next_scores):
                     if np.isfinite(score):
-                        finite_scores.append(score)
-                        finite_points_skopt.append(next_points_skopt[i])
-                
-                if finite_scores:
-                    optimizer.tell(finite_points_skopt, finite_scores)
-                
-                # Add to cumulative results
-                X_all.extend(valid_next_points)
-                y_all.extend(next_scores)
-                
-                best_score_this_iter = max(next_scores) if next_scores else -np.inf
+                        optimizer.tell([next_points_skopt[i]], [score])
+                        X_all.append(valid_next_points[i])
+                        y_all.append(score)
+                    else:
+                        skipped_count += 1
+
+                finite_this_iter = [s for s in next_scores if np.isfinite(s)]
+                best_score_this_iter = max(finite_this_iter) if finite_this_iter else -np.inf
+                if skipped_count > 0:
+                    validation_logger.log_operation(f"BO iteration {iteration + 1}: {skipped_count} evaluations skipped (insufficient trades)")
                 validation_logger.log_progress(f"BO iteration {iteration + 1} completed, best score: {best_score_this_iter:.4f}")
                 
             except Exception as e:

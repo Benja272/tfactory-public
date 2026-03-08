@@ -15,6 +15,7 @@ from ..base.config_classes import PermutationLayerConfig
 from ....logger_instance import validation_logger
 from ...result_types.tester_results import PermutationResults
 from ....simulation import MonteCarloEngine
+from ...optimization import MIN_TRADES_FOR_SHARPE, compute_adaptive_min_trades
 
 
 class PermutationLayer(BaseValidationLayer):
@@ -65,22 +66,49 @@ class PermutationLayer(BaseValidationLayer):
             memory_cache = context.get_memory_cache()
             if 'layer_1_optimization' not in memory_cache:
                 raise RuntimeError("Layer 2 requires Layer 1 results. Run Layer 1 first or provide in_sample_performance.")
-            
+
             layer1_result = memory_cache['layer_1_optimization']
-            in_sample_performance = layer1_result['best_performance']
-        
+            in_sample_performance = layer1_result.best_performance
+
+        # Compute adaptive minimum trades threshold for permutation Sharpe filtering.
+        # Uses max(adaptive_threshold, 50% of Phase 1 best trade count) where
+        # adaptive_threshold scales with data period (MIN_TRADES_PER_YEAR × years).
+        insample_ohlc = context.get_insample_data()
+        adaptive_threshold = compute_adaptive_min_trades(insample_ohlc)
+
+        phase1_best_n_trades = 0
+        memory_cache = context.get_memory_cache()
+        if 'layer_1_optimization' in memory_cache:
+            layer1_result = memory_cache['layer_1_optimization']
+            # Try direct fields first (set by updated optimization_layer)
+            if hasattr(layer1_result, 'best_n_trades') and layer1_result.best_n_trades > 0:
+                phase1_best_n_trades = layer1_result.best_n_trades
+            else:
+                # Fallback: extract from all_results DataFrame
+                opt_result = layer1_result.optimization_result
+                if opt_result.all_results is not None and 'n_trades' in opt_result.all_results.columns:
+                    best_idx = opt_result.all_results[opt_result.objective_metric].idxmax()
+                    phase1_best_n_trades = int(opt_result.all_results.loc[best_idx, 'n_trades'])
+
+        min_trades_threshold = max(adaptive_threshold, phase1_best_n_trades // 2)
+        validation_logger.log_operation(
+            "Permutation min trades filter",
+            f"threshold={min_trades_threshold} (adaptive={adaptive_threshold}, "
+            f"phase1_best_n_trades={phase1_best_n_trades}, 50%={phase1_best_n_trades // 2})"
+        )
+
         # Ensure we have a valid performance value
         if in_sample_performance is None:
             raise RuntimeError("Could not obtain valid in-sample performance for permutation test.")
-        
+
         # Now in_sample_performance is guaranteed to be float, not None
         original_performance = float(in_sample_performance)
         
-        print("Running bar permutation test for overfitting detection...")
-        
+        validation_logger.log_progress("Running bar permutation test for overfitting detection...")
+
         # Get permutation metric (should match the metric used for in-sample optimization)
         permutation_metric = config.metric
-        print(f"   Using in-sample baseline: {original_performance:.4f} ({permutation_metric})")
+        validation_logger.log_operation("In-sample baseline", f"{original_performance:.4f} ({permutation_metric})")
         
         
         # Set random seed for reproducibility
@@ -88,10 +116,9 @@ class PermutationLayer(BaseValidationLayer):
             np.random.seed(context.random_state)
         
         # Step 2: Generate null distribution by optimizing on permuted data
-        print(f"   Step 2: Running {config.n_permutations} permutations for null distribution...")
+        validation_logger.log_progress(f"Running {config.n_permutations} permutations for null distribution...")
         
-        # Use in-sample data only for permutation testing (same as Layer 1 optimization)
-        insample_ohlc = context.get_insample_data()
+        # Use in-sample data (already fetched above for adaptive threshold)
         validation_logger.log_operation(
             f"Generating {config.n_permutations} permutations from in-sample data",
             f"Using {len(insample_ohlc.data)} rows ({len(insample_ohlc.data)/len(context.data.data)*100:.1f}% of total dataset)"
@@ -120,7 +147,9 @@ class PermutationLayer(BaseValidationLayer):
             validation_logger.log_progress(f"Running optimization on {len(permuted_datasets)} permuted datasets")
             
             # Run optimization on multiple datasets using optimizer interface
-            optimization_results = context.optimizer.optimize_multiple(permuted_datasets)
+            optimization_results = context.optimizer.optimize_multiple(
+                permuted_datasets, min_trades_for_metric=min_trades_threshold
+            )
             # Extract metric values, filtering for successful optimizations
             for result in optimization_results:
                 if result.optimization_success and np.isfinite(result.best_metric_value):
@@ -131,7 +160,22 @@ class PermutationLayer(BaseValidationLayer):
             
             if not permuted_results:
                 raise RuntimeError("CRITICAL: No valid permutation results generated")
-            validation_logger.log_progress(f"Optimization completed: {len(permuted_results)} results generated")
+
+            # Aggregate per-param-set filtered counts across all permutation iterations
+            total_filtered_param_sets = sum(r.n_filtered_by_min_trades for r in optimization_results)
+            total_param_sets_evaluated = sum(r.n_evaluations for r in optimization_results)
+            iterations_fully_filtered = sum(
+                1 for r in optimization_results
+                if r.optimization_success and r.best_metric_value == -np.inf
+            )
+            validation_logger.log_progress(
+                f"Optimization completed: {len(permuted_results)} results generated"
+            )
+            validation_logger.log_progress(
+                f"Min trades filter (threshold={min_trades_threshold}): "
+                f"{total_filtered_param_sets}/{total_param_sets_evaluated} param sets filtered across all iterations, "
+                f"{iterations_fully_filtered}/{len(optimization_results)} iterations had ALL param sets filtered"
+            )
             if failed_permutations > config.n_permutations * 0.5:
                 warnings.warn(f"High permutation failure rate: {failed_permutations}/{config.n_permutations} failed")
             
@@ -164,9 +208,8 @@ class PermutationLayer(BaseValidationLayer):
         else:
             interpretation = f"⚠️ POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
         
-        print(f"   Overfitting test complete: p-value = {p_value:.4f}")
-        print(f"   Effect size (Cohen's d): {effect_size:.4f}")
-        print(f"   {interpretation}")
+        validation_logger.log_result("p-value", f"{p_value:.4f}, Cohen's d = {effect_size:.4f}")
+        validation_logger.log_result("Interpretation", interpretation, is_significant)
         
         result = PermutationResults(
             test_statistic=original_performance,

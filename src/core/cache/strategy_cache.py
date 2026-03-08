@@ -303,7 +303,7 @@ class StrategyCache:
         metadata = {
             'fingerprint': fingerprint.fingerprint,
             'strategy_class': fingerprint.strategy_class,
-            'param_grid': fingerprint.param_grid,
+            'optimizer_id': fingerprint.optimizer_id,
             'data_metadata': fingerprint.data_metadata,
             'config_hash': fingerprint.config_hash,
             'created_at': datetime.now().isoformat()

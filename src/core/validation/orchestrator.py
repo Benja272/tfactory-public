@@ -396,6 +396,7 @@ class ValidationOrchestrator:
         interactive: bool = True,
         progressive_reporting: bool = False,
         progressive_report_path: Optional[str] = None,
+        start_from_layer: int = 1,
         **layer_configs
     ) -> ComprehensiveResults:
         """
@@ -426,8 +427,8 @@ class ValidationOrchestrator:
         print("Running comprehensive validation with all layers...")
         
         # Define layers to run
-        layer_numbers = [1, 2, 3, 4, 5]
-        if include_monkey_test:
+        layer_numbers = [n for n in [1, 2, 3, 4, 5] if n >= start_from_layer]
+        if include_monkey_test and 6 >= start_from_layer:
             layer_numbers.append(6)
         
         # Execute layers with optional interactive confirmation

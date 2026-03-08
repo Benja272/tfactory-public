@@ -69,8 +69,8 @@ class ValidationConfig:
         
         # Data splitting configuration - use provided or defaults
         self.data_splitting = data_splitting or {
-            "insample_ratio": 0.10,        # 10% oldest data for Layers 1-2
-            "oos_start_ratio": 0.10,       # Walk-forward starts at 10% point  
+            "insample_ratio": 0.60,        # 60% oldest data for Layers 1-2
+            "oos_start_ratio": 0.60,       # Walk-forward starts at 60% point
             "minimum_oos_periods": 5       # Ensure adequate OOS testing
         }
 
@@ -161,6 +161,9 @@ def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_co
     price_space_data = ohlc_data.to_price_space()
     # Pass OHLCData object directly to strategy for proper interface compatibility
     signals = optimized_strategy.generate_signals(price_space_data)
+    # Ensure signals is a DataFrame (some strategies return Series)
+    if isinstance(signals, pd.Series):
+        signals = signals.to_frame('signals')
     log_returns = ohlc_data.compute_log_returns()
     
     # Run matrix backtest
@@ -312,7 +315,9 @@ def run_strategy_validation(
     ohlc_data,
     price_data,
     output_dir: Path,
-    interactive: bool = True
+    interactive: bool = True,
+    enable_cache: bool = True,
+    start_from_layer: int = 1
 ) -> Dict[str, Any]:
     """Run comprehensive validation for a single strategy."""
     
@@ -341,14 +346,15 @@ def run_strategy_validation(
         'commission_type': validation_config.commission_type
     }
     
-    # Add walkforward windows if available in validation config
+    # Calculate walk-forward train_size and step_size based on OOS data length
     if hasattr(validation_config, 'walkforward_windows') and validation_config.walkforward_windows:
-        # Use configuration to determine step size based on total data and windows
         total_periods = len(ohlc_data.data)
-        train_ratio = validation_config.data_splitting.get("insample_ratio", 0.6)
-        train_periods = int(total_periods * train_ratio)
-        step_periods = train_periods // validation_config.walkforward_windows
-        
+        oos_ratio = 1.0 - validation_config.data_splitting.get("oos_start_ratio", 0.6)
+        oos_periods = int(total_periods * oos_ratio)
+        # Train on 50% of OOS data, step to create the requested number of windows
+        train_periods = oos_periods // 2
+        step_periods = max(1, (oos_periods - train_periods) // validation_config.walkforward_windows)
+
         walkforward_layer_config.update({
             'train_size': train_periods,
             'step_size': step_periods
@@ -378,14 +384,14 @@ def run_strategy_validation(
         data=ohlc_data,
         strategy_class=strategy_config['strategy_class'],
         optimizer=optimizer,
-        enable_persistent_cache=True,
+        enable_persistent_cache=enable_cache,
         random_state=42
     )
     
     # Configure data boundaries using the validation config data splitting parameters
     orchestrator.configure_data_boundaries(
-        insample_ratio=validation_config.data_splitting.get("insample_ratio", 0.10),
-        oos_start_ratio=validation_config.data_splitting.get("oos_start_ratio", 0.10)
+        insample_ratio=validation_config.data_splitting.get("insample_ratio", 0.60),
+        oos_start_ratio=validation_config.data_splitting.get("oos_start_ratio", 0.60)
     )
     
     # Configure phase reports for individual layer analysis
@@ -412,6 +418,7 @@ def run_strategy_validation(
         interactive=interactive,  # Use the passed interactive flag
         progressive_reporting=True,  # Enable progressive HTML report generation
         progressive_report_path=str(progressive_report_path),  # Save to strategy's reports directory
+        start_from_layer=start_from_layer,
         layer_2={'n_permutations': validation_config.permutation_tests},  # Permutation layer
         layer_3=walkforward_layer_config,  # Walk-forward layer
         layer_4={'n_permutations': validation_config.permutation_tests},  # WF Permutation layer
@@ -760,20 +767,31 @@ def load_custom_strategies() -> List[Dict[str, Any]]:
                 print(f"   ⚠️  No Strategy class found in {strategy_file}")
                 continue
             
-            # Load configuration if exists
+            # Load strategy configuration if exists
             config_path = strategy_folder / 'config' / 'strategy_config.json'
             if config_path.exists():
                 with open(config_path, 'r') as f:
                     config_data = json.load(f)
             else:
-                # Use default configuration
                 config_data = {
                     'name': strategy_folder.name.replace('_', ' ').title(),
                     'parameters': {},
                     'description': f'Custom strategy from {strategy_folder.name}',
                     'color': '#17becf'
                 }
-            
+
+            # Load validation configuration if exists (separate file)
+            val_config_path = strategy_folder / 'config' / 'validation_config.json'
+            val_config_data = {}
+            if val_config_path.exists():
+                with open(val_config_path, 'r') as f:
+                    val_config_data = json.load(f)
+                print(f"   📋 Loaded validation config from {val_config_path.name}")
+
+            # Merge: validation_config.json overrides strategy_config.json's validation_config
+            merged_validation_config = config_data.get('validation_config', {})
+            merged_validation_config.update(val_config_data)
+
             strategy_config = {
                 'name': config_data.get('name', strategy_folder.name),
                 'strategy_class': strategy_class,
@@ -781,8 +799,8 @@ def load_custom_strategies() -> List[Dict[str, Any]]:
                 'description': config_data.get('description', f'Custom strategy: {strategy_folder.name}'),
                 'color': config_data.get('color', '#17becf'),
                 'folder': strategy_folder,
-                'optimization_grid': config_data.get('optimization_grid', None),  # Include optimization grid if available
-                'validation_config': config_data.get('validation_config', {})  # Include validation config if available
+                'optimization_grid': config_data.get('optimization_grid', None),
+                'validation_config': merged_validation_config
             }
             
             strategies.append(strategy_config)
@@ -817,9 +835,13 @@ def main():
     parser.add_argument('--custom-strategy', help='Specific custom strategy folder name to validate')
     parser.add_argument('--days', type=int, default=1095, help='Days of historical data')
     parser.add_argument('--config', help='JSON config file path')
-    parser.add_argument('--non-interactive', action='store_true', 
+    parser.add_argument('--non-interactive', action='store_true',
                        help='Run all validation layers without asking for confirmation between layers')
-    
+    parser.add_argument('--start-phase', type=int, default=1, choices=[1, 2, 3, 4, 5, 6],
+                        help='Start validation from this phase (1=optimization, 2=permutation, etc.)')
+    parser.add_argument('--no-cache', action='store_true',
+                       help='Disable persistent caching, recompute all layers from scratch')
+
     args = parser.parse_args()
     
     print("🚀 Professional Strategy Validation Analysis")
@@ -930,7 +952,9 @@ def main():
                 ohlc_data=ohlc_data,
                 price_data=price_data,
                 output_dir=output_dir,
-                interactive=not args.non_interactive  # Convert to interactive flag
+                interactive=not args.non_interactive,
+                enable_cache=not args.no_cache,
+                start_from_layer=args.start_phase
             )
             validation_results.append(result)
             

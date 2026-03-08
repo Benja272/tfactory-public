@@ -1,86 +1,67 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code when working with this repository.
+Component AGENTS.md files (`src/core/AGENTS.md`, etc.) have guardrails. Skills (`skills/*/SKILL.md`) have procedural how-to.
+
+## Skills
+
+### Auto-invoke Skills
+When performing these actions, ALWAYS invoke the corresponding skill FIRST:
+
+| Action | Skill |
+|--------|-------|
+| Working with returns, equity curves, metrics | `tfactory-log-returns` |
+| Creating or modifying a strategy class | `tfactory-strategy` |
+| Running or configuring validation layers | `tfactory-validation` |
+| Creating charts, HTML reports, Jinja2 templates | `tfactory-visualization` |
+| Writing unit or integration tests | `tfactory-testing` |
+| Creating/modifying a skill | `skill-sync` |
+
+## Project Overview
+
+tfactory is a Python trading strategy validation library with a 5-layer validation pipeline, matrix-based backtesting, and HTML report generation. All calculations use **log returns** internally.
+
+| Component | Location | Purpose |
+|-----------|----------|---------|
+| Core Engine | `src/core/` | Backtester, strategies, optimization, position sizing |
+| Validation | `src/core/validation/` | 5-layer validation orchestrator |
+| Visualization | `src/visualization/` | ChartFactory, Jinja2 report generators |
+| Analysis | `src/analysis/` | HMM regime detection, feature engineering |
+| Simulation | `src/simulation/` | Bootstrap, Monte Carlo, multiple testing |
+| Custom Strategies | `strategies/` | User-defined strategy implementations |
+| Tests | `tests/` | Unit and integration tests |
 
 ## Development Commands
 
-### Testing
 ```bash
-# Run all tests
-pytest
-
-# Run integration tests
-pytest tests/integration/ -v
-
-# Run specific test file
-pytest tests/integration/test_lsm_position_sizing_validation.py -v
-
-# Run with coverage
-pytest --cov=src/ tests/
-```
-
-### Development Setup
-```bash
-# Install dependencies
+source venv/bin/activate
 pip install -r requirements.txt
+pytest                                    # all tests
+pytest tests/integration/ -v              # integration only
+pytest --cov=src/ tests/                  # with coverage
 
-# Run examples (comprehensive demonstrations)
-python examples/phase7_1_statn_example.py
-python examples/integrated_analysis_example.py
-python examples/regime_hmm_integrated_strategy.py
-```
-
-### Cache Management Tools
-```bash
-# Inspect cache status and contents
+# Cache management
 python cache/tools/cache_inspector.py
-
-# Clean old cache entries (30+ days)
 python cache/tools/cache_cleaner.py --dry-run
-python cache/tools/cache_cleaner.py --max-age-days 7
-
-# Emergency full cleanup (removes all cached strategies)
 python cache/tools/cache_cleaner.py --full-clean
-```
 
-### Custom Strategy Development and Validation
-```bash
-# Validate specific custom strategy
+# Custom strategy validation
 python src/scripts/strategy_validation_analysis.py --strategy custom --custom-strategy cvx_rsi_range --symbol CVX
-
-# Validate all custom strategies
-python src/scripts/strategy_validation_analysis.py --strategy custom
-
-# Validate all strategies (default + custom)
 python src/scripts/strategy_validation_analysis.py --strategy all
-
-# Reports are generated in: strategies/[strategy_name]/reports/
+# Reports: strategies/[strategy_name]/reports/
 ```
 
+## Key Dependencies
 
-
-
-## Key Dependencies and Libraries
-
-The library depends on several key packages:
-- **pandas/numpy**: Core data manipulation
-- **yfinance/ccxt**: Market data acquisition
-- **scikit-learn**: K-means clustering for position sizing
-- **scipy**: Statistical functions and optimization
-- **hmmlearn**: Hidden Markov Models for regime detection
-- **pygad**: Genetic algorithm optimization
-- **pytest**: Testing framework
-
+pandas/numpy, yfinance/ccxt, scikit-learn, scipy, hmmlearn, pygad, pytest
 
 ## Log Returns - Critical Design Decision
 
 **The entire library uses LOG RETURNS internally, not simple returns.**
 
-### Why Log Returns?
-- **Additive property**: `log(P2/P0) = log(P2/P1) + log(P1/P0)` - cumulative returns are just sums
-- **Numerical stability**: Better for long time series and extreme values
-- **Statistical properties**: More normally distributed, suitable for statistical tests
-- **Performance**: Faster matrix operations (sum instead of product)
+- **Additive**: `log(P2/P0) = log(P2/P1) + log(P1/P0)` — cumulative returns are sums
+- **Stability**: Better for long time series and extreme values
+- **Statistical**: More normally distributed, suitable for statistical tests
 
 ### Where Log Returns Are Used
 | Component | Data Type | Notes |
@@ -93,294 +74,113 @@ The library depends on several key packages:
 | `OptimizationResult.best_strategy_returns` | Log returns series | Signal * log_return |
 
 ### Conversion Formulas
-When displaying to users or creating reports, convert to simple returns:
-
 ```python
 import numpy as np
-
-# Single log return to simple return
-simple_return = np.exp(log_return) - 1
-
-# Total return from sum of log returns
-total_log = np.sum(log_returns)
-total_simple = np.exp(total_log) - 1
-
-# Cumulative returns (equity curve)
-cumulative_log = np.cumsum(log_returns)
-cumulative_simple = np.exp(cumulative_log) - 1
-
-# Max drawdown (calculate in log space, then convert)
-running_max_log = np.maximum.accumulate(cumulative_log)
-drawdown_log = running_max_log - cumulative_log
-max_drawdown_log = np.max(drawdown_log)
-max_drawdown_simple = 1 - np.exp(-max_drawdown_log)
+simple_return = np.exp(log_return) - 1                    # single
+total_simple = np.exp(np.sum(log_returns)) - 1            # total
+cumulative_simple = np.exp(np.cumsum(log_returns)) - 1    # equity curve
+# Max drawdown
+running_max = np.maximum.accumulate(np.cumsum(log_returns))
+max_dd_simple = 1 - np.exp(-np.max(running_max - np.cumsum(log_returns)))
 ```
 
-### Common Mistakes to Avoid
-1. **DON'T** call `pct_change()` on cumulative log returns - they're already returns
-2. **DON'T** treat `total_return` as a percentage directly - it's a log return
-3. **DON'T** divide cumulative returns to get drawdown - use the log space formula
-4. **DON'T** multiply log returns by 100 for display - convert first with `exp(x) - 1`
+### Common Mistakes
+1. DON'T `pct_change()` on cumulative log returns — they're already returns
+2. DON'T treat `total_return` as percentage — it's a log return
+3. DON'T divide cumulative returns for drawdown — use log space formula
+4. DON'T multiply log returns by 100 — convert first with `exp(x) - 1`
 
-### Strategy Signal Generation
-Strategies receive price-space data via `ohlc_data.to_price_space()` for signal generation (indicators like RSI, MA need actual prices), but the backtester uses log returns for P&L calculation.
+Strategies receive price-space data via `ohlc_data.to_price_space()` for signal generation, but the backtester uses log returns for P&L.
 
+## Naming Conventions
 
-## Complete Project File Structure
+| Entity | Pattern | Example |
+|--------|---------|---------|
+| Strategy class | `PascalCaseStrategy` | `RSIRangeStrategy` |
+| Strategy file | `{name}_strategy.py` | `rsi_range_strategy.py` |
+| Strategy directory | `snake_case` | `cvx_rsi_range` |
+| Result type | `PascalCaseResult` | `BacktestResult` |
+| Config dataclass | `PascalCaseConfig` | `OptimizationLayerConfig` |
+| Validation layer | `{Concept}Layer` | `PermutationLayer` |
+| Chart method | `create_{chart_type}` | `create_equity_curve` |
+| Report generator | `{Type}Generator` | `StrategyGenerator` |
+| Test class | `Test{Component}` | `TestBacktester` |
 
-**IMPORTANT: Keep this section updated whenever files are added, removed, or moved.**
-**Last Updated: 2026-01-17**
+## Commit Guidelines
+
+Conventional-commit style: `<type>[scope]: <description>`
+Types: `feat`, `fix`, `docs`, `chore`, `perf`, `refactor`, `test`
+Scopes: `core`, `validation`, `visualization`, `analysis`, `simulation`, `strategies`, `cache`, `tests`
+
+## General Rules
+
+- Maintain code modularity. Keep code concise.
+- Read pertinent rules before coding. Read necessary docs and files before implementation.
+- Look after warnings/errors before assuming completion. Search for statistical errors in test logs.
+- Fix errors properly — no capping, no swallowing errors without throwing.
+- Imports at top of file, not inside functions. No functions inside functions.
+- No conditional imports — always assume libs are installed.
+- Before implementing, check the right files first.
+- Use `OHLCData` from `preprocessing.py` everywhere for bars.
+- No function wrappers. No relative imports.
+- Don't simplify complex statistical implementations to bypass errors — ask me.
+- No backward compatibility functions. No dicts — return typed objects. No `typing.Any` for interfaces.
+- `Optional[Type]` for parameters defaulting to `None`.
+- Ask me about doubts, statistical problems, or documentation errors before coding.
+
+## Persistent Caching Rules
+
+- Implemented for computation-heavy phases (Phase 2, 4, 5, Monkey Test).
+- Fingerprint: strategy_class + param_grid + data_metadata + config_hash.
+- Data metadata: symbol, timeframe, start_date, end_date, n_rows (NOT actual OHLCV).
+- Hybrid storage: `.pkl` for speed, `.json` for inspection.
+- Optional via `enable_persistent_cache` in TesterCore.
+
+## Testing Rules
+
+- Activate venv first. Include tests in `/tests`.
+- Strict: expect errors for real problems, don't rely on warnings.
+- Avoid obvious mocked data testing. Prioritize critical errors over type issues.
+- Verify test problems aren't bugs in main code — ask me if unsure.
+- Keep iterating until all tests pass or a code issue is found.
+
+## File Structure
+
+**Keep updated. Last Updated: 2026-01-17**
 
 ```
 tfactory/
-├── CLAUDE.md                           # This guidance file (keep updated!)
-├── README.md                           # Project documentation
-├── requirements.txt                    # Python dependencies
-├── pytest.ini                          # Test configuration
-├── config.json                         # Application configuration
-│
-├── cache/                              # Persistent validation result caching
-│   └── tools/                          # Cache management CLI tools
-│       ├── cache_inspector.py          # Interactive cache exploration
-│       ├── cache_cleaner.py            # Cache cleanup and maintenance
-│       └── README.md                   # Tools documentation
-├── test_cache/                         # Test data cache
-├── test_outputs/                       # Generated test reports and screenshots
-│
-├── strategies/                         # Custom strategy implementations
-│   ├── cvx_rsi_range/                  # CVX RSI Range strategy
-│   │   ├── strategy/                   # Strategy implementation
-│   │   ├── config/                     # Strategy configuration
-│   │   └── reports/                    # Generated reports
-│   ├── momentum_breakout/              # Momentum Breakout strategy
-│   └── simple_ma_crossover.py          # Simple MA crossover strategy
-│
-├── src/                                # Main source code
-│   ├── __init__.py
+├── CLAUDE.md
+├── src/
 │   ├── preprocessing.py                # OHLCData class, log returns
-│   ├── logger_instance.py              # Logging configuration
-│   ├── validation_logger.py            # Validation-specific logging
-│   ├── progress_tracker.py             # Progress tracking utilities
-│   │
-│   ├── core/                           # Core trading library
-│   │   ├── __init__.py
-│   │   ├── data_fetcher.py             # Multi-source market data acquisition
+│   ├── logger_instance.py / validation_logger.py / progress_tracker.py
+│   ├── core/
 │   │   ├── backtest.py                 # Matrix-based backtesting engine
 │   │   ├── strategies.py               # Strategy framework (base class)
-│   │   ├── tester.py                   # Legacy TesterCore (see validation/)
 │   │   ├── metrics.py                  # LSM performance metrics
-│   │   ├── position_sizing.py          # Ralph Vince LSM with GPU acceleration
+│   │   ├── position_sizing.py          # Ralph Vince LSM
 │   │   ├── optimization.py             # Vectorized parameter optimization
-│   │   ├── hybrid_bayesian_optimizer.py # Bayesian + VectorBT optimizer
-│   │   │
-│   │   ├── cache/                      # Persistent result caching
-│   │   │   ├── __init__.py
-│   │   │   ├── strategy_cache.py       # Main caching engine
-│   │   │   ├── fingerprint.py          # Strategy fingerprinting
-│   │   │   ├── serialization.py        # Pickle + JSON serialization
-│   │   │   └── cache_manager.py        # Cache lifecycle management
-│   │   │
-│   │   ├── result_types/               # Typed result objects
-│   │   │   ├── __init__.py
-│   │   │   ├── backtest_results.py
-│   │   │   ├── metrics_results.py
-│   │   │   ├── optimization_results.py
-│   │   │   ├── position_sizing_results.py
-│   │   │   ├── tester_results.py
-│   │   │   └── matrix_backtest_cache.py # Matrix backtest caching
-│   │   │
-│   │   └── validation/                 # Modular 5-layer validation system
-│   │       ├── __init__.py             # ValidationOrchestrator export
+│   │   ├── hybrid_bayesian_optimizer.py
+│   │   ├── data_fetcher.py / tester.py
+│   │   ├── cache/                      # strategy_cache, fingerprint, serialization, cache_manager
+│   │   ├── result_types/               # backtest, metrics, optimization, position_sizing, tester results
+│   │   └── validation/
 │   │       ├── orchestrator.py         # Main validation orchestrator
-│   │       ├── base/
-│   │       │   ├── __init__.py
-│   │       │   ├── layer_base.py       # Abstract validation layer
-│   │       │   ├── execution_context.py # Shared execution context
-│   │       │   └── config_classes.py   # Layer configuration dataclasses
-│   │       └── layers/
-│   │           ├── __init__.py
-│   │           ├── optimization_layer.py     # Layer 1: In-sample optimization
-│   │           ├── permutation_layer.py      # Layer 2: Permutation test
-│   │           ├── walk_forward_layer.py     # Layer 3: Walk-forward testing
-│   │           ├── wf_permutation_layer.py   # Layer 4: WF permutation
-│   │           ├── position_sizing_layer.py  # Layer 5: Position sizing
-│   │           └── monkey_test_layer.py      # Optional: Monkey test
-│   │
-│   ├── analysis/                       # HMM regime detection & market analysis
-│   │   ├── __init__.py
-│   │   ├── regime_detection.py         # HMM-based regime identification
-│   │   ├── features.py                 # OHLCV feature engineering
-│   │   ├── persistence_analysis.py     # Regime transition analysis
-│   │   ├── seasonality_analysis.py     # Seasonal pattern detection
-│   │   ├── statistical_validation.py   # Statistical validation integration
-│   │   └── cross_timeframe.py          # Multi-timeframe analysis
-│   │
-│   ├── simulation/                     # Statistical simulation framework
-│   │   ├── __init__.py
-│   │   ├── bootstrap_engine.py         # Bootstrap testing with autocorr detection
-│   │   ├── monte_carlo_engine.py       # Monte Carlo simulation
-│   │   ├── romano_wolf.py              # Romano-Wolf FWER control
-│   │   ├── westfall_young.py           # Westfall-Young procedure
-│   │   ├── multiple_testing.py         # Multiple testing controller
-│   │   ├── hypothesis_families.py      # Pre-defined hypothesis families
-│   │   ├── statistical_tests.py        # Core statistical tests
-│   │   ├── confidence_intervals.py     # CI methods (percentile, BC, BCa)
-│   │   ├── autocorr_detection.py       # Autocorrelation detection
-│   │   └── advanced_optimization.py    # GPU acceleration
-│   │
-│   ├── visualization/                  # Interactive visualization & reporting
-│   │   ├── __init__.py
-│   │   ├── core/
-│   │   │   ├── __init__.py
-│   │   │   ├── chart_factory.py        # Plotly chart creation
-│   │   │   └── export_utils.py         # PNG/PDF export utilities
-│   │   ├── charts/
-│   │   │   ├── __init__.py
-│   │   │   ├── metrics_charts.py       # Performance metric charts
-│   │   │   ├── regime_charts.py        # Regime analysis charts
-│   │   │   └── validation_charts.py    # Validation result charts
-│   │   ├── generators/
-│   │   │   ├── __init__.py
-│   │   │   ├── base_generator.py       # Base Jinja2 generator
-│   │   │   ├── strategy_generator.py   # Strategy reports
-│   │   │   ├── regime_generator.py     # Regime reports
-│   │   │   ├── validation_generator.py # Validation reports
-│   │   │   ├── comparison_generator.py # Multi-strategy comparison
-│   │   │   ├── progressive_generator.py # Progressive validation reports
-│   │   │   └── phase_generators/       # Phase-specific generators
-│   │   │       ├── __init__.py
-│   │   │       ├── base_phase_generator.py
-│   │   │       └── optimization_report_generator.py
-│   │   ├── templates/
-│   │   │   ├── base.html
-│   │   │   ├── strategy_report.html
-│   │   │   ├── validation_report.html
-│   │   │   ├── progressive_validation.html
-│   │   │   ├── regime_analysis.html
-│   │   │   ├── custom_demo.html
-│   │   │   └── phase_reports/          # Phase-specific templates
-│   │   ├── static/css/
-│   │   │   └── trading.css
-│   │   └── reports/
-│   │       └── __init__.py
-│   │
-│   └── scripts/                        # Production analysis scripts
-│       ├── strategy_validation_analysis.py   # Single strategy validation
-│       └── strategy_comparison_analysis.py   # Multi-strategy comparison
-│
-├── examples/                           # Usage examples (organized by phase)
-│   ├── phase2_lsm_validation.py
-│   ├── phase3_usage_example.py
-│   ├── phase3_position_sizing_validation.py
-│   ├── phase4_optimization_example.py
-│   ├── phase4_validation_comprehensive_example.py
-│   ├── phase5_enhanced_validation.py
-│   ├── phase5_robustness_validation.py
-│   ├── phase6_1_bootstrap_example.py
-│   ├── phase6_2_romano_wolf_example.py
-│   ├── phase7_1_simple_test.py
-│   ├── phase7_1_statn_example.py
-│   ├── phase7_2_simple_test.py
-│   ├── phase7_2_statistical_validation.py
-│   ├── phase7_3_simple_test.py
-│   ├── phase7_3_comprehensive_seasonality.py
-│   ├── integrated_analysis_example.py
-│   ├── regime_hmm_integrated_strategy.py
-│   └── cross_timeframe_example.py
-│
-├── tests/
-│   ├── integration/
-│   │   ├── test_bootstrap_statistical_validation.py
-│   │   ├── test_comprehensive_robustness_pipeline.py
-│   │   ├── test_comprehensive_visualization_with_real_data.py
-│   │   ├── test_hmm_regime_statistical_integration.py
-│   │   ├── test_integrated_analysis_workflow.py
-│   │   ├── test_lsm_position_sizing_validation.py
-│   │   ├── test_persistent_cache_integration.py
-│   │   ├── test_regime_analysis_template.py
-│   │   └── test_romano_wolf_fwer_control.py
-│   └── unit/
-│       ├── test_advanced_methods.py
-│       ├── test_backtest.py
-│       ├── test_cache_fingerprint.py
-│       ├── test_cache_serialization.py
-│       ├── test_data_fetcher.py
-│       ├── test_metrics_lsm.py
-│       ├── test_optimization.py
-│       ├── test_position_sizing.py
-│       ├── test_preprocessing.py
-│       ├── test_simulation.py
-│       ├── test_strategies.py
-│       └── test_tester_core.py
-│
-├── docs/                               # Documentation
-│   ├── project-overview.mdc            # Core architecture overview
-│   ├── development-phases.mdc          # Phase 1-7 implementation status
-│   ├── general.mdc                     # Coding guidelines
-│   ├── project-structure.mdc           # Project structure (this section)
-│   ├── data-and-preprocessing.mdc
-│   ├── backtesting-and-metrics.mdc
-│   ├── position-sizing.mdc
-│   ├── validation-and-testing.mdc
-│   ├── hmm-regime-detection.mdc
-│   ├── visualization-module-implementation-plan.md
-│   ├── persistent-caching-implementation-plan.md
-│   ├── tester-modularization-implementation-plan.md
-│   ├── hybrid-vectorbt-bayesian-optimization.md
-│   ├── matrix-backtesting-refactor.md
-│   └── MINIMUM_SAMPLE_SIZE_VALIDATIONS.md
-│
-└── research/                           # Research notes and analysis
-    ├── phase7-dev-plan.mdc             # HMM regime detection plan
-    ├── analysis-module-review.mdc      # Statistical test review
-    ├── vectorization-implementation-plan-updated.md
-    └── EDGE-bid-ask-spread-estimator.mdc
+│   │       ├── base/                   # layer_base, execution_context, config_classes
+│   │       └── layers/                 # optimization, permutation, walk_forward, wf_permutation, position_sizing, monkey_test
+│   ├── analysis/                       # regime_detection, features, persistence, seasonality, statistical_validation, cross_timeframe
+│   ├── simulation/                     # bootstrap, monte_carlo, romano_wolf, westfall_young, multiple_testing, statistical_tests, confidence_intervals
+│   ├── visualization/
+│   │   ├── core/                       # chart_factory, export_utils
+│   │   ├── charts/                     # metrics, regime, validation charts
+│   │   ├── generators/                 # base, strategy, regime, validation, comparison, progressive + phase_generators/
+│   │   ├── templates/                  # HTML templates
+│   │   └── static/css/
+│   └── scripts/                        # strategy_validation_analysis, strategy_comparison_analysis
+├── strategies/                         # Custom strategy implementations (cvx_rsi_range, momentum_breakout, etc.)
+├── examples/                           # Usage examples (phase2-7, integrated, regime, cross_timeframe)
+├── tests/                              # unit/ and integration/
+├── cache/tools/                        # cache_inspector, cache_cleaner
+├── docs/                               # .mdc and .md documentation files
+└── research/                           # Research notes
 ```
-
-**File Maintenance Rules:**
-- Always update this structure when adding/removing/moving files
-- Include brief descriptions for new modules
-- Mark deprecated files for removal
-- Keep examples organized by phase/complexity
-
-## General rules
-Maintain code modularity
-Make code consise.
-Read the pertinent rules before coding.
-Look after waringns and errors before assume completation of the implemented code.
-Search for statistical errors if present in the logs of any test executed.
-Look after strange values in the logs.
-Let my know your doubts before coding, ask my for statistical problems or errors in the documentation. 
-When an error occurs try to actually fix it, not just log or handle the error only.
-i do not like the capping and error handling without throwing an error, this are horrible fixes.
-Code imports should be at the top of the file, not inside any function.
-Do not define functions inside others functions
-do not code conditionals over imports, if you have to use a lib, always assume it is installed.
-Before implementing a function make sure of looking at the right files if not implemented, if not think about where does make sense to implementa that function.
-Everywhere when we use bars we should use the @preprocessing.py definition of OHLCData.
-Avoid functions wrapper. Keep the code shortest possible.
-Do not use relative imports.
-Do not simplify complex statistical implementation to pass over errors, if you find a complex error needing for bigger changes ask me.
-Do not maintain or create functions for backward compatibility.
-Do not return dicts, return objects with clear interfaces instead.
-Do not use typing Any for an interface
-Before any implementation make sure of readiung the necessary documentation and files.
-
-## Persistent Caching Rules
-Persistent caching implemented for computation-heavy phases (Phase 2, 4, 5, Monkey Test).
-Strategy fingerprinting based on: strategy_class + param_grid + data_metadata + config_hash.
-Data metadata includes: symbol, timeframe, start_date, end_date, n_rows (NOT actual OHLCV data).
-Hybrid storage: .pkl files for fast loading, .json files for human inspection.
-Optional integration via enable_persistent_cache parameter in TesterCore.
-Cache phases that require permutations/genetic algorithms, skip fast phases.
-When defining optional parameters as None, do it defining the type as Optional[Type].
-
-Testing:
-  For running tests you need to activate the venv enviroment first.
-  Should be strict, do not rely in warning, expect errors for real problems.
-  Avoid obvious testing of mocked data.
-  Prioritize the critical errors, not the ones related to types. If types tests are possible could be needed to add more typed interfaces over functions returns.
-  Make sure the problems on new test are not related to error in the main code or aspects to improve.
-  In case of finding some issue or area of improvement in the code, ask me for each particular case.
-  Do not stop making changes in the new tests until all test passes or some issue was founded in the actual code.
-  Include tests in the /tests folder.

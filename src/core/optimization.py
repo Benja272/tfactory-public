@@ -3,8 +3,11 @@ Strategy Optimization Module
 
 This module provides tools for optimizing the parameters of trading strategies.
 """
+import os
+import time
 from abc import ABC, abstractmethod
-from typing import Dict, Any, List, Type, Union
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from typing import Dict, Any, List, Optional, Type, Union
 import pandas as pd
 import numpy as np
 from itertools import product
@@ -14,9 +17,40 @@ from .backtest import Backtester
 from .metrics import calculate_performance_metrics, compute_lsm_metrics, simulate_equity_curve
 from .position_sizing import vince_drawdown_risk  # Phase 1 integration
 from ..preprocessing import OHLCData, create_ohlc_data
-from .result_types.optimization_results import OptimizationResult
+from .result_types.optimization_results import OptimizationResult, OptimizationTimings
 from ..preprocessing import MetricType
 from ..logger_instance import validation_logger
+
+# Absolute floor for minimum trades — with fewer trades, mean/std ratio
+# becomes unstable and produces inflated Sharpe values.
+MIN_TRADES_FOR_SHARPE = 5
+
+# Adaptive scaling: minimum trades per year of data. For a 2-year in-sample
+# period this yields 20 trades minimum (~1 trade per 26 trading days).
+MIN_TRADES_PER_YEAR = 10
+
+
+def compute_adaptive_min_trades(data: OHLCData) -> int:
+    """
+    Compute adaptive minimum trades threshold scaled by data period length.
+
+    Uses MIN_TRADES_PER_YEAR × years, floored at MIN_TRADES_FOR_SHARPE.
+    Ensures strategies have enough trades relative to the data period for
+    reliable metric calculation.
+
+    Args:
+        data: OHLCData with DatetimeIndex
+
+    Returns:
+        Minimum trades threshold (integer, at least MIN_TRADES_FOR_SHARPE)
+    """
+    index = data.data.index
+    if len(index) < 2:
+        return MIN_TRADES_FOR_SHARPE
+    date_range_days = (index[-1] - index[0]).days
+    years = date_range_days / 365.25
+    adaptive = int(np.ceil(MIN_TRADES_PER_YEAR * years))
+    return max(MIN_TRADES_FOR_SHARPE, adaptive)
 
 
 class BaseOptimizer(ABC):
@@ -45,6 +79,8 @@ class BaseOptimizer(ABC):
             random_state: Random seed for reproducibility
         """
             
+        if not (isinstance(strategy_class, type) and issubclass(strategy_class, Strategy)):
+            raise TypeError(f"{strategy_class} must be a subclass of Strategy")
         self.strategy_class = strategy_class
         self.backtester = backtester
         self.objective_metric = objective_metric
@@ -143,9 +179,10 @@ class StrategyOptimizer(BaseOptimizer):
             random_state: Random seed for reproducibility
         """
         super().__init__(strategy_class, backtester, objective_metric, random_state)
-        
+
         self.param_grid = param_grid
-        
+        self.verbose = True  # Controls per-param debug output; suppressed during batch runs
+
         # GPU acceleration parameters
         self.gpu_batch_size = gpu_batch_size
         self.gpu_memory_gb = gpu_memory_gb
@@ -198,18 +235,27 @@ class StrategyOptimizer(BaseOptimizer):
         """
         # Try to use vectorized batch processing first
         try:
-            # Create a temporary strategy instance for batch processing
-            temp_strategy = self.strategy_class(param_combinations[0] if param_combinations else {})
-            
+            # Find first valid param set to create temp strategy instance
+            temp_strategy = None
+            for params in param_combinations:
+                try:
+                    temp_strategy = self.strategy_class(params)
+                    break
+                except (ValueError, TypeError):
+                    continue
+
+            if temp_strategy is None:
+                raise ValueError("All parameter combinations failed strategy validation")
+
             # Use the strategy's vectorized batch method for optimal performance
             signals_list = temp_strategy.generate_signals_batch(data, param_combinations)
-            
+
             validation_logger.log_operation(f"Used vectorized signal generation for {len(param_combinations)} parameter sets")
             return signals_list
-            
+
         except Exception as e:
-            print(f"⚠️  Vectorized signal generation failed ({e}), falling back to sequential processing...")
-            raise e
+            validation_logger.log_operation(f"Vectorized signal generation failed: {e}")
+            raise
     
     def _run_batch_backtests(self, signals_df: pd.DataFrame, data: OHLCData) -> List[np.ndarray]:
         """
@@ -245,7 +291,7 @@ class StrategyOptimizer(BaseOptimizer):
         return trade_returns_list
     
     def _run_batch_optimization(
-        self, 
+        self,
         param_combinations: List[Dict[str, Any]],
         metrics_to_calculate: List[MetricType],
         objective_metric: MetricType,
@@ -254,7 +300,8 @@ class StrategyOptimizer(BaseOptimizer):
         error: float,
         periods_per_year: int,
         ruin_threshold: float,
-        data: OHLCData
+        data: OHLCData,
+        min_trades_for_metric: int = 0
     ) -> OptimizationResult:
         """
         Run optimization using vectorized batch processing for improved performance.
@@ -276,18 +323,23 @@ class StrategyOptimizer(BaseOptimizer):
         Returns:
             GridSearchResult with optimization results
         """
+        t_start = time.perf_counter()
+
         # Step 1: Batch signal generation (vectorized when possible)
         all_signals = self._generate_signals_batch(param_combinations, data)
-        
+        t_signals = time.perf_counter()
+
         # Step 2: Batch backtesting
         all_trade_returns = self._run_batch_backtests(all_signals, data)
-        
+        t_backtest = time.perf_counter()
+
         # Step 3: Batch position sizing and metrics (the big speedup from Phase 1!)
         if use_permutations and any(len(tr) > 0 for tr in all_trade_returns):
             # Use vectorized vince_drawdown_risk for massive speedup
             non_empty_returns = [tr for tr in all_trade_returns if len(tr) > 0]
             if non_empty_returns:
-                print(f"🎮 Using GPU-accelerated position sizing for {len(non_empty_returns)} valid strategy results...")
+                if self.verbose:
+                    print(f"🎮 Using GPU-accelerated position sizing for {len(non_empty_returns)} valid strategy results...")
                 vince_results = vince_drawdown_risk(
                     non_empty_returns,
                     confidence=confidence,
@@ -297,7 +349,8 @@ class StrategyOptimizer(BaseOptimizer):
                     gpu_batch_size=self.gpu_batch_size,
                     gpu_memory_gb=self.gpu_memory_gb
                 )
-        
+        t_position = time.perf_counter()
+
         # Step 4: Assemble results
         results = []
         best_signals = None
@@ -306,6 +359,7 @@ class StrategyOptimizer(BaseOptimizer):
         
         # Statistics tracking
         no_trades_count = 0
+        insufficient_trades_count = 0
         total_params = len(param_combinations)
         
         for i, params in enumerate(param_combinations):
@@ -314,11 +368,12 @@ class StrategyOptimizer(BaseOptimizer):
             if len(trade_returns_array) == 0:
                 # No trades generated
                 no_trades_count += 1
-                print(f"   ⚠️  Parameter set {i+1}: No trades generated with params {params}")
+                if self.verbose:
+                    print(f"   ⚠️  Parameter set {i+1}: No trades generated with params {params}")
                 metrics_dict = {
-                    'romad': -np.inf, 
-                    'total_return': -np.inf, 
-                    'sharpe_ratio': -np.inf, 
+                    'romad': -np.inf,
+                    'total_return': -np.inf,
+                    'sharpe_ratio': -np.inf,
                     'n_trades': 0
                 }
             else:
@@ -329,20 +384,39 @@ class StrategyOptimizer(BaseOptimizer):
                     # Calculate additional metrics for compatibility
                     f_optimization = 1.0
                     largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
-                    
+
+                    # Sharpe ratio: require minimum trades to avoid inflated values
+                    # from low-trade-count permutations (e.g., 1-3 trades producing Sharpe > 100)
+                    n_trades = len(trade_returns_array)
+                    if n_trades >= max(2, min_trades_for_metric):
+                        std = np.std(trade_returns_array, ddof=1)
+                        sharpe = float(np.mean(trade_returns_array) / std) if std > 0 else 0.0
+                    else:
+                        insufficient_trades_count += 1
+                        sharpe = -np.inf
+
                     # Build metrics dictionary using vince results
                     metrics_dict = {
                         'f_fraction': f_optimization,
                         'largest_log_loss': largest_log_loss,
-                        'n_trades': len(trade_returns_array),
+                        'n_trades': n_trades,
                         'max_drawdown': vince_result.max_dd,
                         'romad': vince_result.rrr if not np.isnan(vince_result.rrr) else -np.inf,
                         'car': vince_result.car,
                         'total_return': np.exp(np.sum(trade_returns_array)) - 1,
-                        'sharpe_ratio': np.mean(trade_returns_array) / np.std(trade_returns_array) if np.std(trade_returns_array) > 0 else 0
+                        'sharpe_ratio': sharpe
                     }
                 else:
                     # Calculate only specified metrics (non-permutation mode)
+                    n_trades = len(trade_returns_array)
+                    if n_trades < max(2, min_trades_for_metric):
+                        insufficient_trades_count += 1
+                        base_metrics = {mt.value: -np.inf for mt in metrics_to_calculate}
+                        base_metrics['n_trades'] = n_trades
+                        metrics_dict = base_metrics
+                        results.append({'params': params, **metrics_dict})
+                        continue
+
                     base_metrics = {}
                     for metric_type in metrics_to_calculate:
                         try:
@@ -350,21 +424,25 @@ class StrategyOptimizer(BaseOptimizer):
                                 trade_returns_array, metric_type, 'log'
                             )
                             # Debug logging for all metric values (especially Sharpe ratios)
-                            if metric_type.value == 'sharpe_ratio':
+                            if self.verbose and metric_type.value == 'sharpe_ratio':
                                 print(f"   📊 Param {i+1}: Sharpe = {metric_value:.6f}, trades = {len(trade_returns_array)}")
                                 print(f"       Returns: mean={np.mean(trade_returns_array):.6f}, std={np.std(trade_returns_array):.6f}")
                                 if len(trade_returns_array) <= 5:  # Show actual returns for small arrays
                                     print(f"       Actual returns: {trade_returns_array}")
-                            
-                            # Debug logging for NaN values
+
+                            # Replace NaN with -inf for consistency with no-trades case
                             if np.isnan(metric_value):
-                                print(f"   🐛 DEBUG: NaN detected for {metric_type.value}")
-                                print(f"       Trade returns: {trade_returns_array}")
-                                print(f"       Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}")
-                                print(f"       Length: {len(trade_returns_array)}")
+                                if self.verbose:
+                                    print(f"   🐛 DEBUG: NaN detected for {metric_type.value}, replacing with -inf")
+                                    print(f"       Trade returns: {trade_returns_array}")
+                                    print(f"       Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}")
+                                    print(f"       Length: {len(trade_returns_array)}")
+                                validation_logger.log_operation(f"NaN metric {metric_type.value} replaced with -inf for param set {i}")
+                                metric_value = -np.inf
                             base_metrics[metric_type.value] = metric_value
                         except Exception as e:
-                            print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
+                            if self.verbose:
+                                print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
                             base_metrics[metric_type.value] = -np.inf
                     
                     base_metrics['n_trades'] = len(trade_returns_array)
@@ -387,11 +465,23 @@ class StrategyOptimizer(BaseOptimizer):
         # Log statistical summary
         successful_params = total_params - no_trades_count
         success_rate = (successful_params / total_params) * 100 if total_params > 0 else 0
-        
-        print(f"\n📊 Parameter Set Statistics:")
-        print(f"   Total parameter combinations tested: {total_params}")
-        print(f"   ✅ Generated trades: {successful_params} ({success_rate:.1f}%)")
-        print(f"   ⚠️  No trades generated: {no_trades_count} ({100-success_rate:.1f}%)")
+
+        validation_logger.log_progress(
+            f"Parameter stats: {successful_params}/{total_params} generated trades ({success_rate:.1f}%), "
+            f"{no_trades_count} no trades ({100-success_rate:.1f}%)"
+        )
+        if insufficient_trades_count > 0:
+            validation_logger.log_progress(
+                f"Sharpe filter: {insufficient_trades_count}/{total_params} param sets had fewer than "
+                f"{min_trades_for_metric} trades (min_trades_for_metric) — metric set to -inf"
+            )
+        if self.verbose:
+            print(f"\n📊 Parameter Set Statistics:")
+            print(f"   Total parameter combinations tested: {total_params}")
+            print(f"   ✅ Generated trades: {successful_params} ({success_rate:.1f}%)")
+            print(f"   ⚠️  No trades generated: {no_trades_count} ({100-success_rate:.1f}%)")
+            if insufficient_trades_count > 0:
+                print(f"   🔻 Insufficient trades for Sharpe (<{min_trades_for_metric}): {insufficient_trades_count}")
         
         # Assemble final result
         if not results:
@@ -400,7 +490,7 @@ class StrategyOptimizer(BaseOptimizer):
                 best_metric_value=-np.inf,
                 best_signals=None,
                 best_backtest_result=None,
-                best_log_returns=None,
+                best_strategy_returns=None,
                 optimization_success=False,
                 n_evaluations=0,
                 objective_metric=objective_metric.value,
@@ -411,16 +501,38 @@ class StrategyOptimizer(BaseOptimizer):
         best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
         
         # Debug logging for final best result
-        print(f"   🔍 DEBUG: Best result analysis:")
-        print(f"       Objective metric ({objective_metric.value}): {best_result[objective_metric.value]}")
-        if 'sharpe_ratio' in best_result:
-            print(f"       Best Sharpe ratio: {best_result['sharpe_ratio']}")
-        print(f"       Best params: {best_result['params']}")
+        if self.verbose:
+            print(f"   🔍 DEBUG: Best result analysis:")
+            print(f"       Objective metric ({objective_metric.value}): {best_result[objective_metric.value]}")
+            if 'sharpe_ratio' in best_result:
+                print(f"       Best Sharpe ratio: {best_result['sharpe_ratio']}")
+            print(f"       Best params: {best_result['params']}")
         
         # Get strategy returns directly from the best backtest (reuse calculated returns)
         log_returns = data.compute_log_returns()
-        best_strategy_returns = best_signals * log_returns  # Pre-filtered strategy returns
-        
+        if best_signals is not None:
+            best_strategy_returns = best_signals * log_returns
+        else:
+            best_strategy_returns = None
+
+        t_metrics = time.perf_counter()
+
+        # Build timing breakdown
+        timings = OptimizationTimings(
+            signal_generation_s=t_signals - t_start,
+            backtesting_s=t_backtest - t_signals,
+            trade_extraction_s=0.0,  # Included in backtesting time
+            metrics_calculation_s=t_metrics - t_position,
+            position_sizing_s=t_position - t_backtest,
+            total_s=t_metrics - t_start,
+        )
+        validation_logger.log_progress(
+            f"Optimization completed in {timings.total_s:.2f}s — "
+            f"bottleneck: {timings.bottleneck} ({timings.bottleneck_pct:.0f}%)"
+        )
+        if self.verbose:
+            print(f"\n{timings.summary(n_params=total_params, n_bars=len(data.data))}")
+
         return OptimizationResult(
             best_params=best_result['params'],
             best_metric_value=float(best_result[objective_metric.value]),
@@ -431,18 +543,21 @@ class StrategyOptimizer(BaseOptimizer):
             n_evaluations=len(results),
             objective_metric=objective_metric.value,
             error=None,
-            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True)
+            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
+            timings=timings,
+            n_filtered_by_min_trades=insufficient_trades_count,
         )
 
     def optimize(
         self,
         data: OHLCData,
-        metrics_to_calculate: List[MetricType] = [MetricType.SHARPE_RATIO],
+        metrics_to_calculate: Optional[List[MetricType]] = None,
         use_permutations: bool = False,
         confidence: float = 0.95,
         error: float = 0.01,
         periods_per_year: int = 365,
-        ruin_threshold: float = 0.5
+        ruin_threshold: float = 0.5,
+        min_trades_for_metric: int = 0
     ) -> OptimizationResult:
         """
         Optimize strategy parameters on the given data using grid search.
@@ -455,15 +570,38 @@ class StrategyOptimizer(BaseOptimizer):
             error: Error margin for Monte Carlo simulation
             periods_per_year: Number of periods per year for annualization
             ruin_threshold: Ruin threshold for vince_drawdown_risk
+            min_trades_for_metric: Minimum trade count for reliable metric calculation.
+                Parameter sets with fewer trades get -inf. Used during permutation testing
+                to filter out low-trade strategies that produce inflated Sharpe ratios.
 
         Returns:
             OptimizationResult: Results containing the best parameters and performance metrics
         """
+        if metrics_to_calculate is None:
+            metrics_to_calculate = [MetricType.SHARPE_RATIO]
+
+        # Ensure objective metric is always calculated
+        if self.objective_metric not in metrics_to_calculate:
+            metrics_to_calculate = [self.objective_metric] + metrics_to_calculate
+
         # Ensure data is in price space for strategy compatibility
         data = data.to_price_space() if data.is_log_space else data
-        
+
         param_combinations = self._generate_param_combinations(self.param_grid)
-        
+
+        if not param_combinations:
+            return OptimizationResult(
+                best_params={},
+                best_metric_value=-np.inf,
+                best_signals=None,
+                best_backtest_result=None,
+                best_strategy_returns=None,
+                optimization_success=False,
+                n_evaluations=0,
+                objective_metric=self.objective_metric.value,
+                error="Empty parameter grid"
+            )
+
         if use_permutations:
             validation_logger.log_decision("metrics", "permutation-based", f"confidence={confidence:.0%}")
         else:
@@ -475,50 +613,80 @@ class StrategyOptimizer(BaseOptimizer):
         return self._run_batch_optimization(
             param_combinations, metrics_to_calculate, self.objective_metric,
             use_permutations, confidence, error, periods_per_year, ruin_threshold,
-            data
+            data, min_trades_for_metric
         )
     
     def optimize_multiple(self, datasets: List[OHLCData], **kwargs) -> List[OptimizationResult]:
         """
         Optimized batch processing for multiple datasets (e.g., permutation testing).
-        
+
         Overrides the base class to provide intelligent batch processing for grid search.
         Uses chunking and parallel processing when beneficial.
-        
+        Automatically suppresses per-param verbose output during batch runs.
+
         Args:
             datasets: List of OHLC datasets to optimize on
             **kwargs: Additional arguments passed to optimize()
-            
+
         Returns:
             List of OptimizationResult objects, one per dataset
         """
         n_datasets = len(datasets)
         param_combinations = self._generate_param_combinations(self.param_grid)
         n_combinations = len(param_combinations)
-        
-        # Determine processing strategy based on total workload
-        total_optimizations = n_datasets * n_combinations
-        
-        if total_optimizations > 10000:  # Large workload: use chunked processing
-            validation_logger.log_decision(
-                "batch_processing", "chunked", 
-                f"{n_datasets} datasets × {n_combinations} parameters = {total_optimizations:,} total optimizations"
+
+        # Suppress per-param verbose output during batch runs
+        original_verbose = self.verbose
+        self.verbose = False
+        # Also suppress strategy-level verbose output
+        setattr(self.strategy_class, '_batch_verbose', False)
+
+        try:
+            # Determine processing strategy based on total workload
+            total_optimizations = n_datasets * n_combinations
+
+            if total_optimizations > 10000:  # Large workload: use chunked processing
+                validation_logger.log_decision(
+                    "batch_processing", "chunked",
+                    f"{n_datasets} datasets × {n_combinations} parameters = {total_optimizations:,} total optimizations"
+                )
+                results = self._optimize_multiple_chunked(datasets, **kwargs)
+
+            elif n_datasets > 20:  # Medium workload: parallel processing
+                validation_logger.log_decision(
+                    "batch_processing", "parallel",
+                    f"{n_datasets} datasets, {n_combinations} parameters each"
+                )
+                results = self._optimize_multiple_parallel(datasets, **kwargs)
+
+            else:  # Small workload: sequential processing
+                validation_logger.log_decision(
+                    "batch_processing", "sequential",
+                    f"{n_datasets} datasets, {n_combinations} parameters each"
+                )
+                results = super().optimize_multiple(datasets, **kwargs)
+
+            # Log batch summary (exclude -inf from avg/max to avoid misleading stats)
+            successful = [r for r in results if r.optimization_success]
+            finite_metrics = [r.best_metric_value for r in successful if np.isfinite(r.best_metric_value)]
+            avg_metric = np.mean(finite_metrics) if finite_metrics else 0.0
+            max_metric = max(finite_metrics, default=0.0)
+
+            # Aggregate timing from individual results
+            timed_results = [r for r in results if r.timings is not None]
+            total_time = sum(r.timings.total_s for r in timed_results) if timed_results else 0.0
+
+            validation_logger.log_progress(
+                f"Batch complete: {len(successful)}/{len(results)} successful, "
+                f"best {self.objective_metric.value}={max_metric:.4f}, "
+                f"avg={avg_metric:.4f}, "
+                f"total compute time={total_time:.1f}s"
             )
-            return self._optimize_multiple_chunked(datasets, **kwargs)
-        
-        elif n_datasets > 20:  # Medium workload: parallel processing
-            validation_logger.log_decision(
-                "batch_processing", "parallel", 
-                f"{n_datasets} datasets, {n_combinations} parameters each"
-            )
-            return self._optimize_multiple_parallel(datasets, **kwargs)
-        
-        else:  # Small workload: sequential processing
-            validation_logger.log_decision(
-                "batch_processing", "sequential", 
-                f"{n_datasets} datasets, {n_combinations} parameters each"
-            )
-            return super().optimize_multiple(datasets, **kwargs)
+
+            return results
+        finally:
+            self.verbose = original_verbose
+            setattr(self.strategy_class, '_batch_verbose', True)
     
     def _optimize_multiple_chunked(self, datasets: List[OHLCData], chunk_size: int = 10, **kwargs) -> List[OptimizationResult]:
         """
@@ -551,45 +719,114 @@ class StrategyOptimizer(BaseOptimizer):
     
     def _optimize_multiple_parallel(self, datasets: List[OHLCData], **kwargs) -> List[OptimizationResult]:
         """
-        Process multiple datasets with optimized parallel-like processing.
-        
-        For now, this is still sequential but with optimized progress reporting.
-        Future enhancement: actual parallel processing using multiprocessing.
-        
+        Process multiple datasets in parallel using ProcessPoolExecutor.
+
+        Falls back to sequential processing if parallelism fails (e.g. pickling issues).
+
         Args:
             datasets: List of datasets to optimize
             **kwargs: Additional arguments for optimize()
-            
+
         Returns:
             List of optimization results
         """
+        n_datasets = len(datasets)
+        max_workers = min(n_datasets, os.cpu_count() or 4)
+
+        try:
+            return self._run_parallel(datasets, max_workers, **kwargs)
+        except Exception as e:
+            validation_logger.log_operation(
+                f"Parallel execution failed ({e}), falling back to sequential"
+            )
+            return self._run_sequential(datasets, **kwargs)
+
+    def _run_parallel(self, datasets: List[OHLCData], max_workers: int, **kwargs) -> List[OptimizationResult]:
+        """Execute optimization across datasets using process-based parallelism."""
+        n_datasets = len(datasets)
+        _failed = OptimizationResult(
+            best_params={}, best_metric_value=-np.inf, best_signals=None,
+            best_backtest_result=None, best_strategy_returns=None,
+            optimization_success=False, n_evaluations=0,
+            objective_metric=self.objective_metric.value, error="Not completed"
+        )
+        results: List[OptimizationResult] = [_failed] * n_datasets
+        log_interval = max(1, n_datasets // 10)
+
+        validation_logger.log_progress(f"Parallel optimization: {n_datasets} datasets, {max_workers} workers")
+
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            future_to_idx = {
+                executor.submit(self.optimize, data, **kwargs): i
+                for i, data in enumerate(datasets)
+            }
+            completed = 0
+            for future in as_completed(future_to_idx):
+                idx = future_to_idx[future]
+                try:
+                    results[idx] = future.result()
+                except Exception as e:
+                    results[idx] = OptimizationResult(
+                        best_params={},
+                        best_metric_value=-np.inf,
+                        best_signals=None,
+                        best_backtest_result=None,
+                        best_strategy_returns=None,
+                        optimization_success=False,
+                        n_evaluations=0,
+                        objective_metric=self.objective_metric.value,
+                        error=f"Dataset {idx} optimization failed: {e}"
+                    )
+                    validation_logger.log_operation(f"Dataset {idx} failed", str(e))
+                completed += 1
+                if completed % log_interval == 0:
+                    validation_logger.log_progress(
+                        f"Parallel: {completed}/{n_datasets} ({completed/n_datasets:.0%})"
+                    )
+
+        successful_count = sum(1 for r in results if r.optimization_success)
+        successful_metrics = [r.best_metric_value for r in results if r.optimization_success]
+        best_metric = max(successful_metrics) if successful_metrics else float('-inf')
+        validation_logger.log_progress(
+            f"Parallel complete: {successful_count}/{n_datasets} successful, "
+            f"best {self.objective_metric.value}={best_metric:.4f}"
+        )
+        return results
+
+    def _run_sequential(self, datasets: List[OHLCData], **kwargs) -> List[OptimizationResult]:
+        """Sequential fallback for when parallel execution is not possible."""
         results = []
         n_datasets = len(datasets)
-        
+        log_interval = max(1, n_datasets // 10)
+
         for i, data in enumerate(datasets):
-            if i > 0 and i % 10 == 0:
-                validation_logger.log_progress(f"Processed {i}/{n_datasets} datasets ({i/n_datasets:.1%})")
-            
+            if i > 0 and i % log_interval == 0:
+                successful_count = sum(1 for r in results if r.optimization_success)
+                validation_logger.log_progress(
+                    f"Sequential {i}/{n_datasets} ({i/n_datasets:.0%}) — {successful_count} successful"
+                )
             try:
                 result = self.optimize(data, **kwargs)
                 results.append(result)
             except Exception as e:
-                # Create failed result
-                failed_result = OptimizationResult(
+                results.append(OptimizationResult(
                     best_params={},
                     best_metric_value=-np.inf,
                     best_signals=None,
                     best_backtest_result=None,
-                    best_log_returns=None,
+                    best_strategy_returns=None,
                     optimization_success=False,
                     n_evaluations=0,
                     objective_metric=self.objective_metric.value,
                     error=f"Dataset {i} optimization failed: {e}"
-                )
-                results.append(failed_result)
+                ))
                 validation_logger.log_operation(f"Dataset {i} failed", str(e))
-        
+
         successful_count = sum(1 for r in results if r.optimization_success)
-        validation_logger.log_progress(f"Completed: {successful_count}/{n_datasets} successful optimizations")
-        
-        return results 
+        successful_metrics = [r.best_metric_value for r in results if r.optimization_success]
+        best_metric = max(successful_metrics) if successful_metrics else float('-inf')
+        validation_logger.log_progress(
+            f"Sequential complete: {successful_count}/{n_datasets} successful, "
+            f"best {self.objective_metric.value}={best_metric:.4f}"
+        )
+        return results

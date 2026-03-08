@@ -14,6 +14,7 @@ from ..base.config_classes import OptimizationLayerConfig
 from ....logger_instance import validation_logger
 from ....visualization.generators.phase_generators.optimization_report_generator import OptimizationReportGenerator
 from src.core.result_types.optimization_results import OptimizationResult, OptimizationLayerResult
+from src.core.optimization import compute_adaptive_min_trades
 
 
 class OptimizationLayer(BaseValidationLayer):
@@ -59,8 +60,18 @@ class OptimizationLayer(BaseValidationLayer):
                     f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data)/len(context.data.data)*100:.1f}% of total)"
                 )
 
+                # Compute adaptive min trades threshold based on data period length
+                adaptive_min_trades = compute_adaptive_min_trades(insample_data)
+                validation_logger.log_operation(
+                    "Adaptive min trades threshold",
+                    f"{adaptive_min_trades} trades (MIN_TRADES_PER_YEAR=10, "
+                    f"data period={len(insample_data.data)} bars)"
+                )
+
                 # Use existing optimizer for in-sample optimization
-                optimization_result = context.optimizer.optimize(insample_data)
+                optimization_result = context.optimizer.optimize(
+                    insample_data, min_trades_for_metric=adaptive_min_trades
+                )
 
                 if optimization_result.error is not None:
                     raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
@@ -68,6 +79,21 @@ class OptimizationLayer(BaseValidationLayer):
                 best_in_sample_params = optimization_result.best_params
                 best_in_sample_performance = optimization_result.best_metric_value
                 n_combinations = len(optimization_result.all_results) if optimization_result.all_results is not None else optimization_result.n_evaluations
+
+                # Log best strategy trade count
+                best_n_trades = 0
+                if optimization_result.all_results is not None and 'n_trades' in optimization_result.all_results.columns:
+                    best_idx = optimization_result.all_results[optimization_result.objective_metric].idxmax()
+                    best_n_trades = int(optimization_result.all_results.loc[best_idx, 'n_trades'])
+                validation_logger.log_result(
+                    "Best Strategy Trades",
+                    f"{best_n_trades} trades (adaptive threshold: {adaptive_min_trades})"
+                )
+                if optimization_result.n_filtered_by_min_trades > 0:
+                    validation_logger.log_progress(
+                        f"Phase 1 trade filter: {optimization_result.n_filtered_by_min_trades}/{n_combinations} "
+                        f"param sets filtered (<{adaptive_min_trades} trades)"
+                    )
 
                 # Build result object
                 result = OptimizationLayerResult(
@@ -77,6 +103,8 @@ class OptimizationLayer(BaseValidationLayer):
                     n_parameter_combinations=n_combinations,
                     metric_used=config.metric.value,
                     optimization_result=optimization_result,
+                    best_n_trades=best_n_trades,
+                    adaptive_min_trades=adaptive_min_trades,
                 )
 
                 # Generate Phase 1 detailed report if enabled and output directory available

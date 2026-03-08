@@ -13,20 +13,36 @@ Follows established testing guidelines:
 import pytest
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, List
-from unittest.mock import patch
 
 from src.core.tester import (
     TesterCore, WalkForwardConfig, PositionSizingConfig, SimulationConfig,
     WindowType, monkey_test, multipletests, _generate_advanced_random_signals,
     _calculate_random_strategy_performance
 )
-from src.preprocessing import create_ohlc_data, compute_log_returns, MetricType
+from src.preprocessing import create_ohlc_data, MetricType
 from src.core.result_types.tester_results import (
-    WalkForwardResults, PermutationResults, WalkForwardPermutationResults,
-    PositionSizingResults, MonkeyTestResults, ComprehensiveResults
+    WalkForwardResults, ComprehensiveResults
 )
 from src.core.strategies import MovingAverageCrossStrategy
+from src.core.optimization import StrategyOptimizer
+from src.core.backtest import Backtester
+
+
+def _make_tester(strategy_class, param_grid, ohlc_data, config=None, random_state=None):
+    """Helper to build a TesterCore with the current API (optimizer-first)."""
+    optimizer = StrategyOptimizer(
+        strategy_class=strategy_class,
+        param_grid=param_grid,
+        backtester=Backtester(initial_capital=10000.0, slippage=0.001, commission=0.001, commission_type='percentage'),
+        objective_metric=config.metric if config else MetricType.ROMAD,
+        random_state=random_state or 0
+    )
+    return TesterCore(
+        optimizer=optimizer,
+        data=ohlc_data,
+        config=config,
+        random_state=random_state
+    )
 
 
 class TestWalkForwardConfig:
@@ -452,10 +468,10 @@ class TestTesterCore:
         }
         
         # Create Tester instance with realistic configuration
-        self.tester = TesterCore(
+        self.tester = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=self.param_grid,
-            data=self.ohlc_data,
+            ohlc_data=self.ohlc_data,
             config=WalkForwardConfig(
                 train_size=120,  # Increased for more stable optimization
                 step_size=60,    # Reasonable step size
@@ -558,33 +574,17 @@ class TestTesterCore:
     def test_tester_initialization(self):
         """Test Tester initialization."""
         assert self.tester.strategy_class == MovingAverageCrossStrategy
-        assert self.tester.param_grid == self.param_grid
+        assert self.tester.optimizer.param_grid == self.param_grid
         assert self.tester.data.symbol == 'TEST'
         assert self.tester.config.train_size == 120
         assert self.tester.random_state == 42
-        
+
         # Test cache initialization
         assert len(self.tester._optimization_cache) == 0
         assert len(self.tester._backtest_cache) == 0
         assert len(self.tester._trade_returns_cache) == 0
         assert len(self.tester._accumulated_returns) == 0
         assert self.tester._base_walk_forward_complete is False
-    
-    def test_tester_from_dataframe(self):
-        """Test Tester.from_dataframe class method."""
-        tester = TesterCore.from_dataframe(
-            strategy_class=MovingAverageCrossStrategy,
-            param_grid=self.param_grid,
-            data=self.test_df,
-            symbol='TEST_DF',
-            timeframe='1d',
-            random_state=42
-        )
-        
-        assert tester.strategy_class == MovingAverageCrossStrategy
-        assert tester.data.symbol == 'TEST_DF'
-        assert tester.data.timeframe == '1d'
-        assert tester.random_state == 42
     
     def test_cache_management(self):
         """Test cache management functionality."""
@@ -623,10 +623,10 @@ class TestTesterCore:
     def test_walk_forward_test_basic(self):
         """Test basic walk-forward testing functionality."""
         # Create a tester with simplified configuration for basic testing
-        basic_tester = TesterCore(
+        basic_tester = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [20]},
-            data=self.ohlc_data,
+            ohlc_data=self.ohlc_data,
             config=WalkForwardConfig(
                 train_size=120,
                 step_size=60,
@@ -635,45 +635,35 @@ class TestTesterCore:
             ),
             random_state=42
         )
-        
-        # Store the original method before patching
-        from src.core.optimization import StrategyOptimizer
-        original_run_grid_search = StrategyOptimizer.run_grid_search
-        
-        # Mock run_grid_search to disable permutations for basic testing
-        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
-            # Force use_permutations=False for basic testing
-            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
-        
-        with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
-            # This is a comprehensive test that may take time
-            results = basic_tester.run_walk_forward_test()
-            
-            # Verify result structure
-            assert isinstance(results, WalkForwardResults)
-            assert hasattr(results, 'oos_results')
-            assert hasattr(results, 'n_periods')
-            assert hasattr(results, 'window_type')
-            assert hasattr(results, 'summary_stats')
-            assert hasattr(results, 'statistical_tests')
-            assert hasattr(results, 'parameter_stability')
-            assert hasattr(results, 'recommendation')
-            
-            # Verify caching was populated
-            assert basic_tester._base_walk_forward_complete is True
-            assert len(basic_tester._optimization_cache) > 0
-            
-            # Verify mathematical consistency
-            assert results.n_periods == len(results.oos_results)
-            assert results.recommendation in ['PASS', 'FAIL']
+
+        # This is a comprehensive test that may take time
+        results = basic_tester.run_walk_forward_test()
+
+        # Verify result structure
+        assert isinstance(results, WalkForwardResults)
+        assert hasattr(results, 'oos_results')
+        assert hasattr(results, 'n_periods')
+        assert hasattr(results, 'window_type')
+        assert hasattr(results, 'summary_stats')
+        assert hasattr(results, 'statistical_tests')
+        assert hasattr(results, 'parameter_stability')
+        assert hasattr(results, 'recommendation')
+
+        # Verify caching was populated
+        assert basic_tester._base_walk_forward_complete is True
+        assert len(basic_tester._optimization_cache) > 0
+
+        # Verify mathematical consistency
+        assert results.n_periods == len(results.oos_results)
+        assert results.recommendation in ['PASS', 'FAIL']
     
     def test_walk_forward_test_mathematical_precision(self):
         """Test mathematical precision in walk-forward results."""
         # Create a tester with basic configuration for precision testing
-        precision_tester = TesterCore(
+        precision_tester = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [20]},
-            data=self.ohlc_data,
+            ohlc_data=self.ohlc_data,
             config=WalkForwardConfig(
                 train_size=120,
                 step_size=60,
@@ -682,87 +672,69 @@ class TestTesterCore:
             ),
             random_state=42
         )
-        
-        # Store the original method before patching
-        from src.core.optimization import StrategyOptimizer
-        original_run_grid_search = StrategyOptimizer.run_grid_search
-        
-        # Mock run_grid_search to disable permutations for precision testing
-        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
-            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
-        
-        with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
-            results = precision_tester.run_walk_forward_test()
-            
-            if len(results.oos_results) > 0:
-                # Check that all performance metrics are finite numbers
-                for oos_result in results.oos_results:
-                    assert isinstance(oos_result.period, int)
-                    assert oos_result.period > 0
-                    assert isinstance(oos_result.train_size, int)
-                    assert isinstance(oos_result.oos_size, int)
-                    assert oos_result.train_size > 0
-                    assert oos_result.oos_size > 0
-                    
-                    # Performance can be NaN if no trades, -inf for edge cases, or finite
-                    # All of these are mathematically valid in trading scenarios
-                    if not np.isnan(oos_result.oos_performance):
-                        assert np.isfinite(oos_result.oos_performance) or oos_result.oos_performance == -np.inf, \
-                            f"OOS performance should be finite or -inf, got: {oos_result.oos_performance}"
-                    if not np.isnan(oos_result.train_performance):
-                        assert np.isfinite(oos_result.train_performance) or oos_result.train_performance == -np.inf, \
-                            f"Train performance should be finite or -inf, got: {oos_result.train_performance}"
+
+        results = precision_tester.run_walk_forward_test()
+
+        if len(results.oos_results) > 0:
+            # Check that all performance metrics are finite numbers
+            for oos_result in results.oos_results:
+                assert isinstance(oos_result.period, int)
+                assert oos_result.period > 0
+                assert isinstance(oos_result.train_size, int)
+                assert isinstance(oos_result.oos_size, int)
+                assert oos_result.train_size > 0
+                assert oos_result.oos_size > 0
+
+                # Performance can be NaN if no trades, -inf for edge cases, or finite
+                # All of these are mathematically valid in trading scenarios
+                if not np.isnan(oos_result.oos_performance):
+                    assert np.isfinite(oos_result.oos_performance) or oos_result.oos_performance == -np.inf, \
+                        f"OOS performance should be finite or -inf, got: {oos_result.oos_performance}"
+                if not np.isnan(oos_result.train_performance):
+                    assert np.isfinite(oos_result.train_performance) or oos_result.train_performance == -np.inf, \
+                        f"Train performance should be finite or -inf, got: {oos_result.train_performance}"
     
     def test_window_type_configurations(self):
         """Test different window type configurations."""
-        # Store the original method before patching
-        from src.core.optimization import StrategyOptimizer
-        original_run_grid_search = StrategyOptimizer.run_grid_search
-        
-        # Mock run_grid_search to disable permutations for configuration testing
-        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
-            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
-        
-        with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
-            # Test FIXED window - Use smaller strategy windows and larger OOS size
-            config_fixed = WalkForwardConfig(
-                train_size=100,  # Increased for better strategy training
-                step_size=50,    # Larger step size
-                window_type=WindowType.FIXED,
-                min_oos_size=50, # Increased to ensure sufficient data for signal generation
-                metric=MetricType.TOTAL_RETURN  # Use simple metric
-            )
-            
-            tester_fixed = TesterCore(
-                strategy_class=MovingAverageCrossStrategy,
-                param_grid={'fast_window': [3], 'slow_window': [8]},  # Smaller windows for test data
-                data=self.ohlc_data,
-                config=config_fixed,
-                random_state=42
-            )
-            
-            results_fixed = tester_fixed.run_walk_forward_test()
-            assert results_fixed.window_type == 'fixed'
-            
-            # Test INCREMENTAL window - Use same improved configuration
-            config_incremental = WalkForwardConfig(
-                train_size=100,
-                step_size=50,
-                window_type=WindowType.INCREMENTAL,
-                min_oos_size=50, # Ensure sufficient data for signal generation
-                metric=MetricType.TOTAL_RETURN  # Use simple metric
-            )
-            
-            tester_incremental = TesterCore(
-                strategy_class=MovingAverageCrossStrategy,
-                param_grid={'fast_window': [3], 'slow_window': [8]},  # Smaller windows for test data
-                data=self.ohlc_data,
-                config=config_incremental,
-                random_state=42
-            )
-            
-            results_incremental = tester_incremental.run_walk_forward_test()
-            assert results_incremental.window_type == 'incremental'
+        # Test FIXED window - Use smaller strategy windows and larger OOS size
+        config_fixed = WalkForwardConfig(
+            train_size=100,
+            step_size=50,
+            window_type=WindowType.FIXED,
+            min_oos_size=50,
+            metric=MetricType.TOTAL_RETURN
+        )
+
+        tester_fixed = _make_tester(
+            strategy_class=MovingAverageCrossStrategy,
+            param_grid={'fast_window': [3], 'slow_window': [8]},
+            ohlc_data=self.ohlc_data,
+            config=config_fixed,
+            random_state=42
+        )
+
+        results_fixed = tester_fixed.run_walk_forward_test()
+        assert results_fixed.window_type == 'fixed'
+
+        # Test INCREMENTAL window
+        config_incremental = WalkForwardConfig(
+            train_size=100,
+            step_size=50,
+            window_type=WindowType.INCREMENTAL,
+            min_oos_size=50,
+            metric=MetricType.TOTAL_RETURN
+        )
+
+        tester_incremental = _make_tester(
+            strategy_class=MovingAverageCrossStrategy,
+            param_grid={'fast_window': [3], 'slow_window': [8]},
+            ohlc_data=self.ohlc_data,
+            config=config_incremental,
+            random_state=42
+        )
+
+        results_incremental = tester_incremental.run_walk_forward_test()
+        assert results_incremental.window_type == 'incremental'
     
     def test_error_handling_invalid_strategy(self):
         """Test error handling with invalid strategy configuration."""
@@ -773,14 +745,14 @@ class TestTesterCore:
             'slow_window': [35]   # Larger but not extreme
         }
         
-        tester_invalid = TesterCore(
+        tester_invalid = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=invalid_param_grid,
-            data=self.ohlc_data,
+            ohlc_data=self.ohlc_data,
             config=WalkForwardConfig(
-                train_size=50,   # Increased from 30
-                step_size=30,    # Increased from 20  
-                min_oos_size=25  # Increased from 10 to give strategy a chance
+                train_size=50,
+                step_size=30,
+                min_oos_size=25
             ),
             random_state=42
         )
@@ -806,40 +778,40 @@ class TestTesterCore:
         # Verify result structure
         assert isinstance(results, ComprehensiveResults)
         assert hasattr(results, 'strategy_class')
-        assert hasattr(results, 'param_grid')
+        assert hasattr(results, 'optimizer_id')
         assert hasattr(results, 'in_sample_optimization')
         assert hasattr(results, 'layers_passed')
         assert hasattr(results, 'total_layers')
         assert hasattr(results, 'robustness_rating')
         assert hasattr(results, 'deployment_ready')
-        
+
         # Verify values
         assert results.strategy_class == 'MovingAverageCrossStrategy'
-        assert results.param_grid == self.param_grid
         assert isinstance(results.layers_passed, int)
         assert isinstance(results.total_layers, int)
         assert results.robustness_rating in ['EXCELLENT', 'GOOD', 'FAIR', 'POOR', 'FAILED']
         assert isinstance(results.deployment_ready, bool)
     
     def test_data_type_compatibility(self):
-        """Test that Tester works with both DataFrame and OHLCData inputs."""
-        # Test with DataFrame input (via from_dataframe)
-        tester_df = TesterCore.from_dataframe(
+        """Test that Tester works with OHLCData inputs created from DataFrames."""
+        # Create OHLCData from DataFrame
+        ohlc_from_df = create_ohlc_data(self.test_df, 'TEST_DF', '1d', log_space=False)
+
+        tester_df = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [15]},
-            data=self.test_df,
-            symbol='TEST_DF',
+            ohlc_data=ohlc_from_df,
             random_state=42
         )
-        
+
         # Test with OHLCData input (direct constructor)
-        tester_ohlc = TesterCore(
+        tester_ohlc = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
             param_grid={'fast_window': [5], 'slow_window': [15]},
-            data=self.ohlc_data,
+            ohlc_data=self.ohlc_data,
             random_state=42
         )
-        
+
         # Both should work and produce consistent data types
         assert isinstance(tester_df.data.data, pd.DataFrame)
         assert isinstance(tester_ohlc.data.data, pd.DataFrame)
@@ -870,14 +842,14 @@ class TestEdgeCases:
         
         minimal_ohlc = create_ohlc_data(minimal_df, 'MINIMAL', '1d', log_space=False)
         
-        tester = TesterCore(
+        tester = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
-            param_grid={'fast_window': [3], 'slow_window': [7]},  # Smaller windows
-            data=minimal_ohlc,
+            param_grid={'fast_window': [3], 'slow_window': [7]},
+            ohlc_data=minimal_ohlc,
             config=WalkForwardConfig(
-                train_size=25,    # Increased from 10
-                step_size=10,     # Increased from 5
-                min_oos_size=10   # Increased from 3 to ensure adequate signal generation
+                train_size=25,
+                step_size=10,
+                min_oos_size=10
             ),
             random_state=42
         )
@@ -933,32 +905,23 @@ class TestEdgeCases:
         
         ohlc_data = create_ohlc_data(test_df, 'SINGLE', '1d', log_space=False)
         
-        tester = TesterCore(
+        tester = _make_tester(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=single_param_grid,
-            data=ohlc_data,
+            ohlc_data=ohlc_data,
             config=WalkForwardConfig(
-                train_size=75,     # Increased from 50
-                step_size=30,      # Increased from 25
-                min_oos_size=25,   # Increased from 15 to ensure signals
-                metric=MetricType.TOTAL_RETURN  # Use simple metric to avoid position sizing issues
+                train_size=75,
+                step_size=30,
+                min_oos_size=25,
+                metric=MetricType.TOTAL_RETURN
             ),
             random_state=42
         )
-        
-        # Store the original method before patching
-        from src.core.optimization import StrategyOptimizer
-        original_run_grid_search = StrategyOptimizer.run_grid_search
-        
-        # Mock run_grid_search to disable permutations for this test
-        def mock_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric=MetricType.ROMAD, use_permutations=True, **kwargs):
-            return original_run_grid_search(self, param_grid, metrics_to_calculate, objective_metric, use_permutations=False, **kwargs)
-        
-        with patch('src.core.optimization.StrategyOptimizer.run_grid_search', mock_run_grid_search):
-            results = tester.run_walk_forward_test()
-            assert isinstance(results, WalkForwardResults)
-            
-            # With single parameter combination, optimization should be straightforward
-            if len(results.oos_results) > 0:
-                for oos_result in results.oos_results:
-                    assert oos_result.best_params == {'fast_window': 5, 'slow_window': 15}
+
+        results = tester.run_walk_forward_test()
+        assert isinstance(results, WalkForwardResults)
+
+        # With single parameter combination, optimization should be straightforward
+        if len(results.oos_results) > 0:
+            for oos_result in results.oos_results:
+                assert oos_result.best_params == {'fast_window': 5, 'slow_window': 15}

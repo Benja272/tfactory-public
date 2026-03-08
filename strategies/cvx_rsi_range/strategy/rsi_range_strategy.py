@@ -93,23 +93,15 @@ class RSIRangeStrategy(Strategy):
 
     
     def _count_rsi_crosses(self, rsi: pd.Series, oversold: float, overbought: float, lookback: int) -> pd.Series:
-        """Count RSI threshold crosses in lookback window using VectorBT optimizations"""
-        crosses = pd.Series(0, index=rsi.index)
-        
-        # Use VectorBT's vectorized operations for cross detection
-        oversold_threshold_series = pd.Series(oversold, index=rsi.index)
-        overbought_threshold_series = pd.Series(overbought, index=rsi.index)
-        
-        # Detect crosses using VectorBT's cross functions
-        oversold_crosses_bool = rsi.vbt.crossed_above(oversold_threshold_series)
-        overbought_crosses_bool = rsi.vbt.crossed_below(overbought_threshold_series)
-        
-        # Rolling count of crosses in lookback window
-        for i in range(lookback, len(rsi)):
-            window_oversold = oversold_crosses_bool.iloc[i-lookback:i].sum()
-            window_overbought = overbought_crosses_bool.iloc[i-lookback:i].sum()
-            crosses.iloc[i] = window_oversold + window_overbought
-        
+        """Count RSI threshold crosses in lookback window using vectorized rolling sum."""
+        # Detect crosses with simple boolean ops (faster than VBT for scalar thresholds)
+        oversold_crosses = ((rsi.shift(1) <= oversold) & (rsi > oversold)).astype(int)
+        overbought_crosses = ((rsi.shift(1) >= overbought) & (rsi < overbought)).astype(int)
+        all_crosses = oversold_crosses + overbought_crosses
+
+        # Original loop: iloc[i-lookback:i].sum() — window of previous lookback bars, excludes bar i
+        # rolling(lookback).sum() includes current bar, so shift(1) to match original semantics
+        crosses = all_crosses.rolling(window=lookback, min_periods=lookback).sum().shift(1).fillna(0).astype(int)
         return crosses
     
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
@@ -156,50 +148,37 @@ class RSIRangeStrategy(Strategy):
         # Count RSI crosses for range detection
         cross_frequency = self._count_rsi_crosses(rsi, oversold_threshold, overbought_threshold, frequency_lookback)
         
-        # Use VectorBT's cross detection for signal generation
-        oversold_series = pd.Series(oversold_threshold, index=close_prices.index)
-        overbought_series = pd.Series(overbought_threshold, index=close_prices.index)
-        
-        # Detect RSI crosses using VectorBT
-        rsi_crosses_above_oversold = rsi.vbt.crossed_above(oversold_series)
-        rsi_crosses_below_overbought = rsi.vbt.crossed_below(overbought_series)
-        
-        # Apply frequency filter
-        frequency_mask = (cross_frequency >= min_frequency) & (cross_frequency <= max_frequency)
-        
-        # Initialize signals
-        signals = pd.Series(0, index=close_prices.index, dtype=int)
-        current_position = 0
-        
-        for i in range(1, len(rsi)):
-            if pd.isna(rsi.iloc[i]) or not frequency_mask.iloc[i]:
-                continue
-            
-            if current_position == 0:  # No position
-                # Buy signal: RSI crosses above oversold threshold
-                if rsi_crosses_above_oversold.iloc[i]:
-                    signals.iloc[i] = 1
-                    current_position = 1
-                # Sell signal: RSI crosses below overbought threshold
-                elif rsi_crosses_below_overbought.iloc[i]:
-                    signals.iloc[i] = -1
-                    current_position = -1
-            
-            elif current_position == 1:  # Long position
-                # Exit long: RSI crosses below overbought threshold
-                if rsi_crosses_below_overbought.iloc[i]:
-                    signals.iloc[i] = -1  # Exit signal for backtester
-                    current_position = 0
-                # While holding long position, no signal needed (backtester tracks position)
-            
-            elif current_position == -1:  # Short position
-                # Exit short: RSI crosses above oversold threshold
-                if rsi_crosses_above_oversold.iloc[i]:
-                    signals.iloc[i] = 1  # Exit signal for backtester  
-                    current_position = 0
-                # While holding short position, no signal needed (backtester tracks position)
-        
-        return signals
+        # Detect crosses with boolean ops (faster than VBT for scalar thresholds)
+        crosses_above = ((rsi.shift(1) <= oversold_threshold) & (rsi > oversold_threshold)).values
+        crosses_below = ((rsi.shift(1) >= overbought_threshold) & (rsi < overbought_threshold)).values
+        frequency_values = ((cross_frequency >= min_frequency) & (cross_frequency <= max_frequency)).values
+        rsi_values = rsi.values
+
+        # Sparse iteration: only process bars where crosses occur
+        n = len(close_prices)
+        signals_values = np.zeros(n, dtype=np.int64)
+        cross_indices = np.where(
+            (crosses_above | crosses_below) & frequency_values & ~np.isnan(rsi_values)
+        )[0]
+        cross_indices = cross_indices[cross_indices >= 1]
+
+        position = 0
+        for idx in cross_indices:
+            if position == 0:
+                if crosses_above[idx]:
+                    signals_values[idx] = 1
+                    position = 1
+                elif crosses_below[idx]:
+                    signals_values[idx] = -1
+                    position = -1
+            elif position == 1 and crosses_below[idx]:
+                signals_values[idx] = -1
+                position = 0
+            elif position == -1 and crosses_above[idx]:
+                signals_values[idx] = 1
+                position = 0
+
+        return pd.Series(signals_values, index=close_prices.index, dtype=int)
     
     def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
         """
@@ -245,51 +224,42 @@ class RSIRangeStrategy(Strategy):
         # Count RSI crosses for range detection
         cross_frequency = self._count_rsi_crosses(rsi, oversold_threshold, overbought_threshold, frequency_lookback)
         
-        # Use VectorBT's cross detection for signal generation
-        oversold_series = pd.Series(oversold_threshold, index=close_prices.index)
-        overbought_series = pd.Series(overbought_threshold, index=close_prices.index)
-        
-        # Detect RSI crosses using VectorBT
-        rsi_crosses_above_oversold = rsi.vbt.crossed_above(oversold_series)
-        rsi_crosses_below_overbought = rsi.vbt.crossed_below(overbought_series)
-        
-        # Apply frequency filter
-        frequency_mask = (cross_frequency >= min_frequency) & (cross_frequency <= max_frequency)
-        
-        # Initialize position signals (continuous position states)
-        positions = pd.Series(0, index=close_prices.index, dtype=int)
-        current_position = 0
-        
-        for i in range(1, len(rsi)):
-            if pd.isna(rsi.iloc[i]) or not frequency_mask.iloc[i]:
-                positions.iloc[i] = current_position  # Maintain current position
-                continue
-            
-            # Position logic: what position should we hold?
-            if current_position == 0:  # No position
-                # Enter long: RSI crosses above oversold threshold
-                if rsi_crosses_above_oversold.iloc[i]:
-                    current_position = 1
-                # Enter short: RSI crosses below overbought threshold
-                elif rsi_crosses_below_overbought.iloc[i]:
-                    current_position = -1
-            
-            elif current_position == 1:  # Long position
-                # Exit long: RSI crosses below overbought threshold
-                if rsi_crosses_below_overbought.iloc[i]:
-                    current_position = 0
-                # Continue holding long position
-            
-            elif current_position == -1:  # Short position
-                # Exit short: RSI crosses above oversold threshold
-                if rsi_crosses_above_oversold.iloc[i]:
-                    current_position = 0
-                # Continue holding short position
-            
-            positions.iloc[i] = current_position
-        
+        # Detect crosses with boolean ops (faster than VBT for scalar thresholds)
+        crosses_above = ((rsi.shift(1) <= oversold_threshold) & (rsi > oversold_threshold)).values
+        crosses_below = ((rsi.shift(1) >= overbought_threshold) & (rsi < overbought_threshold)).values
+        frequency_values = ((cross_frequency >= min_frequency) & (cross_frequency <= max_frequency)).values
+        rsi_values = rsi.values
+
+        # Sparse iteration: only process bars where crosses occur
+        n = len(close_prices)
+        positions_values = np.zeros(n, dtype=np.int64)
+        cross_indices = np.where(
+            (crosses_above | crosses_below) & frequency_values & ~np.isnan(rsi_values)
+        )[0]
+        cross_indices = cross_indices[cross_indices >= 1]
+
+        position = 0
+        prev_idx = 0
+        for idx in cross_indices:
+            # Fill position forward from previous cross to current cross
+            positions_values[prev_idx:idx] = position
+            if position == 0:
+                if crosses_above[idx]:
+                    position = 1
+                elif crosses_below[idx]:
+                    position = -1
+            elif position == 1 and crosses_below[idx]:
+                position = 0
+            elif position == -1 and crosses_above[idx]:
+                position = 0
+            positions_values[idx] = position
+            prev_idx = idx + 1
+        # Fill remaining bars after last cross
+        if prev_idx < n:
+            positions_values[prev_idx:] = position
+
         # Convert to DataFrame format for matrix operations
-        return positions.to_frame('holding_signals')
+        return pd.Series(positions_values, index=close_prices.index, dtype=int).to_frame('holding_signals')
     
     def generate_signals_batch(self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]) -> pd.DataFrame:
         """
@@ -305,6 +275,9 @@ class RSIRangeStrategy(Strategy):
         Returns:
             List of signal series (one per parameter combination)
         """
+        # Check if verbose output is suppressed (e.g., during batch permutation runs)
+        _verbose = getattr(self.__class__, '_batch_verbose', True)
+
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
         close_prices = ohlc_data['Close']
@@ -329,7 +302,8 @@ class RSIRangeStrategy(Strategy):
             try:
                 rsi_cache[period] = self._calculate_rsi(close_prices, period)
             except Exception as e:
-                print(f"Warning: Failed to calculate RSI for period {period}: {e}")
+                if _verbose:
+                    print(f"Warning: Failed to calculate RSI for period {period}: {e}")
                 rsi_cache[period] = pd.Series(np.nan, index=close_prices.index)
         
         # Step 3: Pre-calculate threshold combinations (vectorized threshold computation)
@@ -340,11 +314,27 @@ class RSIRangeStrategy(Strategy):
             
             # Validate thresholds
             if oversold_threshold <= 0 or overbought_threshold >= 100:
-                print(f"Warning: Invalid thresholds for openness {openness}: oversold={oversold_threshold}, overbought={overbought_threshold}")
+                if _verbose:
+                    print(f"Warning: Invalid thresholds for openness {openness}: oversold={oversold_threshold}, overbought={overbought_threshold}")
                 threshold_cache[openness] = (30, 70)  # Use default thresholds
             else:
                 threshold_cache[openness] = (oversold_threshold, overbought_threshold)
         
+        # Step 3b: Pre-compute cross detection for unique (period, openness) pairs
+        # Crosses depend only on RSI + thresholds, NOT frequency params
+        cross_cache = {}  # key: (rsi_period, openness) -> (above_values, below_values)
+        for period in unique_rsi_periods:
+            if period not in rsi_cache:
+                continue
+            rsi = rsi_cache[period]
+            for openness in unique_openness_values:
+                if openness not in threshold_cache:
+                    continue
+                oversold, overbought = threshold_cache[openness]
+                above = ((rsi.shift(1) <= oversold) & (rsi > oversold)).values
+                below = ((rsi.shift(1) >= overbought) & (rsi < overbought)).values
+                cross_cache[(period, openness)] = (above, below)
+
         # Step 4: Pre-calculate ONLY the frequency combinations that are actually needed
         frequency_cache = {}
         needed_combinations = set()
@@ -356,10 +346,11 @@ class RSIRangeStrategy(Strategy):
             frequency_lookback = params.get('frequency_lookback', 50)
             needed_combinations.add((rsi_period, openness, frequency_lookback))
         
-        print(f"🔄 Computing {len(needed_combinations)} needed frequency combinations (not {len(unique_rsi_periods) * len(unique_openness_values) * len(unique_frequency_lookbacks)} cartesian product)...")
-        
+        if _verbose:
+            print(f"🔄 Computing {len(needed_combinations)} needed frequency combinations (not {len(unique_rsi_periods) * len(unique_openness_values) * len(unique_frequency_lookbacks)} cartesian product)...")
+
         for i, (period, openness, lookback) in enumerate(needed_combinations):
-            if i % 10 == 0 or i < 5:
+            if _verbose and (i % 10 == 0 or i < 5):
                 print(f"   Processing needed combination {i+1}/{len(needed_combinations)}: period={period}, openness={openness}, lookback={lookback}")
             
             cache_key = (period, openness, lookback)
@@ -373,7 +364,8 @@ class RSIRangeStrategy(Strategy):
                         rsi_series, oversold_threshold, overbought_threshold, lookback
                     )
                 except Exception as e:
-                    print(f"Warning: Failed to calculate frequency for {cache_key}: {e}")
+                    if _verbose:
+                        print(f"Warning: Failed to calculate frequency for {cache_key}: {e}")
                     frequency_cache[cache_key] = pd.Series(0, index=close_prices.index)
         
         # Step 5: Batch signal generation using cached computations - Matrix format
@@ -396,25 +388,28 @@ class RSIRangeStrategy(Strategy):
                 # Get cached computations
                 cache_key = (rsi_period, openness, frequency_lookback)
                 
-                if (rsi_period in rsi_cache and 
-                    openness in threshold_cache and 
-                    cache_key in frequency_cache):
-                    
+                cross_key = (rsi_period, openness)
+                if (rsi_period in rsi_cache and
+                    openness in threshold_cache and
+                    cache_key in frequency_cache and
+                    cross_key in cross_cache):
+
                     rsi = rsi_cache[rsi_period]
-                    oversold_threshold, overbought_threshold = threshold_cache[openness]
                     cross_frequency = frequency_cache[cache_key]
-                    
-                    # Generate signals using cached data (vectorized where possible)
+                    crosses_above, crosses_below = cross_cache[cross_key]
+
+                    # Generate signals using cached data with pre-computed crosses
                     signals = self._generate_signals_from_cache(
-                        rsi, oversold_threshold, overbought_threshold, 
-                        cross_frequency, min_frequency, max_frequency, close_prices.index
+                        rsi, cross_frequency, min_frequency, max_frequency,
+                        crosses_above, crosses_below, close_prices.index
                     )
                     
                     # Populate matrix column
                     signals_matrix.iloc[:, i] = signals.reindex(close_prices.index, fill_value=0)
                     
                 else:
-                    print(f"Warning: Missing cached data for combination {i}, falling back to sequential")
+                    if _verbose:
+                        print(f"Warning: Missing cached data for combination {i}, falling back to sequential")
                     # Fallback to sequential processing
                     temp_strategy = RSIRangeStrategy(params)
                     signals_df = temp_strategy.generate_signals(ohlc_data)
@@ -424,80 +419,58 @@ class RSIRangeStrategy(Strategy):
                     signals_matrix.iloc[:, i] = signals_column.reindex(close_prices.index, fill_value=0)
                     
             except Exception as e:
-                print(f"Error processing parameter combination {i}: {e}")
+                if _verbose:
+                    print(f"Error processing parameter combination {i}: {e}")
                 # Column already initialized with zeros
         
         return signals_matrix
     
     def _generate_signals_from_cache(
-        self, 
-        rsi: pd.Series, 
-        oversold_threshold: float, 
-        overbought_threshold: float,
+        self,
+        rsi: pd.Series,
         cross_frequency: pd.Series,
         min_frequency: int,
         max_frequency: int,
+        crosses_above_values: np.ndarray,
+        crosses_below_values: np.ndarray,
         index: pd.Index
     ) -> pd.Series:
         """
-        Generate signals from pre-calculated cached data with optimized position tracking.
-        
-        This method processes the cached RSI and frequency data to generate trading signals
-        using vectorized operations where possible.
+        Generate signals from pre-calculated cached data with sparse position tracking.
+
+        Uses pre-computed cross detection arrays and iterates only over bars where
+        crosses actually occur (typically 5-20% of all bars).
         """
-        # Initialize signals
-        signals = pd.Series(0, index=index, dtype=int)
-        current_position = 0
-        
-        # Use VectorBT's cross detection for vectorized signal generation
-        oversold_series = pd.Series(oversold_threshold, index=index)
-        overbought_series = pd.Series(overbought_threshold, index=index)
-        
-        # Detect RSI crosses using VectorBT
-        rsi_crosses_above_oversold = rsi.vbt.crossed_above(oversold_series)
-        rsi_crosses_below_overbought = rsi.vbt.crossed_below(overbought_series)
-        
-        # Vectorize the frequency filtering mask
-        frequency_mask = (cross_frequency >= min_frequency) & (cross_frequency <= max_frequency)
-        
-        # Process signals with optimized loop using VectorBT cross detection
-        signals_values = signals.values
-        frequency_values = frequency_mask.values
-        crosses_above_values = rsi_crosses_above_oversold.values
-        crosses_below_values = rsi_crosses_below_overbought.values
-        
-        for i in range(1, len(rsi)):
-            if pd.isna(rsi.iloc[i]) or not frequency_values[i]:
-                continue
-            
-            if current_position == 0:  # No position
-                # Buy signal: RSI crosses above oversold threshold
-                if crosses_above_values[i]:
-                    signals_values[i] = 1
-                    current_position = 1
-                # Sell signal: RSI crosses below overbought threshold
-                elif crosses_below_values[i]:
-                    signals_values[i] = -1
-                    current_position = -1
-            
-            elif current_position == 1:  # Long position
-                # Exit long: RSI crosses below overbought threshold
-                if crosses_below_values[i]:
-                    signals_values[i] = -1  # Exit signal for backtester
-                    current_position = 0
-                # While holding long position, no signal needed (backtester tracks position)
-            
-            elif current_position == -1:  # Short position
-                # Exit short: RSI crosses above oversold threshold
-                if crosses_above_values[i]:
-                    signals_values[i] = 1  # Exit signal for backtester
-                    current_position = 0
-                # While holding short position, no signal needed (backtester tracks position)
-        
-        # Update the pandas Series with computed values
-        for i, val in enumerate(signals_values):
-            signals.iloc[i] = int(val)
-        return signals
+        n = len(index)
+        signals_values = np.zeros(n, dtype=np.int64)
+
+        # Pre-compute masks as numpy arrays
+        frequency_values = ((cross_frequency >= min_frequency) & (cross_frequency <= max_frequency)).values
+        rsi_values = rsi.values
+
+        # Sparse iteration: only process bars where a cross event occurs
+        cross_indices = np.where(
+            (crosses_above_values | crosses_below_values) & frequency_values & ~np.isnan(rsi_values)
+        )[0]
+        cross_indices = cross_indices[cross_indices >= 1]
+
+        position = 0
+        for idx in cross_indices:
+            if position == 0:
+                if crosses_above_values[idx]:
+                    signals_values[idx] = 1
+                    position = 1
+                elif crosses_below_values[idx]:
+                    signals_values[idx] = -1
+                    position = -1
+            elif position == 1 and crosses_below_values[idx]:
+                signals_values[idx] = -1
+                position = 0
+            elif position == -1 and crosses_above_values[idx]:
+                signals_values[idx] = 1
+                position = 0
+
+        return pd.Series(signals_values, index=index, dtype=int)
     
     def calculate_vectorbt_metrics(
         self, 

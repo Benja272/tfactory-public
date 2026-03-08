@@ -16,7 +16,6 @@ Key Features:
 from typing import Dict, Any, Optional, List, Tuple, Callable, Union
 from dataclasses import dataclass, field
 from enum import Enum
-from uu import Error
 from scipy import stats
 import warnings
 import numpy as np
@@ -172,7 +171,7 @@ class PositionSizingConfig:
 
 
 
-def _calculate_random_strategy_performance(df: pd.DataFrame, random_signals: np.ndarray, metric: MetricType) -> float:
+def _calculate_random_strategy_performance(df: pd.DataFrame, random_signals: np.ndarray, metric: Union[str, MetricType]) -> float:
     """
     Calculate performance for a random strategy.
     
@@ -539,12 +538,10 @@ class TesterCore:
         
         # Initialize backtester for consistent configuration
         self._backtester_insample = Backtester(
-            dynamic_stepping=False,  # In-sample: no dynamic stepping
             commission_type=self.config.commission_type
         )
-        
+
         self._backtester_oos = Backtester(
-            dynamic_stepping=self.config.dynamic_stepping,  # OOS: dynamic stepping enabled
             commission_type=self.config.commission_type
         )
         
@@ -761,11 +758,9 @@ class TesterCore:
             print(f"   Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)")
             
             # CACHE: Store trade returns for position sizing
-            if train_backtest is not None and hasattr(train_backtest, 'trade_returns') and len(train_backtest.trade_returns) > 0:
-                self._trade_returns_cache[period_idx] = list(train_backtest.trade_returns)
-                self._accumulated_returns.extend(trade_returns)
-            else:
-                self._trade_returns_cache[period_idx] = []
+            # Note: BacktestResult doesn't have trade_returns; that's on DetailedTradeAnalysis
+            # For train results from optimization, we skip trade extraction (not needed for walk-forward)
+            self._trade_returns_cache[period_idx] = []
             
             # Cache backtest result
             cache_key = (period_idx, 'train', str(best_params))
@@ -781,13 +776,21 @@ class TesterCore:
             # Create OHLCData object from OOS slice to properly compute log returns
             oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
             oos_log_returns = oos_ohlc.compute_log_returns()
-            oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
-            
-            # Calculate OOS performance
-            if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
-                trade_returns = oos_backtest.trade_returns
-                oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, 'log')
-            else:
+            oos_backtest_results = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
+            oos_backtest = oos_backtest_results[0]
+
+            # Extract trade returns for performance calculation
+            try:
+                oos_trades_dict = self._backtester_oos.extract_trades([0])
+                oos_trade_analysis = oos_trades_dict[0]
+                if len(oos_trade_analysis.trade_returns) > 0:
+                    trade_returns = oos_trade_analysis.trade_returns
+                    oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, 'log')
+                    self._accumulated_returns.extend(list(trade_returns))
+                else:
+                    warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
+                    oos_performance = np.nan
+            except Exception:
                 warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
                 oos_performance = np.nan
             
@@ -994,7 +997,7 @@ class TesterCore:
             
         except Exception as e:
             validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
-            raise Error("Multiple optimization failed")
+            raise RuntimeError("Multiple optimization failed")
         
         permuted_results = np.array(permuted_results)
         

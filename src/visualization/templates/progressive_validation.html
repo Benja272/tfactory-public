@@ -332,14 +332,13 @@
         {% if layer.state.value == 'completed' and layer.result %}
         <div class="layer-summary">
             <h4>Results Summary</h4>
-            <!-- Layer-specific result display would go here -->
-            {% if layer.result.get('recommendation') %}
+            {% if layer.result.recommendation is defined and layer.result.recommendation %}
             <p><strong>Recommendation:</strong> {{ layer.result.recommendation }}</p>
             {% endif %}
-            {% if layer.result.get('p_value') is not none %}
+            {% if layer.result.p_value is defined and layer.result.p_value is not none %}
             <p><strong>P-value:</strong> {{ "%.6f"|format(layer.result.p_value) }}</p>
             {% endif %}
-            {% if layer.result.get('best_params') %}
+            {% if layer.result.best_params is defined and layer.result.best_params %}
             <p><strong>Best Parameters:</strong> {{ layer.result.best_params }}</p>
             {% endif %}
         </div>

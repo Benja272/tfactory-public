@@ -28,17 +28,18 @@ class Backtester:
     """Matrix-based backtesting engine for high-performance strategy evaluation"""
     
     def __init__(
-        self, 
+        self,
         initial_capital: float = 10000.0,
         estimated_trade_size_pct: float = 0.10,  # 10% of capital per trade
         slippage: float = 0.001,
         commission: float = 0.001,
         commission_type: str = 'percentage',
-        fixed_cost_per_trade: float = 5.0
+        fixed_cost_per_trade: float = 5.0,
+        dynamic_stepping: bool = False
     ):
         """
         Initialize the Backtester with enhanced cost modeling.
-        
+
         Args:
             initial_capital: Starting capital amount
             estimated_trade_size_pct: Estimated trade size as percentage of capital (for commission calculation)
@@ -46,6 +47,7 @@ class Backtester:
             commission: Commission rate (percentage) or fixed cost per trade
             commission_type: 'percentage' or 'fixed'
             fixed_cost_per_trade: Fixed dollar cost per trade (if commission_type='fixed')
+            dynamic_stepping: Enable dynamic position stepping for OOS evaluation
         """
         self.initial_capital = initial_capital
         self.estimated_trade_size_pct = estimated_trade_size_pct
@@ -53,6 +55,7 @@ class Backtester:
         self.commission = commission
         self.commission_type = commission_type
         self.fixed_cost_per_trade = fixed_cost_per_trade
+        self.dynamic_stepping = dynamic_stepping
     
     def _calculate_commission_cost_percentage(self) -> float:
         """
@@ -139,7 +142,11 @@ class Backtester:
         slippage = slippage if slippage is not None else self.slippage
         commission = commission if commission is not None else self.commission
         commission_type = commission_type if commission_type is not None else self.commission_type
-        
+
+        # Ensure signals are always a DataFrame (handle Series input from generate_signals)
+        if isinstance(signals_df, pd.Series):
+            signals_df = signals_df.to_frame(name='strategy_0')
+
         # Align signals and returns to common index
         common_index = signals_df.index.intersection(log_returns.index)
         if len(common_index) == 0:
