@@ -80,6 +80,7 @@ class WalkForwardLayer(BaseValidationLayer):
         memory_cache['_optimization_cache'] = {}
         memory_cache['_backtest_cache'] = {}
         memory_cache['_trade_returns_cache'] = {}
+        memory_cache['_oos_trade_returns_cache'] = {}
         memory_cache['_accumulated_returns'] = []
         memory_cache['_signals_cache'] = {}
         
@@ -129,23 +130,26 @@ class WalkForwardLayer(BaseValidationLayer):
                 'optimization_result': optimization_result
             }
             
-            # STEP 2: Use cached signals and backtest results from optimization (OPTIMIZATION!)
+            # STEP 2: Run train backtest and extract trades for position sizing cache
             train_signals = optimization_result.best_signals
-            train_backtest = optimization_result.best_backtest_result
-                
-            print(f"   Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)")
-            
+            train_log_returns = train_ohlc.compute_log_returns()
+            train_backtest_list = context.backtester_insample.run_backtest(train_signals, train_log_returns)
+            train_backtest = train_backtest_list[0]
+            train_detailed = context.backtester_insample.extract_trades([0])[0]
+
+            print(f"   Period {period_idx + 1}: Train backtest extracted {train_detailed.num_trades} trades")
+
             # CACHE: Store trade returns for position sizing
-            if train_backtest is not None and hasattr(train_backtest, 'trade_returns') and len(train_backtest.trade_returns) > 0:
-                memory_cache['_trade_returns_cache'][period_idx] = list(train_backtest.trade_returns)
-                memory_cache['_accumulated_returns'].extend(train_backtest.trade_returns)  # Fixed bug: was trade_returns
+            if train_detailed.num_trades > 0:
+                memory_cache['_trade_returns_cache'][period_idx] = list(train_detailed.trade_returns)
+                memory_cache['_accumulated_returns'].extend(train_detailed.trade_returns)
             else:
                 memory_cache['_trade_returns_cache'][period_idx] = []
-            
+
             # Cache backtest result
             cache_key = (period_idx, 'train', str(best_params))
             memory_cache['_backtest_cache'][cache_key] = train_backtest
-            
+
             # Cache signals for reuse
             signals_key = (period_idx, 'train', str(best_params))
             memory_cache['_signals_cache'][signals_key] = train_signals
@@ -156,11 +160,12 @@ class WalkForwardLayer(BaseValidationLayer):
             # Create OHLCData object from OOS slice to properly compute log returns
             oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
             oos_log_returns = oos_ohlc.compute_log_returns()
-            oos_backtest = context.backtester_oos.run_backtest(oos_signals, oos_log_returns)
-            
+            oos_backtest = context.backtester_oos.run_backtest(oos_signals, oos_log_returns)[0]
+            oos_detailed = context.backtester_oos.extract_trades([0])[0]
+
             # Calculate OOS performance
-            if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
-                trade_returns = oos_backtest.trade_returns
+            if oos_detailed.num_trades > 0:
+                trade_returns = oos_detailed.trade_returns
                 oos_performance = calculate_performance_metrics(trade_returns, config.metric, 'log')
             else:
                 warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
@@ -169,7 +174,13 @@ class WalkForwardLayer(BaseValidationLayer):
             # CACHE: Store OOS results
             cache_key = (period_idx, 'oos', str(best_params))
             memory_cache['_backtest_cache'][cache_key] = oos_backtest
-            
+
+            # CACHE: Store OOS trade returns for wf_permutation and position_sizing layers
+            if oos_detailed.num_trades > 0:
+                memory_cache['_oos_trade_returns_cache'][period_idx] = list(oos_detailed.trade_returns)
+            else:
+                memory_cache['_oos_trade_returns_cache'][period_idx] = []
+
             signals_key = (period_idx, 'oos', str(best_params))
             memory_cache['_signals_cache'][signals_key] = oos_signals
             

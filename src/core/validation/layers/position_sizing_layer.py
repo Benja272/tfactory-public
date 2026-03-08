@@ -35,7 +35,7 @@ class PositionSizingLayer(BaseValidationLayer):
     """
     
     def __init__(self):
-        super().__init__("Layer 5: Position Sizing Validation", "phase_5_position_sizing")
+        super().__init__("Layer 5: Position Sizing Validation", "layer_5_position_sizing")
     
     def _execute_layer(
         self, 
@@ -76,6 +76,7 @@ class PositionSizingLayer(BaseValidationLayer):
         optimization_cache = memory_cache.get('_optimization_cache', {})
         backtest_cache = memory_cache.get('_backtest_cache', {})
         trade_returns_cache = memory_cache.get('_trade_returns_cache', {})
+        oos_trade_returns_cache = memory_cache.get('_oos_trade_returns_cache', {})
         accumulated_returns = memory_cache.get('_accumulated_returns', [])
         
         # Create minimal base results from cache
@@ -152,29 +153,25 @@ class PositionSizingLayer(BaseValidationLayer):
             oos_end = cached_opt['oos_end']
             best_params = cached_opt['best_params']
             
-            # Check if we have cached OOS backtest result
-            cache_key = (period_idx, 'oos', str(best_params))
-            
-            if cache_key in backtest_cache:
-                # Use cached OOS backtest (PERFORMANCE GAIN!)
-                oos_backtest = backtest_cache[cache_key]
-                print(f"   Period {period_idx + 1}: Using cached OOS backtest result")
+            # Get OOS trade returns from cache or extract them
+            cached_oos_returns = oos_trade_returns_cache.get(period_idx, None)
+            if cached_oos_returns is not None:
+                oos_trade_returns = np.array(cached_oos_returns) if len(cached_oos_returns) > 0 else np.array([])
+                print(f"   Period {period_idx + 1}: Using cached OOS trade returns ({len(oos_trade_returns)} trades)")
             else:
-                # Fallback: Run OOS backtest
+                # Fallback: Run OOS backtest and extract trades
                 print(f"   Period {period_idx + 1}: Cache miss, running OOS backtest")
                 oos_ohlc = context.data.slice_by_index(oos_start, oos_end)
                 oos_strategy = context.strategy_class(best_params)
                 oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
                 oos_log_returns = oos_ohlc.compute_log_returns()
-                oos_backtest = context.backtester_oos.run_backtest(oos_signals, oos_log_returns)
-                
-                # Cache for future use
-                backtest_cache[cache_key] = oos_backtest
-            
+                context.backtester_oos.run_backtest(oos_signals, oos_log_returns)
+                oos_detailed = context.backtester_oos.extract_trades([0])[0]
+                oos_trade_returns = oos_detailed.trade_returns
+
             # Calculate unsized performance (f=1, 100% capital)
-            if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
-                oos_trade_returns = oos_backtest.trade_returns
-                unsized_performance = calculate_performance_metrics(oos_trade_returns, context.data_boundaries.get('metric', 'romad'), 'log')
+            if len(oos_trade_returns) > 0:
+                unsized_performance = calculate_performance_metrics(oos_trade_returns, config.metric.value, 'log')
             else:
                 unsized_performance = np.nan
             
@@ -192,7 +189,7 @@ class PositionSizingLayer(BaseValidationLayer):
                     
                     # Convert HPRs to simple returns for metric calculation  
                     sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
-                    sized_performance = calculate_performance_metrics(sized_simple_returns, context.data_boundaries.get('metric', 'romad'), 'simple')
+                    sized_performance = calculate_performance_metrics(sized_simple_returns, config.metric.value, 'simple')
                     
                     print(f"   Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}")
                     

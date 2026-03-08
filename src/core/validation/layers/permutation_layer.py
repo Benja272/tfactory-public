@@ -30,7 +30,7 @@ class PermutationLayer(BaseValidationLayer):
     """
     
     def __init__(self):
-        super().__init__("Layer 2: In-Sample Permutation Test", "phase_2_permutation")
+        super().__init__("Layer 2: In-Sample Permutation Test", "layer_2_permutation")
     
     def _execute_layer(
         self, 

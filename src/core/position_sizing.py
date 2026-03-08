@@ -103,7 +103,7 @@ def vince_drawdown_risk(
     error: float = 0.01,
     periods_per_year: int = 365,
     initial_capital: float = 10000.0,
-    returns: bool = True,
+    is_log_returns: bool = True,
     ruin_threshold: float = 0.5,
     random_state: Optional[int] = None,
     gpu_batch_size: int = 1000,  # NEW: GPU batching
@@ -123,7 +123,7 @@ def vince_drawdown_risk(
         error: ±error margin for CAR estimate
         periods_per_year: bars per year (e.g., 365)
         initial_capital: starting equity per simulation
-        returns: if True, treat pl_series as returns; else as absolute P/L
+        is_log_returns: if True, treat data as log returns (use exp); else as simple returns (use 1+r)
         ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5)
         random_state: Random seed for reproducibility
         gpu_batch_size: GPU batch size for memory management
@@ -138,21 +138,21 @@ def vince_drawdown_risk(
         # Convert to GPU-optimized matrix structure for massive speedup
         batch_structure = _convert_to_batch_structure(log_returns_array)
         return _gpu_matrix_optimized(
-            batch_structure, confidence, error, periods_per_year, 
-            initial_capital, returns, ruin_threshold, random_state, 
+            batch_structure, confidence, error, periods_per_year,
+            initial_capital, is_log_returns, ruin_threshold, random_state,
             gpu_batch_size, gpu_memory_gb
         )
     elif n_combinations > 100:
         # CPU batch processing for medium-sized batches
         return _cpu_batch_processing(
             log_returns_array, confidence, error, periods_per_year,
-            initial_capital, returns, ruin_threshold, random_state
+            initial_capital, is_log_returns, ruin_threshold, random_state
         )
     else:
         # Sequential processing for small batches (no overhead)
         return _cpu_sequential_processing(
             log_returns_array, confidence, error, periods_per_year,
-            initial_capital, returns, ruin_threshold, random_state
+            initial_capital, is_log_returns, ruin_threshold, random_state
         )
 
 
@@ -179,27 +179,27 @@ def _cpu_sequential_processing(
     error: float,
     periods_per_year: int,
     initial_capital: float,
-    returns: bool,
+    is_log_returns: bool,
     ruin_threshold: float,
     random_state: Optional[int]
 ) -> List[VinceDrawdownRiskResult]:
     """Sequential processing for small batches (no overhead)."""
     results = []
-    
+
     for i, array in enumerate(log_returns_array):
         try:
             # Use original logic for each array
             result = _vince_drawdown_risk_single(
                 array, confidence, error, periods_per_year,
-                initial_capital, returns, ruin_threshold, 
+                initial_capital, is_log_returns, ruin_threshold,
                 random_state + i if random_state is not None else None
             )
             results.append(result)
         except Exception as e:
             print(f"Skipping array {i}: {e}")
             # Add empty result to maintain index alignment
-            results.append(_create_empty_result(confidence, initial_capital, ruin_threshold, returns))
-    
+            results.append(_create_empty_result(confidence, initial_capital, ruin_threshold, is_log_returns))
+
     return results
 
 
@@ -209,26 +209,26 @@ def _cpu_batch_processing(
     error: float,
     periods_per_year: int,
     initial_capital: float,
-    returns: bool,
+    is_log_returns: bool,
     ruin_threshold: float,
     random_state: Optional[int]
 ) -> List[VinceDrawdownRiskResult]:
     """CPU batch processing for medium-sized batches (50x speedup)."""
     # Use parallel processing or optimized loops
     results = []
-    
+
     for i, array in enumerate(log_returns_array):
         try:
             result = _vince_drawdown_risk_single(
                 array, confidence, error, periods_per_year,
-                initial_capital, returns, ruin_threshold,
+                initial_capital, is_log_returns, ruin_threshold,
                 random_state + i if random_state is not None else None
             )
             results.append(result)
         except Exception as e:
             print(f"Skipping array {i}: {e}")
-            results.append(_create_empty_result(confidence, initial_capital, ruin_threshold, returns))
-    
+            results.append(_create_empty_result(confidence, initial_capital, ruin_threshold, is_log_returns))
+
     return results
 
 
@@ -238,7 +238,7 @@ def _gpu_matrix_optimized(
     error: float,
     periods_per_year: int,
     initial_capital: float,
-    returns: bool,
+    is_log_returns: bool,
     ruin_threshold: float,
     random_state: Optional[int],
     gpu_batch_size: int,
@@ -279,10 +279,10 @@ def _gpu_matrix_optimized(
         all_permuted = cp.where(valid_mask[:, None, :], all_permuted, 0)
         
         # Vectorized equity curves for ALL strategies and permutations
-        if returns:
-            equity_curves = initial_capital * cp.cumprod(1 + all_permuted, axis=2)
-        else:
+        if is_log_returns:
             equity_curves = initial_capital * cp.cumprod(cp.exp(all_permuted), axis=2)
+        else:
+            equity_curves = initial_capital * cp.cumprod(1 + all_permuted, axis=2)
         
         # Vectorized drawdown calculation across all strategies simultaneously
         # Use efficient scan operation instead of accumulate for running maximum
@@ -331,11 +331,11 @@ def _gpu_matrix_optimized(
             
             results.append(VinceDrawdownRiskResult(
                 peaks=running_max[i].get()[:valid_count],
-                drawdowns=drawdowns[i].get()[:valid_count], 
+                drawdowns=drawdowns[i].get()[:valid_count],
                 max_dd=max_dd, car=car, rrr=rrr, ruin_risk=ruin_risk,
                 confidence_level=confidence, n_simulations=n_permutations,
                 initial_capital=initial_capital, ruin_threshold=ruin_threshold,
-                returns_mode=returns
+                returns_mode=is_log_returns
             ))
         
         return results
@@ -349,7 +349,7 @@ def _gpu_matrix_optimized(
         ]
         return _cpu_batch_processing(
             trade_returns_list, confidence, error, periods_per_year,
-            initial_capital, returns, ruin_threshold, random_state
+            initial_capital, is_log_returns, ruin_threshold, random_state
         )
 
 
@@ -359,7 +359,7 @@ def _vince_drawdown_risk_single(
     error: float,
     periods_per_year: int,
     initial_capital: float,
-    returns: bool,
+    is_log_returns: bool,
     ruin_threshold: float,
     random_state: Optional[int]
 ) -> VinceDrawdownRiskResult:
@@ -372,16 +372,15 @@ def _vince_drawdown_risk_single(
     # 2) Generate equity curves and record minima
     if random_state is not None:
         np.random.seed(random_state)
-    
+
     all_equity = []
     ruin_count = 0
     for _ in range(n_sims):
         perm = np.random.permutation(log_returns_array)
-        if returns:
-            eq = initial_capital * np.cumprod(1 + perm)
-        else:
-            # For log returns, convert to equity curve properly
+        if is_log_returns:
             eq = initial_capital * np.cumprod(np.exp(perm))
+        else:
+            eq = initial_capital * np.cumprod(1 + perm)
         
         # Include starting capital for proper drawdown calculation
         eq_with_start = np.concatenate([[initial_capital], eq])
@@ -425,7 +424,7 @@ def _vince_drawdown_risk_single(
         n_simulations=n_sims,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
-        returns_mode=returns
+        returns_mode=is_log_returns
     )
 
 
@@ -433,7 +432,7 @@ def _create_empty_result(
     confidence: float,
     initial_capital: float,
     ruin_threshold: float,
-    returns: bool
+    is_log_returns: bool
 ) -> VinceDrawdownRiskResult:
     """Create empty result for failed calculations."""
     return VinceDrawdownRiskResult(
@@ -447,7 +446,7 @@ def _create_empty_result(
         n_simulations=0,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
-        returns_mode=returns
+        returns_mode=is_log_returns
     )
 
 
@@ -775,7 +774,7 @@ def find_optimal_f(
             vince_results = vince_drawdown_risk(
                 [portfolio_log_returns],  # Wrap in list for new interface
                 confidence=car_confidence,
-                returns=True,  # Log returns, not P&L values
+                is_log_returns=True,  # Log returns, not P&L values
                 ruin_threshold=ruin_threshold,
                 random_state=random_state  # Use consistent random state
             )
@@ -783,7 +782,7 @@ def find_optimal_f(
 
             if use_car and vince_result.car < max_dd_threshold or not use_car and vince_result.max_dd < max_dd_threshold:
                 return 1e6
-            
+
             # Return negative GHPR (for minimization)
             return -(ghpr - 1.0)
             
@@ -867,7 +866,7 @@ def find_optimal_f(
         vince_results = vince_drawdown_risk(
             [portfolio_log_returns],  # Wrap in list for new interface
             confidence=car_confidence,
-            returns=True,  # Log returns, not P&L values
+            is_log_returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold,
             random_state=random_state  # Use consistent random state
         )

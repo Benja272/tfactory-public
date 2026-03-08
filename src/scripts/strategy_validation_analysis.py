@@ -421,11 +421,11 @@ def run_strategy_validation(
     best_params = strategy_config['parameters']  # Default fallback
     
     # Extract best parameters from validation results if available
-    if (hasattr(comprehensive_results, 'in_sample_optimization') and 
-        comprehensive_results.in_sample_optimization and 
-        'best_params' in comprehensive_results.in_sample_optimization):
-        best_params = comprehensive_results.in_sample_optimization['best_params']
-        print(f"   ✅ Using optimized parameters from validation: {best_params}")
+    if (hasattr(comprehensive_results, 'in_sample_optimization') and
+        comprehensive_results.in_sample_optimization is not None and
+        hasattr(comprehensive_results.in_sample_optimization, 'best_params')):
+        best_params = comprehensive_results.in_sample_optimization.best_params
+        print(f"   Using optimized parameters from validation: {best_params}")
     elif (hasattr(comprehensive_results, 'best_parameters_used') and 
           comprehensive_results.best_parameters_used):
         best_params = comprehensive_results.best_parameters_used

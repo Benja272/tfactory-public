@@ -92,7 +92,7 @@ class WFPermutationLayer(BaseValidationLayer):
     """
     
     def __init__(self):
-        super().__init__("Layer 4: Walk-Forward Permutation Test", "phase_4_wf_permutation")
+        super().__init__("Layer 4: Walk-Forward Permutation Test", "layer_4_wf_permutation")
     
     def _execute_layer(
         self, 
@@ -132,23 +132,19 @@ class WFPermutationLayer(BaseValidationLayer):
         # Create minimal walk-forward results from cache
         oos_results = []
         optimization_cache = memory_cache.get('_optimization_cache', {})
-        backtest_cache = memory_cache.get('_backtest_cache', {})
-        
+        oos_trade_returns_cache = memory_cache.get('_oos_trade_returns_cache', {})
+
         for period_idx in sorted(optimization_cache.keys()):
             cached_opt = optimization_cache[period_idx]
-            
-            # Get cached OOS performance if available
-            cache_key = (period_idx, 'oos', str(cached_opt['best_params']))
-            if cache_key in backtest_cache:
-                oos_backtest = backtest_cache[cache_key]
-                if hasattr(oos_backtest, 'trade_returns') and oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
-                    oos_performance = calculate_performance_metrics(
-                        np.array(oos_backtest.trade_returns), 
-                        config.metric, 
-                        'log'
-                    )
-                else:
-                    oos_performance = np.nan
+
+            # Get cached OOS performance from trade returns cache
+            cached_oos_returns = oos_trade_returns_cache.get(period_idx, [])
+            if len(cached_oos_returns) > 0:
+                oos_performance = calculate_performance_metrics(
+                    np.array(cached_oos_returns),
+                    config.metric,
+                    'log'
+                )
             else:
                 oos_performance = np.nan
             
@@ -231,12 +227,13 @@ class WFPermutationLayer(BaseValidationLayer):
                     # Create OHLCData object from permuted data to properly compute log returns
                     permuted_ohlc = OHLCData(permuted_df, context.data.symbol, context.data.timeframe, is_log_space=False)
                     permuted_log_returns = permuted_ohlc.compute_log_returns()
-                    permuted_backtest = context.backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
-                    
+                    context.backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
+                    permuted_detailed = context.backtester_oos.extract_trades([0])[0]
+
                     # Calculate permuted performance
-                    if permuted_backtest.trade_returns is not None and len(permuted_backtest.trade_returns) > 0:
+                    if permuted_detailed.num_trades > 0:
                         permuted_performance = calculate_performance_metrics(
-                            permuted_backtest.trade_returns, config.metric, 'log'
+                            permuted_detailed.trade_returns, config.metric, 'log'
                         )
                     else:
                         permuted_performance = np.nan

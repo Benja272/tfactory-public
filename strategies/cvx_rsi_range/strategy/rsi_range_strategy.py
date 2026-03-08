@@ -112,13 +112,13 @@ class RSIRangeStrategy(Strategy):
         
         return crosses
     
-    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
+    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
         Generate RSI range trading entry/exit signals with frequency filtering.
-        
+
         This method generates clean entry/exit transitions for matrix backtesting.
         Position tracking is handled internally to prevent double entries.
-        
+
         Signal Logic:
         1. Calculate RSI with specified period
         2. Set thresholds: oversold = 30-openness, overbought = 70+openness
@@ -126,12 +126,12 @@ class RSIRangeStrategy(Strategy):
         4. Only trade when cross frequency indicates ranging market
         5. Entry when RSI crosses thresholds (with position tracking)
         6. Exit when RSI crosses opposite thresholds
-        
+
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
-            
+
         Returns:
-            DataFrame of entry/exit signals: 1 (entry), -1 (exit), 0 (no action)
+            pd.Series of entry/exit signals: 1 (entry), -1 (exit), 0 (no action)
         """
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
@@ -199,8 +199,7 @@ class RSIRangeStrategy(Strategy):
                     current_position = 0
                 # While holding short position, no signal needed (backtester tracks position)
         
-        # Convert to DataFrame format for matrix backtesting
-        return signals.to_frame('signals')
+        return signals
     
     def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
         """

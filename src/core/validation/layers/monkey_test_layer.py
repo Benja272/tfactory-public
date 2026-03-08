@@ -290,7 +290,7 @@ class MonkeyTestLayer(BaseValidationLayer):
     """
     
     def __init__(self):
-        super().__init__("Monkey Test Layer (Optional)", "monkey_test")
+        super().__init__("Monkey Test Layer (Optional)", "layer_6_monkey_test")
     
     def _execute_layer(
         self, 
@@ -343,10 +343,11 @@ class MonkeyTestLayer(BaseValidationLayer):
                 # Create OHLCData object to properly compute log returns
                 ohlc_data = OHLCData(df, context.data.symbol, context.data.timeframe, is_log_space=False)
                 log_returns = ohlc_data.compute_log_returns()
-                backtest_result = context.backtester_insample.run_backtest(signals, log_returns)
-                
-                if backtest_result.trade_returns is not None and len(backtest_result.trade_returns) > 0:
-                    return calculate_performance_metrics(backtest_result.trade_returns, config.metric, 'log')
+                context.backtester_insample.run_backtest(signals, log_returns)
+                detailed = context.backtester_insample.extract_trades([0])[0]
+
+                if detailed.num_trades > 0:
+                    return calculate_performance_metrics(detailed.trade_returns, config.metric, 'log')
                 else:
                     return np.nan
             except Exception:

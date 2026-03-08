@@ -6,11 +6,17 @@ from backtest functions, providing type safety and clear interfaces.
 """
 
 from dataclasses import dataclass
-from typing import List, Dict, Optional, Union
+from typing import List, Dict, NewType, Optional, Union
 import numpy as np
 import pandas as pd
 from datetime import datetime, date
 import copy
+
+# Type aliases for return format clarity (zero runtime cost)
+LogReturn = NewType('LogReturn', float)
+SimpleReturn = NewType('SimpleReturn', float)
+LogReturnArray = NewType('LogReturnArray', np.ndarray)
+SimpleReturnArray = NewType('SimpleReturnArray', np.ndarray)
 
 
 @dataclass
@@ -90,8 +96,8 @@ class Trade:
 class BacktestResult:
     """Results from matrix-based backtesting execution - simplified and fast."""
     
-    # Core performance metrics
-    total_return: float
+    # Core performance metrics (log return: sum of per-period log returns)
+    total_return: LogReturn
     
     # Cost analysis
     total_commission_costs: float
@@ -135,11 +141,11 @@ class DetailedTradeAnalysis:
     
     # Trade details
     trades: List[Trade]
-    trade_returns: np.ndarray
-    cumulative_returns: np.ndarray
-    
-    # Performance metrics
-    total_return: float
+    trade_returns: LogReturnArray  # Per-trade net log returns
+    cumulative_returns: LogReturnArray  # Cumulative sum of trade log returns
+
+    # Performance metrics (log return)
+    total_return: LogReturn
     num_trades: int
     
     def __post_init__(self):

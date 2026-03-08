@@ -351,7 +351,7 @@ class TestHybridSerialization:
     def test_hybrid_save_and_load(self):
         """Test saving both pickle and JSON versions."""
         with tempfile.TemporaryDirectory() as temp_dir:
-            base_path = Path(temp_dir) / 'phase_2_permutation'
+            base_path = Path(temp_dir) / 'layer_2_permutation'
             pickle_path = base_path.with_suffix('.pkl')
             json_path = base_path.with_suffix('.json')
             

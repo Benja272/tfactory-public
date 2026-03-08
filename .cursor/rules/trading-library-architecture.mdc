@@ -1,0 +1,65 @@
+---
+description:
+globs:
+alwaysApply: false
+---
+# Trading Library Architecture
+
+## Project Overview
+This is a **Modular Algorithmic Trading Library** with robust validation systems for developing and testing trading strategies. The library is referenced in [trading_library_spec.md](mdc:tfactory/trading_library_spec.md).
+
+## Core Functionalities
+- **Data**: Historical data (yfinance) and real-time data (ccxt) for cryptocurrencies
+- **Preprocessing**: Logarithmic price differences calculation for returns
+- **Backtesting**: Engine with integrated trading costs (slippage and commissions)
+- **Metrics**: Geometric mean of returns as primary metric, adjusted by maximum drawdown
+- **Position Sizing**: Leverage Space Model with f% weighted by prediction confidence
+
+## Project Structure
+```
+trading_library/
+├── src/
+│   ├── __init__.py
+│   ├── data_fetcher.py      # Historical and real-time data download
+│   ├── preprocessing.py     # Log returns and data alignment
+│   ├── sizing.py           # Leverage Space Model implementation
+│   ├── metrics.py          # Financial performance metrics
+│   ├── backtest.py         # Backtesting engine using vectorbt
+│   ├── tests.py            # Validation system (permutations, walk-forward)
+│   ├── simulation.py       # Monte Carlo simulations
+│   ├── analysis.py         # Seasonality and regime analysis
+│   └── utils.py            # Utility functions
+├── examples/               # Usage examples
+├── tests/                 # Unit tests
+├── README.md
+├── requirements.txt
+└── setup.py
+```
+
+## Key Libraries and Dependencies
+- **pandas**: Time series handling (`pd.DataFrame`, `pd.Series`)
+- **numpy**: Vectorized calculations (`np.log()`, `np.mean()`)
+- **yfinance**: Historical market data (`yf.download()`)
+- **ccxt**: Cryptocurrency exchange APIs (`exchange.fetch_ohlcv()`)
+- **vectorbt**: High-performance backtesting (`vbt.Portfolio.from_signals()`)
+- **scipy**: Statistical tests (`scipy.stats.permutation_test()`)
+- **empyrical**: Financial metrics (`empyrical.sharpe_ratio()`, `empyrical.max_drawdown()`)
+- **scikit-learn**: Linear models and validation
+- **DEAP**: Evolutionary algorithms for optimization
+
+## Development Approach
+Follow the **7-phase gradual development plan**:
+1. Basic Infrastructure (data_fetcher, preprocessing, basic backtest)
+2. Performance Metrics (metrics.py integration)
+3. LSM Position Sizing (sizing.py with confidence weighting)
+4. Robustness Tests (permutations, walk-forward, monkey tests)
+5. Monte Carlo Simulations (ruin probabilities, drawdown distributions)
+6. Advanced Analysis (seasonality, volatility regimes)
+7. Final Integration (unit tests, documentation, packaging)
+
+## Validation System Requirements
+- **In-sample optimization**: Historical data viability confirmation
+- **Permutation tests**: Profitability vs random noise evaluation
+- **Walk-forward testing**: Periodic reoptimization validation
+- **Monte Carlo**: Ruin probability and drawdown distributions
+- **Statistical tests**: Bar permutation, trend-preserving permutation, monkey tests

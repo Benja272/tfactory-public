@@ -26,7 +26,7 @@ class CacheSerializer:
         
         Args:
             result_object: Result object to cache
-            base_path: Base path without extension (e.g., 'phase_2_permutation')
+            base_path: Base path without extension (e.g., 'layer_2_permutation')
             metadata: Additional metadata for JSON summary
         """
         pickle_path = base_path.with_suffix('.pkl')

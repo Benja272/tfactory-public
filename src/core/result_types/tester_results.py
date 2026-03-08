@@ -10,6 +10,7 @@ from typing import List, Dict, Optional, Union, Any, Tuple
 import numpy as np
 import pandas as pd
 from enum import Enum
+from .optimization_results import OptimizationLayerResult
 
 
 # =============================================================================
@@ -178,8 +179,8 @@ class WalkForwardSummaryStats:
     min_oos_performance: float = 0.0
     max_oos_performance: float = 0.0
     positive_periods: int = 0
-    total_periods: int = 0
-    valid_periods: int = 0
+    total_periods: int = 1
+    valid_periods: int = 1
     nan_periods: int = 0
     
     def __post_init__(self):
@@ -859,7 +860,7 @@ class ComprehensiveResults:
     """Comprehensive results from all validation layers."""
     
     # Core results from each validation layer
-    in_sample_optimization: Dict[str, Any]
+    in_sample_optimization: Optional[OptimizationLayerResult] = None
     in_sample_permutation_test: Optional[PermutationResults] = None
     walk_forward_test: Optional[WalkForwardResults] = None
     walk_forward_permutation_test: Optional[WalkForwardPermutationResults] = None
@@ -890,11 +891,20 @@ class ComprehensiveResults:
         layer_details = {}
         
         # Layer 1: In-Sample Optimization
+        opt_metrics = {}
+        if self.in_sample_optimization is not None:
+            opt_metrics = {
+                'best_params': self.in_sample_optimization.best_params,
+                'best_performance': self.in_sample_optimization.best_performance,
+                'optimization_success': self.in_sample_optimization.optimization_success,
+                'n_parameter_combinations': self.in_sample_optimization.n_parameter_combinations,
+                'metric_used': self.in_sample_optimization.metric_used,
+            }
         layer_details["layer_1_optimization"] = ValidationLayerDetail(
             status=self.layer_1_in_sample_optimization,
             description="Basic strategy performance optimization",
             passed=self.layer_1_in_sample_optimization == "PASS",
-            metrics=self.in_sample_optimization.copy()
+            metrics=opt_metrics
         )
         
         # Layer 2: In-Sample Permutation Test

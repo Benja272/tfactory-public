@@ -216,8 +216,8 @@ def max_drawdown(
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
-        initial_capital=log_returns_array[0],
-        returns=True,  # Using returns, not P&L
+        initial_capital=1.0,
+        is_log_returns=True,  # Log returns, not P&L
         ruin_threshold=ruin_threshold
     )
     
@@ -381,7 +381,7 @@ def compute_lsm_metrics(
         romad=romad_value,
         profit_factor=pf_value,
         sharpe_ratio=sharpe_value,
-        total_return=float((log_returns_array[-1] / log_returns_array[0]) - 1) if len(log_returns_array) > 0 else 0.0,
+        total_return=float(np.sum(log_returns_array)) if len(log_returns_array) > 0 else 0.0,
         use_permutations=use_permutations,
         confidence=confidence
     )
@@ -473,9 +473,9 @@ def compute_portfolio_lsm_metrics(
     
     if use_car:
         [vince_result] = vince_drawdown_risk(
-            log_returns_array=portfolio_log_returns, 
+            log_returns_array=[portfolio_log_returns],
             confidence=car_confidence,
-            returns=True,  # Log returns, not P&L values
+            is_log_returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold
         )
         risk_metric = vince_result.car  # Access as attribute, not dict key
@@ -707,21 +707,15 @@ def calculate_max_drawdown_from_returns(
     # Monte Carlo permutation-based calculation
     from .position_sizing import vince_drawdown_risk
     
-    # Determine if we're dealing with returns or need to convert
-    if return_type == 'log':
-        # For log returns, use directly as returns
-        use_returns = True
-    else:
-        # For simple returns, also use as returns
-        use_returns = True
-    
+    is_log = (return_type == 'log')
+
     [vince_result] = vince_drawdown_risk(
         log_returns_array=[returns_array],
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
         initial_capital=1.0,  # Normalized starting point
-        returns=use_returns,
+        is_log_returns=is_log,
         ruin_threshold=ruin_threshold
     )
     

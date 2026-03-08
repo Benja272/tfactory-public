@@ -87,24 +87,27 @@ class WFPermutationLayerConfig:
     enable_cache: bool = True
 
 
-@dataclass  
+@dataclass
 class PositionSizingLayerConfig:
     """Configuration for Layer 5: Position sizing validation."""
-    
+
     # LSM optimization parameters
     min_trades_for_sizing: int = 30
     n_clusters: int = 10
     max_dd_threshold: float = 0.15
     f_bounds: Tuple[float, float] = (0.01, 1.0)
-    
+
     # Risk management
     use_car: bool = True
     car_confidence: float = 0.95
     ruin_threshold: float = 0.5
-    
+
+    # Performance metric
+    metric: MetricType = MetricType.ROMAD
+
     # Optimization method
     optimization_method: str = 'genetic'
-    
+
     # Caching
     enable_cache: bool = True
 

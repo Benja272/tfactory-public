@@ -71,5 +71,17 @@ class OptimizationResult:
         )
 
 
+@dataclass
+class OptimizationLayerResult:
+    """Result object returned by the optimization validation layer (Layer 1)."""
+    best_params: Dict[str, Any]
+    best_performance: float
+    optimization_success: bool
+    n_parameter_combinations: int
+    metric_used: str
+    optimization_result: OptimizationResult
+    detailed_report_path: Optional[str] = None
+
+
 # Backward compatibility alias
-GridSearchResult = OptimizationResult 
+GridSearchResult = OptimizationResult

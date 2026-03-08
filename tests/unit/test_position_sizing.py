@@ -19,13 +19,13 @@ def _vince_drawdown_risk_sequential(
     error: float = 0.01,
     periods_per_year: int = 365,
     initial_capital: float = 10000.0,
-    returns: bool = True,
+    is_log_returns: bool = True,
     ruin_threshold: float = 0.5,
     random_state: Optional[int] = None
 ) -> VinceDrawdownRiskResult:
     """
     Original sequential implementation moved from main module for validation.
-    
+
     Unified Vince drawdown engine with ruin risk.
 
     Given a P/L series, this function:
@@ -40,7 +40,7 @@ def _vince_drawdown_risk_sequential(
         error: ±error margin for CAR estimate.
         periods_per_year: bars per year (e.g., 365).
         initial_capital: starting equity per simulation.
-        returns: if True, treat pl_series as returns; else as absolute P/L.
+        is_log_returns: if True, treat as log returns (use exp); else as simple returns (use 1+r).
         ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5).
 
     Returns:
@@ -55,16 +55,15 @@ def _vince_drawdown_risk_sequential(
     # 2) Generate equity curves and record minima
     if random_state is not None:
         np.random.seed(random_state)
-    
+
     all_equity = []
     ruin_count = 0
     for _ in range(n_sims):
         perm = np.random.permutation(log_returns_array)
-        if returns:
-            eq = initial_capital * np.cumprod(1 + perm)
-        else:
-            # For log returns, convert to equity curve properly
+        if is_log_returns:
             eq = initial_capital * np.cumprod(np.exp(perm))
+        else:
+            eq = initial_capital * np.cumprod(1 + perm)
         
         # Include starting capital for proper drawdown calculation
         eq_with_start = np.concatenate([[initial_capital], eq])
@@ -108,7 +107,7 @@ def _vince_drawdown_risk_sequential(
         n_simulations=n_sims,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
-        returns_mode=returns
+        returns_mode=is_log_returns
     )
 
 

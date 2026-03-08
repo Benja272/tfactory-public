@@ -82,13 +82,19 @@ class ValidationOrchestrator:
         self.persistent_cache = None
         self.strategy_fingerprint = None
         if enable_persistent_cache:
-            try:
-                # For now, disable strategy fingerprint generation to avoid dependency issues
-                # TODO: Fix strategy fingerprint generation with correct parameters
-                self.persistent_cache = StrategyCache()
-                validation_logger.log_operation("Persistent cache enabled", "Strategy fingerprint disabled for now")
-            except Exception as e:
-                validation_logger.log_operation("Persistent cache disabled", f"Error: {e}")
+            self.persistent_cache = StrategyCache()
+            optimizer_id = optimizer.optimizer_id if hasattr(optimizer, 'optimizer_id') else type(optimizer).__name__
+            self.strategy_fingerprint = generate_strategy_fingerprint(
+                strategy_class=strategy_class.__name__,
+                optimizer_id=optimizer_id,
+                ohlc_data=data,
+                wf_config=WalkForwardLayerConfig(),
+                sizing_config=PositionSizingLayerConfig()
+            )
+            validation_logger.log_operation(
+                "Persistent cache enabled",
+                f"Fingerprint: {self.strategy_fingerprint.fingerprint}"
+            )
         
         # Initialize execution context
         self.context = LayerExecutionContext(
@@ -222,11 +228,11 @@ class ValidationOrchestrator:
         """Get the cache key for a layer."""
         cache_keys = {
             1: 'layer_1_optimization',
-            2: 'phase_2_permutation', 
+            2: 'layer_2_permutation',
             3: 'layer_3_walk_forward',
-            4: 'phase_4_wf_permutation',
-            5: 'phase_5_position_sizing',
-            6: 'monkey_test'
+            4: 'layer_4_wf_permutation',
+            5: 'layer_5_position_sizing',
+            6: 'layer_6_monkey_test'
         }
         return cache_keys[layer_number]
     
@@ -437,7 +443,7 @@ class ValidationOrchestrator:
         
         # Build comprehensive results object using the correct structure
         comprehensive_result = ComprehensiveResults(
-            in_sample_optimization=all_results.get(1, {}),
+            in_sample_optimization=all_results.get(1),
             in_sample_permutation_test=all_results.get(2),
             walk_forward_test=all_results.get(3),
             walk_forward_permutation_test=all_results.get(4),
@@ -558,16 +564,18 @@ class ValidationOrchestrator:
                 # Update progressive report with results
                 if progressive_generator:
                     progressive_generator.update_layer_result(layer_number, result)
-                    
+
                     # Link to detailed phase report if available
-                    if isinstance(result, dict) and result.get('detailed_report_path'):
+                    detailed_path = getattr(result, 'detailed_report_path', None)
+                    if detailed_path:
                         layer_info = progressive_generator.layers[layer_number]
-                        layer_info.set_detailed_report(result['detailed_report_path'])
-                
+                        layer_info.set_detailed_report(detailed_path)
+
                 # Show brief result summary
-                if isinstance(result, dict) and result.get('recommendation'):
-                    status = "✅ PASSED" if result['recommendation'] == 'PASS' else "❌ FAILED"
-                    print(f"📋 Layer {layer_number} Result: {status}")
+                recommendation = getattr(result, 'recommendation', None)
+                if recommendation:
+                    status = "PASSED" if recommendation == 'PASS' else "FAILED"
+                    print(f"Layer {layer_number} Result: {status}")
                 else:
                     print(f"📋 Layer {layer_number} completed successfully")
                     

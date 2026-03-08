@@ -45,19 +45,18 @@ class Strategy(ABC):
         pass
     
     @abstractmethod
-    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
+    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
         Generate entry/exit trading signals from OHLC data.
-        
+
         This method generates clean entry/exit transitions for matrix backtesting.
         The strategy handles position tracking internally to prevent double entries.
-        
+
         Args:
             data: OHLCData object (preferred) or DataFrame (legacy compatibility)
-            
+
         Returns:
-            DataFrame of trading signals: 1 (entry), -1 (exit), 0 (no action)
-            Always returns DataFrame format (single column acceptable)
+            pd.Series of trading signals: 1 (entry), -1 (exit), 0 (no action)
         """
         pass
     

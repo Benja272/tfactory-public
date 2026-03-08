@@ -268,8 +268,8 @@ class ComparisonReportGenerator(BaseGenerator):
             )
             results.append(result)
             
-            # Log performance
-            total_return_pct = backtest_result.total_return * 100
+            # Log performance (convert log return to simple return for display)
+            total_return_pct = (np.exp(backtest_result.total_return) - 1) * 100
             print(f"      💰 Total Return: {total_return_pct:.2f}%")
             print(f"      📈 Total Trades: {backtest_result.num_trades}")
             
@@ -343,17 +343,21 @@ class ComparisonReportGenerator(BaseGenerator):
         return metrics
     
     def _calculate_annual_return(self, backtest_result: BacktestResult, daily_returns: pd.Series) -> float:
-        """Calculate annualized return."""
+        """Calculate annualized return from log return total.
+
+        backtest_result.total_return is a sum of log returns.
+        Annualized simple return = exp(total_log_return / years) - 1
+        """
         if len(daily_returns) == 0:
             return 0.0
-        
+
         total_days = len(daily_returns)
         years = total_days / 252.0  # Approximate trading days per year
-        
+
         if years > 0:
-            return (1 + backtest_result.total_return) ** (1/years) - 1
+            return np.exp(backtest_result.total_return / years) - 1
         else:
-            return backtest_result.total_return
+            return np.exp(backtest_result.total_return) - 1
     
     def _compute_rankings(self, strategy_metrics: Dict[str, Dict[str, float]]) -> Dict[str, Dict[str, int]]:
         """Compute rankings for each metric across strategies."""
@@ -724,7 +728,7 @@ class ComparisonReportGenerator(BaseGenerator):
                     <th>Max Drawdown</th>
                     <th>Win Rate</th>
                 </tr>
-                {"".join([f"<tr><td>{result.name}</td><td>{result.backtest_result.total_return*100:.2f}%</td><td>-</td><td>-</td><td>-</td></tr>" for result in context['strategy_results']])}
+                {"".join([f"<tr><td>{result.name}</td><td>{(np.exp(result.backtest_result.total_return) - 1)*100:.2f}%</td><td>-</td><td>-</td><td>-</td></tr>" for result in context['strategy_results']])}
             </table>
         </body>
         </html>

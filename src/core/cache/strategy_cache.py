@@ -97,7 +97,7 @@ class StrategyCache:
         
         Args:
             fingerprint: Strategy fingerprint
-            phase: Phase identifier (e.g., 'phase_2_permutation')
+            phase: Phase identifier (e.g., 'layer_2_permutation')
             result_object: Result object to cache
             computation_time: Time taken for computation in seconds
         """

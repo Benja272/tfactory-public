@@ -31,7 +31,7 @@ from .position_sizing import find_optimal_f
 from .cache import StrategyCache, generate_strategy_fingerprint, StrategyFingerprint
 from .result_types.tester_results import (
     StatisticalTestResult,
-    OOSPeriodResult, 
+    OOSPeriodResult,
     WalkForwardSummaryStats,
     WalkForwardStatisticalTests,
     WalkForwardResults,
@@ -44,6 +44,7 @@ from .result_types.tester_results import (
     MonkeyTestResults,
     ComprehensiveResults
 )
+from .result_types.optimization_results import OptimizationResult, OptimizationLayerResult
 from ..simulation import MonteCarloEngine
 from ..preprocessing import MetricType
 from ..logger_instance import validation_logger
@@ -1747,7 +1748,6 @@ class TesterCore:
         results = ComprehensiveResults(
             strategy_class=self.strategy_class.__name__,
             optimizer_id=self.optimizer.get_id(),
-            in_sample_optimization={}
         )
         
         # Since we have cached higher layers, we assume all lower layers passed
@@ -1791,15 +1791,24 @@ class TesterCore:
             # No meaningful fallback parameters available
             results.best_parameters_used = {}
         
-        results.in_sample_optimization = {
-            'best_params': results.best_parameters_used,
-            'best_performance': 0.0,  # Placeholder
-            'optimization_success': True,
-            'n_parameter_combinations': 1,  # Placeholder
-            'metric_used': self.config.permutation_metric.value,
-            'cached_assembly': True
-        }
-        
+        results.in_sample_optimization = OptimizationLayerResult(
+            best_params=results.best_parameters_used,
+            best_performance=0.0,
+            optimization_success=True,
+            n_parameter_combinations=1,
+            metric_used=self.config.permutation_metric.value,
+            optimization_result=OptimizationResult(
+                best_params=results.best_parameters_used,
+                best_metric_value=0.0,
+                best_signals=None,
+                best_backtest_result=None,
+                best_strategy_returns=None,
+                optimization_success=True,
+                n_evaluations=1,
+                objective_metric=self.config.permutation_metric.value,
+            ),
+        )
+
         monkey_test_passed = False
         if run_monkey_test and self._persistent_cache and self._strategy_fingerprint:
             monkey_test_passed = self._persistent_cache.load_phase_result(self._strategy_fingerprint, "monkey_test") is not None
@@ -1863,7 +1872,6 @@ class TesterCore:
         results = ComprehensiveResults(
             strategy_class=self.strategy_class.__name__,
             optimizer_id=self.optimizer.get_id(),
-            in_sample_optimization={}
         )
         
         best_in_sample_params = None
@@ -1900,13 +1908,15 @@ class TesterCore:
                     best_in_sample_params = optimization_result.best_params
                     best_in_sample_performance = optimization_result.best_metric_value
                     
-                    results.in_sample_optimization = {
-                        'best_params': best_in_sample_params,
-                        'best_performance': best_in_sample_performance,
-                        'optimization_success': True,
-                        'n_parameter_combinations': len(optimization_result.all_results),
-                        'metric_used': self.config.permutation_metric.value
-                    }
+                    n_combinations = len(optimization_result.all_results) if optimization_result.all_results is not None else optimization_result.n_evaluations
+                    results.in_sample_optimization = OptimizationLayerResult(
+                        best_params=best_in_sample_params,
+                        best_performance=best_in_sample_performance,
+                        optimization_success=True,
+                        n_parameter_combinations=n_combinations,
+                        metric_used=self.config.permutation_metric.value,
+                        optimization_result=optimization_result,
+                    )
                     
                     results.best_parameters_used = best_in_sample_params
                     layer_passes.append(True)
@@ -1915,7 +1925,7 @@ class TesterCore:
                     
                 except Exception as e:
                     validation_logger.log_result("Layer 1", str(e), False)
-                    results.in_sample_optimization = {'error': str(e), 'optimization_success': False}
+                    results.in_sample_optimization = None
                     layer_passes.append(False)
                     best_in_sample_params = {}  # No meaningful fallback available
                     
@@ -1936,14 +1946,23 @@ class TesterCore:
             else:
                 best_in_sample_params = {}  # No meaningful fallback available
             
-            results.in_sample_optimization = {
-                'best_params': best_in_sample_params,
-                'best_performance': 0.0,  # Placeholder
-                'optimization_success': True,
-                'n_parameter_combinations': 1,  # Placeholder
-                'metric_used': self.config.permutation_metric.value,
-                'cached_skip': True
-            }
+            results.in_sample_optimization = OptimizationLayerResult(
+                best_params=best_in_sample_params,
+                best_performance=0.0,
+                optimization_success=True,
+                n_parameter_combinations=1,
+                metric_used=self.config.permutation_metric.value,
+                optimization_result=OptimizationResult(
+                    best_params=best_in_sample_params,
+                    best_metric_value=0.0,
+                    best_signals=None,
+                    best_backtest_result=None,
+                    best_strategy_returns=None,
+                    optimization_success=True,
+                    n_evaluations=1,
+                    objective_metric=self.config.permutation_metric.value,
+                ),
+            )
             results.best_parameters_used = best_in_sample_params
         
         # =========================================================================

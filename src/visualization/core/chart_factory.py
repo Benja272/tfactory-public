@@ -121,11 +121,13 @@ class ChartFactory:
     ) -> go.Figure:
         """
         Create an interactive equity curve chart.
-        
+
         Parameters
         ----------
         equity_series : pd.Series
-            Equity curve data (cumulative returns)
+            Cumulative simple returns in decimal form (e.g., 0.05 for 5% gain).
+            Must be converted from log returns before passing:
+            ``cumulative_simple = np.exp(np.cumsum(log_returns)) - 1``
         buy_timestamps : List[pd.Timestamp]
             List of buy signal timestamps
         sell_timestamps : List[pd.Timestamp]
@@ -134,7 +136,7 @@ class ChartFactory:
             Chart title
         config : dict, optional
             Chart styling configuration
-            
+
         Returns
         -------
         go.Figure
@@ -435,13 +437,15 @@ class ChartFactory:
     ) -> go.Figure:
         """
         Create dual-axis chart showing both asset prices and portfolio equity.
-        
+
         Parameters
         ----------
         price_data : pd.Series
             Asset price data
         equity_series : pd.Series
-            Portfolio equity curve data
+            Cumulative simple returns in decimal form (e.g., 0.05 for 5% gain).
+            Must be converted from log returns before passing:
+            ``cumulative_simple = np.exp(np.cumsum(log_returns)) - 1``
         buy_timestamps : List[pd.Timestamp]
             Buy signal timestamps
         sell_timestamps : List[pd.Timestamp]
@@ -450,7 +454,7 @@ class ChartFactory:
             Chart title
         config : dict, optional
             Chart configuration
-            
+
         Returns
         -------
         go.Figure
@@ -554,16 +558,18 @@ class ChartFactory:
     ) -> go.Figure:
         """
         Create a drawdown chart showing peak-to-trough declines.
-        
+
         Parameters
         ----------
         equity_series : pd.Series
-            Equity curve data (cumulative returns)
+            Cumulative simple returns in decimal form (e.g., 0.05 for 5% gain).
+            Must be converted from log returns before passing:
+            ``cumulative_simple = np.exp(np.cumsum(log_returns)) - 1``
         title : str
             Chart title
         config : dict, optional
             Chart styling configuration
-            
+
         Returns
         -------
         go.Figure

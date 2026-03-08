@@ -5,13 +5,13 @@ Generates unique fingerprints for strategy configurations based on metadata.
 """
 
 import hashlib
-from typing import Dict, Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Dict, Union
 from dataclasses import dataclass
 
-from ...preprocessing import OHLCData
+from src.preprocessing import OHLCData
 
 if TYPE_CHECKING:
-    from ..tester import WalkForwardConfig, PositionSizingConfig
+    from src.core.validation.base.config_classes import WalkForwardLayerConfig, PositionSizingLayerConfig
 
 
 @dataclass
@@ -20,7 +20,7 @@ class StrategyFingerprint:
     fingerprint: str
     strategy_class: str
     optimizer_id: str  # Unique identifier from optimizer
-    data_metadata: Dict[str, Any]
+    data_metadata: Dict[str, Union[str, int]]
     config_hash: str
     
     @property
@@ -29,7 +29,7 @@ class StrategyFingerprint:
         return self.fingerprint
 
 
-def extract_data_metadata(ohlc_data: OHLCData) -> Dict[str, Any]:
+def extract_data_metadata(ohlc_data: OHLCData) -> Dict[str, Union[str, int]]:
     """
     Extract lightweight metadata from OHLCData for fingerprinting.
     
@@ -50,14 +50,14 @@ def extract_data_metadata(ohlc_data: OHLCData) -> Dict[str, Any]:
     }
 
 
-def generate_config_hash(wf_config: "WalkForwardConfig", sizing_config: "PositionSizingConfig") -> str:
+def generate_config_hash(wf_config: "WalkForwardLayerConfig", sizing_config: "PositionSizingLayerConfig") -> str:
     """
     Generate hash from configuration objects.
-    
+
     Args:
-        wf_config: Walk-forward configuration
-        sizing_config: Position sizing configuration
-        
+        wf_config: Walk-forward layer configuration
+        sizing_config: Position sizing layer configuration
+
     Returns:
         Short hash string representing configuration
     """
@@ -67,9 +67,9 @@ def generate_config_hash(wf_config: "WalkForwardConfig", sizing_config: "Positio
             'step_size': wf_config.step_size,
             'window_type': wf_config.window_type.value,
             'metric': wf_config.metric.value,
-            'n_permutations': wf_config.n_permutations,
-            'preserve_trend': wf_config.preserve_trend,
-            'alpha': wf_config.alpha
+            'alpha': wf_config.alpha,
+            'oos_start_ratio': wf_config.oos_start_ratio,
+            'minimum_oos_periods': wf_config.minimum_oos_periods
         },
         'sizing_config': {
             'min_trades_for_sizing': sizing_config.min_trades_for_sizing,
@@ -81,7 +81,7 @@ def generate_config_hash(wf_config: "WalkForwardConfig", sizing_config: "Positio
             'optimization_method': sizing_config.optimization_method
         }
     }
-    
+
     # Create deterministic string representation
     config_str = str(sorted(str(config_dict).encode()))
     return hashlib.md5(config_str.encode()).hexdigest()[:6]
@@ -94,19 +94,19 @@ def generate_strategy_fingerprint(
     strategy_class: str,
     optimizer_id: str,
     ohlc_data: OHLCData,
-    wf_config: "WalkForwardConfig",
-    sizing_config: "PositionSizingConfig"
+    wf_config: "WalkForwardLayerConfig",
+    sizing_config: "PositionSizingLayerConfig"
 ) -> StrategyFingerprint:
     """
     Generate unique fingerprint for strategy configuration.
-    
+
     Args:
         strategy_class: Strategy class name
         optimizer_id: Unique identifier from optimizer (includes param grid)
         ohlc_data: OHLC data object
-        wf_config: Walk-forward configuration
-        sizing_config: Position sizing configuration
-        
+        wf_config: Walk-forward layer configuration
+        sizing_config: Position sizing layer configuration
+
     Returns:
         StrategyFingerprint object with unique identifier
     """
