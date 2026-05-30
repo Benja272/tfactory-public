@@ -11,6 +11,7 @@ import unittest
 import warnings
 
 import numpy as np
+import pytest
 
 from src.simulation.advanced_optimization import (
     MemoryEfficientCache,
@@ -277,6 +278,7 @@ class TestStrategyValidator(unittest.TestCase):
             "Strategy_C": np.random.normal(-0.0002, 0.018, 100),
         }
 
+    @pytest.mark.slow
     def test_quick_validate_strategies(self):
         """Test quick validation function."""
         result = quick_validate_strategies(self.strategy_returns, alpha=0.05, method="fdr_bh", use_gpu=False)
@@ -288,6 +290,7 @@ class TestStrategyValidator(unittest.TestCase):
         self.assertIsInstance(result.summary_statistics, dict)
         self.assertIsInstance(result.recommendations, list)
 
+    @pytest.mark.slow
     def test_strategy_validator(self):
         """Test strategy validator class."""
         validator = StrategyValidator(alpha=0.05, method="fdr_bh", use_gpu=False, random_state=42)
@@ -308,6 +311,7 @@ class TestIntegrationScenarios(unittest.TestCase):
         """Set up test fixtures."""
         np.random.seed(42)
 
+    @pytest.mark.slow
     def test_complete_workflow(self):
         """Test complete workflow from data to results."""
         # Generate synthetic strategy returns

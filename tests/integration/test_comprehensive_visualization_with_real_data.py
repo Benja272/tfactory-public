@@ -36,6 +36,7 @@ from src.visualization.generators.regime_generator import RegimeAnalysisGenerato
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
 
 
+@pytest.mark.network
 class TestComprehensiveVisualization:
     """Test class for comprehensive real-data visualization."""
 

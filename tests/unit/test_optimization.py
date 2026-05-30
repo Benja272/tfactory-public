@@ -568,6 +568,7 @@ class TestVectorizedOptimization:
         assert abs(sequential_result.best_metric_value - current_result.best_metric_value) < 1e-6
         assert len(sequential_result.all_results) == len(current_result.all_results)
 
+    @pytest.mark.slow
     def test_vectorized_optimization_large_batch(self):
         """Test vectorized optimization for large parameter spaces."""
         # Large parameter grid (should trigger vectorized processing)
@@ -631,6 +632,7 @@ class TestVectorizedOptimization:
             assert "romad" in metric_columns
             assert "max_drawdown" in metric_columns
 
+    @pytest.mark.slow
     def test_performance_comparison(self):
         """Test that vectorized version shows performance improvement for large batches."""
         import time
