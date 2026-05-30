@@ -744,12 +744,13 @@ class BayesianMultipleTesting:
                 ll_null = stats.norm.logpdf(test_statistics[j], 0, 1)
                 ll_alt = stats.norm.logpdf(test_statistics[j], 0, sigma_alt)
 
-                # Posterior probability of null
+                # Posterior probability of null.
+                # Sigmoid form 1/(1+exp(L_alt - L_null)) == softmax over {null, alt};
+                # it works on the log-odds difference, so it is numerically stable by
+                # construction and needs no max-subtraction (unlike the explicit softmax
+                # in _em_normal_mixture_posterior, which exponentiates each term separately).
                 log_odds_null = np.log(pi0) + ll_null
                 log_odds_alt = np.log(1 - pi0) + ll_alt
-
-                # Normalize — max_log_odds computed for numerical stability but not applied (latent bug)
-                max_log_odds = max(log_odds_null, log_odds_alt)  # noqa: F841
                 prob_null = 1 / (1 + np.exp(log_odds_alt - log_odds_null))
 
                 # Sample null indicator
