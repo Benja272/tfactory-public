@@ -10,9 +10,9 @@ Maintains backward compatibility with DataFrame inputs.
 """
 
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Union, List
+from typing import Any, Dict, List, Union
+
 import pandas as pd
-import numpy as np
 
 from ..preprocessing import OHLCData
 
@@ -20,17 +20,17 @@ from ..preprocessing import OHLCData
 class Strategy(ABC):
     """
     Enhanced base class for trading strategies with OHLCData support.
-    
+
     Strategies work with regular price data for:
     - Traditional technical analysis calculations
     - Direct price-based comparisons
     - Simpler strategy logic
     """
-    
+
     def __init__(self, parameters: Dict[str, Any], color: str = None):
         """
         Initialize strategy with parameters
-        
+
         Args:
             parameters: Dictionary of strategy parameters
             color: Hex color code for consistent visualization (e.g., '#1f77b4')
@@ -38,12 +38,12 @@ class Strategy(ABC):
         self.parameters = parameters
         self.color = color
         self._validate_parameters()
-    
+
     @abstractmethod
     def _validate_parameters(self) -> None:
         """Validate strategy parameters (implemented by subclasses)"""
         pass
-    
+
     @abstractmethod
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
@@ -59,31 +59,31 @@ class Strategy(ABC):
             pd.Series of trading signals: 1 (entry), -1 (exit), 0 (no action)
         """
         pass
-    
+
     @abstractmethod
     def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
         """
         Generate position-holding signals from OHLC data.
-        
+
         This method generates continuous position states for position sizing analysis
         and trade validation. Shows what position the strategy would hold at each point.
-        
+
         Args:
             data: OHLCData object (preferred) or DataFrame (legacy compatibility)
-            
+
         Returns:
             DataFrame of position signals: 1 (long position), -1 (short position), 0 (flat)
             Always returns DataFrame format (single column acceptable)
         """
         pass
-    
+
     def _ensure_ohlc_data(self, data: Union[OHLCData, pd.DataFrame]) -> OHLCData:
         """
         Convert input data to OHLCData in price space if needed.
-        
+
         Args:
             data: Input data (OHLCData or DataFrame)
-            
+
         Returns:
             OHLCData object in price space
         """
@@ -92,331 +92,325 @@ class Strategy(ABC):
         elif isinstance(data, pd.DataFrame):
             # Legacy DataFrame support - create OHLCData in price space
             from ..preprocessing import create_ohlc_data
+
             return create_ohlc_data(
                 dataframe=data,
                 symbol="UNKNOWN",  # Fallback for legacy data
                 timeframe="1d",
-                log_space=False  # Use price space for simple calculations
+                log_space=False,  # Use price space for simple calculations
             )
         else:
             raise ValueError(f"Unsupported data type: {type(data)}")
-    
+
     def generate_signals_batch(
-        self, 
-        data: Union[OHLCData, pd.DataFrame], 
-        param_combinations: List[Dict[str, Any]]
+        self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]
     ) -> pd.DataFrame:
         """
         Generate signals for multiple parameter combinations using matrix processing.
-        
+
         This method returns a single DataFrame where columns represent different
         parameter combinations and rows represent time periods - perfect for
         matrix backtesting operations.
-        
+
         Default implementation provides sequential fallback for all strategies.
         Subclasses can override for strategy-specific optimizations.
-        
+
         Args:
-            data: OHLC data 
+            data: OHLC data
             param_combinations: List of parameter dictionaries
-            
+
         Returns:
             DataFrame with columns=strategies, rows=dates for matrix backtesting
         """
         ohlc_data = self._ensure_ohlc_data(data)
-        
+
         # Initialize matrix: rows=dates, columns=parameter combinations
         signals_matrix = pd.DataFrame(
-            index=ohlc_data.index,
-            columns=[f"strategy_{i}" for i in range(len(param_combinations))],
-            data=0,
-            dtype=int
+            index=ohlc_data.index, columns=[f"strategy_{i}" for i in range(len(param_combinations))], data=0, dtype=int
         )
-        
+
         # Sequential fallback - populate each column
         for i, params in enumerate(param_combinations):
             try:
                 # Create temporary strategy instance with these parameters
                 temp_strategy = self.__class__(params, color=self.color)
                 signals_df = temp_strategy.generate_signals(data)
-                
+
                 # Extract first column if DataFrame, or convert Series to single column
                 if isinstance(signals_df, pd.DataFrame):
                     signals_column = signals_df.iloc[:, 0]  # Take first column
                 else:
                     signals_column = signals_df  # Should be Series for backwards compatibility
-                
+
                 signals_matrix.iloc[:, i] = signals_column.reindex(ohlc_data.index, fill_value=0)
-                
+
             except Exception as e:
                 print(f"Skipping parameter set {i} {params}: {e}")
                 # Column already initialized with zeros
-        
+
         return signals_matrix
 
 
 class MovingAverageCrossStrategy(Strategy):
     """
     Moving Average Cross strategy using simple price data.
-    
+
     Uses regular arithmetic moving averages on price data for:
     - Traditional technical analysis approach
     - Direct price comparisons
     - Simpler calculations
     """
-    
+
     def _validate_parameters(self) -> None:
         """Validate MA cross parameters"""
-        required_params = ['fast_window', 'slow_window']
+        required_params = ["fast_window", "slow_window"]
         for param in required_params:
             if param not in self.parameters:
                 raise ValueError(f"Missing required parameter: {param}")
-        
-        fast_window = self.parameters['fast_window']
-        slow_window = self.parameters['slow_window']
-        
+
+        fast_window = self.parameters["fast_window"]
+        slow_window = self.parameters["slow_window"]
+
         if not isinstance(fast_window, int) or fast_window <= 0:
             raise ValueError("fast_window must be a positive integer")
-        
+
         if not isinstance(slow_window, int) or slow_window <= 0:
             raise ValueError("slow_window must be a positive integer")
-        
+
         if fast_window >= slow_window:
             raise ValueError("fast_window must be less than slow_window")
-    
+
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
         Generate signals using moving average crossover on price data.
-        
+
         Uses simple arithmetic moving averages on closing prices for:
         - Traditional technical analysis
         - Direct price-based signals
         - Clear crossover detection
-        
+
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
-            
+
         Returns:
             Series of signals: 1 (fast MA > slow MA), -1 (fast MA < slow MA), 0 (otherwise)
         """
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
-        
+
         # Extract parameters
-        fast_window = self.parameters['fast_window']
-        slow_window = self.parameters['slow_window']
-        
+        fast_window = self.parameters["fast_window"]
+        slow_window = self.parameters["slow_window"]
+
         # Work with closing prices (in price space)
-        close_prices = ohlc_data['Close']
-        
+        close_prices = ohlc_data["Close"]
+
         # Calculate simple moving averages on prices
         fast_ma = close_prices.rolling(window=fast_window, min_periods=fast_window).mean()
         slow_ma = close_prices.rolling(window=slow_window, min_periods=slow_window).mean()
-        
+
         # Generate signals based on crossover
         signals = pd.Series(0, index=close_prices.index, dtype=int)
-        
+
         # Buy signal: fast MA crosses above slow MA
         buy_condition = (fast_ma > slow_ma) & (fast_ma.shift(1) <= slow_ma.shift(1))
         signals[buy_condition] = 1
-        
-        # Sell signal: fast MA crosses below slow MA  
+
+        # Sell signal: fast MA crosses below slow MA
         sell_condition = (fast_ma < slow_ma) & (fast_ma.shift(1) >= slow_ma.shift(1))
         signals[sell_condition] = -1
-        
+
         # Hold positions between crossovers
         signals = signals.ffill()  # Forward fill to hold positions
         signals = signals.fillna(0)  # Fill initial NaN values with 0
-        
+
         return signals
-    
+
     def generate_signals_batch(
-        self, 
-        data: Union[OHLCData, pd.DataFrame], 
-        param_combinations: List[Dict[str, Any]]
+        self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]
     ) -> List[pd.Series]:
         """
         Vectorized signal generation for Moving Average Cross strategy.
-        
+
         Optimizes by computing unique moving averages once and reusing them.
-        
+
         Args:
             data: OHLC data
             param_combinations: List of parameter dictionaries
-            
+
         Returns:
             List of signal series (one per parameter combination)
         """
         ohlc_data = self._ensure_ohlc_data(data)
-        close_prices = ohlc_data['Close']
-        
+        close_prices = ohlc_data["Close"]
+
         # Extract unique parameter values for efficient computation
         unique_fast_windows = set()
         unique_slow_windows = set()
-        
+
         for params in param_combinations:
-            if 'fast_window' in params and 'slow_window' in params:
-                unique_fast_windows.add(params['fast_window'])
-                unique_slow_windows.add(params['slow_window'])
-        
+            if "fast_window" in params and "slow_window" in params:
+                unique_fast_windows.add(params["fast_window"])
+                unique_slow_windows.add(params["slow_window"])
+
         # Compute moving averages for all unique windows once (vectorized)
         ma_cache = {}
         for window in unique_fast_windows.union(unique_slow_windows):
             ma_cache[window] = close_prices.rolling(window=window, min_periods=window).mean()
-        
+
         # Generate signals for all combinations using cached moving averages
         signals_dict = {}
         for i, params in enumerate(param_combinations):
             try:
                 # Validate parameters for this combination
-                if 'fast_window' not in params or 'slow_window' not in params:
+                if "fast_window" not in params or "slow_window" not in params:
                     raise ValueError(f"Missing required parameters: {params}")
-                
-                fast_window = params['fast_window']
-                slow_window = params['slow_window']
-                
+
+                fast_window = params["fast_window"]
+                slow_window = params["slow_window"]
+
                 if fast_window >= slow_window:
                     raise ValueError(f"fast_window ({fast_window}) must be < slow_window ({slow_window})")
-                
+
                 # Use cached moving averages
                 fast_ma = ma_cache[fast_window]
                 slow_ma = ma_cache[slow_window]
-                
+
                 # Generate signals based on crossover (same logic as single version)
                 signals = pd.Series(0, index=close_prices.index, dtype=int)
-                
+
                 # Buy signal: fast MA crosses above slow MA
                 buy_condition = (fast_ma > slow_ma) & (fast_ma.shift(1) <= slow_ma.shift(1))
                 signals[buy_condition] = 1
-                
-                # Sell signal: fast MA crosses below slow MA  
+
+                # Sell signal: fast MA crosses below slow MA
                 sell_condition = (fast_ma < slow_ma) & (fast_ma.shift(1) >= slow_ma.shift(1))
                 signals[sell_condition] = -1
-                
+
                 # Hold positions between crossovers
                 signals = signals.ffill()  # Forward fill to hold positions
                 signals = signals.fillna(0)  # Fill initial NaN values with 0
-                
+
                 signals_dict[i] = signals
-                
+
             except Exception as e:
                 print(f"Skipping MA parameters {i} {params}: {e}")
                 signals_dict[i] = pd.Series(0, index=ohlc_data.index)
-        
+
         # Return DataFrame instead of list of Series
         return pd.DataFrame(signals_dict)
-    
+
     def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
         """
         Generate position-holding signals for MovingAverageCrossStrategy.
-        
+
         Shows continuous position state based on moving average relationship:
         - 1: Fast MA > Slow MA (hold long position)
         - 0: Fast MA <= Slow MA (hold flat position)
-        
+
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
-            
+
         Returns:
             DataFrame with holding signals (1, 0) indicating position state
         """
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
-        
+
         # Extract parameters
-        fast_window = self.parameters['fast_window']
-        slow_window = self.parameters['slow_window']
-        
+        fast_window = self.parameters["fast_window"]
+        slow_window = self.parameters["slow_window"]
+
         # Work with closing prices (in price space)
-        close_prices = ohlc_data['Close']
-        
+        close_prices = ohlc_data["Close"]
+
         # Calculate simple moving averages on prices
         fast_ma = close_prices.rolling(window=fast_window, min_periods=fast_window).mean()
         slow_ma = close_prices.rolling(window=slow_window, min_periods=slow_window).mean()
-        
+
         # Generate holding signals based on MA relationship
         holding_signals = pd.DataFrame(index=close_prices.index)
-        holding_signals['position'] = 0  # Default to flat
-        
+        holding_signals["position"] = 0  # Default to flat
+
         # Long position when fast MA > slow MA
         long_condition = fast_ma > slow_ma
-        holding_signals.loc[long_condition, 'position'] = 1
-        
+        holding_signals.loc[long_condition, "position"] = 1
+
         return holding_signals
 
 
 class BreakoutStrategy(Strategy):
     """
     Breakout strategy using simple price data.
-    
+
     Uses direct price comparisons for:
     - Traditional breakout detection
     - Absolute price level analysis
     - Clear support/resistance levels
     """
-    
+
     def _validate_parameters(self) -> None:
         """Validate breakout parameters"""
-        required_params = ['lookback_window', 'breakout_threshold']
+        required_params = ["lookback_window", "breakout_threshold"]
         for param in required_params:
             if param not in self.parameters:
                 raise ValueError(f"Missing required parameter: {param}")
-        
-        lookback_window = self.parameters['lookback_window']
-        breakout_threshold = self.parameters['breakout_threshold']
-        
+
+        lookback_window = self.parameters["lookback_window"]
+        breakout_threshold = self.parameters["breakout_threshold"]
+
         if not isinstance(lookback_window, int) or lookback_window <= 0:
             raise ValueError("lookback_window must be a positive integer")
-        
+
         if not isinstance(breakout_threshold, (int, float)) or breakout_threshold <= 0:
             raise ValueError("breakout_threshold must be a positive number")
-    
+
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
         Generate signals using breakout detection on price data.
-        
+
         Uses direct price comparisons for:
         - Traditional breakout analysis
         - Absolute price levels
         - Support and resistance detection
-        
+
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
-            
+
         Returns:
             Series of signals: 1 (upward breakout), -1 (downward breakout), 0 (no breakout)
         """
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
-        
+
         # Extract parameters
-        lookback_window = self.parameters['lookback_window']
-        breakout_threshold = self.parameters['breakout_threshold']
-        
+        lookback_window = self.parameters["lookback_window"]
+        breakout_threshold = self.parameters["breakout_threshold"]
+
         # Work with price data
-        high_prices = ohlc_data['High']
-        low_prices = ohlc_data['Low']
-        close_prices = ohlc_data['Close']
-        
+        high_prices = ohlc_data["High"]
+        low_prices = ohlc_data["Low"]
+        close_prices = ohlc_data["Close"]
+
         # Calculate rolling max/min on prices
         rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max()
         rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min()
-        
+
         # Calculate price-based volatility for dynamic thresholding
         price_returns = close_prices.pct_change()
         rolling_vol = price_returns.rolling(window=lookback_window, min_periods=lookback_window).std()
-        
+
         # Adaptive threshold based on percentage volatility
         # Convert percentage threshold to absolute price threshold
         adaptive_threshold = breakout_threshold * rolling_vol * close_prices
-        
+
         # Initialize signals
         signals = pd.Series(0, index=close_prices.index, dtype=int)
-        
+
         # Upward breakout: price exceeds rolling max by threshold
         upward_breakout = close_prices > (rolling_max + adaptive_threshold)
         signals[upward_breakout] = 1
-        
+
         # Downward breakout: price falls below rolling min by threshold
         downward_breakout = close_prices < (rolling_min - adaptive_threshold)
         signals[downward_breakout] = -1
@@ -443,12 +437,12 @@ class BreakoutStrategy(Strategy):
         """
         ohlc_data = self._ensure_ohlc_data(data)
 
-        lookback_window = self.parameters['lookback_window']
-        breakout_threshold = self.parameters['breakout_threshold']
+        lookback_window = self.parameters["lookback_window"]
+        breakout_threshold = self.parameters["breakout_threshold"]
 
-        high_prices = ohlc_data['High']
-        low_prices = ohlc_data['Low']
-        close_prices = ohlc_data['Close']
+        high_prices = ohlc_data["High"]
+        low_prices = ohlc_data["Low"]
+        close_prices = ohlc_data["Close"]
 
         rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max()
         rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min()
@@ -458,13 +452,13 @@ class BreakoutStrategy(Strategy):
         adaptive_threshold = breakout_threshold * rolling_vol * close_prices
 
         holding_signals = pd.DataFrame(index=close_prices.index)
-        holding_signals['position'] = 0
+        holding_signals["position"] = 0
 
         upward_breakout = close_prices > (rolling_max + adaptive_threshold)
         downward_breakout = close_prices < (rolling_min - adaptive_threshold)
 
-        holding_signals.loc[upward_breakout, 'position'] = 1
-        holding_signals.loc[downward_breakout, 'position'] = -1
+        holding_signals.loc[upward_breakout, "position"] = 1
+        holding_signals.loc[downward_breakout, "position"] = -1
 
         return holding_signals
 
@@ -472,79 +466,79 @@ class BreakoutStrategy(Strategy):
 class MeanReversionStrategy(Strategy):
     """
     Mean Reversion strategy using simple price data.
-    
+
     Uses direct price-based calculations for:
     - Traditional mean reversion analysis
     - Price-based Z-scores
     - Clear price level signals
     """
-    
+
     def _validate_parameters(self) -> None:
         """Validate mean reversion parameters"""
-        required_params = ['lookback_window', 'entry_threshold', 'exit_threshold']
+        required_params = ["lookback_window", "entry_threshold", "exit_threshold"]
         for param in required_params:
             if param not in self.parameters:
                 raise ValueError(f"Missing required parameter: {param}")
-        
-        lookback_window = self.parameters['lookback_window']
-        entry_threshold = self.parameters['entry_threshold']
-        exit_threshold = self.parameters['exit_threshold']
-        
+
+        lookback_window = self.parameters["lookback_window"]
+        entry_threshold = self.parameters["entry_threshold"]
+        exit_threshold = self.parameters["exit_threshold"]
+
         if not isinstance(lookback_window, int) or lookback_window <= 0:
             raise ValueError("lookback_window must be a positive integer")
-        
+
         if not isinstance(entry_threshold, (int, float)) or entry_threshold <= 0:
             raise ValueError("entry_threshold must be a positive number")
-        
+
         if not isinstance(exit_threshold, (int, float)) or exit_threshold <= 0:
             raise ValueError("exit_threshold must be a positive number")
-        
+
         if exit_threshold >= entry_threshold:
             raise ValueError("exit_threshold must be less than entry_threshold")
-    
+
     def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
         """
         Generate signals using mean reversion on price data.
-        
+
         Uses price-based calculations for:
         - Traditional mean reversion analysis
         - Price Z-scores relative to moving average
         - Direct price level comparisons
-        
+
         Args:
             data: OHLC data (OHLCData preferred, DataFrame for legacy compatibility)
-            
+
         Returns:
             Series of signals: 1 (mean reversion buy), -1 (mean reversion sell), 0 (hold)
         """
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
-        
+
         # Extract parameters
-        lookback_window = self.parameters['lookback_window']
-        entry_threshold = self.parameters['entry_threshold']
-        exit_threshold = self.parameters['exit_threshold']
-        
+        lookback_window = self.parameters["lookback_window"]
+        entry_threshold = self.parameters["entry_threshold"]
+        exit_threshold = self.parameters["exit_threshold"]
+
         # Work with closing prices
-        close_prices = ohlc_data['Close']
-        
+        close_prices = ohlc_data["Close"]
+
         # Calculate rolling statistics on prices
         rolling_mean = close_prices.rolling(window=lookback_window, min_periods=lookback_window).mean()
         rolling_std = close_prices.rolling(window=lookback_window, min_periods=lookback_window).std()
-        
+
         # Z-score based on price deviation from moving average
         z_score = (close_prices - rolling_mean) / rolling_std
-        
+
         # Initialize signals
         signals = pd.Series(0, index=close_prices.index, dtype=int)
         current_position = 0
-        
+
         for i in range(len(z_score)):
             if pd.isna(z_score.iloc[i]):
                 continue
-                
+
             z = z_score.iloc[i]
-            
+
             if current_position == 0:  # No position
                 if z < -entry_threshold:  # Oversold - buy signal
                     signals.iloc[i] = 1
@@ -587,11 +581,11 @@ class MeanReversionStrategy(Strategy):
         """
         ohlc_data = self._ensure_ohlc_data(data)
 
-        lookback_window = self.parameters['lookback_window']
-        entry_threshold = self.parameters['entry_threshold']
-        exit_threshold = self.parameters['exit_threshold']
+        lookback_window = self.parameters["lookback_window"]
+        entry_threshold = self.parameters["entry_threshold"]
+        exit_threshold = self.parameters["exit_threshold"]
 
-        close_prices = ohlc_data['Close']
+        close_prices = ohlc_data["Close"]
 
         rolling_mean = close_prices.rolling(window=lookback_window, min_periods=lookback_window).mean()
         rolling_std = close_prices.rolling(window=lookback_window, min_periods=lookback_window).std()
@@ -599,7 +593,7 @@ class MeanReversionStrategy(Strategy):
         z_score = (close_prices - rolling_mean) / rolling_std
 
         holding_signals = pd.DataFrame(index=close_prices.index)
-        holding_signals['position'] = 0
+        holding_signals["position"] = 0
         current_position = 0
 
         for i in range(len(z_score)):

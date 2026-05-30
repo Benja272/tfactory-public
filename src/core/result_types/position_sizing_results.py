@@ -6,15 +6,15 @@ from position sizing functions, providing type safety and clear interfaces.
 """
 
 from dataclasses import dataclass
-from typing import List, Dict, Optional, Any, Union
+from typing import Dict, List, Optional
+
 import numpy as np
-import pandas as pd
 
 
 @dataclass
 class VinceDrawdownRiskResult:
     """Results from Vince drawdown risk analysis."""
-    
+
     # Core drawdown metrics
     peaks: np.ndarray
     drawdowns: np.ndarray
@@ -22,14 +22,14 @@ class VinceDrawdownRiskResult:
     car: float  # Current Account Risk
     rrr: float  # Risk-Return Ratio
     ruin_risk: float
-    
+
     # Additional metadata
     confidence_level: float
     n_simulations: int
     initial_capital: float
     ruin_threshold: float
     returns_mode: bool  # True if input was returns, False if P&L
-    
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         # Validate ranges
@@ -46,17 +46,17 @@ class VinceDrawdownRiskResult:
 @dataclass
 class EmpiricalDistributionResult:
     """Results from empirical distribution creation using K-means clustering."""
-    
+
     # Core clustering results
     centers: np.ndarray  # Cluster centers (representative values)
     probabilities: np.ndarray  # Empirical probabilities P_i for each cluster
     labels: np.ndarray  # Cluster assignments for each data point
     n_clusters_used: int  # Actual number of clusters used
-    
+
     # Additional metadata
     n_data_points: int
     random_state: int
-    
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         # Validate array shapes
@@ -64,113 +64,113 @@ class EmpiricalDistributionResult:
             raise ValueError("Centers and probabilities must have same length")
         if len(self.centers) != self.n_clusters_used:
             raise ValueError("Number of centers must match n_clusters_used")
-        
+
         # Validate probabilities sum to 1
         prob_sum = np.sum(self.probabilities)
         if not np.isclose(prob_sum, 1.0, rtol=1e-10):
             raise ValueError(f"Probabilities must sum to 1.0, got {prob_sum}")
-        
+
         # Validate all probabilities are positive
         if np.any(self.probabilities <= 0):
             raise ValueError("All probabilities must be positive")
 
 
-@dataclass 
+@dataclass
 class OptimalFResult:
     """Results from optimal f position sizing optimization."""
-    
+
     # Core optimization results
     optimal_f_vector: np.ndarray  # Optimal position sizes for each system
     optimal_ghpr: float  # GHPR at optimal f
     success: bool  # Whether optimization succeeded
-    
+
     # System information
     n_systems: int
     n_scenarios_total: int
-    
+
     # Performance metrics
     constraint_satisfied: bool
     constraint_value: float
     constraint_threshold: float
     constraint_type: str  # 'MaxDD' or 'CAR(xx%)'
-    
+
     # Risk metrics
     ruin_risk: Optional[float]  # None if not using CAR
     total_return: float
     f_sum: float  # Sum of all f values
-    
+
     # Technical details
     empirical_distributions: List[EmpiricalDistributionResult]
     largest_log_loss_vector: np.ndarray
     aggregate_equity_curve: np.ndarray
     optimization_method: str
-    
+
     # Error handling
     error: Optional[str] = None  # Error message if success=False
-    
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         # Validate f_vector
         if len(self.optimal_f_vector) != self.n_systems:
             raise ValueError("optimal_f_vector length must match n_systems")
-        
+
         # Validate f values are non-negative
         if np.any(self.optimal_f_vector < 0):
             raise ValueError("All f values must be non-negative")
-        
+
         # Validate empirical distributions count
         if len(self.empirical_distributions) != self.n_systems:
             raise ValueError("empirical_distributions length must match n_systems")
-        
+
         # Validate constraint values
         if self.constraint_value < 0:
             raise ValueError("Constraint value must be non-negative")
         if self.constraint_threshold < 0:
             raise ValueError("Constraint threshold must be non-negative")
-        
+
         # Validate ruin risk if present
         if self.ruin_risk is not None and not (0 <= self.ruin_risk <= 1):
             raise ValueError(f"Ruin risk must be [0,1], got {self.ruin_risk}")
-    
+
     @property
     def is_valid(self) -> bool:
         """Check if the optimization result is valid for trading."""
         # Extract numpy comparison to avoid type issues
         all_f_positive = np.all(self.optimal_f_vector >= 0)
-        
+
         return (
-            self.success and
-            self.constraint_satisfied and
-            bool(all_f_positive) and
-            self.f_sum <= 1.0 and
-            self.error is None
+            self.success
+            and self.constraint_satisfied
+            and bool(all_f_positive)
+            and self.f_sum <= 1.0
+            and self.error is None
         )
-    
+
     @property
     def utilization_ratio(self) -> float:
         """Capital utilization ratio (sum of f values)."""
         return self.f_sum
-    
+
     @property
     def performance_summary(self) -> Dict[str, float]:
         """Summary of key performance metrics."""
         return {
-            'optimal_ghpr': self.optimal_ghpr,
-            'total_return': self.total_return,
-            'constraint_value': self.constraint_value,
-            'utilization_ratio': self.utilization_ratio,
-            'ruin_risk': self.ruin_risk or np.nan
+            "optimal_ghpr": self.optimal_ghpr,
+            "total_return": self.total_return,
+            "constraint_value": self.constraint_value,
+            "utilization_ratio": self.utilization_ratio,
+            "ruin_risk": self.ruin_risk or np.nan,
         }
 
 
 @dataclass
 class ScenarioCombination:
     """Single scenario combination for portfolio optimization."""
-    
+
     scenario_values: np.ndarray  # Return values for each system
     joint_probability: float  # Product of empirical probabilities
     system_indices: List[int]  # Scenario indices per system
-    
+
     def __post_init__(self):
         """Validate scenario combination."""
         if len(self.scenario_values) != len(self.system_indices):

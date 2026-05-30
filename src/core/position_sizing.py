@@ -5,39 +5,41 @@ Implements Ralph Vince's Leverage Space Model (LSM) with empirical distribution 
 Uses K-means clustering to create scenario distributions and combinatorial optimization.
 """
 
-from typing import Tuple, Dict, List, Any, Union, Optional
+import warnings
+from dataclasses import dataclass
+from itertools import product
+from typing import List, Optional, Tuple
+
 import numpy as np
 import pandas as pd
-from itertools import product
+import pygad
+from scipy.optimize import minimize
 from scipy.stats import norm
-from dataclasses import dataclass
 
 # Direct imports - assume libraries are available
 from sklearn.cluster import KMeans
-import pygad
-from scipy.optimize import minimize
-import warnings
-
 
 # Import result objects for type safety
 from .result_types.position_sizing_results import (
-    VinceDrawdownRiskResult,
     EmpiricalDistributionResult,
     OptimalFResult,
-    ScenarioCombination
+    ScenarioCombination,
+    VinceDrawdownRiskResult,
 )
+
 
 @dataclass
 class BatchTradeReturns:
     """GPU-optimized structure for batch trade returns processing."""
-    returns_matrix: np.ndarray    # Shape: (n_strategies, max_trades) - padded
-    valid_counts: np.ndarray      # Shape: (n_strategies,) - trades per strategy
-    strategy_ids: List[str]       # Strategy identification for results
+
+    returns_matrix: np.ndarray  # Shape: (n_strategies, max_trades) - padded
+    valid_counts: np.ndarray  # Shape: (n_strategies,) - trades per strategy
+    strategy_ids: List[str]  # Strategy identification for results
 
 
 class GeneticConfig:
     """Configuration for genetic algorithm optimization."""
-    
+
     def __init__(
         self,
         num_generations: int = 100,
@@ -48,11 +50,11 @@ class GeneticConfig:
         crossover_type: str = "single_point",
         mutation_type: str = "random",
         mutation_percent_genes: str = "default",
-        suppress_warnings: bool = True
+        suppress_warnings: bool = True,
     ):
         """
         Initialize genetic algorithm configuration.
-        
+
         Args:
             num_generations: Number of generations to evolve
             sol_per_pop: Number of solutions per population
@@ -73,28 +75,16 @@ class GeneticConfig:
         self.mutation_type = mutation_type
         self.mutation_percent_genes = mutation_percent_genes
         self.suppress_warnings = suppress_warnings
-    
+
     @classmethod
-    def for_testing(cls) -> 'GeneticConfig':
+    def for_testing(cls) -> "GeneticConfig":
         """Create a fast configuration suitable for testing."""
-        return cls(
-            num_generations=10,
-            sol_per_pop=15,
-            num_parents_mating=5,
-            keep_parents=1,
-            suppress_warnings=True
-        )
-    
+        return cls(num_generations=10, sol_per_pop=15, num_parents_mating=5, keep_parents=1, suppress_warnings=True)
+
     @classmethod
-    def for_production(cls) -> 'GeneticConfig':
+    def for_production(cls) -> "GeneticConfig":
         """Create a thorough configuration for production use."""
-        return cls(
-            num_generations=100,
-            sol_per_pop=50,
-            num_parents_mating=20,
-            keep_parents=2,
-            suppress_warnings=True
-        )
+        return cls(num_generations=100, sol_per_pop=50, num_parents_mating=20, keep_parents=2, suppress_warnings=True)
 
 
 def vince_drawdown_risk(
@@ -107,7 +97,7 @@ def vince_drawdown_risk(
     ruin_threshold: float = 0.5,
     random_state: Optional[int] = None,
     gpu_batch_size: int = 1000,  # NEW: GPU batching
-    gpu_memory_gb: float = 8.0   # NEW: Memory management
+    gpu_memory_gb: float = 8.0,  # NEW: Memory management
 ) -> List[VinceDrawdownRiskResult]:  # Always returns list
     """
     Enhanced Vince drawdown engine with GPU acceleration and hybrid optimization.
@@ -133,26 +123,45 @@ def vince_drawdown_risk(
         List of VinceDrawdownRiskResult with comprehensive drawdown analysis
     """
     n_combinations = len(log_returns_array)
-    
+
     if n_combinations > 1000:
         # Convert to GPU-optimized matrix structure for massive speedup
         batch_structure = _convert_to_batch_structure(log_returns_array)
         return _gpu_matrix_optimized(
-            batch_structure, confidence, error, periods_per_year,
-            initial_capital, is_log_returns, ruin_threshold, random_state,
-            gpu_batch_size, gpu_memory_gb
+            batch_structure,
+            confidence,
+            error,
+            periods_per_year,
+            initial_capital,
+            is_log_returns,
+            ruin_threshold,
+            random_state,
+            gpu_batch_size,
+            gpu_memory_gb,
         )
     elif n_combinations > 100:
         # CPU batch processing for medium-sized batches
         return _cpu_batch_processing(
-            log_returns_array, confidence, error, periods_per_year,
-            initial_capital, is_log_returns, ruin_threshold, random_state
+            log_returns_array,
+            confidence,
+            error,
+            periods_per_year,
+            initial_capital,
+            is_log_returns,
+            ruin_threshold,
+            random_state,
         )
     else:
         # Sequential processing for small batches (no overhead)
         return _cpu_sequential_processing(
-            log_returns_array, confidence, error, periods_per_year,
-            initial_capital, is_log_returns, ruin_threshold, random_state
+            log_returns_array,
+            confidence,
+            error,
+            periods_per_year,
+            initial_capital,
+            is_log_returns,
+            ruin_threshold,
+            random_state,
         )
 
 
@@ -160,17 +169,16 @@ def _convert_to_batch_structure(trade_returns_list: List[np.ndarray]) -> BatchTr
     """Convert variable-length arrays to GPU-optimized padded matrix."""
     n_strategies = len(trade_returns_list)
     max_trades = max(len(arr) for arr in trade_returns_list)
-    
+
     # Create padded matrix for GPU vectorization
     returns_matrix = np.zeros((n_strategies, max_trades))
     valid_counts = np.zeros(n_strategies, dtype=int)
-    
+
     for i, arr in enumerate(trade_returns_list):
-        returns_matrix[i, :len(arr)] = arr
+        returns_matrix[i, : len(arr)] = arr
         valid_counts[i] = len(arr)
-    
-    return BatchTradeReturns(returns_matrix, valid_counts, 
-                           [f"strategy_{i}" for i in range(n_strategies)])
+
+    return BatchTradeReturns(returns_matrix, valid_counts, [f"strategy_{i}" for i in range(n_strategies)])
 
 
 def _cpu_sequential_processing(
@@ -181,7 +189,7 @@ def _cpu_sequential_processing(
     initial_capital: float,
     is_log_returns: bool,
     ruin_threshold: float,
-    random_state: Optional[int]
+    random_state: Optional[int],
 ) -> List[VinceDrawdownRiskResult]:
     """Sequential processing for small batches (no overhead)."""
     results = []
@@ -190,9 +198,14 @@ def _cpu_sequential_processing(
         try:
             # Use original logic for each array
             result = _vince_drawdown_risk_single(
-                array, confidence, error, periods_per_year,
-                initial_capital, is_log_returns, ruin_threshold,
-                random_state + i if random_state is not None else None
+                array,
+                confidence,
+                error,
+                periods_per_year,
+                initial_capital,
+                is_log_returns,
+                ruin_threshold,
+                random_state + i if random_state is not None else None,
             )
             results.append(result)
         except Exception as e:
@@ -211,7 +224,7 @@ def _cpu_batch_processing(
     initial_capital: float,
     is_log_returns: bool,
     ruin_threshold: float,
-    random_state: Optional[int]
+    random_state: Optional[int],
 ) -> List[VinceDrawdownRiskResult]:
     """CPU batch processing for medium-sized batches (50x speedup)."""
     # Use parallel processing or optimized loops
@@ -220,9 +233,14 @@ def _cpu_batch_processing(
     for i, array in enumerate(log_returns_array):
         try:
             result = _vince_drawdown_risk_single(
-                array, confidence, error, periods_per_year,
-                initial_capital, is_log_returns, ruin_threshold,
-                random_state + i if random_state is not None else None
+                array,
+                confidence,
+                error,
+                periods_per_year,
+                initial_capital,
+                is_log_returns,
+                ruin_threshold,
+                random_state + i if random_state is not None else None,
             )
             results.append(result)
         except Exception as e:
@@ -242,114 +260,125 @@ def _gpu_matrix_optimized(
     ruin_threshold: float,
     random_state: Optional[int],
     gpu_batch_size: int,
-    gpu_memory_gb: float
+    gpu_memory_gb: float,
 ) -> List[VinceDrawdownRiskResult]:
     """Fully vectorized GPU processing using padded matrix structure."""
     try:
         import cupy as cp
-        
+
         # Move to GPU - contiguous memory layout
         gpu_matrix = cp.asarray(batch_returns.returns_matrix)  # (n_strategies, max_trades)
         valid_counts = cp.asarray(batch_returns.valid_counts)
-        
+
         # Calculate number of simulations needed
         z = norm.ppf(1 - (1 - confidence) / 2)
         p = 0.5
         n_permutations = int((z / error) ** 2 * p * (1 - p))
-        
+
         if random_state is not None:
             cp.random.seed(random_state)
-        
+
         # Create validity mask for padded values
         max_trades = gpu_matrix.shape[1]
         valid_mask = cp.arange(max_trades)[None, :] < valid_counts[:, None]
-        
-        # Generate ALL permutations for ALL strategies simultaneously 
+
+        # Generate ALL permutations for ALL strategies simultaneously
         perm_indices = cp.random.choice(max_trades, size=(n_permutations, max_trades))
-        
+
         # MASSIVE VECTORIZATION: All strategies × all permutations at once
         # Shape: (n_strategies, n_permutations, max_trades)
         all_permuted = gpu_matrix[:, None, :][
             cp.arange(len(gpu_matrix))[:, None, None],
             cp.zeros((len(gpu_matrix), n_permutations, 1), dtype=int),
-            perm_indices[None, :, :]
+            perm_indices[None, :, :],
         ]
-        
+
         # Apply validity mask to ignore padded values
         all_permuted = cp.where(valid_mask[:, None, :], all_permuted, 0)
-        
+
         # Vectorized equity curves for ALL strategies and permutations
         if is_log_returns:
             equity_curves = initial_capital * cp.cumprod(cp.exp(all_permuted), axis=2)
         else:
             equity_curves = initial_capital * cp.cumprod(1 + all_permuted, axis=2)
-        
+
         # Vectorized drawdown calculation across all strategies simultaneously
         # Use efficient scan operation instead of accumulate for running maximum
         n_strategies, n_permutations, max_trades = equity_curves.shape
-        
+
         # Implement running maximum using cummax-like operation
         # This approach is GPU-optimized and avoids the unsupported accumulate
         running_max = cp.empty_like(equity_curves)
         running_max[:, :, 0] = equity_curves[:, :, 0]
-        
+
         # Efficient vectorized computation of running maximum
         for t in range(1, max_trades):
-            running_max[:, :, t] = cp.maximum(running_max[:, :, t-1], equity_curves[:, :, t])
-        
+            running_max[:, :, t] = cp.maximum(running_max[:, :, t - 1], equity_curves[:, :, t])
+
         # Calculate drawdowns with proper handling of zero division
-        drawdowns = cp.where(running_max > 0, 
-                           (running_max - equity_curves) / running_max,
-                           0.0)
+        drawdowns = cp.where(running_max > 0, (running_max - equity_curves) / running_max, 0.0)
         max_drawdowns = cp.max(drawdowns, axis=2)  # (n_strategies, n_permutations)
-        
+
         # Compute statistics for all strategies in parallel
         results = []
         for i in range(len(batch_returns.strategy_ids)):
             strategy_drawdowns = max_drawdowns[i]
-            
+
             # GPU-accelerated statistics
             max_dd = float(cp.max(strategy_drawdowns))
             car = float(cp.percentile(strategy_drawdowns, confidence * 100))
-            
+
             # Convert valid count to int for indexing and slicing
             valid_count = int(valid_counts[i])
-            
+
             # Calculate ruin risk with validity mask
             valid_equity = equity_curves[i, :, :valid_count]
             min_equity = cp.min(valid_equity, axis=1)
             ruin_count = cp.sum(min_equity < initial_capital * ruin_threshold)
             ruin_risk = float(ruin_count / n_permutations)
-            
+
             # Calculate CAGR
             num_periods = len(strategy_drawdowns)
             years = num_periods / periods_per_year
             start_val, end_val = initial_capital, float(cp.mean(equity_curves[i, :, -1]))
             cagr = (end_val / start_val) ** (1 / years) - 1
-            
+
             rrr = float(cagr / car) if car > 0 else np.nan
-            
-            results.append(VinceDrawdownRiskResult(
-                peaks=running_max[i].get()[:valid_count],
-                drawdowns=drawdowns[i].get()[:valid_count],
-                max_dd=max_dd, car=car, rrr=rrr, ruin_risk=ruin_risk,
-                confidence_level=confidence, n_simulations=n_permutations,
-                initial_capital=initial_capital, ruin_threshold=ruin_threshold,
-                returns_mode=is_log_returns
-            ))
-        
+
+            results.append(
+                VinceDrawdownRiskResult(
+                    peaks=running_max[i].get()[:valid_count],
+                    drawdowns=drawdowns[i].get()[:valid_count],
+                    max_dd=max_dd,
+                    car=car,
+                    rrr=rrr,
+                    ruin_risk=ruin_risk,
+                    confidence_level=confidence,
+                    n_simulations=n_permutations,
+                    initial_capital=initial_capital,
+                    ruin_threshold=ruin_threshold,
+                    returns_mode=is_log_returns,
+                )
+            )
+
         return results
-        
+
     except ImportError:
         print("CuPy not available, falling back to CPU batch processing")
         # Convert back to list format and use CPU processing
         trade_returns_list = [
-            batch_returns.returns_matrix[i, :batch_returns.valid_counts[i]]
+            batch_returns.returns_matrix[i, : batch_returns.valid_counts[i]]
             for i in range(len(batch_returns.strategy_ids))
         ]
         return _cpu_batch_processing(
-            trade_returns_list, confidence, error, periods_per_year,
-            initial_capital, is_log_returns, ruin_threshold, random_state
+            trade_returns_list,
+            confidence,
+            error,
+            periods_per_year,
+            initial_capital,
+            is_log_returns,
+            ruin_threshold,
+            random_state,
         )
 
 
@@ -361,7 +390,7 @@ def _vince_drawdown_risk_single(
     initial_capital: float,
     is_log_returns: bool,
     ruin_threshold: float,
-    random_state: Optional[int]
+    random_state: Optional[int],
 ) -> VinceDrawdownRiskResult:
     """Original single-array implementation for compatibility."""
     # 1) Determine number of simulations
@@ -381,7 +410,7 @@ def _vince_drawdown_risk_single(
             eq = initial_capital * np.cumprod(np.exp(perm))
         else:
             eq = initial_capital * np.cumprod(1 + perm)
-        
+
         # Include starting capital for proper drawdown calculation
         eq_with_start = np.concatenate([[initial_capital], eq])
         all_equity.append(eq_with_start)
@@ -424,15 +453,12 @@ def _vince_drawdown_risk_single(
         n_simulations=n_sims,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
-        returns_mode=is_log_returns
+        returns_mode=is_log_returns,
     )
 
 
 def _create_empty_result(
-    confidence: float,
-    initial_capital: float,
-    ruin_threshold: float,
-    is_log_returns: bool
+    confidence: float, initial_capital: float, ruin_threshold: float, is_log_returns: bool
 ) -> VinceDrawdownRiskResult:
     """Create empty result for failed calculations."""
     return VinceDrawdownRiskResult(
@@ -446,26 +472,24 @@ def _create_empty_result(
         n_simulations=0,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
-        returns_mode=is_log_returns
+        returns_mode=is_log_returns,
     )
 
 
 def create_empirical_distribution(
-    log_returns_series: np.ndarray,
-    n_clusters: int = 10,
-    random_state: int = 42
+    log_returns_series: np.ndarray, n_clusters: int = 10, random_state: int = 42
 ) -> EmpiricalDistributionResult:
     """
     Create empirical distribution using K-means clustering on log returns
-    
+
     Args:
         log_returns_series: 1D array of log returns for a single system
         n_clusters: Number of clusters for K-means
         random_state: Random state for K-means clustering
-        
+
     Returns:
         EmpiricalDistributionResult containing clustering information
-        
+
     Process:
     1. Apply K-means clustering to log returns
     2. Calculate empirical probabilities: P_i = n_i / n_total
@@ -473,108 +497,110 @@ def create_empirical_distribution(
     """
     if len(log_returns_series) == 0:
         raise ValueError("Log returns series cannot be empty")
-    
+
     # Minimum data validation for meaningful clustering
     if len(log_returns_series) < 20:
-        raise ValueError(f"Empirical distribution requires minimum 20 observations for meaningful clustering, "
-                       f"got {len(log_returns_series)}. K-means with fewer points produces arbitrary cluster assignments.")
-    
+        raise ValueError(
+            f"Empirical distribution requires minimum 20 observations for meaningful clustering, "
+            f"got {len(log_returns_series)}. K-means with fewer points produces arbitrary cluster assignments."
+        )
+
     if len(log_returns_series) < 3 * n_clusters:
-        warnings.warn(f"Creating {n_clusters} clusters from {len(log_returns_series)} observations may produce "
-                     f"unreliable empirical probabilities. Consider reducing n_clusters or increasing sample size.",
-                     UserWarning, stacklevel=2)
-    
+        warnings.warn(
+            f"Creating {n_clusters} clusters from {len(log_returns_series)} observations may produce "
+            f"unreliable empirical probabilities. Consider reducing n_clusters or increasing sample size.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     # Reshape for sklearn
     X = log_returns_series.reshape(-1, 1)
-    
+
     # Adjust n_clusters if we have fewer data points
     n_clusters_used = min(n_clusters, len(log_returns_series))
-    
+
     # Apply K-means clustering
     kmeans = KMeans(n_clusters=n_clusters_used, random_state=random_state, n_init=10)
     cluster_labels = kmeans.fit_predict(X)
     cluster_centers = kmeans.cluster_centers_.flatten()
-    
+
     # Calculate empirical probabilities
     unique_labels, counts = np.unique(cluster_labels, return_counts=True)
     probabilities = counts / len(log_returns_series)
-    
+
     return EmpiricalDistributionResult(
         centers=cluster_centers,
         probabilities=probabilities,
         labels=cluster_labels,
         n_clusters_used=n_clusters_used,
         n_data_points=len(log_returns_series),
-        random_state=random_state
+        random_state=random_state,
     )
 
 
 def generate_scenario_combinations(
-    distributions: List[EmpiricalDistributionResult],
-    max_combinations: int = 10000
+    distributions: List[EmpiricalDistributionResult], max_combinations: int = 10000
 ) -> List[ScenarioCombination]:
     """
     Generate all possible scenario combinations across systems
-    
+
     Args:
         distributions: List of empirical distributions (one per system)
         max_combinations: Maximum number of combinations to generate
-        
+
     Returns:
         List of ScenarioCombination objects with scenario information
     """
-    n_systems = len(distributions)
-    
     # Get cluster counts for each system
     cluster_counts = [len(dist.centers) for dist in distributions]
     total_combinations = np.prod(cluster_counts)
-    
+
     if total_combinations > max_combinations:
         print(f"Warning: {total_combinations} combinations exceed limit of {max_combinations}")
         # Could implement sampling here, for now we'll take all
-    
+
     combinations = []
-    
+
     # Generate all combinations using itertools.product
     indices_ranges = [range(count) for count in cluster_counts]
-    
+
     for combo_indices in product(*indices_ranges):
         scenario_values = []
         joint_probability = 1.0
-        
+
         for sys_idx, cluster_idx in enumerate(combo_indices):
             # Get centroid value and probability for this cluster
             centroid = distributions[sys_idx].centers[cluster_idx]
             prob = distributions[sys_idx].probabilities[cluster_idx]
-            
+
             scenario_values.append(centroid)
             joint_probability *= prob
-        
-        combinations.append(ScenarioCombination(
-            scenario_values=np.array(scenario_values),
-            joint_probability=joint_probability,
-            system_indices=list(combo_indices)
-        ))
-    
+
+        combinations.append(
+            ScenarioCombination(
+                scenario_values=np.array(scenario_values),
+                joint_probability=joint_probability,
+                system_indices=list(combo_indices),
+            )
+        )
+
     return combinations
 
 
 def compute_joint_hpr(
-    f_vector: np.ndarray,
-    scenario_log_returns: np.ndarray,
-    largest_log_loss_vector: np.ndarray
+    f_vector: np.ndarray, scenario_log_returns: np.ndarray, largest_log_loss_vector: np.ndarray
 ) -> float:
     """
     Compute joint HPR for a multi-system scenario using log returns
-    
+
     Args:
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         scenario_log_returns: Log return values for each system in this scenario
         largest_log_loss_vector: Largest log loss magnitudes for each system
-        
+
     Returns:
         Joint HPR value for this scenario
-        
+
     Formula:
         HPR_joint = 1 + ∑ᵢ fᵢ × (log_return_i / largest_log_loss_i)
     """
@@ -582,38 +608,36 @@ def compute_joint_hpr(
 
 
 def compute_empirical_ghpr(
-    scenario_combinations: List[ScenarioCombination],
-    f_vector: np.ndarray,
-    largest_log_loss_vector: np.ndarray
+    scenario_combinations: List[ScenarioCombination], f_vector: np.ndarray, largest_log_loss_vector: np.ndarray
 ) -> float:
     """
     Calculate empirical GHPR using probability-weighted scenarios with log returns
-    
+
     Args:
         scenario_combinations: List of ScenarioCombination objects with joint probabilities
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         largest_log_loss_vector: Largest log loss magnitudes for each system
-        
+
     Returns:
         Empirical GHPR = ∏ₖ HPRₖ^probₖ
-        
+
     Where:
     - Each HPR is calculated from log returns
     - Each HPR is raised to its empirical probability P_i
     - Joint probabilities come from K-means clustering
     """
     ghpr = 1.0
-    
+
     for combo in scenario_combinations:
         # Calculate joint HPR for this scenario using log returns
         hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
-        
+
         # Weight by empirical probability
         if hpr > 0:
-            ghpr *= (hpr ** combo.joint_probability)
+            ghpr *= hpr**combo.joint_probability
         else:
             return 0.0  # Ruin scenario
-    
+
     return ghpr
 
 
@@ -621,20 +645,20 @@ def simulate_aggregate_equity(
     f_vector: np.ndarray,
     scenario_combinations: List[ScenarioCombination],
     largest_log_loss_vector: np.ndarray,
-    initial_capital: float = 10000
+    initial_capital: float = 10000,
 ) -> np.ndarray:
     """
     Simulate aggregate equity curve using empirical scenario probabilities and log returns
-    
+
     Args:
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         scenario_combinations: List of ScenarioCombination objects with joint probabilities
         largest_log_loss_vector: Largest log loss magnitudes for each system
         initial_capital: Starting capital
-        
+
     Returns:
         Simulated equity curve array
-        
+
     Process:
     1. For each scenario, calculate HPR using log returns
     2. Weight each scenario by its empirical probability
@@ -643,14 +667,14 @@ def simulate_aggregate_equity(
     n_scenarios = len(scenario_combinations)
     equity_curve = np.zeros(n_scenarios + 1)
     equity_curve[0] = initial_capital
-    
+
     for i, combo in enumerate(scenario_combinations):
         # Calculate HPR for this scenario using log returns
         hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
-        
+
         # Update equity (weighted by probability for realistic simulation)
         equity_curve[i + 1] = equity_curve[i] * hpr
-    
+
     return equity_curve
 
 
@@ -662,13 +686,13 @@ def find_optimal_f(
     use_car: bool = False,
     car_confidence: float = 0.95,
     ruin_threshold: float = 0.5,
-    optimization_method: str = 'genetic',
+    optimization_method: str = "genetic",
     random_state: int = 42,
-    genetic_config: Optional[GeneticConfig] = None
+    genetic_config: Optional[GeneticConfig] = None,
 ) -> OptimalFResult:
     """
     Unified position sizing function for single or multi-asset optimization using log returns
-    
+
     Args:
         log_returns_matrix: 2D array where columns = systems, rows = trades (log returns)
         n_clusters: K-means clusters per system
@@ -680,7 +704,7 @@ def find_optimal_f(
         optimization_method: 'genetic' or 'scipy'
         random_state: Random state for K-means clustering
         genetic_config: Configuration for genetic algorithm (if None, uses default)
-        
+
     Returns:
         OptimalFResult with optimization results
     """
@@ -693,49 +717,58 @@ def find_optimal_f(
 
     if len(f_bounds) != 2 or f_bounds[0] > f_bounds[1]:
         raise ValueError(f"f_bounds must be a tuple (min_f, max_f) where min_f <= max_f, got {f_bounds}")
-    
+
     # Ensure f_bounds are non-negative
     if f_bounds[0] < 0 or f_bounds[1] < 0:
         raise ValueError(f"f_bounds values must be non-negative, got {f_bounds}")
-    
+
     # Ensure 2D matrix
     if log_returns_matrix.ndim == 1:
         log_returns_matrix = log_returns_matrix.reshape(-1, 1)
-    
+
     n_trades, n_systems = log_returns_matrix.shape
-    
+
     if n_trades == 0:
         raise ValueError("Log returns matrix cannot be empty")
-    
+
     # Minimum sample size validation for reliable position sizing
     if n_trades < 20:
-        raise ValueError(f"Position sizing requires minimum 20 trades for statistical reliability, "
-                       f"got {n_trades}. Fewer trades lead to severe overfitting to noise rather than signal.")
-    
+        raise ValueError(
+            f"Position sizing requires minimum 20 trades for statistical reliability, "
+            f"got {n_trades}. Fewer trades lead to severe overfitting to noise rather than signal."
+        )
+
     if n_trades < 50:
-        warnings.warn(f"Position sizing with {n_trades} trades may overfit to sample characteristics. "
-                     f"Recommended minimum: 50-100 trades for stable position size estimates.",
-                     UserWarning, stacklevel=2)
-    
+        warnings.warn(
+            f"Position sizing with {n_trades} trades may overfit to sample characteristics. "
+            f"Recommended minimum: 50-100 trades for stable position size estimates.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     # Check for negative expectancy - reject systems with no profit potential
     for k in range(n_systems):
         system_log_returns = log_returns_matrix[:, k]
         mean_log_return = np.mean(system_log_returns)
         max_log_return = np.max(system_log_returns)
-        
+
         # Reject if system has negative mean AND no positive trades
         if mean_log_return <= 0 and max_log_return <= 0:
-            raise ValueError(f'System {k+1} has negative expectancy (mean={mean_log_return:.4f}, max={max_log_return:.4f}). No optimization possible.')
-    
+            raise ValueError(
+                f"System {k + 1} has negative expectancy (mean={mean_log_return:.4f}, max={max_log_return:.4f}). No optimization possible."
+            )
+
     # Calculate largest log loss vector (largest loss per system)
-    largest_log_loss_vector = np.array([
-        float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
-        for k in range(n_systems)
-    ])
-    
+    largest_log_loss_vector = np.array(
+        [
+            float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
+            for k in range(n_systems)
+        ]
+    )
+
     # Create empirical distributions for each system
     print(f"Creating empirical distributions with {n_clusters} clusters per system...")
-    
+
     # Create empirical distributions for each system
     empirical_distributions = []
     for k, log_returns_series in enumerate(log_returns_matrix.T):
@@ -743,13 +776,13 @@ def find_optimal_f(
         empirical_distributions.append(dist)
         # Only show details for first system to reduce logging
         if k == 0:
-            print(f"System {k+1}: {len(np.nonzero(dist.probabilities)[0])} active clusters")
-    
+            print(f"System {k + 1}: {len(np.nonzero(dist.probabilities)[0])} active clusters")
+
     # Generate scenario combinations
     print("Generating scenario combinations...")
     scenario_combinations = generate_scenario_combinations(empirical_distributions, max_combinations=10000)
     print(f"Generated {len(scenario_combinations)} scenario combinations")
-    
+
     # Define objective function
     def objective_function(f_vector: np.ndarray) -> float:
         """
@@ -760,50 +793,57 @@ def find_optimal_f(
         f_sum = np.sum(f_vector)
         if f_sum > 1.0:
             f_vector = f_vector / f_sum
-        
+
         try:
             # Calculate empirical GHPR
             ghpr = compute_empirical_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
-            
+
             if ghpr <= 0:
                 return 1e6  # Large penalty for ruin
-            
+
             # Validate risk constraints
             # Use CAR constraint with portfolio log returns
-            portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
+            portfolio_log_returns = np.sum(
+                log_returns_matrix * f_vector, axis=1
+            )  # Weighted portfolio log returns per trade
             vince_results = vince_drawdown_risk(
                 [portfolio_log_returns],  # Wrap in list for new interface
                 confidence=car_confidence,
                 is_log_returns=True,  # Log returns, not P&L values
                 ruin_threshold=ruin_threshold,
-                random_state=random_state  # Use consistent random state
+                random_state=random_state,  # Use consistent random state
             )
             vince_result = vince_results[0]  # Extract single result
 
-            if use_car and vince_result.car < max_dd_threshold or not use_car and vince_result.max_dd < max_dd_threshold:
+            if (
+                use_car
+                and vince_result.car < max_dd_threshold
+                or not use_car
+                and vince_result.max_dd < max_dd_threshold
+            ):
                 return 1e6
 
             # Return negative GHPR (for minimization)
             return -(ghpr - 1.0)
-            
+
         except Exception as e:
             print(f"Error in objective function: {e}")
             return 1e6
-    
+
     # Optimization
     success = False
     optimal_f_vector = np.zeros(n_systems)
-    
-    if optimization_method == 'genetic' and n_systems > 1:
+
+    if optimization_method == "genetic" and n_systems > 1:
         # Use genetic algorithm for multi-asset
         print("Using genetic algorithm optimization...")
-        
+
         def fitness_function(ga_instance, solution, solution_idx):
             return -objective_function(solution)
-        
+
         # Define parameter bounds
-        gene_space = [{'low': f_bounds[0], 'high': f_bounds[1]} for _ in range(n_systems)]
-        
+        gene_space = [{"low": f_bounds[0], "high": f_bounds[1]} for _ in range(n_systems)]
+
         ga_instance = pygad.GA(
             num_generations=genetic_config.num_generations,
             num_parents_mating=genetic_config.num_parents_mating,
@@ -816,70 +856,67 @@ def find_optimal_f(
             crossover_type=genetic_config.crossover_type,
             mutation_type=genetic_config.mutation_type,
             mutation_percent_genes=genetic_config.mutation_percent_genes,
-            suppress_warnings=genetic_config.suppress_warnings
+            suppress_warnings=genetic_config.suppress_warnings,
         )
-        
+
         ga_instance.run()
         solution, solution_fitness, _ = ga_instance.best_solution()
         optimal_f_vector = solution
         success = ga_instance.run_completed
         optimization_method_used = "Genetic Algorithm (PyGAD)"
-        
+
     else:
         # Use scipy optimization
         print("Using scipy optimization...")
-        
+
         # Initial guess
         x0 = np.ones(n_systems) / n_systems * 0.1
-        
+
         # Constraints: sum of f <= 1, each f >= 0
         constraints = [
-            {'type': 'ineq', 'fun': lambda x: 1.0 - np.sum(x)},  # sum <= 1
+            {"type": "ineq", "fun": lambda x: 1.0 - np.sum(x)},  # sum <= 1
         ]
         bounds = [f_bounds for _ in range(n_systems)]
-        
+
         result = minimize(
-            objective_function,
-            x0,
-            method='SLSQP',
-            bounds=bounds,
-            constraints=constraints,
-            options={'maxiter': 1000}
+            objective_function, x0, method="SLSQP", bounds=bounds, constraints=constraints, options={"maxiter": 1000}
         )
-        
+
         optimal_f_vector = result.x
         success = result.success
         optimization_method_used = "SciPy SLSQP"
-    
+
     # Calculate final metrics
     try:
         # Normalize final solution
         if np.sum(optimal_f_vector) > 1.0:
             optimal_f_vector = optimal_f_vector / np.sum(optimal_f_vector)
-        
+
         # Calculate final GHPR and equity curve
         final_ghpr = compute_empirical_ghpr(scenario_combinations, optimal_f_vector, largest_log_loss_vector)
         equity_curve = simulate_aggregate_equity(optimal_f_vector, scenario_combinations, largest_log_loss_vector)
-        
+
         # Final constraint validation
-        portfolio_log_returns = np.sum(log_returns_matrix * optimal_f_vector, axis=1)  # Weighted portfolio log returns per trade
+        portfolio_log_returns = np.sum(
+            log_returns_matrix * optimal_f_vector, axis=1
+        )  # Weighted portfolio log returns per trade
         vince_results = vince_drawdown_risk(
             [portfolio_log_returns],  # Wrap in list for new interface
             confidence=car_confidence,
             is_log_returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold,
-            random_state=random_state  # Use consistent random state
+            random_state=random_state,  # Use consistent random state
         )
         vince_result = vince_results[0]  # Extract single result
         if use_car:
             final_constraint = vince_result.car
-            constraint_type = f'CAR({car_confidence:.0%})'
+            constraint_type = f"CAR({car_confidence:.0%})"
             final_ruin_risk = vince_result.ruin_risk
         else:
             final_constraint = vince_result.max_dd
-            constraint_type = 'MaxDD'
+            constraint_type = "MaxDD"
             final_ruin_risk = None
-        
+
         return OptimalFResult(
             optimal_f_vector=optimal_f_vector,
             optimal_ghpr=final_ghpr,
@@ -897,9 +934,9 @@ def find_optimal_f(
             largest_log_loss_vector=largest_log_loss_vector,
             aggregate_equity_curve=equity_curve,
             optimization_method=optimization_method_used,
-            error=None
+            error=None,
         )
-        
+
     except Exception as e:
         return OptimalFResult(
             optimal_f_vector=optimal_f_vector,
@@ -910,7 +947,7 @@ def find_optimal_f(
             constraint_satisfied=False,
             constraint_value=0.0,
             constraint_threshold=max_dd_threshold,
-            constraint_type='MaxDD',
+            constraint_type="MaxDD",
             ruin_risk=None,
             total_return=0.0,
             f_sum=np.sum(optimal_f_vector),
@@ -918,7 +955,7 @@ def find_optimal_f(
             largest_log_loss_vector=largest_log_loss_vector,
             aggregate_equity_curve=np.array([]),
             optimization_method=optimization_method_used,
-            error=str(e)
+            error=str(e),
         )
 
 
@@ -931,7 +968,7 @@ def kelly_fraction(win_prob: float, avg_win: float, avg_loss: float) -> float:
         raise ValueError("Average loss must be positive")
     if not 0 <= win_prob <= 1:
         raise ValueError("Win probability must be between 0 and 1")
-    
+
     b = avg_win / avg_loss
     return (b * win_prob - (1 - win_prob)) / b
 
@@ -942,6 +979,6 @@ def confidence_weighted_f(base_f: float, confidence: float, max_f: float = 1.0) 
     """
     if not 0 <= confidence <= 1:
         raise ValueError("Confidence must be between 0 and 1")
-    
+
     weighted_f = base_f * confidence
-    return min(weighted_f, max_f) 
+    return min(weighted_f, max_f)

@@ -6,22 +6,18 @@ validation dashboards, walk-forward analysis, statistical significance testing,
 and detailed failure analysis with recommendations.
 """
 
-from typing import Dict, Any, Optional, Union, List
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
 
-from src.visualization.generators.base_generator import BaseGenerator
+from src.core.result_types.tester_results import ComprehensiveResults, PermutationResults, WalkForwardResults
 from src.visualization.charts.validation_charts import ValidationCharts
-from src.core.result_types.tester_results import (
-    ComprehensiveResults,
-    WalkForwardResults, 
-    PermutationResults
-)
+from src.visualization.generators.base_generator import BaseGenerator
 
 
 class ValidationReportGenerator(BaseGenerator):
     """
     Generate comprehensive validation analysis reports.
-    
+
     Creates detailed HTML reports from 5-layer validation results including:
     - Overall validation dashboard with layer status
     - Layer-by-layer detailed analysis with failure reasons
@@ -30,35 +26,35 @@ class ValidationReportGenerator(BaseGenerator):
     - Detailed failure analysis with actionable recommendations
     - Deployment readiness assessment
     """
-    
+
     def __init__(self, template_dir: Optional[str] = None):
         """Initialize validation report generator."""
         super().__init__(template_dir)
-    
+
     def generate_validation_report(
         self,
         comprehensive_results: ComprehensiveResults,
         output_path: Union[str, Path],
         walk_forward_results: Optional[WalkForwardResults] = None,
         permutation_results: Optional[PermutationResults] = None,
-        title: Optional[str] = None
+        title: Optional[str] = None,
     ) -> Path:
         """
         Generate complete validation analysis report.
-        
+
         Parameters
         ----------
         comprehensive_results : ComprehensiveResults
             Complete validation results from all 5 layers
         output_path : str or Path
             Output file path for HTML report
-        walk_forward_results : WalkForwardResults, optional 
+        walk_forward_results : WalkForwardResults, optional
             Walk-forward validation results for detailed analysis
         permutation_results : PermutationResults, optional
             Permutation test results for statistical significance analysis
         title : str, optional
             Report title (defaults to "5-Layer Validation Report")
-            
+
         Returns
         -------
         Path
@@ -66,171 +62,183 @@ class ValidationReportGenerator(BaseGenerator):
         """
         if title is None:
             title = "5-Layer Validation Report"
-        
+
         # Build template context
         context = self.get_default_context(title)
-        
+
         # Add validation-specific data
-        context.update({
-            'validation_summary': self._extract_validation_summary(comprehensive_results),
-            'layer_details': self._extract_layer_details(comprehensive_results),
-            'main_dashboard_chart': self._create_main_dashboard_chart(comprehensive_results),
-            'failure_analysis': self._extract_failure_analysis(comprehensive_results),
-            'failure_analysis_chart': self._create_failure_analysis_chart(comprehensive_results)
-        })
-        
+        context.update(
+            {
+                "validation_summary": self._extract_validation_summary(comprehensive_results),
+                "layer_details": self._extract_layer_details(comprehensive_results),
+                "main_dashboard_chart": self._create_main_dashboard_chart(comprehensive_results),
+                "failure_analysis": self._extract_failure_analysis(comprehensive_results),
+                "failure_analysis_chart": self._create_failure_analysis_chart(comprehensive_results),
+            }
+        )
+
         # Add walk-forward analysis if available
         if walk_forward_results is not None:
-            context.update({
-                'walkforward_results': self._extract_walkforward_summary(walk_forward_results),
-                'walkforward_table_chart': self._create_walkforward_table_chart(walk_forward_results),
-                'walkforward_performance_chart': self._create_walkforward_performance_chart(walk_forward_results)
-            })
-        
+            context.update(
+                {
+                    "walkforward_results": self._extract_walkforward_summary(walk_forward_results),
+                    "walkforward_table_chart": self._create_walkforward_table_chart(walk_forward_results),
+                    "walkforward_performance_chart": self._create_walkforward_performance_chart(walk_forward_results),
+                }
+            )
+
         # Add statistical analysis if available
         if permutation_results is not None:
-            context.update({
-                'statistical_results': self._extract_statistical_summary(permutation_results),
-                'statistical_significance_chart': self._create_statistical_significance_chart(permutation_results)
-            })
-        
+            context.update(
+                {
+                    "statistical_results": self._extract_statistical_summary(permutation_results),
+                    "statistical_significance_chart": self._create_statistical_significance_chart(permutation_results),
+                }
+            )
+
         # Generate and save report
-        return self.generate_report('validation_report.html', output_path, context)
-    
+        return self.generate_report("validation_report.html", output_path, context)
+
     def _extract_validation_summary(self, comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
         """Extract overall validation summary for template display."""
         layer_details = comprehensive_results.get_validation_layer_details()
         failed_layers = [
-            name for name, detail in layer_details.items() 
-            if not detail.passed and detail.status != "SKIPPED"
+            name for name, detail in layer_details.items() if not detail.passed and detail.status != "SKIPPED"
         ]
-        
+
         return {
-            'deployment_ready': comprehensive_results.deployment_ready,
-            'validation_strength': comprehensive_results.validation_strength,
-            'robustness_rating': comprehensive_results.robustness_rating,
-            'overall_score': comprehensive_results.overall_score,
-            'failed_layers': failed_layers,
-            'total_layers': len([d for d in layer_details.values() if d.status != "SKIPPED"]),
-            'passed_layers': len([d for d in layer_details.values() if d.passed])
+            "deployment_ready": comprehensive_results.deployment_ready,
+            "validation_strength": comprehensive_results.validation_strength,
+            "robustness_rating": comprehensive_results.robustness_rating,
+            "overall_score": comprehensive_results.overall_score,
+            "failed_layers": failed_layers,
+            "total_layers": len([d for d in layer_details.values() if d.status != "SKIPPED"]),
+            "passed_layers": len([d for d in layer_details.values() if d.passed]),
         }
-    
+
     def _extract_layer_details(self, comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
         """Extract detailed layer information for template display."""
         layer_details = comprehensive_results.get_validation_layer_details()
         failure_analysis = comprehensive_results.get_failure_analysis()
-        
+
         # Enhance layer details with failure reasons
         enhanced_details = {}
         for layer_name, detail in layer_details.items():
             enhanced_detail = {
-                'status': detail.status,
-                'description': detail.description,
-                'passed': detail.passed,
-                'p_value': detail.p_value,
-                'is_significant': detail.is_significant,
-                'mean_oos_performance': detail.mean_oos_performance,
-                'percentile_rank': detail.percentile_rank,
-                'sizing_success_rate': detail.sizing_success_rate,
-                'parameters_stable': detail.parameters_stable,
-                'failure_reasons': failure_analysis.get(layer_name, [])
+                "status": detail.status,
+                "description": detail.description,
+                "passed": detail.passed,
+                "p_value": detail.p_value,
+                "is_significant": detail.is_significant,
+                "mean_oos_performance": detail.mean_oos_performance,
+                "percentile_rank": detail.percentile_rank,
+                "sizing_success_rate": detail.sizing_success_rate,
+                "parameters_stable": detail.parameters_stable,
+                "failure_reasons": failure_analysis.get(layer_name, []),
             }
             enhanced_details[layer_name] = enhanced_detail
-        
+
         return enhanced_details
-    
+
     def _extract_failure_analysis(self, comprehensive_results: ComprehensiveResults) -> Optional[Dict[str, Any]]:
         """Extract failure analysis if any layers failed."""
         failure_analysis = comprehensive_results.get_failure_analysis()
-        
+
         if not failure_analysis:
             return None
-        
+
         return {
-            'failed_layer_count': len(failure_analysis),
-            'failure_details': failure_analysis,
-            'critical_issues': self._identify_critical_issues(failure_analysis)
+            "failed_layer_count": len(failure_analysis),
+            "failure_details": failure_analysis,
+            "critical_issues": self._identify_critical_issues(failure_analysis),
         }
-    
+
     def _identify_critical_issues(self, failure_analysis: Dict[str, Any]) -> List[str]:
         """Identify critical issues from failure analysis."""
         critical_issues = []
-        
+
         for layer_name, reasons in failure_analysis.items():
             for reason in reasons:
-                if any(keyword in reason.lower() for keyword in 
-                      ['negative', 'significant', 'unstable', 'overfitting']):
+                if any(keyword in reason.lower() for keyword in ["negative", "significant", "unstable", "overfitting"]):
                     critical_issues.append(f"{layer_name}: {reason}")
-        
+
         return critical_issues[:5]  # Limit to top 5 critical issues
-    
+
     def _extract_walkforward_summary(self, walk_forward_results: WalkForwardResults) -> Dict[str, Any]:
         """Extract walk-forward validation summary."""
         parameter_stability = walk_forward_results.get_parameter_stability_analysis()
         overfitting_indicators = walk_forward_results.get_overfitting_indicators()
-        
+
         return {
-            'parameter_stability': {
-                'drift_score': parameter_stability.drift_score,
-                'stability_rating': parameter_stability.stability_rating,
-                'max_change': parameter_stability.max_parameter_change,
-                'stable_parameters': parameter_stability.stable_parameters
-            } if parameter_stability else None,
-            'overfitting_indicators': {
-                'is_oos_ratio': overfitting_indicators.is_oos_performance_ratio,
-                'overfitting_score': overfitting_indicators.overfitting_score,
-                'risk_level': overfitting_indicators.overfitting_risk_level,
-                'degradation_detected': overfitting_indicators.performance_degradation
-            } if overfitting_indicators else None
+            "parameter_stability": {
+                "drift_score": parameter_stability.drift_score,
+                "stability_rating": parameter_stability.stability_rating,
+                "max_change": parameter_stability.max_parameter_change,
+                "stable_parameters": parameter_stability.stable_parameters,
+            }
+            if parameter_stability
+            else None,
+            "overfitting_indicators": {
+                "is_oos_ratio": overfitting_indicators.is_oos_performance_ratio,
+                "overfitting_score": overfitting_indicators.overfitting_score,
+                "risk_level": overfitting_indicators.overfitting_risk_level,
+                "degradation_detected": overfitting_indicators.performance_degradation,
+            }
+            if overfitting_indicators
+            else None,
         }
-    
+
     def _extract_statistical_summary(self, permutation_results: PermutationResults) -> Dict[str, Any]:
         """Extract statistical significance analysis summary."""
         effect_analysis = permutation_results.get_effect_size_analysis()
         power_analysis = permutation_results.get_statistical_power_analysis()
-        
+
         return {
-            'effect_analysis': {
-                'cohens_d': effect_analysis.cohens_d,
-                'effect_size_magnitude': effect_analysis.effect_size_magnitude,
-                'practical_significance': effect_analysis.practical_significance,
-                'effect_size_ci_lower': effect_analysis.effect_size_ci_lower,
-                'effect_size_ci_upper': effect_analysis.effect_size_ci_upper
-            } if effect_analysis else None,
-            'power_analysis': {
-                'estimated_power': power_analysis.estimated_power,
-                'n_for_power_80': power_analysis.n_for_power_80,
-                'n_for_power_90': power_analysis.n_for_power_90,
-                'n_for_power_95': power_analysis.n_for_power_95,
-                'power_adequate': power_analysis.power_adequate
-            } if power_analysis else None
+            "effect_analysis": {
+                "cohens_d": effect_analysis.cohens_d,
+                "effect_size_magnitude": effect_analysis.effect_size_magnitude,
+                "practical_significance": effect_analysis.practical_significance,
+                "effect_size_ci_lower": effect_analysis.effect_size_ci_lower,
+                "effect_size_ci_upper": effect_analysis.effect_size_ci_upper,
+            }
+            if effect_analysis
+            else None,
+            "power_analysis": {
+                "estimated_power": power_analysis.estimated_power,
+                "n_for_power_80": power_analysis.n_for_power_80,
+                "n_for_power_90": power_analysis.n_for_power_90,
+                "n_for_power_95": power_analysis.n_for_power_95,
+                "power_adequate": power_analysis.power_adequate,
+            }
+            if power_analysis
+            else None,
         }
-    
+
     def _create_main_dashboard_chart(self, comprehensive_results: ComprehensiveResults) -> str:
         """Create main 5-layer validation dashboard chart."""
         figure = ValidationCharts.create_5_layer_dashboard(comprehensive_results)
         return self.serialize_chart(figure)
-    
+
     def _create_failure_analysis_chart(self, comprehensive_results: ComprehensiveResults) -> Optional[str]:
         """Create failure analysis chart if there are failures."""
         failure_analysis = comprehensive_results.get_failure_analysis()
-        
+
         if not failure_analysis:
             return None
-        
+
         figure = ValidationCharts.create_failure_analysis_dashboard(comprehensive_results)
         return self.serialize_chart(figure)
-    
+
     def _create_walkforward_table_chart(self, walk_forward_results: WalkForwardResults) -> str:
         """Create walk-forward comparison table chart."""
         figure = ValidationCharts.create_walkforward_comparison_table(walk_forward_results)
         return self.serialize_chart(figure)
-    
+
     def _create_walkforward_performance_chart(self, walk_forward_results: WalkForwardResults) -> str:
         """Create walk-forward performance evolution chart."""
         figure = ValidationCharts.create_walkforward_performance_charts(walk_forward_results)
         return self.serialize_chart(figure)
-    
+
     def _create_statistical_significance_chart(self, permutation_results: PermutationResults) -> str:
         """Create statistical significance analysis suite."""
         figure = ValidationCharts.create_statistical_significance_suite(permutation_results)

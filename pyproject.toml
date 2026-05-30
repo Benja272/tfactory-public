@@ -1,0 +1,51 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = [
+    ".git",
+    "__pycache__",
+    "venv",
+    "cache",
+    "test_cache",
+    "build",
+    "dist",
+    ".eggs",
+    "examples",
+    "comparison_analysis_output",
+    "test_outputs",
+    # User work-in-progress (untracked) — DO NOT lint/format. Owned by the user, handled separately.
+    "src/visualization/generators/phase_generators",
+    "src/visualization/templates/phase_reports",
+    "tests/unit/test_phase2_permutation_generator.py",
+    "tests/unit/test_phase3_walk_forward_generator.py",
+    "tests/unit/test_phase4_wf_permutation_generator.py",
+    "tests/unit/test_phase5_position_sizing_generator.py",
+    "tests/unit/test_stage0_fixes.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+# E501: line-too-long — ruff format handles wrapping where possible;
+# remaining long math/string literals are intentional in this scientific codebase.
+ignore = ["E501"]
+
+# E402: Module level import not at top of file.
+# These are script/strategy files that require sys.path manipulation before imports.
+# Reordering their imports would break the path setup.
+[tool.ruff.lint.per-file-ignores]
+# E402: sys.path must be set up before these imports (script/strategy files).
+"src/scripts/strategy_validation_analysis.py" = ["E402"]
+"strategies/cvx_rsi_range/strategy/rsi_range_strategy.py" = ["E402"]
+"strategies/simple_ma_crossover.py" = ["E402"]
+"test_simple_strategy.py" = ["E402"]
+"tests/integration/test_lsm_position_sizing_validation.py" = ["E402"]
+# F403/F405: intentional star-import re-export with explicit __all__ defined.
+"src/core/validation/__init__.py" = ["F403", "F405"]
+"src/core/validation/base/__init__.py" = ["F403", "F405"]
+# F401: intentional public API re-export (module references kept for package.submodule access).
+# I001: ruff auto-format disagrees with noqa-annotated import grouping — accepted.
+"src/core/__init__.py" = ["F401", "I001"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

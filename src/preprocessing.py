@@ -7,118 +7,123 @@ All backtesting works with logarithmic differences, not raw prices.
 NEW: Enhanced with OHLCData types that default to log space for optimal performance.
 """
 
-from enum import Enum
-from typing import Tuple, List, Optional, Union
 from dataclasses import dataclass
-import pandas as pd
+from enum import Enum
+from typing import List, Tuple, Union
+
 import numpy as np
+import pandas as pd
+
 
 class MetricType(Enum):
     """Performance metrics for optimization and validation"""
-    ROMAD = "romad"                # Return over Maximum Drawdown (requires drawdown calculation)
+
+    ROMAD = "romad"  # Return over Maximum Drawdown (requires drawdown calculation)
     SHARPE_RATIO = "sharpe_ratio"  # Sharpe Ratio (fast calculation)
     TOTAL_RETURN = "total_return"  # Total return (fast calculation)
     MAX_DRAWDOWN = "max_drawdown"  # Maximum Drawdown (requires drawdown calculation)
+
 
 @dataclass
 class OHLCData:
     """
     Enhanced OHLC data container with automatic log space handling.
-    
+
     Defaults to log space for optimal performance in:
     - Permutation testing (100x faster)
-    - Strategy calculations (better numerical stability)  
+    - Strategy calculations (better numerical stability)
     - GPU operations (simpler vectorization)
-    
+
     Volume data is never transformed (stays in original units).
     """
+
     data: pd.DataFrame
     symbol: str
     timeframe: str
     is_log_space: bool = True  # Default to log space for performance!
-    
+
     # Core OHLC columns (Volume stays untouched)
-    _OHLC_COLS = ['Open', 'High', 'Low', 'Close']
-    
+    _OHLC_COLS = ["Open", "High", "Low", "Close"]
+
     def __post_init__(self):
         """Validate data structure and ensure proper format"""
         # Check for required OHLC columns
         missing_cols = [col for col in self._OHLC_COLS if col not in self.data.columns]
         if missing_cols:
             raise ValueError(f"Missing required OHLC columns: {missing_cols}")
-        
+
         # Ensure datetime index
         if not isinstance(self.data.index, pd.DatetimeIndex):
             try:
                 self.data.index = pd.to_datetime(self.data.index)
             except Exception as e:
                 raise ValueError(f"Could not convert index to datetime: {e}")
-        
+
         # Validate that OHLC data is numeric and positive (for log space conversion)
         for col in self._OHLC_COLS:
             if not pd.api.types.is_numeric_dtype(self.data[col]):
                 raise ValueError(f"Column {col} must be numeric")
             if not self.is_log_space and (self.data[col] <= 0).any():
                 raise ValueError(f"Column {col} contains non-positive values, cannot convert to log space")
-    
-    def to_log_space(self) -> 'OHLCData':
+
+    def to_log_space(self) -> "OHLCData":
         """
         Convert to log space if not already.
-        
+
         Returns:
             OHLCData object in log space (Volume unchanged)
         """
         if self.is_log_space:
             return self
-        
+
         log_data = self.data.copy()
-        
+
         # Only transform OHLC columns - Volume stays untouched!
         try:
             log_data[self._OHLC_COLS] = np.log(log_data[self._OHLC_COLS])
         except Exception as e:
             raise ValueError(f"Failed to convert to log space: {e}")
-        
+
         return OHLCData(log_data, self.symbol, self.timeframe, is_log_space=True)
-    
-    def to_price_space(self) -> 'OHLCData':
+
+    def to_price_space(self) -> "OHLCData":
         """
         Convert to price space (only when needed for output/display).
-        
+
         Returns:
             OHLCData object in price space (Volume unchanged)
         """
         if not self.is_log_space:
             return self
-            
+
         price_data = self.data.copy()
-        
+
         # Only transform OHLC columns - Volume stays untouched!
         try:
             price_data[self._OHLC_COLS] = np.exp(price_data[self._OHLC_COLS])
         except Exception as e:
             raise ValueError(f"Failed to convert to price space: {e}")
-        
+
         return OHLCData(price_data, self.symbol, self.timeframe, is_log_space=False)
-    
+
     def compute_relative_movements(self, start_index: int = 0) -> dict:
         """
         Calculate relative movements for efficient permutation testing.
-        
+
         This method calculates the movements used in bar permutation:
         - Gap movements: open[i] - close[i-1] (overnight gaps)
         - Intrabar movements: high/low/close relative to open
-        
+
         All calculations are done in log space for numerical stability,
         representing percentage changes in price space.
-        
+
         Args:
             start_index: Index to start calculating movements from
-            
+
         Returns:
             Dictionary with movement arrays:
             - 'gap': Gap movements for opens (length: n_bars - 1 - start_index)
-            - 'high': High movements relative to open (length: n_bars - start_index)  
+            - 'high': High movements relative to open (length: n_bars - start_index)
             - 'low': Low movements relative to open (length: n_bars - start_index)
             - 'close': Close movements relative to open (length: n_bars - start_index)
         """
@@ -127,48 +132,47 @@ class OHLCData:
             log_bars = np.log(self.data[self._OHLC_COLS].values)
         else:
             log_bars = self.data[self._OHLC_COLS].values
-        
+
         n_bars = len(log_bars)
-        
+
         if start_index >= n_bars - 1:
             raise ValueError("start_index must be less than n_bars - 1")
-        
+
         # Calculate permutation index and length
         perm_index = start_index + 1
         perm_n = n_bars - perm_index
-        
+
         if perm_n <= 0:
             raise ValueError("No bars available for permutation after start_index")
-        
+
         # Calculate movements efficiently
         movements = {
             # Gap movements: open[i] - close[i-1] (for bars from perm_index onward)
-            'gap': log_bars[perm_index:, 0] - log_bars[perm_index-1:-1, 3],
-            
-            # Intrabar movements relative to open (for bars from perm_index onward)  
-            'high': log_bars[perm_index:, 1] - log_bars[perm_index:, 0],
-            'low': log_bars[perm_index:, 2] - log_bars[perm_index:, 0], 
-            'close': log_bars[perm_index:, 3] - log_bars[perm_index:, 0]
+            "gap": log_bars[perm_index:, 0] - log_bars[perm_index - 1 : -1, 3],
+            # Intrabar movements relative to open (for bars from perm_index onward)
+            "high": log_bars[perm_index:, 1] - log_bars[perm_index:, 0],
+            "low": log_bars[perm_index:, 2] - log_bars[perm_index:, 0],
+            "close": log_bars[perm_index:, 3] - log_bars[perm_index:, 0],
         }
-        
+
         return movements
-    
-    def compute_log_returns(self, price_col: str = 'Close') -> pd.Series:
+
+    def compute_log_returns(self, price_col: str = "Close") -> pd.Series:
         """
         Compute log returns efficiently.
-        
+
         If already in log space, this is just a simple diff operation.
         If in price space, converts to log space first.
-        
+
         Args:
             price_col: Column to compute returns for (default 'Close')
-            
+
         Returns:
             Series of log returns
         """
         if price_col not in self._OHLC_COLS:
             raise ValueError(f"Column {price_col} not in OHLC columns")
-        
+
         if self.is_log_space:
             # Already in log space - just take differences (super fast!)
             return self.data[price_col].diff().dropna()
@@ -176,62 +180,57 @@ class OHLCData:
             # Convert to log space first, then take differences
             log_data = self.to_log_space()
             return log_data.data[price_col].diff().dropna()
-    
+
     # Backward compatibility methods
     @property
     def dataframe(self) -> pd.DataFrame:
         """Access underlying DataFrame for backward compatibility"""
         return self.data
-    
+
     def __getitem__(self, key):
         """Allow direct column access like df['Close']"""
         return self.data[key]
-    
+
     def __len__(self):
         """Return number of rows"""
         return len(self.data)
-    
+
     @property
     def index(self):
         """Access the index"""
         return self.data.index
-    
+
     @property
     def columns(self):
         """Access the columns"""
         return self.data.columns
-    
-    def copy(self) -> 'OHLCData':
+
+    def copy(self) -> "OHLCData":
         """Create a deep copy"""
-        return OHLCData(
-            self.data.copy(),
-            self.symbol,
-            self.timeframe,
-            self.is_log_space
-        )
-    
-    def slice_by_index(self, start_idx: int, end_idx: int) -> 'OHLCData':
+        return OHLCData(self.data.copy(), self.symbol, self.timeframe, self.is_log_space)
+
+    def slice_by_index(self, start_idx: int, end_idx: int) -> "OHLCData":
         """
         Create a new OHLCData object from a slice of the current data using integer indices.
-        
+
         This method provides a clean way to extract data ranges while preserving
         all metadata (symbol, timeframe, log_space status) from the original object.
-        
+
         Args:
-            start_idx: Starting index (inclusive) 
+            start_idx: Starting index (inclusive)
             end_idx: Ending index (exclusive)
-            
+
         Returns:
             New OHLCData object containing the sliced data with preserved metadata
-            
+
         Raises:
             ValueError: If indices are invalid or out of bounds
-            
+
         Example:
             >>> # Instead of:
             >>> sliced_df = ohlc_data.data.iloc[100:200].copy()
             >>> new_ohlc = OHLCData(sliced_df, ohlc_data.symbol, ohlc_data.timeframe, ohlc_data.is_log_space)
-            >>> 
+            >>>
             >>> # Use:
             >>> new_ohlc = ohlc_data.slice_by_index(100, 200)
         """
@@ -241,78 +240,74 @@ class OHLCData:
             start_idx = max(0, n_rows + start_idx)  # Support negative indexing
         if end_idx < 0:
             end_idx = max(0, n_rows + end_idx)  # Support negative indexing
-            
+
         if start_idx >= n_rows:
             raise ValueError(f"start_idx {start_idx} >= data length {n_rows}")
         if end_idx > n_rows:
             raise ValueError(f"end_idx {end_idx} > data length {n_rows}")
         if start_idx >= end_idx:
             raise ValueError(f"start_idx {start_idx} must be < end_idx {end_idx}")
-        
+
         # Create slice and new OHLCData object
         sliced_df = self.data.iloc[start_idx:end_idx].copy()
-        
-        return OHLCData(
-            data=sliced_df,
-            symbol=self.symbol,
-            timeframe=self.timeframe,
-            is_log_space=self.is_log_space
-        )
+
+        return OHLCData(data=sliced_df, symbol=self.symbol, timeframe=self.timeframe, is_log_space=self.is_log_space)
 
 
-@dataclass  
+@dataclass
 class MultiMarketOHLC:
     """
     Container for multi-market operations with automatic alignment validation.
-    
+
     Used for:
     - Multi-market permutation testing (correlation preservation)
     - Portfolio strategy development
     - Cross-market analysis
     """
+
     markets: List[OHLCData]
-    
+
     def __post_init__(self):
         """Validate that all markets are properly aligned"""
         if not self.markets:
             raise ValueError("At least one market must be provided")
-        
+
         if not self.validate_alignment():
             raise ValueError("Market data indexes are not aligned")
-    
+
     def validate_alignment(self) -> bool:
         """
         Ensure all markets have matching time indexes.
-        
+
         Returns:
             True if all markets are aligned, False otherwise
         """
         if len(self.markets) <= 1:
             return True
-        
+
         base_index = self.markets[0].data.index
         return all(market.data.index.equals(base_index) for market in self.markets[1:])
-    
-    def to_log_space(self) -> 'MultiMarketOHLC':
+
+    def to_log_space(self) -> "MultiMarketOHLC":
         """Convert all markets to log space"""
         return MultiMarketOHLC([market.to_log_space() for market in self.markets])
-    
-    def to_price_space(self) -> 'MultiMarketOHLC':
+
+    def to_price_space(self) -> "MultiMarketOHLC":
         """Convert all markets to price space (when needed for output)"""
         return MultiMarketOHLC([market.to_price_space() for market in self.markets])
-    
+
     def __len__(self):
         """Return number of markets"""
         return len(self.markets)
-    
+
     def __getitem__(self, index) -> OHLCData:
         """Allow indexing to access individual markets"""
         return self.markets[index]
-    
+
     def __iter__(self):
         """Allow iteration over markets"""
         return iter(self.markets)
-    
+
     @property
     def symbols(self) -> List[str]:
         """Get list of all symbols"""
@@ -322,16 +317,16 @@ class MultiMarketOHLC:
 def compute_log_returns(prices: pd.Series) -> pd.Series:
     """
     Calculates logarithmic price differences (LEGACY FUNCTION)
-    
+
     Note: For new code, use OHLCData.compute_log_returns() which is more efficient
     especially when data is already in log space.
-    
+
     Args:
         prices: Series of price data
-        
+
     Returns:
         Series of logarithmic returns (log differences)
-        
+
     Example:
         >>> prices = pd.Series([100, 110, 105, 115])
         >>> returns = compute_log_returns(prices)
@@ -339,29 +334,26 @@ def compute_log_returns(prices: pd.Series) -> pd.Series:
     """
     if prices.empty:
         return pd.Series(dtype=float)
-    
+
     log_returns = (prices / prices.shift(1)).apply(np.log)
-    
+
     return log_returns.dropna()
 
 
-def align_signals_and_prices(
-    signals: pd.Series, 
-    log_returns: pd.Series
-) -> Tuple[pd.Series, pd.Series]:
+def align_signals_and_prices(signals: pd.Series, log_returns: pd.Series) -> Tuple[pd.Series, pd.Series]:
     """
     Synchronizes signals and log returns series temporally
-    
+
     Note: Despite the function name mentioning 'prices', this function
     now works with log returns as the second parameter for backtesting.
-    
+
     Args:
         signals: Series of trading signals
         log_returns: Series of logarithmic returns (not raw prices)
-        
+
     Returns:
         Tuple of (aligned_signals, aligned_log_returns)
-        
+
     Example:
         >>> signals = pd.Series([1, 0, -1], index=['2023-01-01', '2023-01-02', '2023-01-03'])
         >>> log_returns = pd.Series([0.095, -0.048, 0.091], index=['2023-01-01', '2023-01-02', '2023-01-03'])
@@ -370,30 +362,30 @@ def align_signals_and_prices(
     # Ensure both series have datetime index
     if not isinstance(signals.index, pd.DatetimeIndex):
         signals.index = pd.to_datetime(signals.index)
-    
+
     if not isinstance(log_returns.index, pd.DatetimeIndex):
         log_returns.index = pd.to_datetime(log_returns.index)
-    
+
     # Find common dates
     common_dates = signals.index.intersection(log_returns.index)
-    
+
     if len(common_dates) == 0:
         raise ValueError("No common dates found between signals and log returns")
-    
+
     # Align both series to common dates
     aligned_signals = signals.loc[common_dates].sort_index()
     aligned_log_returns = log_returns.loc[common_dates].sort_index()
-    
+
     return aligned_signals, aligned_log_returns
 
 
 def validate_data_quality(data: Union[pd.DataFrame, OHLCData]) -> dict:
     """
     Validates data quality and reports issues
-    
+
     Args:
         data: DataFrame with OHLCV data or OHLCData object
-        
+
     Returns:
         Dictionary with validation results
     """
@@ -404,88 +396,87 @@ def validate_data_quality(data: Union[pd.DataFrame, OHLCData]) -> dict:
     else:
         df = data
         is_log_space = False
-    
+
     validation_report = {
-        'total_rows': len(df),
-        'missing_values': df.isnull().sum().to_dict(),
-        'duplicate_dates': df.index.duplicated().sum(),
-        'date_gaps': None,
-        'price_anomalies': None,
-        'is_log_space': is_log_space
+        "total_rows": len(df),
+        "missing_values": df.isnull().sum().to_dict(),
+        "duplicate_dates": df.index.duplicated().sum(),
+        "date_gaps": None,
+        "price_anomalies": None,
+        "is_log_space": is_log_space,
     }
-    
+
     # Check for date gaps (more than 1 day for daily data)
     if len(df) > 1:
         date_diff = df.index.to_series().diff()
         expected_freq = pd.Timedelta(days=1)  # Assuming daily data
         gaps = (date_diff > expected_freq * 1.5).sum()  # Allow for weekends
-        validation_report['date_gaps'] = gaps
-    
+        validation_report["date_gaps"] = gaps
+
     # Check for price anomalies (extreme price movements)
     close_col = None
-    if 'Close' in df.columns:
-        close_col = 'Close'
-    elif 'close' in df.columns:
-        close_col = 'close'
-    
+    if "Close" in df.columns:
+        close_col = "Close"
+    elif "close" in df.columns:
+        close_col = "close"
+
     if close_col:
         if is_log_space:
             # In log space, check for extreme log differences
-            log_changes = pd.to_numeric(df[close_col], errors='coerce').diff().abs()
+            log_changes = pd.to_numeric(df[close_col], errors="coerce").diff().abs()
             log_changes = log_changes.dropna().astype(float)  # Ensure numeric dtype
             extreme_moves = int((log_changes > 0.4).sum())  # >40% daily moves in log space
         else:
             # In price space, check for extreme percentage changes
-            price_changes = pd.to_numeric(df[close_col], errors='coerce').pct_change().abs()
+            price_changes = pd.to_numeric(df[close_col], errors="coerce").pct_change().abs()
             price_changes = price_changes.dropna().astype(float)  # Ensure numeric dtype
             extreme_moves = int((price_changes > 0.5).sum())  # >50% daily moves
-        
-        validation_report['price_anomalies'] = extreme_moves
-    
+
+        validation_report["price_anomalies"] = extreme_moves
+
     return validation_report
 
 
 def fill_missing_data(
-    data: Union[pd.DataFrame, OHLCData], 
-    method: str = 'forward_fill'
+    data: Union[pd.DataFrame, OHLCData], method: str = "forward_fill"
 ) -> Union[pd.DataFrame, OHLCData]:
     """
     Fills missing data using specified method
-    
+
     Args:
         data: DataFrame with potential missing values or OHLCData object
         method: Method to use ('forward_fill', 'interpolate', 'drop')
-        
+
     Returns:
         Same type as input with missing data handled
     """
     if isinstance(data, OHLCData):
         # Handle OHLCData objects
         data_filled = data.copy()
-        
-        if method == 'forward_fill':
+
+        if method == "forward_fill":
             data_filled.data = data_filled.data.ffill()
-        elif method == 'interpolate':
-            data_filled.data = data_filled.data.interpolate(method='linear')
-        elif method == 'drop':
+        elif method == "interpolate":
+            data_filled.data = data_filled.data.interpolate(method="linear")
+        elif method == "drop":
             data_filled.data = data_filled.data.dropna()
         else:
             raise ValueError(f"Unknown method: {method}")
-        
+
         return data_filled
     else:
         # Handle DataFrame objects (legacy)
         data_filled = data.copy()
-        
-        if method == 'forward_fill':
+
+        if method == "forward_fill":
             data_filled = data_filled.ffill()
-        elif method == 'interpolate':
-            data_filled = data_filled.interpolate(method='linear')
-        elif method == 'drop':
+        elif method == "interpolate":
+            data_filled = data_filled.interpolate(method="linear")
+        elif method == "drop":
             data_filled = data_filled.dropna()
         else:
             raise ValueError(f"Unknown method: {method}")
-        
+
         return data_filled
 
 
@@ -493,21 +484,17 @@ def fill_missing_data(
 # UTILITY FUNCTIONS FOR OHLC DATA
 # =============================================================================
 
-def create_ohlc_data(
-    dataframe: pd.DataFrame,
-    symbol: str,
-    timeframe: str = '1d',
-    log_space: bool = True
-) -> OHLCData:
+
+def create_ohlc_data(dataframe: pd.DataFrame, symbol: str, timeframe: str = "1d", log_space: bool = True) -> OHLCData:
     """
     Convenience function to create OHLCData from DataFrame.
-    
+
     Args:
         dataframe: OHLC DataFrame
-        symbol: Symbol name  
+        symbol: Symbol name
         timeframe: Data timeframe
         log_space: Whether to convert to log space (default True)
-        
+
     Returns:
         OHLCData object
     """
@@ -516,29 +503,26 @@ def create_ohlc_data(
 
 
 def create_multi_market_ohlc(
-    dataframes: List[pd.DataFrame],
-    symbols: List[str],
-    timeframe: str = '1d',
-    log_space: bool = True
+    dataframes: List[pd.DataFrame], symbols: List[str], timeframe: str = "1d", log_space: bool = True
 ) -> MultiMarketOHLC:
     """
     Convenience function to create MultiMarketOHLC from DataFrames.
-    
+
     Args:
         dataframes: List of OHLC DataFrames
         symbols: List of symbol names
         timeframe: Data timeframe
         log_space: Whether to convert to log space (default True)
-        
+
     Returns:
         MultiMarketOHLC object
     """
     if len(dataframes) != len(symbols):
         raise ValueError("Number of dataframes must match number of symbols")
-    
+
     markets = []
     for df, symbol in zip(dataframes, symbols):
         ohlc_data = create_ohlc_data(df, symbol, timeframe, log_space)
         markets.append(ohlc_data)
-    
-    return MultiMarketOHLC(markets) 
+
+    return MultiMarketOHLC(markets)

@@ -5,11 +5,11 @@ This module contains functions for calculating various performance metrics
 used in algorithmic trading and backtesting.
 """
 
-import pandas as pd
+from typing import List, Optional, Union
+
 import numpy as np
+import pandas as pd
 from numpy.typing import ArrayLike
-from scipy.stats import norm
-from typing import Union, Optional, List, Dict
 
 from ..preprocessing import MetricType
 
@@ -19,21 +19,22 @@ from .result_types.position_sizing_results import ScenarioCombination
 
 # Note: position_sizing imports moved inside functions to avoid circular imports
 
+
 def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> np.ndarray:
     """
     Compute Holding Period Return (HPR) for each trade using log returns
-    
+
     Args:
         log_returns_array: Array of trade log returns (e.g., 0.02 for 2% return)
         f: Fraction of capital risked (0 < f ≤ 1, where f=1 means 100% capital)
         largest_log_loss: Largest single-trade log loss magnitude (positive value)
-        
+
     Returns:
         Array of HPR values
-        
+
     Formula:
         HPR_i(f) = 1 + f * (log_return_i / largest_log_loss)
-        
+
     Example:
         - log_return_i = 0.02 (2% gain)
         - largest_log_loss = 0.05 (5% largest loss)
@@ -52,28 +53,28 @@ def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float
     # Check for negative HPR values (capital goes to zero or negative)
     if np.any(hpr <= 0):
         raise ValueError("HPR values must be positive. Reduce f or check log returns data.")
-    
+
     return hpr
 
 
 def geometric_mean(returns: Union[pd.Series, ArrayLike]) -> float:
     """
     Calculate geometric mean return (EGM - Expected Geometric Mean)
-    
+
     Args:
         returns: Series or array of returns
-        
+
     Returns:
         Geometric mean of returns
-        
+
     Formula:
         EGM(f) = [∏(i=1 to n) HPR_i(f)]^(1/n)
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
-    
+
     if len(returns_array) == 0:
         return 0.0
-    
+
     # Handle negative values
     if np.any(returns_array <= 0):
         # Convert to HPR format if these are simple returns
@@ -81,7 +82,7 @@ def geometric_mean(returns: Union[pd.Series, ArrayLike]) -> float:
         if np.any(hpr_values <= 0):
             return -np.inf  # Invalid geometric mean
         return float(np.prod(hpr_values) ** (1.0 / len(hpr_values)) - 1.0)
-    
+
     # If these are already HPR values
     return float(np.prod(returns_array) ** (1.0 / len(returns_array)))
 
@@ -89,15 +90,15 @@ def geometric_mean(returns: Union[pd.Series, ArrayLike]) -> float:
 def compute_ghpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
     Compute traditional Geometric Holding Period Return (GHPR) using log returns
-    
+
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
         largest_log_loss: Largest single-trade log loss magnitude
-        
+
     Returns:
         GHPR value (equal weighting)
-        
+
     Formula:
         GHPR(f) = [∏(i=1 to n) HPR_i(f)]^(1/n)
     """
@@ -106,57 +107,55 @@ def compute_ghpr(log_returns_array: np.ndarray, f: float, largest_log_loss: floa
 
 
 def compute_weighted_ghpr(
-    scenario_combinations: List[ScenarioCombination],
-    f_vector: np.ndarray,
-    largest_log_loss_vector: np.ndarray
+    scenario_combinations: List[ScenarioCombination], f_vector: np.ndarray, largest_log_loss_vector: np.ndarray
 ) -> float:
     """
     Enhanced GHPR using empirical probabilities with log returns:
     GHPR(f₁, .., fₙ) = ∏ₖ₌₁ⁿ HPR(f₁, .., fₙ)ₖ^probₖ
-    
+
     Args:
         scenario_combinations: List of ScenarioCombination objects with joint probabilities
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         largest_log_loss_vector: Largest log loss magnitudes for each system
-        
+
     Returns:
         Weighted GHPR value
-        
+
     Where:
     - Each HPR is raised to the power of its empirical probability P_i
     - probₖ = ∏ᵢ P_i (joint probability from K-means clustering)
     - P_i = (trades in cluster i) / (total trades)
     - scenario_values now contain log returns instead of dollar P&L
-    
+
     This replaces equal weighting with realistic empirical weighting
     """
     ghpr = 1.0
-    
+
     for combo in scenario_combinations:
         # Calculate HPR for this joint scenario using log returns
         hpr = 1.0 + np.sum(f_vector * (combo.scenario_values / largest_log_loss_vector))
-        
+
         # Each HPR raised to the power of its empirical probability
         if hpr > 0:
-            ghpr *= (hpr ** combo.joint_probability)
+            ghpr *= hpr**combo.joint_probability
         else:
             return 0.0  # Ruin scenario
-    
+
     return ghpr
 
 
 def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
     Compute Time-Weighted Return (TWR) using log returns
-    
+
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
         largest_log_loss: Largest single-trade log loss magnitude
-        
+
     Returns:
         TWR value
-        
+
     Formula:
         TWR(f) = ∏(i=1 to n) HPR_i(f)
     """
@@ -165,16 +164,16 @@ def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_lo
 
 
 def max_drawdown(
-    log_returns_array: np.ndarray, 
+    log_returns_array: np.ndarray,
     use_permutations: bool = True,
     confidence: float = 0.95,
     error: float = 0.01,
     periods_per_year: int = 365,
-    ruin_threshold: float = 0.5
+    ruin_threshold: float = 0.5,
 ) -> float:
     """
     Calculate maximum drawdown from equity curve using Monte Carlo permutations
-    
+
     Args:
         log_returns_array: Series or array of equity values over time
         use_permutations: If True, use Monte Carlo permutations; if False, use historical max
@@ -182,17 +181,17 @@ def max_drawdown(
         error: Error margin for Monte Carlo simulation
         periods_per_year: Number of periods per year for annualization
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
-        
+
     Returns:
         Maximum drawdown as a fraction (0 to 1)
-        
+
     Formula:
         - Historical: MaxDD = max_t[1 - Equity(t) / max(s≤t) Equity(s)]
         - Permutation: MaxDD = percentile(permuted_drawdowns, confidence)
     """
     if len(log_returns_array) == 0:
         return 0.0
-    
+
     if not use_permutations:
         # Historical calculation - stay in log space throughout
         cumulative_returns = np.concatenate([[0.0], np.cumsum(log_returns_array)])  # Start from log(1) = 0
@@ -200,17 +199,17 @@ def max_drawdown(
         drawdown_log = running_max - cumulative_returns
         max_drawdown_pct = 1.0 - np.exp(-np.max(drawdown_log))  # Convert back to percentage
         return float(max_drawdown_pct)
-    
+
     # Monte Carlo permutation-based calculation
-        # Convert equity curve to returns for vince_drawdown_risk
+    # Convert equity curve to returns for vince_drawdown_risk
     if len(log_returns_array) < 2:
         return 0.0
-        
+
     # Calculate returns from equity curve
-    
+
     # Use vince_drawdown_risk to get permutation-based drawdown distribution
     from .position_sizing import vince_drawdown_risk
-    
+
     [vince_result] = vince_drawdown_risk(
         log_returns_array=[log_returns_array],
         confidence=confidence,
@@ -218,9 +217,9 @@ def max_drawdown(
         periods_per_year=periods_per_year,
         initial_capital=1.0,
         is_log_returns=True,  # Log returns, not P&L
-        ruin_threshold=ruin_threshold
+        ruin_threshold=ruin_threshold,
     )
-    
+
     # Return the confidence percentile of drawdown distribution
     # This gives us the "worst-case" drawdown at the specified confidence level
     return float(vince_result.max_dd)  # Access as attribute, not dict key
@@ -229,94 +228,94 @@ def max_drawdown(
 def romad(egm_value: float, max_dd_value: float) -> float:
     """
     Calculate Return over Maximum Drawdown (RoMaD)
-    
+
     Args:
         egm_value: Expected Geometric Mean return
         max_dd_value: Maximum drawdown value
-        
+
     Returns:
         RoMaD ratio
-        
+
     Raises:
         ValueError: When max_dd_value is zero but egm_value is non-zero
-        
+
     Formula:
         RoMaD(f) = EGM(f) / MaxDD(f)
     """
     if not np.isfinite(egm_value):
         raise ValueError(f"EGM value must be finite, got: {egm_value}")
-    
+
     if max_dd_value == 0:
         if egm_value == 0:
             return 0.0  # No return, no drawdown
         else:
             raise ValueError(f"Cannot calculate RoMaD: max drawdown is zero but EGM is {egm_value}")
-    
+
     if max_dd_value < 0:
         raise ValueError(f"Maximum drawdown must be non-negative, got: {max_dd_value}")
-    
+
     result = egm_value / max_dd_value
-    
+
     if not np.isfinite(result):
         raise ValueError(f"RoMaD calculation resulted in non-finite value: {result}")
-    
+
     return float(result)
 
 
 def profit_factor(pl_array: np.ndarray) -> float:
     """
     Calculate Profit Factor
-    
+
     Args:
         pl_array: Array of trade P/L values
-        
+
     Returns:
         Profit factor
-        
+
     Formula:
         ProfitFactor = sum(winning trades) / sum(|losing trades|)
     """
     winning_trades = pl_array[pl_array > 0]
     losing_trades = pl_array[pl_array < 0]
-    
+
     if len(losing_trades) == 0:
         return np.inf if len(winning_trades) > 0 else 1.0
-    
+
     total_wins = float(np.sum(winning_trades))
     total_losses = float(np.sum(np.abs(losing_trades)))
-    
+
     return total_wins / total_losses if total_losses > 0 else np.inf
 
 
 def sharpe_ratio(returns: Union[pd.Series, ArrayLike], risk_free_rate: float = 0.0) -> float:
     """
     Calculate Sharpe ratio
-    
+
     Args:
         returns: Series or array of returns
         risk_free_rate: Risk-free rate (annual)
-        
+
     Returns:
         Sharpe ratio
-        
+
     Formula:
         Sharpe = (mean_return - risk_free_rate) / std_return
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
-    
+
     if len(returns_array) == 0:
         return 0.0
-    
+
     # Need at least 2 data points to calculate standard deviation with ddof=1
     if len(returns_array) < 2:
         return 0.0
-    
+
     mean_return = float(np.mean(returns_array))
     std_return = float(np.std(returns_array, ddof=1))
-    
+
     if std_return == 0:
         return 0.0
-    
+
     return (mean_return - risk_free_rate) / std_return
 
 
@@ -328,11 +327,11 @@ def compute_lsm_metrics(
     confidence: float = 0.95,
     error: float = 0.01,
     periods_per_year: int = 365,
-    ruin_threshold: float = 0.5
+    ruin_threshold: float = 0.5,
 ) -> LSMMetricsResult:
     """
     Compute comprehensive LSM metrics for a trading strategy using log returns with permutation-based drawdown
-    
+
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
@@ -342,19 +341,19 @@ def compute_lsm_metrics(
         error: Error margin for Monte Carlo simulation
         periods_per_year: Number of periods per year for annualization
         ruin_threshold: Ruin threshold for vince_drawdown_risk
-        
+
     Returns:
         LSMMetricsResult containing all LSM metrics with permutation-based max drawdown
     """
     if largest_log_loss is None:
         largest_log_loss = float(-np.min(log_returns_array)) if np.min(log_returns_array) < 0 else 1.0
-    
+
     # Compute LSM metrics using log returns
     hpr_array = compute_hpr(log_returns_array, f, largest_log_loss)
     ghpr_value = compute_ghpr(log_returns_array, f, largest_log_loss)
     twr_value = time_weighted_return(log_returns_array, f, largest_log_loss)
     egm_value = geometric_mean(hpr_array)
-    
+
     # Use permutation-based max drawdown calculation
     max_dd_value = max_drawdown(
         log_returns_array,
@@ -362,13 +361,13 @@ def compute_lsm_metrics(
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
-        ruin_threshold=ruin_threshold
+        ruin_threshold=ruin_threshold,
     )
-    
+
     romad_value = romad(egm_value, max_dd_value)
     pf_value = profit_factor(log_returns_array)  # Note: profit_factor should handle log returns
     sharpe_value = sharpe_ratio(log_returns_array)  # Note: sharpe_ratio should handle log returns
-    
+
     return LSMMetricsResult(
         f_fraction=f,
         largest_log_loss=largest_log_loss,
@@ -383,7 +382,7 @@ def compute_lsm_metrics(
         sharpe_ratio=sharpe_value,
         total_return=float(np.sum(log_returns_array)) if len(log_returns_array) > 0 else 0.0,
         use_permutations=use_permutations,
-        confidence=confidence
+        confidence=confidence,
     )
 
 
@@ -397,11 +396,11 @@ def compute_portfolio_lsm_metrics(
     use_permutations: bool = True,
     confidence: float = 0.95,
     error: float = 0.01,
-    periods_per_year: int = 365
+    periods_per_year: int = 365,
 ) -> PortfolioLSMMetricsResult:
     """
     LSM analysis for portfolio of trading systems using empirical distributions and log returns with permutation-based drawdown
-    
+
     Args:
         log_returns_matrix: 2D array where columns = systems, rows = trades (log returns)
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
@@ -413,10 +412,10 @@ def compute_portfolio_lsm_metrics(
         confidence: Confidence level for permutation-based max drawdown
         error: Error margin for Monte Carlo simulation
         periods_per_year: Number of periods per year for annualization
-        
+
     Returns:
         PortfolioLSMMetricsResult with portfolio-level LSM metrics using permutation-based drawdown
-        
+
     Process:
     1. Create K-means clusters for each system → empirical probabilities P_i
     2. Generate all scenario combinations → joint probabilities probₖ = ∏ᵢ P_i
@@ -425,42 +424,44 @@ def compute_portfolio_lsm_metrics(
     """
     # Import here to avoid circular imports
     from .position_sizing import (
-        create_empirical_distribution, 
+        create_empirical_distribution,
         generate_scenario_combinations,
         simulate_aggregate_equity,
-        vince_drawdown_risk
+        vince_drawdown_risk,
     )
-    
+
     # Ensure 2D matrix
     if log_returns_matrix.ndim == 1:
         log_returns_matrix = log_returns_matrix.reshape(-1, 1)
-    
+
     n_trades, n_systems = log_returns_matrix.shape
-    
+
     # Calculate largest log loss vector
-    largest_log_loss_vector = np.array([
-        float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
-        for k in range(n_systems)
-    ])
-    
+    largest_log_loss_vector = np.array(
+        [
+            float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
+            for k in range(n_systems)
+        ]
+    )
+
     # Create empirical distributions
     distributions = []
     for k in range(n_systems):
         dist = create_empirical_distribution(log_returns_matrix[:, k], n_clusters)
         distributions.append(dist)
-    
+
     # Generate scenario combinations
     scenario_combinations = generate_scenario_combinations(distributions)
-    
+
     # Calculate weighted GHPR
     weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
-    
+
     # Calculate portfolio log returns for Vince analysis
     portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
-    
+
     # Simulate portfolio equity curve
     equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, largest_log_loss_vector)
-    
+
     # Calculate portfolio metrics using permutation-based max drawdown on log returns
     max_dd_value = max_drawdown(
         portfolio_log_returns,  # Pass log returns, not equity curve
@@ -468,29 +469,29 @@ def compute_portfolio_lsm_metrics(
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
-        ruin_threshold=ruin_threshold
+        ruin_threshold=ruin_threshold,
     )
-    
+
     if use_car:
         [vince_result] = vince_drawdown_risk(
             log_returns_array=[portfolio_log_returns],
             confidence=car_confidence,
             is_log_returns=True,  # Log returns, not P&L values
-            ruin_threshold=ruin_threshold
+            ruin_threshold=ruin_threshold,
         )
         risk_metric = vince_result.car  # Access as attribute, not dict key
-        risk_metric_name = 'car'
+        risk_metric_name = "car"
         vince_rrr = vince_result.rrr  # Access as attribute, not dict key
         ruin_risk = vince_result.ruin_risk  # Access as attribute, not dict key
     else:
         risk_metric = max_dd_value
-        risk_metric_name = 'max_dd'
+        risk_metric_name = "max_dd"
         vince_rrr = np.nan
         ruin_risk = np.nan
-    
+
     # RoMaD calculation
     romad_value = romad(weighted_ghpr - 1.0, risk_metric)
-    
+
     return PortfolioLSMMetricsResult(
         weighted_ghpr=weighted_ghpr,
         max_drawdown=max_dd_value,
@@ -505,45 +506,47 @@ def compute_portfolio_lsm_metrics(
         risk_metric_value=risk_metric,
         risk_metric_name=risk_metric_name,
         use_permutations=use_permutations,
-        confidence=confidence
+        confidence=confidence,
     )
 
 
-def simulate_equity_curve(log_returns_array: np.ndarray, f: float, largest_log_loss: float, initial_capital: float = 10000) -> np.ndarray:
+def simulate_equity_curve(
+    log_returns_array: np.ndarray, f: float, largest_log_loss: float, initial_capital: float = 10000
+) -> np.ndarray:
     """
     Simulate equity curve from log returns using position sizing
-    
+
     Args:
         log_returns_array: Array of trade log returns
         f: Position size fraction (where f=1 means 100% capital)
         largest_log_loss: Largest single-trade log loss magnitude
         initial_capital: Starting capital
-        
+
     Returns:
         Array of equity values over time
     """
     hpr_array = compute_hpr(log_returns_array, f, largest_log_loss)
     equity_curve = np.zeros(len(hpr_array) + 1)
     equity_curve[0] = initial_capital
-    
+
     for i, hpr in enumerate(hpr_array):
         equity_curve[i + 1] = equity_curve[i] * hpr
-    
+
     return equity_curve
 
 
 def calculate_romad_from_returns(
-    returns: Union[pd.Series, np.ndarray], 
-    return_type: str = 'log',
+    returns: Union[pd.Series, np.ndarray],
+    return_type: str = "log",
     use_permutations: bool = True,
     confidence: float = 0.95,
     error: float = 0.01,
     periods_per_year: int = 365,
-    ruin_threshold: float = 0.5
+    ruin_threshold: float = 0.5,
 ) -> float:
     """
     Calculate Return over Maximum Drawdown (RoMaD) from returns series using permutation-based drawdown.
-    
+
     Args:
         returns: Series or array of returns
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
@@ -552,50 +555,50 @@ def calculate_romad_from_returns(
         error: Error margin for Monte Carlo simulation
         periods_per_year: Number of periods per year for annualization
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
-        
+
     Returns:
         RoMaD ratio
-        
+
     Formula:
         RoMaD = total_return / max_drawdown (using permutation-based max drawdown)
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
-    
+
     if len(returns_array) == 0:
         return 0.0
-    
-    if return_type == 'log':
+
+    if return_type == "log":
         # For log returns: cumulative sum gives total log return
         cumulative_returns = np.cumsum(returns_array)
         total_return = cumulative_returns[-1] if len(cumulative_returns) > 0 else 0.0
-        
+
         # Calculate maximum drawdown using permutations (new method)
         max_drawdown = calculate_max_drawdown_from_returns(
-            returns, 
-            return_type=return_type, 
+            returns,
+            return_type=return_type,
             use_permutations=use_permutations,
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
-            ruin_threshold=ruin_threshold
+            ruin_threshold=ruin_threshold,
         )
-        
+
     else:  # simple returns
         # For simple returns: cumulative product gives total return
         cumulative_returns = np.cumprod(1 + returns_array) - 1
         total_return = cumulative_returns[-1] if len(cumulative_returns) > 0 else 0.0
-        
+
         # Calculate maximum drawdown using permutations (new method)
         max_drawdown = calculate_max_drawdown_from_returns(
-            returns, 
-            return_type=return_type, 
+            returns,
+            return_type=return_type,
             use_permutations=use_permutations,
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
-            ruin_threshold=ruin_threshold
+            ruin_threshold=ruin_threshold,
         )
-    
+
     # Handle edge cases
     if max_drawdown > 0:
         return float(total_return / max_drawdown)
@@ -606,52 +609,52 @@ def calculate_romad_from_returns(
 def calculate_sharpe_from_returns(returns: Union[pd.Series, np.ndarray], risk_free_rate: float = 0.0) -> float:
     """
     Calculate Sharpe ratio from returns series.
-    
+
     Args:
         returns: Series or array of returns (any type)
         risk_free_rate: Risk-free rate (annualized)
-        
+
     Returns:
         Sharpe ratio
-        
+
     Formula:
         Sharpe = (mean_return - risk_free_rate) / std_return
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
-    
+
     if len(returns_array) == 0:
         return 0.0
-    
+
     # Need at least 2 data points to calculate standard deviation
     if len(returns_array) < 2:
         return 0.0
-    
+
     mean_return = float(np.mean(returns_array))
     std_return = float(np.std(returns_array, ddof=1))
-    
+
     if std_return == 0:
         return 0.0
-    
+
     return (mean_return - risk_free_rate) / std_return
 
 
-def calculate_total_return_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = 'log') -> float:
+def calculate_total_return_from_returns(returns: Union[pd.Series, np.ndarray], return_type: str = "log") -> float:
     """
     Calculate total return from returns series.
-    
+
     Args:
         returns: Series or array of returns
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
-        
+
     Returns:
         Total return
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
-    
+
     if len(returns_array) == 0:
         return 0.0
-    
-    if return_type == 'log':
+
+    if return_type == "log":
         # For log returns: sum gives total log return
         return float(np.sum(returns_array))
     else:  # simple returns
@@ -660,17 +663,17 @@ def calculate_total_return_from_returns(returns: Union[pd.Series, np.ndarray], r
 
 
 def calculate_max_drawdown_from_returns(
-    returns: Union[pd.Series, np.ndarray], 
-    return_type: str = 'log',
+    returns: Union[pd.Series, np.ndarray],
+    return_type: str = "log",
     use_permutations: bool = True,
     confidence: float = 0.95,
     error: float = 0.01,
     periods_per_year: int = 365,
-    ruin_threshold: float = 0.5
+    ruin_threshold: float = 0.5,
 ) -> float:
     """
     Calculate maximum drawdown from returns series using Monte Carlo permutations
-    
+
     Args:
         returns: Series or array of returns
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
@@ -679,35 +682,35 @@ def calculate_max_drawdown_from_returns(
         error: Error margin for Monte Carlo simulation
         periods_per_year: Number of periods per year for annualization
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
-        
+
     Returns:
         Maximum drawdown as a fraction
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
-    
+
     if len(returns_array) == 0:
         return 0.0
-    
+
     if not use_permutations:
         # Historical calculation (original method)
-        if return_type == 'log':
+        if return_type == "log":
             # For log returns
             cumulative_returns = np.cumsum(returns_array)
             running_max = np.maximum.accumulate(cumulative_returns)
             drawdowns = running_max - cumulative_returns
             return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
-            
+
         else:  # simple returns
             # For simple returns
             equity_curve = np.cumprod(1 + returns_array)
             running_max = np.maximum.accumulate(equity_curve)
             drawdowns = (running_max - equity_curve) / running_max
             return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
-    
+
     # Monte Carlo permutation-based calculation
     from .position_sizing import vince_drawdown_risk
-    
-    is_log = (return_type == 'log')
+
+    is_log = return_type == "log"
 
     [vince_result] = vince_drawdown_risk(
         log_returns_array=[returns_array],
@@ -716,27 +719,27 @@ def calculate_max_drawdown_from_returns(
         periods_per_year=periods_per_year,
         initial_capital=1.0,  # Normalized starting point
         is_log_returns=is_log,
-        ruin_threshold=ruin_threshold
+        ruin_threshold=ruin_threshold,
     )
-    
+
     # Return the confidence percentile of drawdown distribution
     return float(vince_result.max_dd)  # Access as attribute, not dict key
 
 
 def calculate_performance_metrics(
-    returns: Union[pd.Series, np.ndarray], 
+    returns: Union[pd.Series, np.ndarray],
     metric: MetricType = MetricType.ROMAD,
-    return_type: str = 'log',
+    return_type: str = "log",
     risk_free_rate: float = 0.0,
     use_permutations: bool = True,
     confidence: float = 0.95,
     error: float = 0.01,
     periods_per_year: int = 365,
-    ruin_threshold: float = 0.5
+    ruin_threshold: float = 0.5,
 ) -> float:
     """
     Unified function to calculate performance metrics from returns with permutation support.
-    
+
     Args:
         returns: Series or array of returns
         metric: Performance metric to calculate ('romad', 'sharpe', 'total_return', 'max_drawdown')
@@ -747,19 +750,19 @@ def calculate_performance_metrics(
         error: Error margin for Monte Carlo simulation
         periods_per_year: Number of periods per year for annualization
         ruin_threshold: Ruin threshold for vince_drawdown_risk
-        
+
     Returns:
         Performance metric value
     """
     if metric == MetricType.ROMAD:
         return calculate_romad_from_returns(
-            returns, 
-            return_type, 
+            returns,
+            return_type,
             use_permutations=use_permutations,
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
-            ruin_threshold=ruin_threshold
+            ruin_threshold=ruin_threshold,
         )
     elif metric == MetricType.SHARPE_RATIO:
         return calculate_sharpe_from_returns(returns, risk_free_rate)
@@ -767,14 +770,14 @@ def calculate_performance_metrics(
         return calculate_total_return_from_returns(returns, return_type)
     elif metric == MetricType.MAX_DRAWDOWN:
         return calculate_max_drawdown_from_returns(
-            returns, 
-            return_type, 
+            returns,
+            return_type,
             use_permutations=use_permutations,
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
-            ruin_threshold=ruin_threshold
+            ruin_threshold=ruin_threshold,
         )
     else:
         # Fallback for unknown metrics
-        raise ValueError(f"Unknown metric type: {metric}. Available metrics: {list(MetricType)}") 
+        raise ValueError(f"Unknown metric type: {metric}. Available metrics: {list(MetricType)}")

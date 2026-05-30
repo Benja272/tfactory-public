@@ -5,28 +5,30 @@ This module defines proper typed result objects to replace dictionary returns
 from backtest functions, providing type safety and clear interfaces.
 """
 
+import copy
 from dataclasses import dataclass
-from typing import List, Dict, NewType, Optional, Union
+from datetime import date, datetime
+from typing import List, NewType, Optional, Union
+
 import numpy as np
 import pandas as pd
-from datetime import datetime, date
-import copy
 
 # Type aliases for return format clarity (zero runtime cost)
-LogReturn = NewType('LogReturn', float)
-SimpleReturn = NewType('SimpleReturn', float)
-LogReturnArray = NewType('LogReturnArray', np.ndarray)
-SimpleReturnArray = NewType('SimpleReturnArray', np.ndarray)
+LogReturn = NewType("LogReturn", float)
+SimpleReturn = NewType("SimpleReturn", float)
+LogReturnArray = NewType("LogReturnArray", np.ndarray)
+SimpleReturnArray = NewType("SimpleReturnArray", np.ndarray)
 
 
 @dataclass
 class DataInfo:
     """Information about the data period used in backtesting."""
+
     start_date: Optional[pd.Timestamp]
     end_date: Optional[pd.Timestamp]
     total_periods: int
     frequency: str
-    
+
     def __post_init__(self):
         """Validate data info fields."""
         if self.start_date and self.end_date and self.start_date > self.end_date:
@@ -38,19 +40,19 @@ class DataInfo:
 @dataclass
 class Trade:
     """Individual trade result with entry and exit details."""
-    
+
     # Trade timing - Support timestamp-convertible types
     entry_date: Union[pd.Timestamp, str, datetime, date, int, float]
     exit_date: Union[pd.Timestamp, str, datetime, date, int, float]
-    
+
     # Trade performance
     gross_trade_return: float
     net_trade_return: float
-    
+
     # Cost breakdown
     commission_cost_pct: float
     slippage_cost: float
-    
+
     def __post_init__(self):
         """Validate trade fields after initialization."""
         # Convert dates to pd.Timestamp if they aren't already
@@ -59,20 +61,20 @@ class Trade:
                 self.entry_date = pd.Timestamp(self.entry_date)
             except (ValueError, TypeError) as e:
                 raise ValueError(f"Could not convert entry_date to pd.Timestamp: {e}")
-        
+
         if not isinstance(self.exit_date, pd.Timestamp):
             try:
                 self.exit_date = pd.Timestamp(self.exit_date)
             except (ValueError, TypeError) as e:
                 raise ValueError(f"Could not convert exit_date to pd.Timestamp: {e}")
-            
+
         if self.exit_date < self.entry_date:
             raise ValueError("Exit date must be after entry date")
         if self.commission_cost_pct < 0:
             raise ValueError("Commission cost must be non-negative")
         if self.slippage_cost < 0:
             raise ValueError("Slippage cost must be non-negative")
-    
+
     @property
     def duration_days(self) -> int:
         """Trade duration in days."""
@@ -80,12 +82,12 @@ class Trade:
         entry_ts = self.entry_date if isinstance(self.entry_date, pd.Timestamp) else pd.Timestamp(self.entry_date)
         exit_ts = self.exit_date if isinstance(self.exit_date, pd.Timestamp) else pd.Timestamp(self.exit_date)
         return (exit_ts - entry_ts).days
-    
+
     @property
     def total_costs(self) -> float:
         """Total trading costs (commission + slippage)."""
         return self.commission_cost_pct + self.slippage_cost
-    
+
     @property
     def is_profitable(self) -> bool:
         """Check if the trade was profitable."""
@@ -95,42 +97,42 @@ class Trade:
 @dataclass
 class BacktestResult:
     """Results from matrix-based backtesting execution - simplified and fast."""
-    
+
     # Core performance metrics (log return: sum of per-period log returns)
     total_return: LogReturn
-    
+
     # Cost analysis
     total_commission_costs: float
     total_slippage_costs: float
     commission_cost_per_trade_pct: float
     slippage_cost_per_trade: float
-    
+
     # Configuration metadata
     commission_type: str
-    
+
     # Legacy compatibility - minimal for position sizing
     pl_array: np.ndarray  # For LSM compatibility - contains [total_return] or []
-    
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         if self.total_commission_costs < 0:
             raise ValueError("total_commission_costs must be non-negative")
         if self.total_slippage_costs < 0:
             raise ValueError("total_slippage_costs must be non-negative")
-        if self.commission_type not in ['percentage', 'fixed']:
+        if self.commission_type not in ["percentage", "fixed"]:
             raise ValueError("commission_type must be 'percentage' or 'fixed'")
-    
+
     @property
     def total_costs(self) -> float:
         """Total trading costs (commission + slippage)."""
         return self.total_commission_costs + self.total_slippage_costs
-    
+
     @property
     def net_return_after_costs(self) -> float:
         """Net return after all costs."""
         return self.total_return - self.total_costs
-    
-    def copy(self) -> 'BacktestResult':
+
+    def copy(self) -> "BacktestResult":
         """Create a deep copy of the BacktestResult."""
         return copy.deepcopy(self)
 
@@ -138,7 +140,7 @@ class BacktestResult:
 @dataclass
 class DetailedTradeAnalysis:
     """Detailed trade analysis result from extract_trades() method."""
-    
+
     # Trade details
     trades: List[Trade]
     trade_returns: LogReturnArray  # Per-trade net log returns
@@ -147,48 +149,48 @@ class DetailedTradeAnalysis:
     # Performance metrics (log return)
     total_return: LogReturn
     num_trades: int
-    
+
     def __post_init__(self):
         """Validate fields after initialization."""
         if self.num_trades != len(self.trades):
             raise ValueError("num_trades must match length of trades list")
         if len(self.trade_returns) != len(self.trades):
             raise ValueError("trade_returns length must match number of trades")
-    
+
     @property
     def winning_trades(self) -> List[Trade]:
         """List of profitable trades."""
         return [trade for trade in self.trades if trade.is_profitable]
-    
+
     @property
     def losing_trades(self) -> List[Trade]:
         """List of unprofitable trades."""
         return [trade for trade in self.trades if not trade.is_profitable]
-    
+
     @property
     def win_rate(self) -> float:
         """Percentage of winning trades."""
         if self.num_trades == 0:
             return 0.0
         return len(self.winning_trades) / self.num_trades
-    
+
     @property
     def average_trade_return(self) -> float:
         """Average return per trade."""
         if self.num_trades == 0:
             return 0.0
         return float(np.mean(self.trade_returns))
-    
+
     @property
     def best_trade_return(self) -> float:
         """Best single trade return."""
         if self.num_trades == 0:
             return 0.0
         return float(np.max(self.trade_returns))
-    
+
     @property
     def worst_trade_return(self) -> float:
         """Worst single trade return."""
         if self.num_trades == 0:
             return 0.0
-        return float(np.min(self.trade_returns)) 
+        return float(np.min(self.trade_returns))

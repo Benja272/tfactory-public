@@ -6,33 +6,32 @@ Extracted from TesterCore.run_comprehensive_validation() lines 1882-1947.
 """
 
 import traceback
-from typing import Optional
 from pathlib import Path
-from ..base.layer_base import BaseValidationLayer
-from ..base.execution_context import LayerExecutionContext
-from ..base.config_classes import OptimizationLayerConfig
+from typing import Optional
+
+from src.core.optimization import compute_adaptive_min_trades
+from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
+
 from ....logger_instance import validation_logger
 from ....visualization.generators.phase_generators.optimization_report_generator import OptimizationReportGenerator
-from src.core.result_types.optimization_results import OptimizationResult, OptimizationLayerResult
-from src.core.optimization import compute_adaptive_min_trades
+from ..base.config_classes import OptimizationLayerConfig
+from ..base.execution_context import LayerExecutionContext
+from ..base.layer_base import BaseValidationLayer
 
 
 class OptimizationLayer(BaseValidationLayer):
     """
     Layer 1: In-Sample Optimization
-    
+
     Performs parameter optimization on in-sample data to find the best
     strategy parameters for subsequent validation layers.
     """
-    
+
     def __init__(self):
         super().__init__("Layer 1: In-Sample Optimization", "layer_1_optimization")
-    
+
     def _execute_layer(
-        self,
-        context: LayerExecutionContext,
-        config: OptimizationLayerConfig,
-        **layer_params
+        self, context: LayerExecutionContext, config: OptimizationLayerConfig, **layer_params
     ) -> OptimizationLayerResult:
         """
         Execute in-sample optimization.
@@ -51,13 +50,13 @@ class OptimizationLayer(BaseValidationLayer):
             if hasattr(config, key):
                 setattr(config, key, value)
 
-        with validation_logger.phase(1, "In-Sample Optimization") as phase:
+        with validation_logger.phase(1, "In-Sample Optimization") as _phase:
             try:
                 # Use in-sample data only (first 10% of dataset - oldest data)
                 insample_data = context.get_insample_data()
                 validation_logger.log_operation(
                     f"Optimizing {context.strategy_class.__name__} with configured optimizer",
-                    f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data)/len(context.data.data)*100:.1f}% of total)"
+                    f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data) / len(context.data.data) * 100:.1f}% of total)",
                 )
 
                 # Compute adaptive min trades threshold based on data period length
@@ -65,7 +64,7 @@ class OptimizationLayer(BaseValidationLayer):
                 validation_logger.log_operation(
                     "Adaptive min trades threshold",
                     f"{adaptive_min_trades} trades (MIN_TRADES_PER_YEAR=10, "
-                    f"data period={len(insample_data.data)} bars)"
+                    f"data period={len(insample_data.data)} bars)",
                 )
 
                 # Use existing optimizer for in-sample optimization
@@ -78,16 +77,22 @@ class OptimizationLayer(BaseValidationLayer):
 
                 best_in_sample_params = optimization_result.best_params
                 best_in_sample_performance = optimization_result.best_metric_value
-                n_combinations = len(optimization_result.all_results) if optimization_result.all_results is not None else optimization_result.n_evaluations
+                n_combinations = (
+                    len(optimization_result.all_results)
+                    if optimization_result.all_results is not None
+                    else optimization_result.n_evaluations
+                )
 
                 # Log best strategy trade count
                 best_n_trades = 0
-                if optimization_result.all_results is not None and 'n_trades' in optimization_result.all_results.columns:
+                if (
+                    optimization_result.all_results is not None
+                    and "n_trades" in optimization_result.all_results.columns
+                ):
                     best_idx = optimization_result.all_results[optimization_result.objective_metric].idxmax()
-                    best_n_trades = int(optimization_result.all_results.loc[best_idx, 'n_trades'])
+                    best_n_trades = int(optimization_result.all_results.loc[best_idx, "n_trades"])
                 validation_logger.log_result(
-                    "Best Strategy Trades",
-                    f"{best_n_trades} trades (adaptive threshold: {adaptive_min_trades})"
+                    "Best Strategy Trades", f"{best_n_trades} trades (adaptive threshold: {adaptive_min_trades})"
                 )
                 if optimization_result.n_filtered_by_min_trades > 0:
                     validation_logger.log_progress(
@@ -130,58 +135,56 @@ class OptimizationLayer(BaseValidationLayer):
             except Exception as e:
                 validation_logger.log_result("Layer 1", str(e), False)
                 raise RuntimeError(f"Layer 1 optimization failed: {str(e)}")
-    
+
     def _generate_phase_report(
-        self, 
-        context: LayerExecutionContext, 
-        optimization_result: OptimizationResult
+        self, context: LayerExecutionContext, optimization_result: OptimizationResult
     ) -> Optional[Path]:
         """
         Generate detailed Phase 1 optimization report.
-        
+
         Args:
             context: Execution context with strategy info
             optimization_result: Results from optimization
-            
+
         Returns:
             Path to generated report or None if failed
         """
         try:
             # Create report generator
             report_generator = OptimizationReportGenerator()
-            
+
             # Build strategy info for report
             strategy_info = {
-                'name': context.strategy_name or 'Unknown Strategy',
-                'description': f'Phase 1 optimization using {context.optimizer.__class__.__name__}',
-                'parameters': optimization_result.best_params
+                "name": context.strategy_name or "Unknown Strategy",
+                "description": f"Phase 1 optimization using {context.optimizer.__class__.__name__}",
+                "parameters": optimization_result.best_params,
             }
-            
+
             # Generate report path
-            strategy_safe_name = strategy_info['name'].replace(' ', '_').lower()
+            strategy_safe_name = strategy_info["name"].replace(" ", "_").lower()
             if context.output_dir is None:
                 raise ValueError("Output directory is not set")
             report_path = context.output_dir / f"{strategy_safe_name}_phase1_optimization.html"
-            
+
             # Generate the report
             generated_path = report_generator.generate_phase_report(
                 optimization_result=optimization_result,
                 output_path=report_path,
                 strategy_info=strategy_info,
                 ohlc_data=context.data,  # Original data for price charts
-                title=f"{strategy_info['name']} - Phase 1: In-Sample Optimization"
+                title=f"{strategy_info['name']} - Phase 1: In-Sample Optimization",
             )
-            
+
             validation_logger.log_operation(f"Generated Phase 1 report: {generated_path.name}")
             return generated_path
-            
+
         except Exception as e:
             print(f"DEBUG: Exception caught in _generate_phase_report: {e}")
             print(f"DEBUG: Exception type: {type(e)}")
             traceback.print_exc()
             validation_logger.log_operation(f"Failed to generate Phase 1 report: {str(e)}")
             return None
-    
+
     def _estimate_computation_time(self) -> float:
         """Estimate computation time for caching metadata."""
         return 5.0  # Optimization typically takes ~5 seconds

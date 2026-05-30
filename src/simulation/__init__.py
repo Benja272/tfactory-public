@@ -25,75 +25,56 @@ Phase 6.3: Advanced Simulation Methods
 
 from typing import Dict, List
 
-# Phase 6.1: Bootstrap Engine and Core Testing
-from .bootstrap_engine import (
-    BootstrapEngine,
-    BootstrapResult
+from .advanced_optimization import (
+    GPUAcceleration,
+    MemoryEfficientCache,
+    OptimizationConfig,
+    ParallelBootstrapEngine,
+    PerformanceMetrics,
+    auto_optimize_config,
+    estimate_computational_complexity,
 )
+from .autocorr_detection import AutocorrelationDetector
 
-from .autocorr_detection import (
-    AutocorrelationDetector
-)
+# Phase 6.1: Bootstrap Engine and Core Testing
+from .bootstrap_engine import BootstrapEngine, BootstrapResult
+from .hypothesis_families import BootstrapNullGenerator, HypothesisFamily
 
 # Phase 6.1.5: Monte Carlo Engine for Trading-Specific Permutation Testing
-from .monte_carlo_engine import (
-    MonteCarloEngine,
-    MonteCarloResult
-)
+from .monte_carlo_engine import MonteCarloEngine, MonteCarloResult
+from .multiple_testing import StrategyValidationResult, StrategyValidator
 
 # Phase 6.2: Romano-Wolf FWER and Multiple Testing
 from .romano_wolf import (
-    RomanoWolfProcedure,
     BenjaminiHochbergFDR,
-    MultipleTestingController,
-    RomanoWolfResult,
     FDRResult,
-    MultipleTestingResult
-)
-
-from .hypothesis_families import (
-    BootstrapNullGenerator,
-    HypothesisFamily
-)
-
-from .multiple_testing import (
-    StrategyValidator,
-    StrategyValidationResult
+    MultipleTestingController,
+    MultipleTestingResult,
+    RomanoWolfProcedure,
+    RomanoWolfResult,
 )
 
 # Phase 6.3: Advanced Simulation Methods
 from .westfall_young import (
-    WestfallYoungProcedure,
-    WestfallYoungResult,
     AdaptiveFDRProcedure,
     AdaptiveFDRResult,
-    BayesianMultipleTesting
-)
-
-from .advanced_optimization import (
-    ParallelBootstrapEngine,
-    MemoryEfficientCache,
-    GPUAcceleration,
-    OptimizationConfig,
-    PerformanceMetrics,
-    estimate_computational_complexity,
-    auto_optimize_config
+    BayesianMultipleTesting,
+    WestfallYoungProcedure,
+    WestfallYoungResult,
 )
 
 # Convenience functions and high-level interfaces
 __all__ = [
     # Phase 6.1: Bootstrap Engine
     "BootstrapEngine",
-    "BootstrapResult", 
+    "BootstrapResult",
     "AutocorrelationDetector",
-    
     # Phase 6.1.5: Monte Carlo Engine
     "MonteCarloEngine",
     "MonteCarloResult",
-    
     # Phase 6.2: Multiple Testing
     "RomanoWolfProcedure",
-    "BenjaminiHochbergFDR", 
+    "BenjaminiHochbergFDR",
     "MultipleTestingController",
     "RomanoWolfResult",
     "FDRResult",
@@ -102,11 +83,10 @@ __all__ = [
     "HypothesisFamily",
     "StrategyValidator",
     "StrategyValidationResult",
-    
     # Phase 6.3: Advanced Methods
     "WestfallYoungProcedure",
     "WestfallYoungResult",
-    "AdaptiveFDRProcedure", 
+    "AdaptiveFDRProcedure",
     "AdaptiveFDRResult",
     "BayesianMultipleTesting",
     "ParallelBootstrapEngine",
@@ -115,7 +95,7 @@ __all__ = [
     "OptimizationConfig",
     "PerformanceMetrics",
     "estimate_computational_complexity",
-    "auto_optimize_config"
+    "auto_optimize_config",
 ]
 
 # Version and metadata
@@ -125,42 +105,37 @@ __description__ = "Advanced statistical simulation and multiple testing for trad
 
 # Configuration and defaults
 DEFAULT_CONFIG = {
-    'alpha': 0.05,
-    'n_bootstrap': 1000,
-    'method': 'auto',
-    'random_state': None,
-    'optimization': {
-        'use_parallel': True,
-        'memory_limit_gb': 8.0,
-        'approximation_threshold': 10000
-    }
+    "alpha": 0.05,
+    "n_bootstrap": 1000,
+    "method": "auto",
+    "random_state": None,
+    "optimization": {"use_parallel": True, "memory_limit_gb": 8.0, "approximation_threshold": 10000},
 }
+
 
 def get_version() -> str:
     """Get the current module version."""
     return __version__
 
+
 def list_available_methods() -> Dict[str, List[str]]:
     """List all available statistical methods by category."""
     return {
-        'bootstrap_methods': ['simple', 'block', 'stationary', 'moving_block'],
-        'multiple_testing': ['romano_wolf', 'fdr_bh', 'westfall_young'],
-        'adaptive_fdr': ['storey', 'bootstrap', 'two_stage'],
-        'bayesian_methods': ['beta_uniform', 'spike_slab', 'normal_mixture'],
-        'streaming_methods': ['alpha_investing', 'lord', 'addis'],
-        'optimization': ['parallel', 'gpu', 'streaming', 'approximation']
+        "bootstrap_methods": ["simple", "block", "stationary", "moving_block"],
+        "multiple_testing": ["romano_wolf", "fdr_bh", "westfall_young"],
+        "adaptive_fdr": ["storey", "bootstrap", "two_stage"],
+        "bayesian_methods": ["beta_uniform", "spike_slab", "normal_mixture"],
+        "streaming_methods": ["alpha_investing", "lord", "addis"],
+        "optimization": ["parallel", "gpu", "streaming", "approximation"],
     }
 
-def create_default_validator(
-    alpha: float = 0.05,
-    method: str = 'auto',
-    **kwargs
-) -> StrategyValidator:
+
+def create_default_validator(alpha: float = 0.05, method: str = "auto", **kwargs) -> StrategyValidator:
     """Create a strategy validator with sensible defaults."""
     return StrategyValidator(
         alpha=alpha,
         method=method,
-        n_bootstrap=DEFAULT_CONFIG['n_bootstrap'],
-        random_state=DEFAULT_CONFIG['random_state'],
-        **kwargs
-    ) 
+        n_bootstrap=DEFAULT_CONFIG["n_bootstrap"],
+        random_state=DEFAULT_CONFIG["random_state"],
+        **kwargs,
+    )

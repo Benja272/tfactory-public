@@ -6,15 +6,17 @@ from optimization functions, providing type safety and clear interfaces.
 """
 
 from dataclasses import dataclass
-from typing import List, Dict, Optional, Any, Union
-import numpy as np
+from typing import Any, Dict, Optional
+
 import pandas as pd
+
 from .backtest_results import BacktestResult
 
 
 @dataclass
 class OptimizationTimings:
     """Timing breakdown for optimization pipeline phases."""
+
     signal_generation_s: float = 0.0
     backtesting_s: float = 0.0
     trade_extraction_s: float = 0.0
@@ -26,11 +28,11 @@ class OptimizationTimings:
     def bottleneck(self) -> str:
         """Return the name of the slowest phase."""
         phases = {
-            'signal_generation': self.signal_generation_s,
-            'backtesting': self.backtesting_s,
-            'trade_extraction': self.trade_extraction_s,
-            'metrics_calculation': self.metrics_calculation_s,
-            'position_sizing': self.position_sizing_s,
+            "signal_generation": self.signal_generation_s,
+            "backtesting": self.backtesting_s,
+            "trade_extraction": self.trade_extraction_s,
+            "metrics_calculation": self.metrics_calculation_s,
+            "position_sizing": self.position_sizing_s,
         }
         return max(phases, key=phases.get)
 
@@ -40,8 +42,10 @@ class OptimizationTimings:
         if self.total_s == 0:
             return 0.0
         phases = [
-            self.signal_generation_s, self.backtesting_s,
-            self.trade_extraction_s, self.metrics_calculation_s,
+            self.signal_generation_s,
+            self.backtesting_s,
+            self.trade_extraction_s,
+            self.metrics_calculation_s,
             self.position_sizing_s,
         ]
         return max(phases) / self.total_s * 100
@@ -59,40 +63,41 @@ class OptimizationTimings:
 
         lines = [f"{header}:"]
         phases = [
-            ('Signal generation', 'signal_generation', self.signal_generation_s),
-            ('Backtesting', 'backtesting', self.backtesting_s),
-            ('Trade extraction', 'trade_extraction', self.trade_extraction_s),
-            ('Metrics/assembly', 'metrics_calculation', self.metrics_calculation_s),
-            ('Position sizing', 'position_sizing', self.position_sizing_s),
+            ("Signal generation", "signal_generation", self.signal_generation_s),
+            ("Backtesting", "backtesting", self.backtesting_s),
+            ("Trade extraction", "trade_extraction", self.trade_extraction_s),
+            ("Metrics/assembly", "metrics_calculation", self.metrics_calculation_s),
+            ("Position sizing", "position_sizing", self.position_sizing_s),
         ]
         for label, key, duration in phases:
             pct = (duration / self.total_s * 100) if self.total_s > 0 else 0
             marker = " <- bottleneck" if key == self.bottleneck else ""
             lines.append(f"  {label:20s} {duration:6.2f}s ({pct:4.1f}%){marker}")
-        return '\n'.join(lines)
+        return "\n".join(lines)
 
 
 @dataclass
 class OptimizationResult:
     """
     Unified result object returned by all optimizers.
-    
+
     Replaces GridSearchResult to provide a cleaner interface that works
     with any optimization method (grid search, random search, Bayesian, etc.).
     """
+
     # Core optimization results
     best_params: Dict[str, Any]
     best_metric_value: float
     best_signals: Optional[pd.Series]  # For signal visualization in charts
     best_backtest_result: Optional[BacktestResult]
     best_strategy_returns: Optional[pd.Series]  # Pre-filtered strategy returns
-    
+
     # Optimization metadata
     optimization_success: bool
     n_evaluations: int  # Number of parameter combinations/evaluations tried
     objective_metric: str
     error: Optional[str] = None
-    
+
     # Optional detailed results (primarily for grid search)
     all_results: Optional[pd.DataFrame] = None
 
@@ -101,26 +106,26 @@ class OptimizationResult:
 
     # Number of param sets filtered by min_trades_for_metric threshold
     n_filtered_by_min_trades: int = 0
-    
+
     @property
     def is_successful(self) -> bool:
         """Check if the optimization was successful."""
         return self.optimization_success and self.error is None
-    
+
     @property
     def performance_summary(self) -> Dict[str, Any]:
         """Summary of optimization results."""
         if not self.is_successful:
-            return {'error': self.error}
-        
+            return {"error": self.error}
+
         return {
-            'best_metric_value': self.best_metric_value,
-            'best_params': self.best_params,
-            'n_evaluations': self.n_evaluations,
-            'objective_metric': self.objective_metric,
-            'optimization_success': self.optimization_success
+            "best_metric_value": self.best_metric_value,
+            "best_params": self.best_params,
+            "n_evaluations": self.n_evaluations,
+            "objective_metric": self.objective_metric,
+            "optimization_success": self.optimization_success,
         }
-    
+
     def copy(self):
         """Create a copy of the optimization result."""
         return OptimizationResult(
@@ -134,13 +139,14 @@ class OptimizationResult:
             objective_metric=self.objective_metric,
             error=self.error,
             all_results=self.all_results.copy() if self.all_results is not None else None,
-            timings=self.timings
+            timings=self.timings,
         )
 
 
 @dataclass
 class OptimizationLayerResult:
     """Result object returned by the optimization validation layer (Layer 1)."""
+
     best_params: Dict[str, Any]
     best_performance: float
     optimization_success: bool
@@ -148,8 +154,8 @@ class OptimizationLayerResult:
     metric_used: str
     optimization_result: OptimizationResult
     detailed_report_path: Optional[str] = None
-    best_n_trades: int = 0           # Trade count of best strategy
-    adaptive_min_trades: int = 0     # Adaptive threshold used for filtering
+    best_n_trades: int = 0  # Trade count of best strategy
+    adaptive_min_trades: int = 0  # Adaptive threshold used for filtering
 
 
 # Backward compatibility alias

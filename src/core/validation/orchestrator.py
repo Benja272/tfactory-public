@@ -5,67 +5,64 @@ This module provides the new orchestrator that replaces the monolithic TesterCor
 Enables dependency-aware execution of individual validation layers with custom parameters.
 """
 
-from typing import Dict, Any, List, Optional
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
-from .base.execution_context import LayerExecutionContext
+from ...logger_instance import validation_logger
+from ...preprocessing import OHLCData
+from ...visualization.generators.progressive_generator import LayerState, ProgressiveValidationGenerator
+from ..backtest import Backtester
+from ..cache import StrategyCache, generate_strategy_fingerprint
+from ..optimization import StrategyOptimizer
+from ..result_types.tester_results import ComprehensiveResults
 from .base.config_classes import (
+    MonkeyTestLayerConfig,
     OptimizationLayerConfig,
-    PermutationLayerConfig, 
+    PermutationLayerConfig,
+    PositionSizingLayerConfig,
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
-    PositionSizingLayerConfig,
-    MonkeyTestLayerConfig
 )
+from .base.execution_context import LayerExecutionContext
 from .layers import (
+    MonkeyTestLayer,
     OptimizationLayer,
     PermutationLayer,
+    PositionSizingLayer,
     WalkForwardLayer,
     WFPermutationLayer,
-    PositionSizingLayer,
-    MonkeyTestLayer
 )
-from ..cache import StrategyCache, generate_strategy_fingerprint
-from ..result_types.tester_results import ComprehensiveResults
-from ...visualization.generators.progressive_generator import (
-    ProgressiveValidationGenerator, 
-    LayerState
-)
-from ...preprocessing import OHLCData
-from ..optimization import StrategyOptimizer
-from ..backtest import Backtester
-from ...logger_instance import validation_logger
 
 
 class ValidationOrchestrator:
     """
     Modular validation framework orchestrator.
-    
+
     Replaces the monolithic TesterCore with a clean, dependency-aware
     validation system that enables individual layer execution with custom parameters.
     """
-    
+
     # Layer dependency mapping
     LAYER_DEPENDENCIES = {
-        1: [],        # Optimization - no dependencies
-        2: [1],       # Permutation - requires Layer 1 (optimization)
-        3: [1],       # Walk-forward - requires Layer 1 (optimization)
-        4: [1, 3],    # WF Permutation - requires Layer 1 and 3
-        5: [1, 3],    # Position sizing - requires Layer 1 and 3
-        6: [1]        # Monkey test - requires Layer 1 (optional)
+        1: [],  # Optimization - no dependencies
+        2: [1],  # Permutation - requires Layer 1 (optimization)
+        3: [1],  # Walk-forward - requires Layer 1 (optimization)
+        4: [1, 3],  # WF Permutation - requires Layer 1 and 3
+        5: [1, 3],  # Position sizing - requires Layer 1 and 3
+        6: [1],  # Monkey test - requires Layer 1 (optional)
     }
-    
+
     def __init__(
         self,
         data: OHLCData,
         strategy_class: type,
         optimizer: StrategyOptimizer,
         enable_persistent_cache: bool = True,
-        random_state: Optional[int] = None
+        random_state: Optional[int] = None,
     ):
         """
         Initialize the validation orchestrator.
-        
+
         Args:
             data: OHLCV data for validation
             strategy_class: Strategy class to validate
@@ -77,25 +74,24 @@ class ValidationOrchestrator:
         self.strategy_class = strategy_class
         self.optimizer = optimizer
         self.random_state = random_state
-        
+
         # Initialize persistent cache if enabled
         self.persistent_cache = None
         self.strategy_fingerprint = None
         if enable_persistent_cache:
             self.persistent_cache = StrategyCache()
-            optimizer_id = optimizer.optimizer_id if hasattr(optimizer, 'optimizer_id') else type(optimizer).__name__
+            optimizer_id = optimizer.optimizer_id if hasattr(optimizer, "optimizer_id") else type(optimizer).__name__
             self.strategy_fingerprint = generate_strategy_fingerprint(
                 strategy_class=strategy_class.__name__,
                 optimizer_id=optimizer_id,
                 ohlc_data=data,
                 wf_config=WalkForwardLayerConfig(),
-                sizing_config=PositionSizingLayerConfig()
+                sizing_config=PositionSizingLayerConfig(),
             )
             validation_logger.log_operation(
-                "Persistent cache enabled",
-                f"Fingerprint: {self.strategy_fingerprint.fingerprint}"
+                "Persistent cache enabled", f"Fingerprint: {self.strategy_fingerprint.fingerprint}"
             )
-        
+
         # Initialize execution context
         self.context = LayerExecutionContext(
             data=data,
@@ -104,29 +100,28 @@ class ValidationOrchestrator:
             persistent_cache=self.persistent_cache,
             strategy_fingerprint=self.strategy_fingerprint,
             memory_cache={},
-            random_state=random_state
+            random_state=random_state,
         )
-        
+
         # Initialize backtester instances
-        self.context.backtester_insample = Backtester(commission_type='percentage')
-        self.context.backtester_oos = Backtester(commission_type='percentage')
-        
+        self.context.backtester_insample = Backtester(commission_type="percentage")
+        self.context.backtester_oos = Backtester(commission_type="percentage")
+
         # Initialize validation layers
         self.layers = self._initialize_layers()
-        
+
         print(f"ValidationOrchestrator initialized for {strategy_class.__name__}")
-        print(f"Data: {data.symbol} ({len(data.data)} rows), Cache: {'enabled' if self.persistent_cache else 'disabled'}")
-        print(f"⚠️  Data boundaries not set. Use configure_data_boundaries() to set in-sample/OOS splits.")
-    
+        print(
+            f"Data: {data.symbol} ({len(data.data)} rows), Cache: {'enabled' if self.persistent_cache else 'disabled'}"
+        )
+        print("⚠️  Data boundaries not set. Use configure_data_boundaries() to set in-sample/OOS splits.")
+
     def configure_phase_reports(
-        self, 
-        enable: bool = True, 
-        output_dir: Optional[Path] = None,
-        strategy_name: Optional[str] = None
+        self, enable: bool = True, output_dir: Optional[Path] = None, strategy_name: Optional[str] = None
     ) -> None:
         """
         Configure phase-specific report generation.
-        
+
         Args:
             enable: Whether to generate phase reports
             output_dir: Directory for report output
@@ -135,45 +130,41 @@ class ValidationOrchestrator:
         self.context.enable_phase_reports = enable
         self.context.output_dir = output_dir
         self.context.strategy_name = strategy_name or self.strategy_class.__name__
-    
-    def configure_data_boundaries(
-        self, 
-        insample_ratio: float = 0.60,
-        oos_start_ratio: Optional[float] = None
-    ) -> None:
+
+    def configure_data_boundaries(self, insample_ratio: float = 0.60, oos_start_ratio: Optional[float] = None) -> None:
         """
         Configure data boundaries for in-sample and out-of-sample testing.
-        
+
         Args:
             insample_ratio: Ratio of data to use for in-sample testing (0.0-1.0)
             oos_start_ratio: Ratio where OOS testing starts (defaults to insample_ratio)
         """
         if not (0.0 < insample_ratio < 1.0):
             raise ValueError(f"insample_ratio must be between 0.0 and 1.0, got {insample_ratio}")
-        
+
         if oos_start_ratio is None:
             oos_start_ratio = insample_ratio
-        
+
         if not (0.0 <= oos_start_ratio < 1.0):
             raise ValueError(f"oos_start_ratio must be between 0.0 and 1.0, got {oos_start_ratio}")
-        
+
         # Calculate data boundaries
         total_rows = len(self.data.data)
         insample_end = max(1, int(total_rows * insample_ratio))
         oos_start = max(1, int(total_rows * oos_start_ratio))
-        
+
         self.context.data_boundaries = {
-            'total_rows': total_rows,
-            'insample_start': 0,
-            'insample_end': insample_end,
-            'oos_start': oos_start,
-            'oos_end': total_rows
+            "total_rows": total_rows,
+            "insample_start": 0,
+            "insample_end": insample_end,
+            "oos_start": oos_start,
+            "oos_end": total_rows,
         }
-        
-        print(f"📊 Data boundaries configured:")
-        print(f"   In-sample: {insample_end} rows ({insample_ratio*100:.1f}% of data)")
-        print(f"   OOS: {total_rows - oos_start} rows ({(1-oos_start_ratio)*100:.1f}% of data)")
-    
+
+        print("📊 Data boundaries configured:")
+        print(f"   In-sample: {insample_end} rows ({insample_ratio * 100:.1f}% of data)")
+        print(f"   OOS: {total_rows - oos_start} rows ({(1 - oos_start_ratio) * 100:.1f}% of data)")
+
     def _initialize_layers(self) -> Dict[int, Any]:
         """Initialize all validation layers."""
         return {
@@ -182,60 +173,60 @@ class ValidationOrchestrator:
             3: WalkForwardLayer(),
             4: WFPermutationLayer(),
             5: PositionSizingLayer(),
-            6: MonkeyTestLayer()
+            6: MonkeyTestLayer(),
         }
-    
+
     def get_layer_dependencies(self, layer_number: int) -> List[int]:
         """
         Get required prerequisite layers for a given layer.
-        
+
         Args:
             layer_number: Layer number (1-6)
-            
+
         Returns:
             List of prerequisite layer numbers
         """
         if layer_number not in self.LAYER_DEPENDENCIES:
             raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
-        
+
         return self.LAYER_DEPENDENCIES[layer_number].copy()
-    
+
     def _ensure_dependencies(self, layer_number: int, **configs) -> None:
         """
         Ensure all dependencies for a layer are satisfied.
-        
+
         Args:
             layer_number: Layer number to check dependencies for
             **configs: Configuration overrides for dependency layers
         """
         dependencies = self.get_layer_dependencies(layer_number)
-        
+
         for dep_layer in dependencies:
             cache_key = self._get_cache_key(dep_layer)
-            
+
             # Check if dependency is already cached
             if self.context.memory_cache is None or cache_key not in self.context.memory_cache:
                 print(f"   Dependency Layer {dep_layer} not found, executing...")
-                
+
                 # Get config for dependency layer if provided
-                dep_config_key = f'layer_{dep_layer}'
+                dep_config_key = f"layer_{dep_layer}"
                 dep_config = configs.get(dep_config_key, {})
-                
+
                 # Execute dependency
                 self._execute_single_layer(dep_layer, **dep_config)
-    
+
     def _get_cache_key(self, layer_number: int) -> str:
         """Get the cache key for a layer."""
         cache_keys = {
-            1: 'layer_1_optimization',
-            2: 'layer_2_permutation',
-            3: 'layer_3_walk_forward',
-            4: 'layer_4_wf_permutation',
-            5: 'layer_5_position_sizing',
-            6: 'layer_6_monkey_test'
+            1: "layer_1_optimization",
+            2: "layer_2_permutation",
+            3: "layer_3_walk_forward",
+            4: "layer_4_wf_permutation",
+            5: "layer_5_position_sizing",
+            6: "layer_6_monkey_test",
         }
         return cache_keys[layer_number]
-    
+
     def _get_layer_config_class(self, layer_number: int):
         """Get the configuration class for a layer."""
         config_classes = {
@@ -244,87 +235,74 @@ class ValidationOrchestrator:
             3: WalkForwardLayerConfig,
             4: WFPermutationLayerConfig,
             5: PositionSizingLayerConfig,
-            6: MonkeyTestLayerConfig
+            6: MonkeyTestLayerConfig,
         }
         return config_classes[layer_number]
-    
+
     def _execute_single_layer(self, layer_number: int, config: Optional[Any] = None, **layer_params) -> Any:
         """
         Execute a single validation layer.
-        
+
         Args:
             layer_number: Layer number (1-6)
             config: Layer-specific configuration object
             **layer_params: Additional layer parameters
-            
+
         Returns:
             Layer execution result
         """
         if layer_number not in self.layers:
             raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
-        
+
         layer = self.layers[layer_number]
         cache_key = self._get_cache_key(layer_number)
-        
+
         # Check if result is already cached
         if self.context.memory_cache is not None and cache_key in self.context.memory_cache:
             print(f"   Layer {layer_number}: Using cached result")
             return self.context.memory_cache[cache_key]
-        
+
         # Check persistent cache
         if self.persistent_cache and self.strategy_fingerprint:
-            cached_result = self.persistent_cache.load_phase_result(
-                self.strategy_fingerprint, 
-                cache_key
-            )
+            cached_result = self.persistent_cache.load_phase_result(self.strategy_fingerprint, cache_key)
             if cached_result is not None:
                 print(f"   Layer {layer_number}: Loaded from persistent cache")
                 if self.context.memory_cache is not None:
                     self.context.memory_cache[cache_key] = cached_result
                 return cached_result
-        
+
         # Create config if not provided
         if config is None:
             config_class = self._get_layer_config_class(layer_number)
             config = config_class()
-        
+
         # Execute the layer
         print(f"   Executing Layer {layer_number}: {layer.layer_name}")
         result = layer.execute(self.context, config=config, **layer_params)
-        
+
         # Cache the result
         if self.context.memory_cache is not None:
             self.context.memory_cache[cache_key] = result
-        
+
         # Save to persistent cache
         if self.persistent_cache and self.strategy_fingerprint:
             computation_time = layer._estimate_computation_time()
-            self.persistent_cache.save_phase_result(
-                self.strategy_fingerprint,
-                cache_key,
-                result,
-                computation_time
-            )
-        
+            self.persistent_cache.save_phase_result(self.strategy_fingerprint, cache_key, result, computation_time)
+
         return result
-    
-    def run_layer(
-        self, 
-        layer_number: int, 
-        config: Optional[Any] = None,
-        **layer_params
-    ) -> Any:
+
+    def run_layer(self, layer_number: int, config: Optional[Any] = None, **layer_params) -> Any:
         """
         Execute a single validation layer with automatic dependency resolution.
-        
+
         Args:
             layer_number: Layer number (1-6)
             config: Layer-specific configuration object
             **layer_params: Additional layer parameters
-            
+
         Returns:
             Layer execution result
-            
+
         Example:
             # Run Layer 2 with custom parameters
             perm_config = PermutationLayerConfig(n_permutations=2000)
@@ -332,33 +310,29 @@ class ValidationOrchestrator:
         """
         if layer_number not in range(1, 7):
             raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
-        
+
         print(f"Running Layer {layer_number} with dependency resolution...")
-        
+
         # Ensure dependencies are satisfied
         self._ensure_dependencies(layer_number, **layer_params)
-        
+
         # Execute the requested layer
         result = self._execute_single_layer(layer_number, config=config, **layer_params)
-        
+
         print(f"Layer {layer_number} completed successfully")
         return result
-    
-    def run_layers(
-        self, 
-        layer_numbers: List[int], 
-        **layer_configs
-    ) -> Dict[int, Any]:
+
+    def run_layers(self, layer_numbers: List[int], **layer_configs) -> Dict[int, Any]:
         """
         Execute multiple validation layers with layer-specific configurations.
-        
+
         Args:
             layer_numbers: List of layer numbers to execute
             **layer_configs: Configuration dictionaries keyed by 'layer_N'
-            
+
         Returns:
             Dictionary mapping layer numbers to their results
-            
+
         Example:
             # Run layers 3, 4, 5 with custom configs
             results = orchestrator.run_layers(
@@ -369,27 +343,27 @@ class ValidationOrchestrator:
             )
         """
         results = {}
-        
+
         print(f"Running layers {layer_numbers} with dependency resolution...")
-        
+
         # Sort layers to ensure dependencies are executed in order
         sorted_layers = sorted(layer_numbers)
-        
+
         for layer_number in sorted_layers:
             if layer_number not in range(1, 7):
                 raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
-            
+
             # Get configuration for this layer
-            layer_config_key = f'layer_{layer_number}'
+            layer_config_key = f"layer_{layer_number}"
             layer_config_params = layer_configs.get(layer_config_key, {})
-            
+
             # Execute layer
             result = self.run_layer(layer_number, **layer_config_params)
             results[layer_number] = result
-        
+
         print(f"All requested layers completed: {list(results.keys())}")
         return results
-    
+
     def run_comprehensive(
         self,
         include_monkey_test: bool = False,
@@ -397,21 +371,21 @@ class ValidationOrchestrator:
         progressive_reporting: bool = False,
         progressive_report_path: Optional[str] = None,
         start_from_layer: int = 1,
-        **layer_configs
+        **layer_configs,
     ) -> ComprehensiveResults:
         """
         Execute comprehensive validation with all layers.
-        
+
         Args:
             include_monkey_test: Whether to include optional monkey test
             interactive: Whether to ask for confirmation between layers (default: True)
             progressive_reporting: Whether to generate progressive HTML reports
             progressive_report_path: Path for progressive report (auto-generated if None)
             **layer_configs: Layer-specific configuration overrides
-            
+
         Returns:
             ComprehensiveResults with all validation results
-            
+
         Example:
             # Run all layers with custom configurations
             results = orchestrator.run_comprehensive(
@@ -425,23 +399,23 @@ class ValidationOrchestrator:
             )
         """
         print("Running comprehensive validation with all layers...")
-        
+
         # Define layers to run
         layer_numbers = [n for n in [1, 2, 3, 4, 5] if n >= start_from_layer]
         if include_monkey_test and 6 >= start_from_layer:
             layer_numbers.append(6)
-        
+
         # Execute layers with optional interactive confirmation
         if interactive:
             all_results = self._run_layers_interactive(
-                layer_numbers, 
+                layer_numbers,
                 progressive_reporting=progressive_reporting,
                 progressive_report_path=progressive_report_path,
-                **layer_configs
+                **layer_configs,
             )
         else:
             all_results = self.run_layers(layer_numbers, **layer_configs)
-        
+
         # Build comprehensive results object using the correct structure
         comprehensive_result = ComprehensiveResults(
             in_sample_optimization=all_results.get(1),
@@ -450,158 +424,163 @@ class ValidationOrchestrator:
             walk_forward_permutation_test=all_results.get(4),
             position_sizing_results=all_results.get(5),
             monkey_test=all_results.get(6) if include_monkey_test else None,
-            
             # Overall assessment
-            layers_passed=sum(1 for r in all_results.values() if hasattr(r, 'recommendation') and r.recommendation == 'PASS'),
+            layers_passed=sum(
+                1 for r in all_results.values() if hasattr(r, "recommendation") and r.recommendation == "PASS"
+            ),
             total_layers=len(all_results),
             robustness_rating=self._determine_overall_recommendation(all_results),
-            deployment_ready=self._determine_overall_recommendation(all_results) == 'PASS'
+            deployment_ready=self._determine_overall_recommendation(all_results) == "PASS",
         )
-        
+
         print(f"Comprehensive validation completed: {comprehensive_result.robustness_rating}")
         return comprehensive_result
-    
+
     def _run_layers_interactive(
-        self, 
-        layer_numbers: List[int], 
+        self,
+        layer_numbers: List[int],
         progressive_reporting: bool = False,
         progressive_report_path: Optional[str] = None,
-        **layer_configs
+        **layer_configs,
     ) -> Dict[int, Any]:
         """
         Execute layers with interactive confirmation between each layer.
-        
+
         Args:
             layer_numbers: List of layer numbers to execute
             progressive_reporting: Enable progressive HTML report generation
             progressive_report_path: Path for progressive report (auto-generated if None)
             **layer_configs: Layer-specific configuration overrides
-            
+
         Returns:
             Dictionary mapping layer numbers to their results
         """
         results = {}
         layer_names = {
             1: "In-Sample Optimization",
-            2: "In-Sample Permutation Test", 
+            2: "In-Sample Permutation Test",
             3: "Walk-Forward Testing",
             4: "Walk-Forward Permutation Test",
             5: "Position Sizing Validation",
-            6: "Monkey Test (Optional)"
+            6: "Monkey Test (Optional)",
         }
-        
-        print(f"🔄 Interactive validation mode: Will ask for confirmation between layers")
-        
+
+        print("🔄 Interactive validation mode: Will ask for confirmation between layers")
+
         # Initialize progressive reporting if enabled
         progressive_generator = None
         if progressive_reporting:
             progressive_generator = ProgressiveValidationGenerator()
-            
+
             # Create strategy info for the progressive report
             strategy_info = {
-                'name': self.strategy_class.__name__ if self.strategy_class else 'Strategy',
-                'description': f'Validation for {self.data.symbol}',
-                'symbol': self.data.symbol,
-                'data_rows': len(self.data.data),
-                'parameters': getattr(self, 'best_params', {})
+                "name": self.strategy_class.__name__ if self.strategy_class else "Strategy",
+                "description": f"Validation for {self.data.symbol}",
+                "symbol": self.data.symbol,
+                "data_rows": len(self.data.data),
+                "parameters": getattr(self, "best_params", {}),
             }
-            
+
             # Generate report path if not provided
             if not progressive_report_path:
                 report_filename = f"{strategy_info['symbol']}_progressive_validation.html"
                 report_path = Path("reports") / report_filename
             else:
                 report_path = Path(progressive_report_path)
-            
+
             # Initialize the progressive report
             progressive_generator.initialize_progressive_report(
                 output_path=report_path,
                 strategy_info=strategy_info,
                 layer_numbers=layer_numbers,
-                title=f"{strategy_info['name']} Progressive Validation"
+                title=f"{strategy_info['name']} Progressive Validation",
             )
             print(f"📊 Progressive report initialized: {report_path}")
-        
+
         for i, layer_number in enumerate(sorted(layer_numbers)):
             layer_name = layer_names.get(layer_number, f"Layer {layer_number}")
-            
-            print(f"\n{'='*60}")
+
+            print(f"\n{'=' * 60}")
             print(f"📊 LAYER {layer_number}: {layer_name}")
-            print(f"{'='*60}")
-            
+            print(f"{'=' * 60}")
+
             if i == 0:
                 # Always run the first layer
                 print(f"🚀 Starting with Layer {layer_number}...")
             else:
                 # Ask for confirmation for subsequent layers
                 while True:
-                    response = input(f"🤔 Layer {layer_number-1} completed. Continue with Layer {layer_number}? [y/n/q]: ").lower().strip()
-                    
-                    if response in ['y', 'yes']:
+                    response = (
+                        input(f"🤔 Layer {layer_number - 1} completed. Continue with Layer {layer_number}? [y/n/q]: ")
+                        .lower()
+                        .strip()
+                    )
+
+                    if response in ["y", "yes"]:
                         print(f"✅ Proceeding with Layer {layer_number}...")
                         break
-                    elif response in ['n', 'no']:
+                    elif response in ["n", "no"]:
                         print(f"⏹️  Stopping validation at user request before Layer {layer_number}")
                         return results
-                    elif response in ['q', 'quit']:
+                    elif response in ["q", "quit"]:
                         print("❌ Validation cancelled by user")
                         return results
                     else:
                         print("   Please enter 'y' (yes), 'n' (no), or 'q' (quit)")
-            
+
             # Get configuration for this layer
-            layer_config_key = f'layer_{layer_number}'
+            layer_config_key = f"layer_{layer_number}"
             layer_config_params = layer_configs.get(layer_config_key, {})
-            
+
             # Update progressive report - mark layer as running
             if progressive_generator:
                 progressive_generator.update_layer_state(layer_number, LayerState.RUNNING)
-                
+
             # Execute the layer
             try:
                 result = self.run_layer(layer_number, **layer_config_params)
                 results[layer_number] = result
-                
+
                 # Update progressive report with results
                 if progressive_generator:
                     progressive_generator.update_layer_result(layer_number, result)
 
                     # Link to detailed phase report if available
-                    detailed_path = getattr(result, 'detailed_report_path', None)
+                    detailed_path = getattr(result, "detailed_report_path", None)
                     if detailed_path:
                         layer_info = progressive_generator.layers[layer_number]
                         layer_info.set_detailed_report(detailed_path)
 
                 # Show brief result summary
-                recommendation = getattr(result, 'recommendation', None)
+                recommendation = getattr(result, "recommendation", None)
                 if recommendation:
-                    status = "PASSED" if recommendation == 'PASS' else "FAILED"
+                    status = "PASSED" if recommendation == "PASS" else "FAILED"
                     print(f"Layer {layer_number} Result: {status}")
                 else:
                     print(f"📋 Layer {layer_number} completed successfully")
-                    
+
             except Exception as e:
                 print(f"❌ Layer {layer_number} failed with error: {e}")
-                
+
                 # Update progressive report with error
                 if progressive_generator:
                     progressive_generator.update_layer_state(layer_number, LayerState.FAILED, str(e))
-                
+
                 # Ask if user wants to continue despite the error
                 while True:
-                    response = input(f"⚠️  Continue with remaining layers despite error? [y/n]: ").lower().strip()
-                    if response in ['y', 'yes']:
+                    response = input("⚠️  Continue with remaining layers despite error? [y/n]: ").lower().strip()
+                    if response in ["y", "yes"]:
                         # Store error result and continue
-                        results[layer_number] = {'error': str(e)}
+                        results[layer_number] = {"error": str(e)}
                         break
-                    elif response in ['n', 'no']:
+                    elif response in ["n", "no"]:
                         print("⏹️  Validation stopped due to layer error")
                         return results
                     else:
                         print("   Please enter 'y' (yes) or 'n' (no)")
-        
+
         print(f"\n🎉 Interactive validation completed! Executed {len(results)} layers")
-        
+
         # Finalize progressive report if enabled
         if progressive_generator:
             try:
@@ -609,116 +588,120 @@ class ValidationOrchestrator:
                 print(f"📊 Progressive report finalized: {final_report_path}")
             except Exception as e:
                 print(f"⚠️  Failed to finalize progressive report: {e}")
-        
+
         return results
-    
+
     def _determine_overall_recommendation(self, results: Dict[int, Any]) -> str:
         """
         Determine overall recommendation based on all layer results.
-        
+
         Args:
             results: Dictionary of layer results
-            
+
         Returns:
             Overall recommendation ('PASS', 'FAIL', 'MIXED')
         """
         recommendations = []
-        
+
         # Collect recommendations from each layer
         for _, result in results.items():
-            if hasattr(result, 'recommendation'):
+            if hasattr(result, "recommendation"):
                 recommendations.append(result.recommendation)
-            elif hasattr(result, 'is_significant') and result.is_significant:
-                recommendations.append('PASS')
-            elif hasattr(result, 'is_significant') and not result.is_significant:
-                recommendations.append('FAIL')
-        
+            elif hasattr(result, "is_significant") and result.is_significant:
+                recommendations.append("PASS")
+            elif hasattr(result, "is_significant") and not result.is_significant:
+                recommendations.append("FAIL")
+
         if not recommendations:
-            return 'UNKNOWN'
-        
+            return "UNKNOWN"
+
         # Count PASS/FAIL
-        pass_count = sum(1 for r in recommendations if r == 'PASS')
-        fail_count = sum(1 for r in recommendations if r == 'FAIL')
-        
+        pass_count = sum(1 for r in recommendations if r == "PASS")
+        fail_count = sum(1 for r in recommendations if r == "FAIL")
+
         if pass_count == len(recommendations):
-            return 'PASS'
+            return "PASS"
         elif fail_count == len(recommendations):
-            return 'FAIL'
+            return "FAIL"
         else:
-            return 'MIXED'
-    
+            return "MIXED"
+
     def _create_validation_summary(self, results: Dict[int, Any]) -> Dict[str, Any]:
         """
         Create validation summary from all layer results.
-        
+
         Args:
             results: Dictionary of layer results
-            
+
         Returns:
             Validation summary dictionary
         """
         summary = {
-            'layers_executed': list(results.keys()),
-            'total_layers': len(results),
-            'layers_passed': 0,
-            'layers_failed': 0,
-            'execution_time_estimate': 0.0
+            "layers_executed": list(results.keys()),
+            "total_layers": len(results),
+            "layers_passed": 0,
+            "layers_failed": 0,
+            "execution_time_estimate": 0.0,
         }
-        
+
         # Analyze each layer
         for layer_num, result in results.items():
             # Count passes/fails
-            if hasattr(result, 'recommendation'):
-                if result.recommendation == 'PASS':
-                    summary['layers_passed'] += 1
-                elif result.recommendation == 'FAIL':
-                    summary['layers_failed'] += 1
-            elif hasattr(result, 'is_significant'):
+            if hasattr(result, "recommendation"):
+                if result.recommendation == "PASS":
+                    summary["layers_passed"] += 1
+                elif result.recommendation == "FAIL":
+                    summary["layers_failed"] += 1
+            elif hasattr(result, "is_significant"):
                 if result.is_significant:
-                    summary['layers_passed'] += 1
+                    summary["layers_passed"] += 1
                 else:
-                    summary['layers_failed'] += 1
-            
+                    summary["layers_failed"] += 1
+
             # Estimate execution time
             layer = self.layers.get(layer_num)
             if layer:
-                summary['execution_time_estimate'] += layer._estimate_computation_time()
-        
-        summary['success_rate'] = summary['layers_passed'] / summary['total_layers'] if summary['total_layers'] > 0 else 0.0
-        
+                summary["execution_time_estimate"] += layer._estimate_computation_time()
+
+        summary["success_rate"] = (
+            summary["layers_passed"] / summary["total_layers"] if summary["total_layers"] > 0 else 0.0
+        )
+
         return summary
-    
+
     def clear_cache(self) -> None:
         """Clear all cached results (memory cache only)."""
         if self.context.memory_cache is not None:
             self.context.memory_cache.clear()
         print("Memory cache cleared")
-    
+
     def get_cache_stats(self) -> Dict[str, Any]:
         """
         Get cache utilization statistics.
-        
+
         Returns:
             Dictionary with cache statistics
         """
         memory_cache_size = len(self.context.memory_cache) if self.context.memory_cache is not None else 0
         cached_layers = []
-        
+
         if self.context.memory_cache is not None:
             for layer_num in range(1, 7):
                 cache_key = self._get_cache_key(layer_num)
                 if cache_key in self.context.memory_cache:
                     cached_layers.append(layer_num)
-        
+
         return {
-            'memory_cache_entries': memory_cache_size,
-            'cached_layers': cached_layers,
-            'persistent_cache_enabled': self.persistent_cache is not None,
-            'strategy_fingerprint': str(self.strategy_fingerprint) if self.strategy_fingerprint else None
+            "memory_cache_entries": memory_cache_size,
+            "cached_layers": cached_layers,
+            "persistent_cache_enabled": self.persistent_cache is not None,
+            "strategy_fingerprint": str(self.strategy_fingerprint) if self.strategy_fingerprint else None,
         }
-    
+
     def __repr__(self) -> str:
         """String representation of the orchestrator."""
         cache_info = "enabled" if self.persistent_cache else "disabled"
-        return (f"ValidationOrchestrator(strategy={self.strategy_class.__name__}, "
-                f"data={self.data.symbol}, cache={cache_info})")
+        return (
+            f"ValidationOrchestrator(strategy={self.strategy_class.__name__}, "
+            f"data={self.data.symbol}, cache={cache_info})"
+        )

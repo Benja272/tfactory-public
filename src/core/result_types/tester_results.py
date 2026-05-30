@@ -6,20 +6,22 @@ from tester functions, providing type safety and clear interfaces.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Union, Any, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 import pandas as pd
-from enum import Enum
-from .optimization_results import OptimizationLayerResult
 
+from .optimization_results import OptimizationLayerResult
 
 # =============================================================================
 # VALIDATION VISUALIZATION DATA OBJECTS
 # =============================================================================
 
+
 @dataclass
 class ValidationLayerDetail:
     """Detailed information for a single validation layer."""
+
     status: str
     description: str
     passed: bool
@@ -38,6 +40,7 @@ class ValidationLayerDetail:
 @dataclass
 class ParameterStabilityMetrics:
     """Parameter stability analysis results."""
+
     overall_stability: float
     parameter_drift: float
     individual_stabilities: Dict[str, float] = field(default_factory=dict)
@@ -46,6 +49,7 @@ class ParameterStabilityMetrics:
 @dataclass
 class OverfittingIndicators:
     """Overfitting detection metrics."""
+
     mean_performance_degradation: float
     degradation_consistency: float
     is_oos_correlation: float
@@ -57,6 +61,7 @@ class OverfittingIndicators:
 @dataclass
 class EffectSizeAnalysis:
     """Effect size analysis results."""
+
     cohens_d: float
     effect_size_magnitude: str
     practical_significance: int
@@ -67,6 +72,7 @@ class EffectSizeAnalysis:
 @dataclass
 class StatisticalPowerAnalysis:
     """Statistical power analysis results."""
+
     estimated_power: float
     power_assessment: str
     n_for_power_80: int
@@ -77,12 +83,12 @@ class StatisticalPowerAnalysis:
 @dataclass
 class StatisticalTestResult:
     """Individual statistical test result."""
-    
+
     statistic: Optional[float]
-    p_value: Optional[float] 
+    p_value: Optional[float]
     is_significant: bool
     interpretation: str
-    
+
     def __post_init__(self):
         """Validate statistical test result fields."""
         if self.p_value is not None and not (0.0 <= self.p_value <= 1.0):
@@ -92,6 +98,7 @@ class StatisticalTestResult:
 @dataclass
 class StatisticalResult:
     """Container for statistical test results"""
+
     test_statistic: float
     p_value: float
     confidence_interval: Tuple[float, float]
@@ -104,18 +111,19 @@ class StatisticalResult:
 @dataclass
 class EnhancedStatisticalResult(StatisticalResult):
     """Enhanced statistical result with simulation module features"""
+
     statistical_power: float = 0.0
     sample_size_recommendation: int = 0
     bootstrap_confidence_interval: Optional[Tuple[float, float]] = None
     effect_size_confidence_interval: Optional[Tuple[float, float]] = None
     autocorrelation: float = 0.0
-    computation_device: str = 'cpu'
+    computation_device: str = "cpu"
 
 
 @dataclass
 class OOSPeriodResult:
     """Results from a single out-of-sample period."""
-    
+
     # Period identification
     period: int
     train_start: int
@@ -124,12 +132,12 @@ class OOSPeriodResult:
     oos_end: int
     train_size: int
     oos_size: int
-    
+
     # Parameters and performance
     best_params: Dict[str, Any]
     oos_performance: float
     train_performance: float
-    
+
     # Optional fields for enhanced results
     accumulated_trades_count: Optional[int] = None
     position_sizing_applied: Optional[bool] = None
@@ -138,7 +146,7 @@ class OOSPeriodResult:
     unsized_performance: Optional[float] = None
     sized_performance: Optional[float] = None
     sizing_benefit: Optional[float] = None
-    
+
     def __post_init__(self):
         """Validate period result fields."""
         if self.period <= 0:
@@ -153,19 +161,21 @@ class OOSPeriodResult:
             raise ValueError("train_size must match calculated size")
         if self.oos_size != (self.oos_end - self.oos_start):
             raise ValueError("oos_size must match calculated size")
-    
+
     @property
     def has_position_sizing(self) -> bool:
         """Check if position sizing was applied to this period."""
         return self.position_sizing_applied is True
-    
+
     @property
     def performance_improvement(self) -> Optional[float]:
         """Calculate performance improvement from position sizing."""
-        if (self.sized_performance is not None and 
-            self.unsized_performance is not None and
-            np.isfinite(self.sized_performance) and 
-            np.isfinite(self.unsized_performance)):
+        if (
+            self.sized_performance is not None
+            and self.unsized_performance is not None
+            and np.isfinite(self.sized_performance)
+            and np.isfinite(self.unsized_performance)
+        ):
             return self.sized_performance - self.unsized_performance
         return None
 
@@ -173,7 +183,7 @@ class OOSPeriodResult:
 @dataclass
 class WalkForwardSummaryStats:
     """Summary statistics from walk-forward testing."""
-    
+
     mean_oos_performance: float = 0.0
     std_oos_performance: float = 0.0
     min_oos_performance: float = 0.0
@@ -182,7 +192,7 @@ class WalkForwardSummaryStats:
     total_periods: int = 1
     valid_periods: int = 1
     nan_periods: int = 0
-    
+
     def __post_init__(self):
         """Validate summary statistics."""
         if self.total_periods <= 0:
@@ -193,33 +203,32 @@ class WalkForwardSummaryStats:
             raise ValueError("positive_periods must be between 0 and valid_periods")
         if self.nan_periods != (self.total_periods - self.valid_periods):
             raise ValueError("nan_periods must equal total_periods - valid_periods")
-    
+
     @property
     def success_rate(self) -> float:
         """Percentage of positive periods."""
         return self.positive_periods / self.valid_periods if self.valid_periods > 0 else 0.0
-    
+
     @property
     def data_completeness(self) -> float:
         """Percentage of periods with valid data."""
         return self.valid_periods / self.total_periods
-    
 
 
 @dataclass
 class WalkForwardStatisticalTests:
     """Statistical tests from walk-forward analysis."""
-    
+
     consistency_test: Optional[StatisticalTestResult] = None
     stability_test: Optional[StatisticalTestResult] = None
     trend_test: Optional[StatisticalTestResult] = None
-    
+
     @property
     def any_significant(self) -> bool:
         """Check if any test is significant."""
         tests = [self.consistency_test, self.stability_test, self.trend_test]
         return any(test and test.is_significant for test in tests if test is not None)
-    
+
     @property
     def all_significant(self) -> bool:
         """Check if all available tests are significant."""
@@ -230,6 +239,7 @@ class WalkForwardStatisticalTests:
 @dataclass
 class WalkForwardResults:
     """Results from walk-forward testing."""
+
     oos_results: List[OOSPeriodResult]
     n_periods: int
     window_type: str
@@ -237,11 +247,11 @@ class WalkForwardResults:
     statistical_tests: WalkForwardStatisticalTests
     parameter_stability: List[Dict[str, Any]]  # Keep as dict for now (parameter combinations)
     recommendation: str
-    
+
     def get_period_comparison_table(self) -> pd.DataFrame:
         """Get detailed IS vs OOS comparison table."""
         comparison_data = []
-        
+
         for result in self.oos_results:
             row = {
                 "Period": result.period,
@@ -254,23 +264,26 @@ class WalkForwardResults:
                 "IS_Performance": result.train_performance,
                 "OOS_Performance": result.oos_performance,
                 "Performance_Degradation": result.train_performance - result.oos_performance,
-                "Degradation_Pct": ((result.train_performance - result.oos_performance) / abs(result.train_performance)) * 100 if result.train_performance != 0 else 0,
+                "Degradation_Pct": ((result.train_performance - result.oos_performance) / abs(result.train_performance))
+                * 100
+                if result.train_performance != 0
+                else 0,
                 "Trades_Count": result.accumulated_trades_count or 0,
                 "Position_Sizing": "Yes" if result.position_sizing_applied else "No",
                 "Optimal_F": result.optimal_f or 0.0,
                 "Sizing_Benefit": result.sizing_benefit or 0.0,
-                "Best_Parameters": str(result.best_params)
+                "Best_Parameters": str(result.best_params),
             }
             comparison_data.append(row)
-        
+
         df = pd.DataFrame(comparison_data)
-        
+
         # Add summary statistics
         if len(df) > 0:
             summary_row = {
                 "Period": "SUMMARY",
                 "Train_Start": "-",
-                "Train_End": "-", 
+                "Train_End": "-",
                 "OOS_Start": "-",
                 "OOS_End": "-",
                 "Train_Size": df["Train_Size"].mean(),
@@ -283,16 +296,16 @@ class WalkForwardResults:
                 "Position_Sizing": f"{df[df['Position_Sizing'] == 'Yes'].shape[0]}/{len(df)}",
                 "Optimal_F": df["Optimal_F"].mean(),
                 "Sizing_Benefit": df["Sizing_Benefit"].mean(),
-                "Best_Parameters": "Various"
+                "Best_Parameters": "Various",
             }
             df = pd.concat([df, pd.DataFrame([summary_row])], ignore_index=True)
-        
+
         return df
-    
+
     def get_performance_time_series(self) -> pd.DataFrame:
         """Get performance metrics over time."""
         time_series_data = []
-        
+
         for result in self.oos_results:
             # Create time series entry for this period
             row = {
@@ -301,40 +314,39 @@ class WalkForwardResults:
                 "IS_Performance": result.train_performance,
                 "OOS_Performance": result.oos_performance,
                 "Cumulative_OOS": 0.0,  # Will be calculated below
-                "Performance_Ratio": result.oos_performance / result.train_performance if result.train_performance != 0 else 0,
+                "Performance_Ratio": result.oos_performance / result.train_performance
+                if result.train_performance != 0
+                else 0,
                 "Trades_This_Period": result.accumulated_trades_count or 0,
                 "Optimal_F": result.optimal_f or 0.0,
-                "Sizing_Applied": 1 if result.position_sizing_applied else 0
+                "Sizing_Applied": 1 if result.position_sizing_applied else 0,
             }
             time_series_data.append(row)
-        
+
         df = pd.DataFrame(time_series_data)
-        
+
         # Calculate cumulative OOS performance
         if len(df) > 0:
             df["Cumulative_OOS"] = df["OOS_Performance"].cumsum()
-            
+
             # Add rolling statistics
             df["Rolling_OOS_Mean"] = df["OOS_Performance"].rolling(window=3, min_periods=1).mean()
             df["Rolling_OOS_Std"] = df["OOS_Performance"].rolling(window=3, min_periods=1).std()
             df["Performance_Trend"] = df["OOS_Performance"].diff()
-        
+
         return df
-    
+
     def get_parameter_stability_analysis(self) -> ParameterStabilityMetrics:
         """Get parameter stability metrics."""
         if not self.parameter_stability or len(self.parameter_stability) < 2:
-            return ParameterStabilityMetrics(
-                overall_stability=0.0,
-                parameter_drift=1.0
-            )
-        
+            return ParameterStabilityMetrics(overall_stability=0.0, parameter_drift=1.0)
+
         individual_stabilities = {}
-        
+
         # Get all parameter names from first period
         if self.parameter_stability:
             param_names = list(self.parameter_stability[0].keys())
-            
+
             for param_name in param_names:
                 param_values = []
                 for period_params in self.parameter_stability:
@@ -346,39 +358,39 @@ class WalkForwardResults:
                         elif isinstance(value, str):
                             # For categorical parameters, use hash for stability measure
                             param_values.append(float(hash(value) % 1000))
-                
+
                 if len(param_values) > 1:
                     # Calculate coefficient of variation as stability measure
                     mean_val = np.mean(param_values)
                     std_val = np.std(param_values)
-                    cv = std_val / abs(mean_val) if mean_val != 0 else float('inf')
+                    cv = std_val / abs(mean_val) if mean_val != 0 else float("inf")
                     individual_stabilities[f"{param_name}_stability"] = 1.0 / (1.0 + cv)  # Higher is more stable
-        
+
         # Overall stability score (average of all parameter stabilities)
         overall_stability = np.mean(list(individual_stabilities.values())) if individual_stabilities else 0.0
-        
+
         # Parameter drift measure (how much parameters change over time)
         parameter_changes = []
         for i in range(1, len(self.parameter_stability)):
             changes = 0
             total_params = 0
             for param_name in param_names:
-                if param_name in self.parameter_stability[i] and param_name in self.parameter_stability[i-1]:
+                if param_name in self.parameter_stability[i] and param_name in self.parameter_stability[i - 1]:
                     total_params += 1
-                    if str(self.parameter_stability[i][param_name]) != str(self.parameter_stability[i-1][param_name]):
+                    if str(self.parameter_stability[i][param_name]) != str(self.parameter_stability[i - 1][param_name]):
                         changes += 1
-            
+
             if total_params > 0:
                 parameter_changes.append(changes / total_params)
-        
+
         parameter_drift = np.mean(parameter_changes) if parameter_changes else 0.0
-        
+
         return ParameterStabilityMetrics(
             overall_stability=overall_stability,
             parameter_drift=parameter_drift,
-            individual_stabilities=individual_stabilities
+            individual_stabilities=individual_stabilities,
         )
-    
+
     def get_overfitting_indicators(self) -> OverfittingIndicators:
         """Get overfitting detection metrics."""
         if not self.oos_results:
@@ -388,54 +400,54 @@ class WalkForwardResults:
                 is_oos_correlation=0.0,
                 oos_performance_consistency=0.0,
                 positive_periods_ratio=0.0,
-                overfitting_risk_score=0.0
+                overfitting_risk_score=0.0,
             )
-        
+
         # Extract IS and OOS performances
         is_performances = [r.train_performance for r in self.oos_results]
         oos_performances = [r.oos_performance for r in self.oos_results]
-        
+
         if len(is_performances) > 0 and len(oos_performances) > 0:
             # Performance degradation metrics
             degradations = [is_perf - oos_perf for is_perf, oos_perf in zip(is_performances, oos_performances)]
-            
+
             mean_performance_degradation = np.mean(degradations)
             degradation_consistency = 1.0 - (np.std(degradations) / (abs(np.mean(degradations)) + 1e-8))
-            
+
             # Correlation between IS and OOS performance (lower correlation indicates overfitting)
             if len(is_performances) > 2:
                 correlation = np.corrcoef(is_performances, oos_performances)[0, 1]
                 is_oos_correlation = correlation if not np.isnan(correlation) else 0.0
             else:
                 is_oos_correlation = 0.0
-            
+
             # Performance consistency (lower std indicates less overfitting)
             oos_performance_consistency = 1.0 / (1.0 + np.std(oos_performances))
-            
+
             # Percentage of periods with positive OOS performance
             positive_periods = sum(1 for perf in oos_performances if perf > 0)
             positive_periods_ratio = positive_periods / len(oos_performances)
-            
+
             # Overall overfitting score (0 = high overfitting risk, 1 = low overfitting risk)
             consistency_weight = 0.3
             correlation_weight = 0.3
             positive_ratio_weight = 0.4
-            
+
             overfitting_risk_score = (
-                oos_performance_consistency * consistency_weight +
-                max(0, is_oos_correlation) * correlation_weight +
-                positive_periods_ratio * positive_ratio_weight
+                oos_performance_consistency * consistency_weight
+                + max(0, is_oos_correlation) * correlation_weight
+                + positive_periods_ratio * positive_ratio_weight
             )
-            
+
             return OverfittingIndicators(
                 mean_performance_degradation=mean_performance_degradation,
                 degradation_consistency=degradation_consistency,
                 is_oos_correlation=is_oos_correlation,
                 oos_performance_consistency=oos_performance_consistency,
                 positive_periods_ratio=positive_periods_ratio,
-                overfitting_risk_score=overfitting_risk_score
+                overfitting_risk_score=overfitting_risk_score,
             )
-        
+
         # Return default values if no data
         return OverfittingIndicators(
             mean_performance_degradation=0.0,
@@ -443,14 +455,14 @@ class WalkForwardResults:
             is_oos_correlation=0.0,
             oos_performance_consistency=0.0,
             positive_periods_ratio=0.0,
-            overfitting_risk_score=0.0
+            overfitting_risk_score=0.0,
         )
-    
+
     @property
     def oos_periods(self) -> List[OOSPeriodResult]:
         """Alias for oos_results for backward compatibility."""
         return self.oos_results
-    
+
     @property
     def summary_statistics(self) -> WalkForwardSummaryStats:
         """Alias for summary_stats for backward compatibility."""
@@ -460,6 +472,7 @@ class WalkForwardResults:
 @dataclass
 class PermutationResults:
     """Results from permutation testing."""
+
     test_statistic: float
     p_value: float
     confidence_interval: Tuple[float, float]
@@ -467,28 +480,26 @@ class PermutationResults:
     is_significant: bool
     n_samples: int
     method: str
-    
+
     def get_pvalue_distribution(self) -> np.ndarray:
         """Get p-value distribution for visualization."""
         # For single test results, create a synthetic distribution around the actual p-value
         # In practice, this would come from multiple permutation runs
-        if hasattr(self, 'permutation_statistics') and self.permutation_statistics is not None:
+        if hasattr(self, "permutation_statistics") and self.permutation_statistics is not None:
             return np.array(self.permutation_statistics)
         else:
             # Generate synthetic distribution for visualization purposes
             # This should ideally be stored during permutation testing
             np.random.seed(42)  # For reproducibility
             synthetic_distribution = np.random.beta(
-                max(0.1, self.p_value * 100), 
-                max(0.1, (1 - self.p_value) * 100), 
-                size=1000
+                max(0.1, self.p_value * 100), max(0.1, (1 - self.p_value) * 100), size=1000
             )
             return synthetic_distribution
-    
+
     def get_effect_size_analysis(self) -> EffectSizeAnalysis:
         """Get effect size metrics and confidence intervals."""
         # Add effect size confidence interval if available
-        if hasattr(self, 'effect_size_ci') and self.effect_size_ci is not None:
+        if hasattr(self, "effect_size_ci") and self.effect_size_ci is not None:
             ci_lower = self.effect_size_ci[0]
             ci_upper = self.effect_size_ci[1]
         else:
@@ -497,15 +508,15 @@ class PermutationResults:
             se_effect = 0.2  # Conservative estimate
             ci_lower = self.effect_size - 1.96 * se_effect
             ci_upper = self.effect_size + 1.96 * se_effect
-        
+
         return EffectSizeAnalysis(
             cohens_d=self.effect_size,
             effect_size_magnitude=self._classify_effect_size(self.effect_size),
             practical_significance=1 if abs(self.effect_size) > 0.3 else 0,  # Cohen's convention
             effect_size_ci_lower=ci_lower,
-            effect_size_ci_upper=ci_upper
+            effect_size_ci_upper=ci_upper,
         )
-    
+
     def get_statistical_power_analysis(self) -> StatisticalPowerAnalysis:
         """Get statistical power and sample size recommendations."""
         # Estimate statistical power based on effect size and sample size
@@ -514,40 +525,42 @@ class PermutationResults:
             # Rough power estimate for t-test with given effect size and sample size
             # This is a simplified approximation
             delta = abs(self.effect_size) * np.sqrt(self.n_samples / 2)
-            
+
             # Convert delta to approximate power using normal approximation
             from scipy import stats
+
             critical_value = stats.norm.ppf(0.975)  # For alpha = 0.05, two-tailed
             power_estimate = 1 - stats.norm.cdf(critical_value - delta) + stats.norm.cdf(-critical_value - delta)
-            
+
             estimated_power = min(0.99, max(0.01, power_estimate))
         else:
             estimated_power = 0.0
-        
+
         # Sample size recommendations for different power levels
         n_for_power_80 = 10
         n_for_power_90 = 10
         n_for_power_95 = 10
-        
+
         if abs(self.effect_size) > 0.01:  # Avoid division by very small numbers
             from scipy import stats
+
             # Rough sample size calculation for t-test
             # n ≈ 2 * (z_α/2 + z_β)² / δ²
             z_alpha = 1.96  # For alpha = 0.05
-            
+
             z_beta_80 = stats.norm.ppf(0.8)
-            n_for_power_80 = max(10, int(2 * ((z_alpha + z_beta_80) ** 2) / (self.effect_size ** 2)))
-            
+            n_for_power_80 = max(10, int(2 * ((z_alpha + z_beta_80) ** 2) / (self.effect_size**2)))
+
             z_beta_90 = stats.norm.ppf(0.9)
-            n_for_power_90 = max(10, int(2 * ((z_alpha + z_beta_90) ** 2) / (self.effect_size ** 2)))
-            
+            n_for_power_90 = max(10, int(2 * ((z_alpha + z_beta_90) ** 2) / (self.effect_size**2)))
+
             z_beta_95 = stats.norm.ppf(0.95)
-            n_for_power_95 = max(10, int(2 * ((z_alpha + z_beta_95) ** 2) / (self.effect_size ** 2)))
+            n_for_power_95 = max(10, int(2 * ((z_alpha + z_beta_95) ** 2) / (self.effect_size**2)))
         else:
             n_for_power_80 = 10000  # Very large sample needed
             n_for_power_90 = 10000
             n_for_power_95 = 10000
-        
+
         # Power assessment
         if estimated_power >= 0.8:
             power_assessment = "ADEQUATE"
@@ -555,15 +568,15 @@ class PermutationResults:
             power_assessment = "MODERATE"
         else:
             power_assessment = "LOW"
-        
+
         return StatisticalPowerAnalysis(
             estimated_power=estimated_power,
             power_assessment=power_assessment,
             n_for_power_80=n_for_power_80,
             n_for_power_90=n_for_power_90,
-            n_for_power_95=n_for_power_95
+            n_for_power_95=n_for_power_95,
         )
-    
+
     def _classify_effect_size(self, effect_size: float) -> str:
         """Classify effect size magnitude using Cohen's conventions."""
         abs_effect = abs(effect_size)
@@ -580,7 +593,7 @@ class PermutationResults:
 @dataclass
 class PermutationPeriodResult:
     """Results from permutation testing for a single period."""
-    
+
     period: int
     original_oos_performance: float
     permuted_performances: List[float]
@@ -591,7 +604,7 @@ class PermutationPeriodResult:
     is_significant: bool
     n_permutations: int
     failed_permutations: int
-    
+
     def __post_init__(self):
         """Validate permutation period result fields."""
         if self.period <= 0:
@@ -602,7 +615,7 @@ class PermutationPeriodResult:
             raise ValueError("n_permutations must be positive")
         if self.failed_permutations < 0:
             raise ValueError("failed_permutations must be non-negative")
-    
+
     @property
     def success_rate(self) -> float:
         """Percentage of successful permutations."""
@@ -612,7 +625,7 @@ class PermutationPeriodResult:
 @dataclass
 class AggregateAnalysis:
     """Aggregate analysis results from walk-forward permutation testing."""
-    
+
     total_periods_tested: int
     significant_periods: int
     significance_rate: float
@@ -621,7 +634,7 @@ class AggregateAnalysis:
     recommendation: str
     alpha_level: float
     n_permutations_per_period: int
-    
+
     def __post_init__(self):
         """Validate aggregate analysis fields."""
         if self.total_periods_tested <= 0:
@@ -634,7 +647,7 @@ class AggregateAnalysis:
             raise ValueError("mean_p_value must be between 0 and 1")
         if not (0.0 <= self.alpha_level <= 1.0):
             raise ValueError("alpha_level must be between 0 and 1")
-    
+
     @property
     def is_robust(self) -> bool:
         """Determine if results show robust performance."""
@@ -644,19 +657,19 @@ class AggregateAnalysis:
 @dataclass
 class PermutationInterpretation:
     """Interpretation of permutation test results."""
-    
+
     recommendation: str
     interpretation: str
     robustness_score: float
     statistical_confidence: float
-    
+
     def __post_init__(self):
         """Validate interpretation fields."""
         if not (0.0 <= self.robustness_score <= 1.0):
             raise ValueError("robustness_score must be between 0 and 1")
         if not (0.0 <= self.statistical_confidence <= 1.0):
             raise ValueError("statistical_confidence must be between 0 and 1")
-    
+
     @property
     def confidence_level(self) -> str:
         """Classify confidence level."""
@@ -673,6 +686,7 @@ class PermutationInterpretation:
 @dataclass
 class WalkForwardPermutationResults:
     """Results from walk-forward permutation testing."""
+
     original_walk_forward: WalkForwardResults
     permutation_results: List[PermutationPeriodResult]
     aggregate_analysis: AggregateAnalysis
@@ -682,13 +696,13 @@ class WalkForwardPermutationResults:
 @dataclass
 class PositionSizingEvolution:
     """Position sizing evolution over periods."""
-    
+
     period: int
     accumulated_trades: int
     optimal_f: float
     position_sizing_success: bool
     sizing_error: Optional[str] = None
-    
+
     def __post_init__(self):
         """Validate position sizing evolution fields."""
         if self.period <= 0:
@@ -702,38 +716,38 @@ class PositionSizingEvolution:
 @dataclass
 class PerformanceStatistics:
     """Performance statistics for unsized/sized comparisons."""
-    
+
     mean: float
     std: float
     min: float
     max: float
-    
+
     def __post_init__(self):
         """Validate performance statistics."""
         if self.std < 0:
             raise ValueError("std must be non-negative")
-    
+
     @property
     def coefficient_of_variation(self) -> float:
         """Calculate coefficient of variation."""
-        return abs(self.std / self.mean) if self.mean != 0 else float('inf')
+        return abs(self.std / self.mean) if self.mean != 0 else float("inf")
 
 
 @dataclass
 class SizingBenefitStatistics:
     """Statistics for position sizing benefits."""
-    
+
     mean: float
     std: float
     total_benefit: float
     best_period: Optional[int]
     worst_period: Optional[int]
-    
+
     def __post_init__(self):
         """Validate sizing benefit statistics."""
         if self.std < 0:
             raise ValueError("std must be non-negative")
-    
+
     @property
     def is_beneficial(self) -> bool:
         """Check if position sizing provides net benefit."""
@@ -743,18 +757,18 @@ class SizingBenefitStatistics:
 @dataclass
 class OptimalFStatistics:
     """Statistics for optimal f values."""
-    
+
     mean: float
     min: float
     max: float
     final_f: float
-    
+
     def __post_init__(self):
         """Validate optimal f statistics."""
         for f_val in [self.mean, self.min, self.max, self.final_f]:
             if not (0.0 <= f_val <= 1.0):
                 raise ValueError(f"All f values must be between 0 and 1, got {f_val}")
-    
+
     @property
     def f_stability(self) -> float:
         """Calculate stability of f values (lower is more stable)."""
@@ -764,19 +778,19 @@ class OptimalFStatistics:
 @dataclass
 class PositionSizingSummary:
     """Summary of position sizing validation results."""
-    
+
     total_periods: int
     periods_with_trades: int
     periods_with_sizing: int
     periods_improved_by_sizing: int
     sizing_success_rate: float
     improvement_rate: float
-    
+
     unsized_performance: PerformanceStatistics
     sized_performance: PerformanceStatistics
     sizing_benefits: SizingBenefitStatistics
     optimal_f_statistics: OptimalFStatistics
-    
+
     def __post_init__(self):
         """Validate position sizing summary."""
         if self.total_periods <= 0:
@@ -785,18 +799,17 @@ class PositionSizingSummary:
             raise ValueError("sizing_success_rate must be between 0 and 1")
         if not (0.0 <= self.improvement_rate <= 1.0):
             raise ValueError("improvement_rate must be between 0 and 1")
-    
+
     @property
     def overall_success(self) -> bool:
         """Determine if position sizing was overall successful."""
-        return (self.sizing_success_rate > 0.5 and 
-                self.improvement_rate > 0.5 and 
-                self.sizing_benefits.is_beneficial)
+        return self.sizing_success_rate > 0.5 and self.improvement_rate > 0.5 and self.sizing_benefits.is_beneficial
 
 
 @dataclass
 class PositionSizingResults:
     """Results from position sizing validation."""
+
     strategy_class: str
     optimizer_id: str  # Unique identifier for optimizer configuration
     window_type: str
@@ -815,7 +828,7 @@ class PositionSizingResults:
 @dataclass
 class RandomDistributionStats:
     """Statistics for random strategy distribution."""
-    
+
     mean: float
     std: float
     min: float
@@ -824,14 +837,14 @@ class RandomDistributionStats:
     p95: float
     skewness: float
     kurtosis: float
-    
+
     def __post_init__(self):
         """Validate random distribution statistics."""
         if self.std < 0:
             raise ValueError("std must be non-negative")
         if not (self.min <= self.p5 <= self.mean <= self.p95 <= self.max):
             raise ValueError("Percentiles must be ordered correctly")
-    
+
     @property
     def distribution_quality(self) -> str:
         """Assess quality of random distribution."""
@@ -846,6 +859,7 @@ class RandomDistributionStats:
 @dataclass
 class MonkeyTestResults:
     """Results from monkey testing."""
+
     original_performance: float
     percentile_rank: float
     p_value: float
@@ -858,7 +872,7 @@ class MonkeyTestResults:
 @dataclass
 class ComprehensiveResults:
     """Comprehensive results from all validation layers."""
-    
+
     # Core results from each validation layer
     in_sample_optimization: Optional[OptimizationLayerResult] = None
     in_sample_permutation_test: Optional[PermutationResults] = None
@@ -866,13 +880,13 @@ class ComprehensiveResults:
     walk_forward_permutation_test: Optional[WalkForwardPermutationResults] = None
     position_sizing_results: Optional[PositionSizingResults] = None
     monkey_test: Optional[MonkeyTestResults] = None
-    
+
     # Overall assessment
     layers_passed: int = 0
     total_layers: int = 5
     robustness_rating: str = "FAILED"
     deployment_ready: bool = False
-    
+
     # Individual layer results
     layer_1_in_sample_optimization: str = "FAIL"
     layer_2_in_sample_permutation: str = "FAIL"
@@ -880,33 +894,33 @@ class ComprehensiveResults:
     layer_4_walk_forward_permutation: str = "FAIL"
     layer_5_walk_forward_position_sizing: str = "FAIL"
     optional_monkey_test: str = "SKIPPED"
-    
+
     # Configuration used
     strategy_class: str = ""
     optimizer_id: str = ""  # Unique identifier for optimizer configuration
     best_parameters_used: Dict[str, Any] = field(default_factory=dict)
-    
+
     def get_validation_layer_details(self) -> Dict[str, ValidationLayerDetail]:
         """Get detailed metrics for each validation layer."""
         layer_details = {}
-        
+
         # Layer 1: In-Sample Optimization
         opt_metrics = {}
         if self.in_sample_optimization is not None:
             opt_metrics = {
-                'best_params': self.in_sample_optimization.best_params,
-                'best_performance': self.in_sample_optimization.best_performance,
-                'optimization_success': self.in_sample_optimization.optimization_success,
-                'n_parameter_combinations': self.in_sample_optimization.n_parameter_combinations,
-                'metric_used': self.in_sample_optimization.metric_used,
+                "best_params": self.in_sample_optimization.best_params,
+                "best_performance": self.in_sample_optimization.best_performance,
+                "optimization_success": self.in_sample_optimization.optimization_success,
+                "n_parameter_combinations": self.in_sample_optimization.n_parameter_combinations,
+                "metric_used": self.in_sample_optimization.metric_used,
             }
         layer_details["layer_1_optimization"] = ValidationLayerDetail(
             status=self.layer_1_in_sample_optimization,
             description="Basic strategy performance optimization",
             passed=self.layer_1_in_sample_optimization == "PASS",
-            metrics=opt_metrics
+            metrics=opt_metrics,
         )
-        
+
         # Layer 2: In-Sample Permutation Test
         if self.in_sample_permutation_test:
             layer_details["layer_2_permutation"] = ValidationLayerDetail(
@@ -914,15 +928,13 @@ class ComprehensiveResults:
                 description="Statistical significance of strategy performance",
                 passed=self.layer_2_in_sample_permutation == "PASS",
                 p_value=self.in_sample_permutation_test.p_value,
-                is_significant=self.in_sample_permutation_test.is_significant
+                is_significant=self.in_sample_permutation_test.is_significant,
             )
         else:
             layer_details["layer_2_permutation"] = ValidationLayerDetail(
-                status="SKIPPED",
-                description="Permutation test not executed",
-                passed=False
+                status="SKIPPED", description="Permutation test not executed", passed=False
             )
-        
+
         # Layer 3: Walk-Forward Test
         if self.walk_forward_test:
             layer_details["layer_3_walkforward"] = ValidationLayerDetail(
@@ -931,15 +943,13 @@ class ComprehensiveResults:
                 passed=self.layer_3_walk_forward == "PASS",
                 oos_periods=len(self.walk_forward_test.oos_periods),
                 mean_oos_performance=self.walk_forward_test.summary_statistics.mean_oos_performance,
-                performance_consistency=getattr(self.walk_forward_test.summary_statistics, 'consistency_score', 0.0)
+                performance_consistency=getattr(self.walk_forward_test.summary_statistics, "consistency_score", 0.0),
             )
         else:
             layer_details["layer_3_walkforward"] = ValidationLayerDetail(
-                status="SKIPPED",
-                description="Walk-forward test not executed", 
-                passed=False
+                status="SKIPPED", description="Walk-forward test not executed", passed=False
             )
-        
+
         # Layer 4: Walk-Forward Permutation
         if self.walk_forward_permutation_test:
             layer_details["layer_4_wf_permutation"] = ValidationLayerDetail(
@@ -947,15 +957,13 @@ class ComprehensiveResults:
                 description="Statistical significance of walk-forward results",
                 passed=self.layer_4_walk_forward_permutation == "PASS",
                 p_value=self.walk_forward_permutation_test.p_value,
-                is_significant=self.walk_forward_permutation_test.is_significant
+                is_significant=self.walk_forward_permutation_test.is_significant,
             )
         else:
             layer_details["layer_4_wf_permutation"] = ValidationLayerDetail(
-                status="SKIPPED",
-                description="Walk-forward permutation test not executed",
-                passed=False
+                status="SKIPPED", description="Walk-forward permutation test not executed", passed=False
             )
-        
+
         # Layer 5: Position Sizing
         if self.position_sizing_results:
             layer_details["layer_5_position_sizing"] = ValidationLayerDetail(
@@ -964,15 +972,13 @@ class ComprehensiveResults:
                 passed=self.layer_5_walk_forward_position_sizing == "PASS",
                 sizing_success_rate=self.position_sizing_results.summary.sizing_success_rate,
                 improvement_rate=self.position_sizing_results.summary.improvement_rate,
-                final_optimal_f=self.position_sizing_results.summary.optimal_f_statistics.final_f
+                final_optimal_f=self.position_sizing_results.summary.optimal_f_statistics.final_f,
             )
         else:
             layer_details["layer_5_position_sizing"] = ValidationLayerDetail(
-                status="SKIPPED",
-                description="Position sizing validation not executed",
-                passed=False
+                status="SKIPPED", description="Position sizing validation not executed", passed=False
             )
-        
+
         # Optional: Monkey Test
         if self.monkey_test:
             layer_details["optional_monkey_test"] = ValidationLayerDetail(
@@ -981,88 +987,92 @@ class ComprehensiveResults:
                 passed=self.optional_monkey_test == "PASS",
                 percentile_rank=self.monkey_test.percentile_rank,
                 p_value=self.monkey_test.p_value,
-                is_significant=self.monkey_test.is_significant
+                is_significant=self.monkey_test.is_significant,
             )
         else:
             layer_details["optional_monkey_test"] = ValidationLayerDetail(
-                status="SKIPPED",
-                description="Monkey test not executed",
-                passed=False
+                status="SKIPPED", description="Monkey test not executed", passed=False
             )
-        
+
         return layer_details
-    
+
     def get_failure_analysis(self) -> Dict[str, List[str]]:
         """Get detailed failure reasons for each failed layer."""
         failure_analysis = {}
         layer_details = self.get_validation_layer_details()
-        
+
         for layer_name, details in layer_details.items():
             if not details.passed and details["status"] != "SKIPPED":
                 reasons = []
-                
+
                 if layer_name == "layer_1_optimization":
                     if details["metrics"].get("best_score", 0) <= 0:
                         reasons.append("Strategy shows negative or zero returns")
                     if details["metrics"].get("num_trades", 0) < 10:
                         reasons.append("Insufficient number of trades for reliable analysis")
-                
+
                 elif layer_name == "layer_2_permutation":
                     if details.get("p_value", 1.0) > 0.05:
-                        reasons.append(f"P-value ({details.get('p_value', 'N/A'):.3f}) exceeds significance threshold (0.05)")
+                        reasons.append(
+                            f"P-value ({details.get('p_value', 'N/A'):.3f}) exceeds significance threshold (0.05)"
+                        )
                     if not details.get("is_significant", False):
                         reasons.append("Strategy performance not statistically significant")
-                
+
                 elif layer_name == "layer_3_walkforward":
                     if details.get("mean_oos_performance", 0) <= 0:
                         reasons.append("Negative mean out-of-sample performance")
                     if details.get("performance_consistency", 0) < 0.5:
                         reasons.append("Inconsistent performance across validation periods")
-                
+
                 elif layer_name == "layer_4_wf_permutation":
                     if details.get("p_value", 1.0) > 0.05:
                         reasons.append(f"Walk-forward p-value ({details.get('p_value', 'N/A'):.3f}) not significant")
                     if not details.get("is_significant", False):
                         reasons.append("Walk-forward results not statistically significant")
-                
+
                 elif layer_name == "layer_5_position_sizing":
                     if details.get("sizing_success_rate", 0) < 0.6:
-                        reasons.append(f"Low position sizing success rate ({details.get('sizing_success_rate', 0):.1%})")
+                        reasons.append(
+                            f"Low position sizing success rate ({details.get('sizing_success_rate', 0):.1%})"
+                        )
                     if details.get("improvement_rate", 0) < 0.5:
-                        reasons.append(f"Position sizing improves performance in <50% of periods")
-                
+                        reasons.append("Position sizing improves performance in <50% of periods")
+
                 elif layer_name == "optional_monkey_test":
                     if details.get("percentile_rank", 0) < 95:
-                        reasons.append(f"Strategy ranks below 95th percentile ({details.get('percentile_rank', 0):.1f}%)")
-                
+                        reasons.append(
+                            f"Strategy ranks below 95th percentile ({details.get('percentile_rank', 0):.1f}%)"
+                        )
+
                 if not reasons:
                     reasons.append("Failed to meet validation criteria")
-                
+
                 failure_analysis[layer_name] = reasons
-        
+
         return failure_analysis
-    
+
     def get_layer_metrics(self, layer_name: str) -> Dict[str, float]:
         """Get specific metrics for a validation layer."""
         layer_details = self.get_validation_layer_details()
         if layer_name not in layer_details:
             return {}
-        
+
         details = layer_details[layer_name]
         metrics = {}
-        
+
         # Extract numerical metrics only
         for key, value in details.items():
             if isinstance(value, (int, float)) and key != "passed":
                 metrics[key] = float(value)
-        
+
         return metrics
-    
+
     def get_validation_summary_table(self) -> pd.DataFrame:
         """Get validation summary as structured table."""
         layer_details = self.get_validation_layer_details()
         failure_analysis = self.get_failure_analysis()
-        
+
         summary_data = []
         for layer_name, details in layer_details.items():
             row = {
@@ -1071,9 +1081,9 @@ class ComprehensiveResults:
                 "Description": details["description"],
                 "Passed": "✅" if details.get("passed", False) else "❌",
                 "Key_Metric": "",
-                "Failure_Reasons": ""
+                "Failure_Reasons": "",
             }
-            
+
             # Add key metric based on layer type
             if layer_name == "layer_1_optimization" and "metrics" in details:
                 row["Key_Metric"] = f"Score: {details['metrics'].get('best_score', 0):.3f}"
@@ -1085,22 +1095,22 @@ class ComprehensiveResults:
                 row["Key_Metric"] = f"Success Rate: {details['sizing_success_rate']:.1%}"
             elif "percentile_rank" in details:
                 row["Key_Metric"] = f"Percentile: {details['percentile_rank']:.1f}%"
-            
+
             # Add failure reasons
             if layer_name in failure_analysis:
                 row["Failure_Reasons"] = "; ".join(failure_analysis[layer_name])
-            
+
             summary_data.append(row)
-        
+
         return pd.DataFrame(summary_data)
-    
+
     @property
     def overall_score(self) -> float:
         """Calculate overall validation score (0-1)."""
         if self.total_layers == 0:
             return 0.0
         return self.layers_passed / self.total_layers
-    
+
     @property
     def validation_strength(self) -> str:
         """Get validation strength assessment."""
@@ -1114,4 +1124,4 @@ class ComprehensiveResults:
         elif score >= 0.2:
             return "POOR"
         else:
-            return "FAILED" 
+            return "FAILED"

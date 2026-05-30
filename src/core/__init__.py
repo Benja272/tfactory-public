@@ -48,8 +48,14 @@ Next: Phase 7.2 (Statistical Validation), Phase 7.3 (Seasonality Analysis)
 from .. import preprocessing
 from .data_fetcher import DataFetcher
 from ..preprocessing import (
-    OHLCData, MultiMarketOHLC, create_ohlc_data, create_multi_market_ohlc,
-    compute_log_returns, align_signals_and_prices, validate_data_quality, fill_missing_data
+    OHLCData,
+    MultiMarketOHLC,
+    create_ohlc_data,
+    create_multi_market_ohlc,
+    compute_log_returns,
+    align_signals_and_prices,
+    validate_data_quality,
+    fill_missing_data,
 )
 from .backtest import Backtester
 from .strategies import Strategy, MovingAverageCrossStrategy, MeanReversionStrategy, BreakoutStrategy
@@ -57,26 +63,51 @@ from .optimization import StrategyOptimizer
 
 # Performance Metrics
 from .metrics import (
-    compute_hpr, geometric_mean, compute_ghpr, compute_weighted_ghpr,
-    time_weighted_return, max_drawdown, romad, profit_factor, sharpe_ratio,
-    calculate_performance_metrics, compute_lsm_metrics, compute_portfolio_lsm_metrics,
-    simulate_equity_curve
+    compute_hpr,
+    geometric_mean,
+    compute_ghpr,
+    compute_weighted_ghpr,
+    time_weighted_return,
+    max_drawdown,
+    romad,
+    profit_factor,
+    sharpe_ratio,
+    calculate_performance_metrics,
+    compute_lsm_metrics,
+    compute_portfolio_lsm_metrics,
+    simulate_equity_curve,
 )
 
 # Position Sizing
 from .position_sizing import (
-    find_optimal_f, create_empirical_distribution, generate_scenario_combinations,
-    compute_empirical_ghpr, simulate_aggregate_equity, compute_joint_hpr,
-    kelly_fraction, confidence_weighted_f, vince_drawdown_risk
+    find_optimal_f,
+    create_empirical_distribution,
+    generate_scenario_combinations,
+    compute_empirical_ghpr,
+    simulate_aggregate_equity,
+    compute_joint_hpr,
+    kelly_fraction,
+    confidence_weighted_f,
+    vince_drawdown_risk,
 )
 
 # Testing and Validation Framework
 from .tester import (
-    TesterCore, WalkForwardConfig, PositionSizingConfig, WindowType,
-    WalkForwardResults, PermutationResults, WalkForwardPermutationResults,
-    PositionSizingResults, MonkeyTestResults, ComprehensiveResults,
-    monkey_test, multipletests, SimulationConfig,
-    StatisticalTestResult, MetricType
+    TesterCore,
+    WalkForwardConfig,
+    PositionSizingConfig,
+    WindowType,
+    WalkForwardResults,
+    PermutationResults,
+    WalkForwardPermutationResults,
+    PositionSizingResults,
+    MonkeyTestResults,
+    ComprehensiveResults,
+    monkey_test,
+    multipletests,
+    SimulationConfig,
+    StatisticalTestResult,
+    MetricType,
 )
 
 # Module imports for easy access
@@ -88,34 +119,63 @@ __author__ = "Trading Factory"
 
 __all__ = [
     # Data and preprocessing
-    "DataFetcher", "compute_log_returns", "align_signals_and_prices", 
-    "validate_data_quality", "fill_missing_data", "OHLCData", "MultiMarketOHLC",
-    "create_ohlc_data", "create_multi_market_ohlc",
-    
+    "DataFetcher",
+    "compute_log_returns",
+    "align_signals_and_prices",
+    "validate_data_quality",
+    "fill_missing_data",
+    "OHLCData",
+    "MultiMarketOHLC",
+    "create_ohlc_data",
+    "create_multi_market_ohlc",
     # Strategy framework
-    "Strategy", "MovingAverageCrossStrategy", "MeanReversionStrategy", "BreakoutStrategy",
-    
+    "Strategy",
+    "MovingAverageCrossStrategy",
+    "MeanReversionStrategy",
+    "BreakoutStrategy",
     # Core backtesting
-    "Backtester", "calculate_performance_metrics", "compute_hpr",
-    
+    "Backtester",
+    "calculate_performance_metrics",
+    "compute_hpr",
     # Performance metrics
-    "geometric_mean", "compute_ghpr", "compute_weighted_ghpr",
-    "time_weighted_return", "max_drawdown", "romad", "profit_factor", "sharpe_ratio",
-    "compute_lsm_metrics", "compute_portfolio_lsm_metrics", "simulate_equity_curve",
-    
-    # Position sizing 
-    "find_optimal_f", "create_empirical_distribution", "generate_scenario_combinations",
-    "compute_empirical_ghpr", "simulate_aggregate_equity", "compute_joint_hpr",
-    "kelly_fraction", "confidence_weighted_f", "vince_drawdown_risk",
-    
+    "geometric_mean",
+    "compute_ghpr",
+    "compute_weighted_ghpr",
+    "time_weighted_return",
+    "max_drawdown",
+    "romad",
+    "profit_factor",
+    "sharpe_ratio",
+    "compute_lsm_metrics",
+    "compute_portfolio_lsm_metrics",
+    "simulate_equity_curve",
+    # Position sizing
+    "find_optimal_f",
+    "create_empirical_distribution",
+    "generate_scenario_combinations",
+    "compute_empirical_ghpr",
+    "simulate_aggregate_equity",
+    "compute_joint_hpr",
+    "kelly_fraction",
+    "confidence_weighted_f",
+    "vince_drawdown_risk",
     # Optimization
     "StrategyOptimizer",
-    
     # Testing and validation framework
-    "TesterCore", "WalkForwardConfig", "PositionSizingConfig", "WindowType",
-    "WalkForwardResults", "PermutationResults", "WalkForwardPermutationResults",
-    "PositionSizingResults", "MonkeyTestResults", "ComprehensiveResults",
-    "monkey_test", "multipletests", "SimulationConfig",
-    "StatisticalResult", "EnhancedStatisticalResult",
+    "TesterCore",
+    "WalkForwardConfig",
+    "PositionSizingConfig",
+    "WindowType",
+    "WalkForwardResults",
+    "PermutationResults",
+    "WalkForwardPermutationResults",
+    "PositionSizingResults",
+    "MonkeyTestResults",
+    "ComprehensiveResults",
+    "monkey_test",
+    "multipletests",
+    "SimulationConfig",
+    "StatisticalResult",
+    "EnhancedStatisticalResult",
     "MetricType",
-] 
+]
