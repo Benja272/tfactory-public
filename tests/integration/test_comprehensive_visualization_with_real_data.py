@@ -302,13 +302,13 @@ class TestComprehensiveVisualization:
                     <p class="subtitle">Real Bitcoin Market Data Analysis Results</p>
                 </div>
             </header>
-            
+
             <main class="main-content">
                 <div class="info-box">
                     <h2>Analysis Overview</h2>
                     <p>This report summarizes the comprehensive analysis of Bitcoin trading strategies and market regime detection using real market data.</p>
                 </div>
-                
+
                 <div class="performance-summary">
                     <h2>Strategy Performance Summary</h2>
                     <div class="regime-stats">
@@ -333,13 +333,13 @@ class TestComprehensiveVisualization:
         summary_html += f"""
                     </div>
                 </div>
-                
+
                 <div class="chart-container">
                     <h2>Market Regime Summary</h2>
                     <p>Current Market Regime: <strong>{regime_result.current_state_label.title()}</strong></p>
                     <p>Detected {regime_result.selected_n_states} distinct market regimes across the analysis period.</p>
                 </div>
-                
+
                 <div class="chart-container">
                     <h2>Generated Reports</h2>
                     <ul>

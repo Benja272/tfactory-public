@@ -596,7 +596,7 @@ def generate_summary_html(validation_results: List[Dict[str, Any]], symbol: str)
             <p>Comprehensive 5-Layer Validation Analysis Results</p>
             <p>Generated on {date.today().strftime("%Y-%m-%d")}</p>
         </div>
-        
+
         <div class="summary-stats">
             <div class="stat-box">
                 <div class="stat-number">{len(validation_results)}</div>
@@ -611,7 +611,7 @@ def generate_summary_html(validation_results: List[Dict[str, Any]], symbol: str)
                 <div class="stat-label">Average Score</div>
             </div>
         </div>
-        
+
         <div class="summary-grid">"""
 
     for result in sorted(validation_results, key=lambda x: x["overall_score"], reverse=True):
@@ -629,7 +629,7 @@ def generate_summary_html(validation_results: List[Dict[str, Any]], symbol: str)
                 <h3>{result["strategy_name"]}</h3>
                 <div class="score">{score:.1f}%</div>
                 <p><strong>{ready_text}</strong></p>
-                
+
                 <div class="metric">
                     <span class="metric-label">Total Return:</span>
                     <span class="metric-value">{total_return:.2f}%</span>
@@ -646,7 +646,7 @@ def generate_summary_html(validation_results: List[Dict[str, Any]], symbol: str)
                     <span class="metric-label">Robustness Rating:</span>
                     <span class="metric-value">{result["validation_results"].robustness_rating}</span>
                 </div>
-                
+
                 <div class="reports">"""
 
     # Add report links only if they exist

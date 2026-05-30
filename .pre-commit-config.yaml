@@ -1,0 +1,37 @@
+# Pre-commit hooks for tfactory.
+#   Install once:   pre-commit install
+#   Run manually:   pre-commit run --all-files
+#
+# On `git commit`: Ruff lints + formats (fast), then the fast test set runs.
+# Heavy tests (slow / integration / network) are NOT run here — they belong in pre-push / CI.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.15
+    hooks:
+      # Note: ruff-pre-commit already passes --force-exclude itself, so the
+      # pyproject `exclude` (incl. the user WIP) is honored automatically here.
+      - id: ruff
+        name: ruff lint (autofix)
+        args: [--fix]
+      - id: ruff-format
+        name: ruff format
+
+  - repo: local
+    hooks:
+      - id: pytest-fast
+        name: pytest fast suite (-m fast -n auto)
+        # Use the project venv's pytest directly so the hook works even when
+        # `git commit` runs without the venv activated.
+        entry: venv/bin/pytest -m fast -n auto -q -p no:cacheprovider
+        language: system
+        types: [python]
+        pass_filenames: false
+        # TEMPORARY: the untracked work-in-progress under tests/unit is auto-marked
+        # `fast` but currently fails. Remove these --ignore lines once that WIP is
+        # finished and its tests pass.
+        args:
+          - --ignore=tests/unit/test_phase2_permutation_generator.py
+          - --ignore=tests/unit/test_phase3_walk_forward_generator.py
+          - --ignore=tests/unit/test_phase4_wf_permutation_generator.py
+          - --ignore=tests/unit/test_phase5_position_sizing_generator.py
+          - --ignore=tests/unit/test_stage0_fixes.py

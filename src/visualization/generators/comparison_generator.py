@@ -665,17 +665,17 @@ class ComparisonReportGenerator(BaseGenerator):
                 <p>{context["subtitle"]}</p>
                 <p><strong>Strategies Compared:</strong> {context["strategy_count"]}</p>
             </div>
-            
+
             <div class="chart-container">
                 <h2>Performance Comparison</h2>
                 {context["performance_chart"]}
             </div>
-            
+
             <div class="chart-container">
                 <h2>Metrics Comparison</h2>
                 {context["metrics_chart"]}
             </div>
-            
+
             <div class="strategy-list">
                 <h2>Strategies Analyzed</h2>
                 {"".join([f'<div class="strategy-card"><strong>{s["name"]}</strong><br>Params: {s["params"]}</div>' for s in context["strategies"]])}
@@ -702,7 +702,7 @@ class ComparisonReportGenerator(BaseGenerator):
         <body>
             <h1>{context["title"]}</h1>
             <p>Detailed comparison analysis for {context["symbol"]}</p>
-            
+
             <h2>Strategy Performance Summary</h2>
             <table class="metrics-table">
                 <tr>
