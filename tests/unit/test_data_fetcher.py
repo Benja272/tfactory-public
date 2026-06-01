@@ -9,7 +9,9 @@ Statistical Focus:
 """
 
 import os
+import shutil
 import sys
+import tempfile
 from datetime import date, timedelta
 from unittest.mock import patch
 
@@ -28,18 +30,25 @@ class TestDataFetcher:
 
     def setup_method(self):
         """Set up test fixtures."""
+        # Isolated on-disk cache per test so cached parquet files never leak
+        # between tests or across runs (which would bypass the yfinance mocks).
+        self.cache_dir = tempfile.mkdtemp(prefix="tfactory_test_cache_")
         # Create a test config to avoid loading actual config file
         self.test_config = DataSourceConfig(
             equities_priority=["yahoo", "alphavantage"],
             crypto_priority=["yahoo", "ccxt"],
             discrepancy_threshold=0.001,
             cache_ttl_hours=1,
-            cache_dir="test_cache",
+            cache_dir=self.cache_dir,
         )
         self.fetcher = DataFetcher(config=self.test_config)
         self.test_symbol = "AAPL"
         self.start_date = date(2023, 1, 1)
         self.end_date = date(2023, 1, 31)
+
+    def teardown_method(self):
+        """Remove the per-test cache directory."""
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
 
     def test_historical_data_structure(self):
         """Test that historical data returns proper structure."""
@@ -212,17 +221,22 @@ class TestMultiSourceDataFetcher:
 
     def setup_method(self):
         """Set up test fixtures for multi-source testing."""
+        self.cache_dir = tempfile.mkdtemp(prefix="tfactory_test_cache_")
         self.test_config = DataSourceConfig(
             equities_priority=["yahoo", "alphavantage", "tiingo"],
             crypto_priority=["yahoo", "ccxt"],
             discrepancy_threshold=0.001,
             cache_ttl_hours=1,
-            cache_dir="test_cache",
+            cache_dir=self.cache_dir,
         )
         self.fetcher = DataFetcher(config=self.test_config)
         self.test_symbol = "AAPL"
         self.start_date = date(2023, 1, 1)
         self.end_date = date(2023, 1, 31)
+
+    def teardown_method(self):
+        """Remove the per-test cache directory."""
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
 
     def test_config_initialization(self):
         """Test DataSourceConfig initialization."""

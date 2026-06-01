@@ -12,9 +12,10 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Dict, Optional, Tuple
 
-import cupy as cp
 import numpy as np
 import scipy.stats as stats
+
+from .gpu_backend import CUPY_AVAILABLE, cp, gpu_device_available
 
 
 @dataclass
@@ -47,6 +48,8 @@ class GPUAcceleration:
 
     def __init__(self, random_state: Optional[int] = None):
         """Initialize GPU acceleration."""
+        if not CUPY_AVAILABLE:
+            raise ImportError("cupy is required for GPU acceleration but is not installed.")
         self.device = cp.cuda.Device()
         if random_state is not None:
             cp.random.seed(random_state)
@@ -93,7 +96,7 @@ class GPUAcceleration:
 
         return np.vstack(bootstrap_results)
 
-    def _gpu_statistic(self, gpu_sample: cp.ndarray, statistic_func: Callable) -> float:
+    def _gpu_statistic(self, gpu_sample: "cp.ndarray", statistic_func: Callable) -> float:
         """Compute statistic on GPU."""
         # Common statistics implemented on GPU
         if statistic_func.__name__ == "mean":
@@ -149,7 +152,10 @@ class ParallelBootstrapEngine:
         """Initialize parallel bootstrap engine."""
         self.config = config
         self.max_workers = config.max_workers or max(1, mp.cpu_count() - 1)
-        self.gpu_engine = GPUAcceleration(config.random_state) if config.use_gpu else None
+        # GPU engine only when requested AND a real CUDA device is present; otherwise
+        # None and all resampling runs on CPU (numpy).
+        use_gpu = config.use_gpu and gpu_device_available()
+        self.gpu_engine = GPUAcceleration(config.random_state) if use_gpu else None
 
         if config.random_state is not None:
             np.random.seed(config.random_state)
@@ -404,8 +410,12 @@ def auto_optimize_config(n_hypotheses: int, n_bootstrap: int, available_memory_g
     # Estimate memory requirements
     estimated_memory_gb = (n_hypotheses * n_bootstrap * 8) / (1024**3)
 
-    # Determine if GPU acceleration is beneficial
-    use_gpu = n_hypotheses * n_bootstrap > 10000 and estimated_memory_gb < available_memory_gb * 0.8
+    # Determine if GPU acceleration is beneficial (requires a real CUDA device)
+    use_gpu = (
+        gpu_device_available()
+        and n_hypotheses * n_bootstrap > 10000
+        and estimated_memory_gb < available_memory_gb * 0.8
+    )
 
     # Determine if parallel processing is beneficial
     use_parallel = n_hypotheses > 100

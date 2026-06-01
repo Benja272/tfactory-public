@@ -8,7 +8,6 @@ trading strategies, handling OHLC bar permutation and strategy re-optimization.
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-import cupy as cp
 import numpy as np
 
 from ..logger_instance import validation_logger
@@ -18,6 +17,7 @@ from .autocorr_detection import AutocorrelationDetector
 # Import simulation module components
 from .bootstrap_engine import BootstrapResult
 from .confidence_intervals import ConfidenceIntervals
+from .gpu_backend import cp, gpu_device_available
 from .statistical_tests import StatisticalTests
 
 
@@ -80,26 +80,21 @@ class MonteCarloEngine:
             confidence_level: Default confidence level for intervals
             random_state: Random seed for reproducibility
         """
-        self.use_gpu = use_gpu
         self.autocorr_threshold = autocorr_threshold
         self.confidence_level = confidence_level
         self.random_state = random_state
 
-        # Initialize GPU if available
-        if self.use_gpu and cp is not None:
-            try:
-                self.device = cp.cuda.Device()
-                self.gpu_available = True
-            except Exception:
-                self.gpu_available = False
-                self.use_gpu = False
-        else:
-            self.gpu_available = False
+        # Resolve the actual compute device: GPU only if requested AND cupy + a real
+        # CUDA device are present. Otherwise everything runs on CPU (numpy).
+        self.gpu_available = use_gpu and gpu_device_available()
+        self.use_gpu = self.gpu_available
+        if self.gpu_available:
+            self.device = cp.cuda.Device()
 
         # Set random seeds
         if random_state is not None:
             np.random.seed(random_state)
-            if self.gpu_available and cp is not None:
+            if self.gpu_available:
                 cp.random.seed(random_state)
 
         # Initialize components from simulation module
@@ -119,7 +114,7 @@ class MonteCarloEngine:
             True if GPU should be used, False otherwise
         """
         # GPU is now efficient for batch operations with the new architecture
-        return self.gpu_available and cp is not None and n_permutations >= 100 and data_size >= 100
+        return self.gpu_available and n_permutations >= 100 and data_size >= 100
 
     def generate_permutation_batch(
         self,
@@ -152,7 +147,7 @@ class MonteCarloEngine:
         """
         if seed is not None:
             np.random.seed(seed)
-            if self.gpu_available and cp is not None:
+            if self.gpu_available:
                 cp.random.seed(seed)
 
         # Step 1: Calculate relative movements once (MAJOR OPTIMIZATION!)
@@ -185,7 +180,7 @@ class MonteCarloEngine:
 
     def _generate_random_permutation_indices(self, n_movements: int, n_permutations: int, use_gpu: bool) -> np.ndarray:
         """Generate random permutation indices for all permutations at once."""
-        if use_gpu and cp is not None:
+        if use_gpu:
             # GPU: Generate all permutations simultaneously
             indices = cp.random.rand(n_permutations, n_movements).argsort(axis=1)
             return cp.asnumpy(indices)
@@ -204,7 +199,7 @@ class MonteCarloEngine:
         indices = np.zeros((n_permutations, n_movements), dtype=int)
 
         for perm_i in range(n_permutations):
-            if use_gpu and cp is not None:
+            if use_gpu:
                 block_order = cp.random.permutation(n_blocks)
                 block_order = cp.asnumpy(block_order)
             else:
@@ -242,7 +237,7 @@ class MonteCarloEngine:
         original_bars = log_data.data[log_data._OHLC_COLS].values
 
         # Move to GPU if beneficial
-        if use_gpu and cp is not None:
+        if use_gpu:
             original_bars = cp.asarray(original_bars)
             movements_gpu = {k: cp.asarray(v) for k, v in movements.items()}
             all_indices_gpu = cp.asarray(all_indices)
@@ -261,7 +256,7 @@ class MonteCarloEngine:
             # Vectorized reconstruction for this batch
             for i, perm_indices in enumerate(batch_indices):
                 # Create new bars array
-                if use_gpu and cp is not None:
+                if use_gpu:
                     new_bars = original_bars.copy()
                 else:
                     new_bars = original_bars.copy()
@@ -281,7 +276,7 @@ class MonteCarloEngine:
                         new_bars[bar_idx, 3] = new_bars[bar_idx, 0] + movements_gpu["close"][perm_movement_idx]  # Close
 
                 # Convert back to CPU if needed
-                if use_gpu and cp is not None:
+                if use_gpu:
                     new_bars = cp.asnumpy(new_bars)
 
                 # Create new DataFrame with permuted data

@@ -9,14 +9,12 @@ and best vs rest comparisons.
 import re
 from dataclasses import dataclass
 from itertools import combinations
-from typing import List, Optional, Union
+from typing import List, Optional
 
-import cupy as cp
 import numpy as np
 import scipy.stats as stats
 
-# Type alias for arrays that can be on CPU or GPU
-ArrayLike = Union[np.ndarray, cp.ndarray]
+from .gpu_backend import ArrayLike, cp, gpu_device_available
 
 
 @dataclass
@@ -317,11 +315,12 @@ class BootstrapNullGenerator:
             use_gpu: Whether to use GPU acceleration
         """
         self.random_state = random_state
-        self.use_gpu = use_gpu
+        # GPU only if requested AND a real CUDA device is present; otherwise CPU (numpy).
+        self.use_gpu = use_gpu and gpu_device_available()
 
         if random_state is not None:
             np.random.seed(random_state)
-            if use_gpu:
+            if self.use_gpu:
                 cp.random.seed(random_state)
 
     def _to_device(self, array: np.ndarray) -> ArrayLike:

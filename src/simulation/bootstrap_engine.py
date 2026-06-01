@@ -7,17 +7,14 @@ based on autocorrelation analysis, SciPy integration, and selective GPU accelera
 
 import warnings
 from dataclasses import dataclass
-from typing import Callable, Optional, Tuple, Union
+from typing import Callable, Optional, Tuple
 
-import cupy as cp
 import numpy as np
 
 from .autocorr_detection import AutocorrelationDetector
 from .confidence_intervals import ConfidenceIntervals
+from .gpu_backend import ArrayLike, cp, gpu_device_available
 from .statistical_tests import StatisticalTests
-
-# Type alias for arrays that can be on CPU or GPU
-ArrayLike = Union[np.ndarray, cp.ndarray]
 
 
 @dataclass
@@ -82,22 +79,17 @@ class BootstrapEngine:
             random_state: Random seed for reproducibility
             financial_mode: Whether to use financial-specific bootstrap methods
         """
-        self.use_gpu = use_gpu
         self.autocorr_threshold = autocorr_threshold
         self.confidence_level = confidence_level
         self.random_state = random_state
         self.financial_mode = financial_mode
 
-        # Initialize GPU if available
-        if self.use_gpu:
-            try:
-                self.device = cp.cuda.Device()
-                self.gpu_available = True
-            except Exception:
-                self.gpu_available = False
-                self.use_gpu = False
-        else:
-            self.gpu_available = False
+        # Resolve the actual compute device: GPU only if requested AND cupy + a real
+        # CUDA device are present. Otherwise everything runs on CPU (numpy).
+        self.gpu_available = use_gpu and gpu_device_available()
+        self.use_gpu = self.gpu_available
+        if self.gpu_available:
+            self.device = cp.cuda.Device()
 
         # Set random seeds
         if random_state is not None:
