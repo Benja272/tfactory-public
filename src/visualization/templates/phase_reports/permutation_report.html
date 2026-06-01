@@ -1,0 +1,432 @@
+{% extends "base.html" %}
+
+{% block extra_css %}
+<style>
+    /* Phase 2 Permutation Report Styles */
+    .phase-header {
+        background: linear-gradient(135deg, #9C27B0 0%, #E040FB 100%);
+        color: white;
+        padding: 30px;
+        border-radius: 10px;
+        margin-bottom: 30px;
+        text-align: center;
+    }
+
+    .phase-badge {
+        background: rgba(255, 255, 255, 0.2);
+        padding: 5px 15px;
+        border-radius: 20px;
+        font-size: 0.9em;
+        margin-bottom: 10px;
+        display: inline-block;
+    }
+
+    .verdict-banner {
+        padding: 25px 30px;
+        border-radius: 10px;
+        margin-bottom: 30px;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+    }
+
+    .verdict-banner.positive {
+        background: linear-gradient(135deg, #e8f5e9 0%, #c8e6c9 100%);
+        border-left: 6px solid #28a745;
+    }
+
+    .verdict-banner.negative {
+        background: linear-gradient(135deg, #fce4ec 0%, #f8bbd0 100%);
+        border-left: 6px solid #dc3545;
+    }
+
+    .verdict-icon {
+        font-size: 3em;
+        flex-shrink: 0;
+    }
+
+    .verdict-text h2 {
+        margin: 0 0 8px 0;
+        font-size: 1.5em;
+    }
+
+    .verdict-text p {
+        margin: 0;
+        color: #444;
+        line-height: 1.5;
+    }
+
+    .permutation-overview {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 20px;
+        margin-bottom: 30px;
+    }
+
+    .perm-stat-card {
+        background: white;
+        padding: 20px;
+        border-radius: 8px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        text-align: center;
+        transition: transform 0.2s ease;
+    }
+
+    .perm-stat-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    }
+
+    .perm-stat-number {
+        font-size: 2.2em;
+        font-weight: bold;
+        margin-bottom: 8px;
+        color: #9C27B0;
+    }
+
+    .perm-stat-label {
+        color: #666;
+        font-size: 0.85em;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+    }
+
+    .positive { color: #28a745; }
+    .negative { color: #dc3545; }
+    .neutral  { color: #ffc107; }
+
+    .section-card {
+        background: white;
+        border-radius: 10px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        margin-bottom: 30px;
+        overflow: hidden;
+    }
+
+    .section-header {
+        background: #f8f9fa;
+        padding: 18px 24px;
+        border-bottom: 1px solid #e9ecef;
+    }
+
+    .section-header h2 {
+        margin: 0 0 4px 0;
+        font-size: 1.2em;
+        font-weight: 600;
+        color: #333;
+    }
+
+    .section-header p {
+        margin: 0;
+        color: #666;
+        font-size: 0.9em;
+    }
+
+    .section-body {
+        padding: 20px 24px;
+    }
+
+    .chart-content {
+        padding: 20px;
+    }
+
+    .metrics-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 16px;
+    }
+
+    .metric-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 12px 0;
+        border-bottom: 1px solid #f0f0f0;
+    }
+
+    .metric-item:last-child {
+        border-bottom: none;
+    }
+
+    .metric-name {
+        font-weight: 600;
+        color: #333;
+    }
+
+    .metric-value {
+        font-family: 'Courier New', monospace;
+        background: #f8f9fa;
+        padding: 4px 10px;
+        border-radius: 4px;
+        color: #9C27B0;
+        font-weight: bold;
+    }
+
+    .effect-size-badge {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 12px;
+        font-size: 0.85em;
+        font-weight: bold;
+        text-transform: uppercase;
+    }
+
+    .effect-LARGE  { background: #d4edda; color: #155724; }
+    .effect-MEDIUM { background: #cce5ff; color: #004085; }
+    .effect-SMALL  { background: #fff3cd; color: #856404; }
+    .effect-NEGLIGIBLE { background: #f8d7da; color: #721c24; }
+
+    .ci-display {
+        font-family: 'Courier New', monospace;
+        font-size: 1.1em;
+        background: #f0f4f8;
+        padding: 10px 16px;
+        border-radius: 6px;
+        display: inline-block;
+        margin: 8px 0;
+    }
+
+    .power-assessment-badge {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 12px;
+        font-size: 0.85em;
+        font-weight: bold;
+        text-transform: uppercase;
+    }
+
+    .power-ADEQUATE  { background: #d4edda; color: #155724; }
+    .power-MODERATE  { background: #fff3cd; color: #856404; }
+    .power-LOW       { background: #f8d7da; color: #721c24; }
+
+    .method-tag {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 4px;
+        background: #ede7f6;
+        color: #4a148c;
+        font-size: 0.85em;
+        font-family: 'Courier New', monospace;
+    }
+
+    .next-phase-note {
+        background: #f3e5f5;
+        color: #4a148c;
+        padding: 20px;
+        border-radius: 8px;
+        text-align: center;
+        border-left: 4px solid #9C27B0;
+        margin: 20px 0;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<!-- Phase Header -->
+<div class="phase-header">
+    <div class="phase-badge">Phase {{ phase_number }} of 5</div>
+    <h1>{{ title }}</h1>
+    <p>{{ strategy_info.description or 'Statistical significance test for in-sample optimization results' }}</p>
+</div>
+
+<!-- Significance Verdict Banner -->
+{% if significance_verdict %}
+<div class="verdict-banner {{ significance_verdict.verdict_class }}">
+    <div class="verdict-icon">
+        {{ '✅' if significance_verdict.verdict == 'PASS' else '❌' }}
+    </div>
+    <div class="verdict-text">
+        <h2>
+            Phase 2 {{ significance_verdict.verdict }}:
+            {{ significance_verdict.verdict_label }}
+        </h2>
+        <p>{{ significance_verdict.interpretation }}</p>
+    </div>
+</div>
+{% endif %}
+
+<!-- Overview Stats -->
+<div class="permutation-overview">
+    <div class="perm-stat-card">
+        <div class="perm-stat-number {{ 'positive' if permutation_summary.is_significant else 'negative' }}">
+            {{ '✅ SIGNIFICANT' if permutation_summary.is_significant else '❌ NOT SIGNIFICANT' }}
+        </div>
+        <div class="perm-stat-label">Statistical Significance (α = {{ significance_verdict.alpha }})</div>
+    </div>
+
+    <div class="perm-stat-card">
+        <div class="perm-stat-number {{ 'positive' if permutation_summary.p_value < 0.05 else 'negative' }}">
+            {{ permutation_summary.p_value_display }}
+        </div>
+        <div class="perm-stat-label">P-Value</div>
+    </div>
+
+    <div class="perm-stat-card">
+        <div class="perm-stat-number neutral">
+            {{ permutation_summary.test_statistic_display }}
+        </div>
+        <div class="perm-stat-label">Observed Test Statistic</div>
+    </div>
+
+    <div class="perm-stat-card">
+        <div class="perm-stat-number neutral">
+            {{ permutation_summary.n_samples }}
+        </div>
+        <div class="perm-stat-label">Permutation Samples</div>
+    </div>
+
+    <div class="perm-stat-card">
+        <div class="perm-stat-number">
+            {{ permutation_summary.effect_size_display }}
+        </div>
+        <div class="perm-stat-label">Effect Size (Cohen's d)</div>
+    </div>
+</div>
+
+<!-- Null Distribution Chart -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Permutation Null Distribution</h2>
+        <p>
+            Distribution of optimization metric across {{ permutation_summary.n_samples }}
+            permuted (pattern-broken) datasets. The green/red line marks the observed in-sample performance.
+        </p>
+    </div>
+    <div class="chart-content">
+        {{ null_distribution_chart | safe }}
+    </div>
+</div>
+
+<!-- Statistical Details -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Statistical Test Details</h2>
+        <p>Detailed metrics from the permutation test</p>
+    </div>
+    <div class="section-body">
+        <div class="metric-item">
+            <div class="metric-name">Observed Test Statistic</div>
+            <div class="metric-value">{{ permutation_summary.test_statistic_display }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">P-Value (conservative)</div>
+            <div class="metric-value {{ 'positive' if permutation_summary.p_value < 0.05 else 'negative' }}">
+                {{ permutation_summary.p_value_display }}
+            </div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Null Distribution 95% CI</div>
+            <div class="metric-value">
+                [{{ permutation_summary.ci_lower_display }}, {{ permutation_summary.ci_upper_display }}]
+            </div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">CI Width</div>
+            <div class="metric-value">{{ confidence_interval_display.width }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Number of Permutations</div>
+            <div class="metric-value">{{ permutation_summary.n_samples }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Test Method</div>
+            <div><span class="method-tag">{{ permutation_summary.method }}</span></div>
+        </div>
+    </div>
+</div>
+
+<!-- Effect Size Analysis -->
+{% if effect_size_analysis %}
+<div class="section-card">
+    <div class="section-header">
+        <h2>Effect Size Analysis (Cohen's d)</h2>
+        <p>Practical significance of the observed performance difference from the null</p>
+    </div>
+    <div class="section-body">
+        <div class="metric-item">
+            <div class="metric-name">Cohen's d</div>
+            <div class="metric-value">{{ "%.4f" | format(effect_size_analysis.cohens_d) }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Effect Size Magnitude</div>
+            <div>
+                <span class="effect-size-badge effect-{{ effect_size_analysis.effect_size_magnitude }}">
+                    {{ effect_size_analysis.effect_size_magnitude }}
+                </span>
+            </div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Practical Significance</div>
+            <div class="metric-value {{ 'positive' if effect_size_analysis.practical_significance else 'negative' }}">
+                {{ 'Yes' if effect_size_analysis.practical_significance else 'No' }}
+            </div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Effect Size 95% CI</div>
+            <div class="metric-value">
+                [{{ "%.4f" | format(effect_size_analysis.effect_size_ci_lower) }},
+                {{ "%.4f" | format(effect_size_analysis.effect_size_ci_upper) }}]
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<!-- Statistical Power Analysis -->
+{% if power_analysis %}
+<div class="section-card">
+    <div class="section-header">
+        <h2>Statistical Power Analysis</h2>
+        <p>Probability of detecting a true effect given the current sample size and effect magnitude</p>
+    </div>
+    <div class="section-body">
+        <div class="metric-item">
+            <div class="metric-name">Estimated Power</div>
+            <div class="metric-value">{{ "%.1f%%" | format(power_analysis.estimated_power * 100) }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Power Assessment</div>
+            <div>
+                <span class="power-assessment-badge power-{{ power_analysis.power_assessment }}">
+                    {{ power_analysis.power_assessment }}
+                </span>
+            </div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">N for 80% Power</div>
+            <div class="metric-value">{{ power_analysis.n_for_power_80 }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">N for 90% Power</div>
+            <div class="metric-value">{{ power_analysis.n_for_power_90 }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">N for 95% Power</div>
+            <div class="metric-value">{{ power_analysis.n_for_power_95 }}</div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<!-- Navigation Note -->
+<div class="next-phase-note">
+    <strong>What's Next?</strong><br>
+    {% if significance_verdict.verdict == 'PASS' %}
+    Phase 2 passed. The strategy proceeds to Phase 3 (Walk-Forward Testing) for out-of-sample validation.
+    {% else %}
+    Phase 2 failed. The strategy shows signs of in-sample overfitting. Consider revising the parameter
+    space or strategy logic before re-running the full validation pipeline.
+    {% endif %}
+    <br><small>Return to the progressive validation report to monitor overall progress.</small>
+</div>
+
+<div style="margin-top: 30px; text-align: center; color: #666; font-size: 0.9em;">
+    <p>Phase 2 Permutation Report generated: {{ generated_at.strftime('%Y-%m-%d %H:%M:%S') }}</p>
+    <p>
+        <strong>Strategy:</strong> {{ strategy_info.name or 'Unknown' }}
+        | <strong>Method:</strong> {{ permutation_summary.method_display }}
+        | <strong>Permutations:</strong> {{ permutation_summary.n_samples }}
+    </p>
+</div>
+{% endblock %}

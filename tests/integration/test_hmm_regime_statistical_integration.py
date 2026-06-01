@@ -34,7 +34,7 @@ from src.analysis.statistical_validation import RegimeValidator
 from src.core.backtest import Backtester
 from src.core.metrics import calculate_performance_metrics
 from src.core.strategies import MovingAverageCrossStrategy, Strategy
-from src.preprocessing import OHLCData, compute_log_returns, create_ohlc_data
+from src.preprocessing import MetricType, OHLCData, compute_log_returns, create_ohlc_data
 
 
 def generate_synthetic_regime_data(
@@ -431,6 +431,10 @@ class TestHMMRegimeStatisticalIntegration:
 
                 return signals.ffill().fillna(0)
 
+            def generate_holding_signals(self, data):
+                """Delegate to generate_signals — this strategy uses event-based signals."""
+                return self.generate_signals(data).to_frame(name="signal")
+
         # Test strategy
         strategy = TestRegimeAwareStrategy({"allowed_regimes": ["bullish", "neutral"]})
 
@@ -502,24 +506,29 @@ class TestHMMRegimeStatisticalIntegration:
         # Run backtest
         backtester = Backtester(initial_capital=10000, estimated_trade_size_pct=0.1, slippage=0.001, commission=0.001)
 
-        backtest_results = backtester.run_backtest(signals, log_returns)
+        backtest_results_list = backtester.run_backtest(signals, log_returns)
+        backtest_result = backtest_results_list[0]
 
-        # Test backtest results structure (BacktestResult object)
-        assert hasattr(backtest_results, "trade_returns"), "Should have trade_returns attribute"
-        assert hasattr(backtest_results, "trades"), "Should have trades attribute"
-        assert hasattr(backtest_results, "num_trades"), "Should have num_trades attribute"
+        # Extract detailed trade analysis (trade_returns lives on DetailedTradeAnalysis, not BacktestResult)
+        detailed = backtester.extract_trades([0])[0]
+
+        # Test backtest results structure
+        assert hasattr(backtest_result, "total_return"), "Should have total_return attribute"
+        assert hasattr(detailed, "trade_returns"), "DetailedTradeAnalysis should have trade_returns attribute"
+        assert hasattr(detailed, "trades"), "Should have trades attribute"
+        assert hasattr(detailed, "num_trades"), "Should have num_trades attribute"
 
         # Test statistical properties of returns
-        if backtest_results.trade_returns is not None and len(backtest_results.trade_returns) > 0:
-            trade_returns = np.array(backtest_results.trade_returns)
+        if detailed.trade_returns is not None and len(detailed.trade_returns) > 0:
+            trade_returns = np.array(detailed.trade_returns)
 
             # Basic statistical tests
             assert np.all(np.isfinite(trade_returns)), "All trade returns should be finite"
-            assert len(trade_returns) == backtest_results.num_trades, "Trade returns should match number of trades"
+            assert len(trade_returns) == detailed.num_trades, "Trade returns should match number of trades"
 
             # Calculate performance metrics
             if len(trade_returns) > 0:
-                performance = calculate_performance_metrics(trade_returns, "total_return", "log")
+                performance = calculate_performance_metrics(trade_returns, MetricType.TOTAL_RETURN)
                 assert np.isfinite(performance), "Performance metric should be finite"
 
                 # Test that performance is reasonable
@@ -528,7 +537,7 @@ class TestHMMRegimeStatisticalIntegration:
         # Test regime-based performance analysis would work
         assert len(signals) == len(ohlc_data.data), "Signals should match data length"
 
-        print(f"✅ Performance analysis completed with {backtest_results.num_trades} trades")
+        print(f"✅ Performance analysis completed with {detailed.num_trades} trades")
 
     def test_cross_module_integration_no_leakage(self):
         """Test cross-module integration without information leakage."""

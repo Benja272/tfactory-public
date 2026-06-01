@@ -414,7 +414,12 @@ class ValidationOrchestrator:
                 **layer_configs,
             )
         else:
-            all_results = self.run_layers(layer_numbers, **layer_configs)
+            all_results = self._run_layers_non_interactive(
+                layer_numbers,
+                progressive_reporting=progressive_reporting,
+                progressive_report_path=progressive_report_path,
+                **layer_configs,
+            )
 
         # Build comprehensive results object using the correct structure
         comprehensive_result = ComprehensiveResults(
@@ -580,6 +585,109 @@ class ValidationOrchestrator:
                         print("   Please enter 'y' (yes) or 'n' (no)")
 
         print(f"\n🎉 Interactive validation completed! Executed {len(results)} layers")
+
+        # Finalize progressive report if enabled
+        if progressive_generator:
+            try:
+                final_report_path = progressive_generator.finalize_progressive_report()
+                print(f"📊 Progressive report finalized: {final_report_path}")
+            except Exception as e:
+                print(f"⚠️  Failed to finalize progressive report: {e}")
+
+        return results
+
+    def _run_layers_non_interactive(
+        self,
+        layer_numbers: List[int],
+        progressive_reporting: bool = False,
+        progressive_report_path: Optional[str] = None,
+        **layer_configs,
+    ) -> Dict[int, Any]:
+        """
+        Execute layers back-to-back without confirmation prompts, while still
+        driving progressive HTML reporting when enabled.
+
+        Mirrors the progressive lifecycle of _run_layers_interactive (RUNNING
+        state, result update, detailed-report linking, finalize) but never blocks
+        on input(). Layer errors are marked FAILED and re-raised so they surface
+        loudly instead of being swallowed.
+
+        Args:
+            layer_numbers: List of layer numbers to execute
+            progressive_reporting: Enable progressive HTML report generation
+            progressive_report_path: Path for progressive report (auto-generated if None)
+            **layer_configs: Layer-specific configuration overrides
+
+        Returns:
+            Dictionary mapping layer numbers to their results
+        """
+        results: Dict[int, Any] = {}
+
+        print("⚙️  Non-interactive validation mode: running all layers back-to-back")
+
+        # Initialize progressive reporting if enabled
+        progressive_generator = None
+        if progressive_reporting:
+            progressive_generator = ProgressiveValidationGenerator()
+
+            strategy_info = {
+                "name": self.strategy_class.__name__ if self.strategy_class else "Strategy",
+                "description": f"Validation for {self.data.symbol}",
+                "symbol": self.data.symbol,
+                "data_rows": len(self.data.data),
+                "parameters": getattr(self, "best_params", {}),
+            }
+
+            if not progressive_report_path:
+                report_filename = f"{strategy_info['symbol']}_progressive_validation.html"
+                report_path = Path("reports") / report_filename
+            else:
+                report_path = Path(progressive_report_path)
+
+            progressive_generator.initialize_progressive_report(
+                output_path=report_path,
+                strategy_info=strategy_info,
+                layer_numbers=layer_numbers,
+                title=f"{strategy_info['name']} Progressive Validation",
+            )
+            print(f"📊 Progressive report initialized: {report_path}")
+
+        for layer_number in sorted(layer_numbers):
+            if layer_number not in range(1, 7):
+                raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
+
+            layer_config_key = f"layer_{layer_number}"
+            layer_config_params = layer_configs.get(layer_config_key, {})
+
+            # Mark layer as running
+            if progressive_generator:
+                progressive_generator.update_layer_state(layer_number, LayerState.RUNNING)
+
+            try:
+                result = self.run_layer(layer_number, **layer_config_params)
+                results[layer_number] = result
+
+                if progressive_generator:
+                    progressive_generator.update_layer_result(layer_number, result)
+
+                    # Link to detailed phase report if available
+                    detailed_path = getattr(result, "detailed_report_path", None)
+                    if detailed_path:
+                        layer_info = progressive_generator.layers[layer_number]
+                        layer_info.set_detailed_report(detailed_path)
+
+            except Exception as e:
+                print(f"❌ Layer {layer_number} failed with error: {e}")
+                if progressive_generator:
+                    progressive_generator.update_layer_state(layer_number, LayerState.FAILED, str(e))
+                    try:
+                        progressive_generator.finalize_progressive_report()
+                    except Exception as finalize_error:
+                        print(f"⚠️  Failed to finalize progressive report: {finalize_error}")
+                # Do not swallow — surface the error loudly
+                raise
+
+        print(f"All requested layers completed: {list(results.keys())}")
 
         # Finalize progressive report if enabled
         if progressive_generator:

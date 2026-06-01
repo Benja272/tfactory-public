@@ -103,9 +103,6 @@ class WalkForwardLayer(BaseValidationLayer):
             oos_start = current_pos
             oos_end = min(current_pos + config.step_size, n_data)
 
-            # Split data
-            oos_data = data_df.iloc[oos_start:oos_end].copy()
-
             print(f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]")
 
             # STEP 1: Optimize parameters on training data (CACHE THIS)
@@ -129,10 +126,17 @@ class WalkForwardLayer(BaseValidationLayer):
                 "optimization_result": optimization_result,
             }
 
+            # Resolve direction flags: config overrides take precedence over strategy attributes
+            oos_strategy_for_flags = context.strategy_class(best_params)
+            al = config.allow_long if config.allow_long is not None else oos_strategy_for_flags.ALLOW_LONG
+            ash = config.allow_short if config.allow_short is not None else oos_strategy_for_flags.ALLOW_SHORT
+
             # STEP 2: Run train backtest and extract trades for position sizing cache
             train_signals = optimization_result.best_signals
             train_log_returns = train_ohlc.compute_log_returns()
-            train_backtest_list = context.backtester_insample.run_backtest(train_signals, train_log_returns)
+            train_backtest_list = context.backtester_insample.run_backtest(
+                train_signals, train_log_returns, allow_long=al, allow_short=ash
+            )
             train_backtest = train_backtest_list[0]
             train_detailed = context.backtester_insample.extract_trades([0])[0]
 
@@ -153,35 +157,52 @@ class WalkForwardLayer(BaseValidationLayer):
             signals_key = (period_idx, "train", str(best_params))
             memory_cache["_signals_cache"][signals_key] = train_signals
 
-            # STEP 3: Test on OOS data (CACHE THIS)
-            oos_strategy = context.strategy_class(best_params)
-            oos_signals = oos_strategy.generate_signals(oos_data)
-            # Create OHLCData object from OOS slice to properly compute log returns
+            # STEP 3: Test on OOS data with indicator warm-up (CACHE THIS)
+            # Convert-then-slice: run resolve_positions over warm + OOS range, clip to OOS.
+            # This feeds the strategy pre-OOS history so indicators are warm at oos_start
+            # without any pre-OOS bar contributing to P&L (positions align with oos_log_returns).
+            warmup = min(oos_start, config.warmup_bars)
+            warm_slice = oos_data_full.slice_by_index(oos_start - warmup, oos_end)
+            oos_strat = context.strategy_class(best_params)
+            warm_pos = oos_strat.resolve_positions(warm_slice.data, al, ash)
+            oos_pos = warm_pos.iloc[warmup:]
+            assert len(oos_pos) == oos_end - oos_start, (
+                f"Alignment guardrail failed: len(oos_pos)={len(oos_pos)}, expected {oos_end - oos_start}"
+            )
+
             oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
             oos_log_returns = oos_ohlc.compute_log_returns()
-            oos_backtest = context.backtester_oos.run_backtest(oos_signals, oos_log_returns)[0]
+            oos_backtest = context.backtester_oos.run_backtest(oos_pos, oos_log_returns, signals_are_events=False)[0]
             oos_detailed = context.backtester_oos.extract_trades([0])[0]
 
-            # Calculate OOS performance
-            if oos_detailed.num_trades > 0:
+            # Min-trades filter: mark period as not validatable if insufficient trades
+            if oos_detailed.num_trades >= config.min_trades_per_oos_period:
                 trade_returns = oos_detailed.trade_returns
                 oos_performance = calculate_performance_metrics(trade_returns, config.metric, "log")
+                validatable = True
             else:
-                warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
+                if oos_detailed.num_trades == 0:
+                    warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
+                validation_logger.log_operation(
+                    f"OOS period {period_idx + 1} not validatable",
+                    f"{oos_detailed.num_trades} trades < min {config.min_trades_per_oos_period}",
+                )
                 oos_performance = np.nan
+                validatable = False
 
             # CACHE: Store OOS results
             cache_key = (period_idx, "oos", str(best_params))
             memory_cache["_backtest_cache"][cache_key] = oos_backtest
 
-            # CACHE: Store OOS trade returns for wf_permutation and position_sizing layers
-            if oos_detailed.num_trades > 0:
+            # CACHE: Store OOS trade returns for wf_permutation and position_sizing layers.
+            # Non-validatable periods store [] so downstream layers (4, 5) naturally skip them.
+            if validatable and oos_detailed.num_trades > 0:
                 memory_cache["_oos_trade_returns_cache"][period_idx] = list(oos_detailed.trade_returns)
             else:
                 memory_cache["_oos_trade_returns_cache"][period_idx] = []
 
             signals_key = (period_idx, "oos", str(best_params))
-            memory_cache["_signals_cache"][signals_key] = oos_signals
+            memory_cache["_signals_cache"][signals_key] = oos_pos
 
             # Store results
             oos_results.append(
@@ -196,6 +217,7 @@ class WalkForwardLayer(BaseValidationLayer):
                     best_params=best_params,
                     oos_performance=oos_performance,
                     train_performance=train_performance,
+                    validatable=validatable,
                 )
             )
 
@@ -210,16 +232,31 @@ class WalkForwardLayer(BaseValidationLayer):
         oos_performances = [r.oos_performance for r in oos_results]
         valid_performances = [x for x in oos_performances if np.isfinite(x)]
 
-        summary_stats = WalkForwardSummaryStats(
-            mean_oos_performance=float(np.mean(valid_performances)) if valid_performances else np.nan,
-            std_oos_performance=float(np.std(valid_performances)) if len(valid_performances) > 1 else np.nan,
-            min_oos_performance=float(np.min(valid_performances)) if valid_performances else np.nan,
-            max_oos_performance=float(np.max(valid_performances)) if valid_performances else np.nan,
-            positive_periods=sum(1 for x in valid_performances if x > 0),
-            total_periods=len(oos_results),
-            valid_periods=len(valid_performances),
-            nan_periods=len(oos_performances) - len(valid_performances),
-        )
+        # Handle the degenerate case where the loop never ran (no periods at all)
+        total_periods = len(oos_results)
+        if total_periods == 0:
+            # Satisfy the total_periods > 0 invariant of WalkForwardSummaryStats
+            summary_stats = WalkForwardSummaryStats(
+                mean_oos_performance=np.nan,
+                std_oos_performance=np.nan,
+                min_oos_performance=np.nan,
+                max_oos_performance=np.nan,
+                positive_periods=0,
+                total_periods=1,
+                valid_periods=0,
+                nan_periods=1,
+            )
+        else:
+            summary_stats = WalkForwardSummaryStats(
+                mean_oos_performance=float(np.mean(valid_performances)) if valid_performances else np.nan,
+                std_oos_performance=float(np.std(valid_performances)) if len(valid_performances) > 1 else np.nan,
+                min_oos_performance=float(np.min(valid_performances)) if valid_performances else np.nan,
+                max_oos_performance=float(np.max(valid_performances)) if valid_performances else np.nan,
+                positive_periods=sum(1 for x in valid_performances if x > 0),
+                total_periods=total_periods,
+                valid_periods=len(valid_performances),
+                nan_periods=len(oos_performances) - len(valid_performances),
+            )
 
         # Statistical tests
         consistency_test = None
@@ -272,8 +309,11 @@ class WalkForwardLayer(BaseValidationLayer):
         )
 
         # Overall recommendation
-        consistency_significant = consistency_test.is_significant if consistency_test else False
-        recommendation = "PASS" if consistency_significant else "FAIL"
+        if not valid_performances:
+            recommendation = "NOT_VALIDATABLE"
+        else:
+            consistency_significant = consistency_test.is_significant if consistency_test else False
+            recommendation = "PASS" if consistency_significant else "FAIL"
 
         print(f"Walk-forward test complete: {len(oos_results)} periods, {len(valid_performances)} valid")
         print(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
@@ -293,7 +333,7 @@ class WalkForwardLayer(BaseValidationLayer):
         if context.enable_phase_reports and context.output_dir:
             validation_logger.log_operation("Generating Phase 3 report...")
             try:
-                report_path = self._generate_phase_report(context, result)
+                report_path = self._generate_phase_report(context, result, config)
                 if report_path:
                     validation_logger.log_operation(f"Phase 3 report generated: {report_path}")
                     result.detailed_report_path = str(report_path)
@@ -305,13 +345,20 @@ class WalkForwardLayer(BaseValidationLayer):
 
         return result
 
-    def _generate_phase_report(self, context: LayerExecutionContext, wf_results: WalkForwardResults) -> Optional[Path]:
+    def _generate_phase_report(
+        self,
+        context: LayerExecutionContext,
+        wf_results: WalkForwardResults,
+        config: WalkForwardLayerConfig,
+    ) -> Optional[Path]:
         """
         Generate detailed Phase 3 walk-forward report.
 
         Args:
             context: Execution context with strategy info and output directory
             wf_results: Walk-forward results to render
+            config: Layer config whose allow_long/allow_short overrides take precedence
+                    over strategy class flags (mirrors the resolution in the loop).
 
         Returns:
             Path to generated report or None if failed
@@ -323,12 +370,27 @@ class WalkForwardLayer(BaseValidationLayer):
 
             report_generator = WalkForwardReportGenerator()
 
+            # Obtain direction flags and signal legend from the strategy class.
+            # Use best params from the last walk-forward period, or {} if no periods ran.
+            _last_params = wf_results.parameter_stability[-1] if wf_results.parameter_stability else {}
+            _strat_instance = context.strategy_class(_last_params)
+            # Resolve allow_long / allow_short the same way the loop does so the report
+            # reflects config overrides, not just the class-level defaults.
+            resolved_allow_long = (
+                config.allow_long if config.allow_long is not None else context.strategy_class.ALLOW_LONG
+            )
+            resolved_allow_short = (
+                config.allow_short if config.allow_short is not None else context.strategy_class.ALLOW_SHORT
+            )
             strategy_info = {
                 "name": context.strategy_name or "Unknown Strategy",
                 "description": (
                     f"Phase 3 walk-forward testing ({wf_results.n_periods} periods, {wf_results.window_type} window)"
                 ),
-                "parameters": wf_results.parameter_stability[-1] if wf_results.parameter_stability else {},
+                "parameters": _last_params,
+                "signal_legend": _strat_instance.signal_legend(),
+                "allow_long": resolved_allow_long,
+                "allow_short": resolved_allow_short,
             }
 
             strategy_safe_name = strategy_info["name"].replace(" ", "_").lower()

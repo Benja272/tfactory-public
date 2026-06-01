@@ -225,14 +225,20 @@ class WFPermutationLayer(BaseValidationLayer):
                     permuted_df = permuted_datasets[0].to_price_space().data
 
                     # Test strategy on permuted OOS data using cached optimal parameters (PERFORMANCE GAIN!)
+                    # Resolve positions using the strategy's own flags so the null distribution
+                    # is built under the same rules as the real walk-forward (Layer 3).
                     strategy = context.strategy_class(best_params)
-                    permuted_signals = strategy.generate_signals(permuted_df)
+                    permuted_positions = strategy.resolve_positions(
+                        permuted_df, strategy.ALLOW_LONG, strategy.ALLOW_SHORT
+                    )
                     # Create OHLCData object from permuted data to properly compute log returns
                     permuted_ohlc = OHLCData(
                         permuted_df, context.data.symbol, context.data.timeframe, is_log_space=False
                     )
                     permuted_log_returns = permuted_ohlc.compute_log_returns()
-                    context.backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
+                    context.backtester_oos.run_backtest(
+                        permuted_positions, permuted_log_returns, signals_are_events=False
+                    )
                     permuted_detailed = context.backtester_oos.extract_trades([0])[0]
 
                     # Calculate permuted performance
@@ -291,6 +297,41 @@ class WFPermutationLayer(BaseValidationLayer):
 
         # Aggregate analysis across all periods
         print("   Calculating aggregate permutation statistics...")
+
+        # Guard: if no periods had valid performance (all filtered by min-trades), return NOT_VALIDATABLE
+        if not permutation_results:
+            not_validatable_aggregate = AggregateAnalysis(
+                total_periods_tested=1,  # sentinel >=1 to satisfy the dataclass invariant
+                significant_periods=0,
+                significance_rate=0.0,
+                mean_p_value=1.0,
+                corrected_p_values=[],
+                recommendation="NOT_VALIDATABLE",
+                alpha_level=config.alpha,
+                n_permutations_per_period=config.n_permutations,
+            )
+            not_validatable_interpretation = PermutationInterpretation(
+                recommendation="NOT_VALIDATABLE",
+                interpretation="No OOS periods had sufficient trades to run permutation testing",
+                robustness_score=0.0,
+                statistical_confidence=0.0,
+            )
+            print("   Walk-forward permutation test complete: NOT_VALIDATABLE (0 valid periods)")
+            result = WalkForwardPermutationResults(
+                original_walk_forward=original_walk_forward,
+                permutation_results=[],
+                aggregate_analysis=not_validatable_aggregate,
+                interpretation=not_validatable_interpretation,
+            )
+            if context.enable_phase_reports and context.output_dir:
+                try:
+                    report_path = self._generate_phase_report(context, result)
+                    if report_path:
+                        result.detailed_report_path = str(report_path)
+                except Exception as e:
+                    print(f"Phase 4 report generation failed: {e}")
+                    traceback.print_exc()
+            return result
 
         # Multiple testing correction
         if all_p_values:

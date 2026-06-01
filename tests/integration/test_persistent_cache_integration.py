@@ -21,7 +21,9 @@ import pytest
 # Add src to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from src.core.backtest import Backtester
 from src.core.cache import CacheManager
+from src.core.optimization import StrategyOptimizer
 from src.core.strategies import MovingAverageCrossStrategy
 from src.core.tester import PositionSizingConfig, TesterCore, WalkForwardConfig
 from src.preprocessing import OHLCData
@@ -85,9 +87,13 @@ class TestPersistentCacheIntegration:
         param_grid = {"fast_window": [5], "slow_window": [10]}
 
         # Initialize TesterCore with cache configuration
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=sample_data,
             config=cache_config,
             sizing_config=sizing_config,
@@ -110,9 +116,13 @@ class TestPersistentCacheIntegration:
         param_grid = {"fast_window": [5], "slow_window": [10]}
 
         # Initialize TesterCore
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=sample_data,
             config=cache_config,
             sizing_config=sizing_config,
@@ -163,9 +173,13 @@ class TestPersistentCacheIntegration:
         """Test cache hit/miss behavior with different strategy configurations."""
         # First strategy configuration
         param_grid_1 = {"fast_window": [5], "slow_window": [15]}
-        tester1 = TesterCore(
+        optimizer1 = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid_1,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester1 = TesterCore(
+            optimizer=optimizer1,
             data=sample_data,
             config=cache_config,
             sizing_config=sizing_config,
@@ -180,9 +194,13 @@ class TestPersistentCacheIntegration:
 
         # Same configuration again (cache hit - should load)
         print("\n--- Cache hit: Loading cached results ---")
-        tester1_repeat = TesterCore(
+        optimizer1_repeat = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid_1,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester1_repeat = TesterCore(
+            optimizer=optimizer1_repeat,
             data=sample_data,
             config=cache_config,
             sizing_config=sizing_config,
@@ -203,9 +221,13 @@ class TestPersistentCacheIntegration:
         param_grid = {"fast_window": [8], "slow_window": [20]}
 
         # First run - measure time without cache
-        tester1 = TesterCore(
+        optimizer1 = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester1 = TesterCore(
+            optimizer=optimizer1,
             data=sample_data,
             config=cache_config,
             sizing_config=sizing_config,
@@ -218,9 +240,13 @@ class TestPersistentCacheIntegration:
         first_run_time = time.time() - start_time
 
         # Second run - measure time with cache
-        tester2 = TesterCore(
+        optimizer2 = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester2 = TesterCore(
+            optimizer=optimizer2,
             data=sample_data,
             config=cache_config,
             sizing_config=sizing_config,
@@ -258,9 +284,13 @@ class TestPersistentCacheIntegration:
         results = []
         for i, param_grid in enumerate(param_grids):
             # Initialize separate TesterCore for each strategy configuration
-            tester = TesterCore(
+            optimizer = StrategyOptimizer(
                 strategy_class=MovingAverageCrossStrategy,
                 param_grid=param_grid,
+                backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+            )
+            tester = TesterCore(
+                optimizer=optimizer,
                 data=sample_data,
                 config=cache_config,
                 sizing_config=sizing_config,
@@ -293,9 +323,13 @@ class TestPersistentCacheIntegration:
         param_grid = {"fast_window": [10], "slow_window": [25]}
 
         # Initialize TesterCore
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=sample_data,
             config=no_cache_config,
             sizing_config=sizing_config,
@@ -325,9 +359,13 @@ class TestPersistentCacheIntegration:
         param_grid = {"fast_window": [12], "slow_window": [26]}
 
         # Initialize TesterCore
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=sample_data,
             config=cache_config,
             sizing_config=sizing_config,

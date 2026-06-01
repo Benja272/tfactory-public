@@ -46,7 +46,7 @@ from src.analysis import (
 from src.core.backtest import Backtester
 from src.core.metrics import calculate_performance_metrics
 from src.core.strategies import MovingAverageCrossStrategy
-from src.preprocessing import OHLCData, compute_log_returns, create_ohlc_data
+from src.preprocessing import MetricType, OHLCData, compute_log_returns, create_ohlc_data
 
 
 def generate_multi_regime_synthetic_data(
@@ -469,15 +469,17 @@ class TestIntegratedAnalysisWorkflow:
         log_returns = compute_log_returns(ohlc_data["Close"])
         backtester = Backtester(initial_capital=10000, estimated_trade_size_pct=0.1, slippage=0.001, commission=0.001)
 
-        backtest_results = backtester.run_backtest(signals, log_returns)
+        backtester.run_backtest(signals, log_returns)
+        # run_backtest returns List[BacktestResult]; extract_trades gives DetailedTradeAnalysis with trade_returns
+        detailed = backtester.extract_trades([0])[0]
 
         # Test performance integration
-        assert hasattr(backtest_results, "trade_returns"), "Should have trade returns"
-        assert hasattr(backtest_results, "num_trades"), "Should have number of trades"
+        assert hasattr(detailed, "trade_returns"), "Should have trade returns"
+        assert hasattr(detailed, "num_trades"), "Should have number of trades"
 
-        if backtest_results.trade_returns is not None and len(backtest_results.trade_returns) > 0:
+        if detailed.trade_returns is not None and len(detailed.trade_returns) > 0:
             # Calculate performance metrics
-            performance = calculate_performance_metrics(backtest_results.trade_returns, "total_return", "log")
+            performance = calculate_performance_metrics(detailed.trade_returns, MetricType.TOTAL_RETURN)
             assert np.isfinite(performance), "Performance should be finite"
 
             # Test regime-based performance analysis integration
@@ -485,7 +487,7 @@ class TestIntegratedAnalysisWorkflow:
             regime_performance_by_state = {}
             for state, label in regime_result.state_labels.items():
                 regime_performance_by_state[label] = {
-                    "trades": backtest_results.num_trades // len(regime_result.state_labels),  # Simplified
+                    "trades": detailed.num_trades // len(regime_result.state_labels),  # Simplified
                     "performance": performance / len(regime_result.state_labels),  # Simplified
                 }
 
@@ -500,7 +502,7 @@ class TestIntegratedAnalysisWorkflow:
                 assert "performance" in perf_data, "Should have performance metric"
                 assert np.isfinite(perf_data["performance"]), "Performance should be finite"
 
-        print(f"✅ Performance integration completed with {backtest_results.num_trades} trades")
+        print(f"✅ Performance integration completed with {detailed.num_trades} trades")
 
     def test_error_handling_and_edge_cases_integration(self):
         """Test error handling and edge cases in integrated workflow."""

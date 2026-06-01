@@ -1,0 +1,538 @@
+{% extends "base.html" %}
+
+{% block extra_css %}
+<style>
+    /* Phase 5 Position Sizing Report Styles */
+    .phase-header {
+        background: linear-gradient(135deg, #4CAF50 0%, #8BC34A 100%);
+        color: white;
+        padding: 30px;
+        border-radius: 10px;
+        margin-bottom: 30px;
+        text-align: center;
+    }
+
+    .phase-badge {
+        background: rgba(255, 255, 255, 0.2);
+        padding: 5px 15px;
+        border-radius: 20px;
+        font-size: 0.9em;
+        margin-bottom: 10px;
+        display: inline-block;
+    }
+
+    .verdict-banner {
+        display: inline-block;
+        padding: 8px 24px;
+        border-radius: 25px;
+        font-size: 1.3em;
+        font-weight: bold;
+        letter-spacing: 2px;
+        margin-top: 10px;
+    }
+
+    .verdict-pass {
+        background: #e8f5e9;
+        color: #2e7d32;
+        border: 2px solid #4CAF50;
+    }
+
+    .verdict-fail {
+        background: #ffebee;
+        color: #c62828;
+        border: 2px solid #f44336;
+    }
+
+    .sizing-overview {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 20px;
+        margin-bottom: 30px;
+    }
+
+    .sizing-stat-card {
+        background: white;
+        padding: 20px;
+        border-radius: 8px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        text-align: center;
+        transition: transform 0.2s ease;
+    }
+
+    .sizing-stat-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    }
+
+    .sizing-stat-number {
+        font-size: 2.2em;
+        font-weight: bold;
+        margin-bottom: 8px;
+    }
+
+    .sizing-stat-label {
+        color: #666;
+        font-size: 0.9em;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+
+    .positive { color: #2e7d32; }
+    .negative { color: #c62828; }
+    .neutral  { color: #f57c00; }
+    .info     { color: #1565c0; }
+
+    .section-card {
+        background: white;
+        border-radius: 10px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        margin-bottom: 30px;
+        overflow: hidden;
+    }
+
+    .section-header {
+        background: #f8f9fa;
+        padding: 18px 24px;
+        border-bottom: 1px solid #e9ecef;
+    }
+
+    .section-header h2 {
+        margin: 0;
+        font-size: 1.3em;
+        color: #333;
+    }
+
+    .section-content {
+        padding: 24px;
+    }
+
+    .chart-content {
+        padding: 16px 24px;
+    }
+
+    .metric-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 12px 0;
+        border-bottom: 1px solid #f0f0f0;
+    }
+
+    .metric-row:last-child {
+        border-bottom: none;
+    }
+
+    .metric-label {
+        font-weight: 500;
+        color: #444;
+    }
+
+    .metric-value {
+        font-family: 'Courier New', monospace;
+        background: #f8f9fa;
+        padding: 4px 12px;
+        border-radius: 4px;
+        font-weight: bold;
+        color: #1565c0;
+    }
+
+    .comparison-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+        margin-bottom: 20px;
+    }
+
+    .comparison-box {
+        background: #f8f9fa;
+        border-radius: 8px;
+        padding: 20px;
+        border-left: 4px solid #1565c0;
+    }
+
+    .comparison-box.sized-box {
+        border-left-color: #4CAF50;
+    }
+
+    .comparison-box h3 {
+        margin: 0 0 15px 0;
+        font-size: 1.1em;
+        color: #333;
+    }
+
+    .comparison-stat {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 8px;
+        font-size: 0.95em;
+    }
+
+    .comparison-stat-label {
+        color: #555;
+    }
+
+    .comparison-stat-value {
+        font-weight: bold;
+        font-family: 'Courier New', monospace;
+    }
+
+    .period-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.92em;
+    }
+
+    .period-table th {
+        background: #f0f4f8;
+        padding: 10px 12px;
+        text-align: left;
+        font-weight: 600;
+        color: #333;
+        border-bottom: 2px solid #dee2e6;
+    }
+
+    .period-table td {
+        padding: 10px 12px;
+        border-bottom: 1px solid #f0f0f0;
+        color: #444;
+    }
+
+    .period-table tr:hover td {
+        background: #f8f9fa;
+    }
+
+    .badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 12px;
+        font-size: 0.85em;
+        font-weight: bold;
+    }
+
+    .badge-success {
+        background: #e8f5e9;
+        color: #2e7d32;
+    }
+
+    .badge-warning {
+        background: #fff8e1;
+        color: #f57c00;
+    }
+
+    .badge-danger {
+        background: #ffebee;
+        color: #c62828;
+    }
+
+    .config-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+        gap: 12px;
+    }
+
+    .config-item {
+        background: #f8f9fa;
+        padding: 12px 16px;
+        border-radius: 6px;
+        display: flex;
+        justify-content: space-between;
+    }
+
+    .config-key {
+        color: #555;
+        font-size: 0.9em;
+    }
+
+    .config-val {
+        font-family: 'Courier New', monospace;
+        font-weight: bold;
+        color: #1565c0;
+        font-size: 0.9em;
+    }
+
+    .recommendation-note {
+        background: #e3f2fd;
+        border-left: 4px solid #1565c0;
+        padding: 16px 20px;
+        border-radius: 0 6px 6px 0;
+        margin-top: 20px;
+        color: #0d47a1;
+        font-size: 0.95em;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+
+<!-- Phase Header -->
+<div class="phase-header">
+    <div class="phase-badge">Phase {{ phase_number }} of 5</div>
+    <h1>{{ title }}</h1>
+    <p>{{ strategy_info.description or 'Position sizing validation using Ralph Vince Optimal f' }}</p>
+    <div class="verdict-banner {{ 'verdict-pass' if sizing_summary.recommendation == 'PASS' else 'verdict-fail' }}">
+        {{ sizing_summary.recommendation }}
+    </div>
+</div>
+
+<!-- Key Metrics Overview -->
+<div class="sizing-overview">
+    <div class="sizing-stat-card">
+        <div class="sizing-stat-number {{ 'positive' if sizing_summary.sizing_success_rate >= 0.6 else 'negative' }}">
+            {{ "%.0f"|format(sizing_summary.sizing_success_rate * 100) }}%
+        </div>
+        <div class="sizing-stat-label">Sizing Success Rate</div>
+    </div>
+
+    <div class="sizing-stat-card">
+        <div class="sizing-stat-number {{ 'positive' if sizing_summary.improvement_rate >= 0.5 else 'negative' }}">
+            {{ "%.0f"|format(sizing_summary.improvement_rate * 100) }}%
+        </div>
+        <div class="sizing-stat-label">Improvement Rate</div>
+    </div>
+
+    <div class="sizing-stat-card">
+        <div class="sizing-stat-number info">
+            {{ "%.4f"|format(sizing_summary.final_optimal_f) }}
+        </div>
+        <div class="sizing-stat-label">Final Optimal f</div>
+    </div>
+
+    <div class="sizing-stat-card">
+        <div class="sizing-stat-number neutral">
+            {{ sizing_summary.periods_with_sizing }} / {{ sizing_summary.total_periods }}
+        </div>
+        <div class="sizing-stat-label">Periods Sized</div>
+    </div>
+
+    <div class="sizing-stat-card">
+        <div class="sizing-stat-number neutral">
+            {{ sizing_summary.total_accumulated_trades }}
+        </div>
+        <div class="sizing-stat-label">Total Accumulated Trades</div>
+    </div>
+</div>
+
+<!-- Optimal f Evolution Chart -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Optimal f Evolution Across Walk-Forward Periods</h2>
+    </div>
+    <div class="chart-content">
+        {{ optimal_f_evolution_chart | safe }}
+    </div>
+</div>
+
+<!-- Unsized vs Sized Performance Comparison Chart -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Unsized vs Sized OOS Performance Comparison</h2>
+    </div>
+    <div class="chart-content">
+        {{ performance_comparison_chart | safe }}
+    </div>
+</div>
+
+<!-- Performance Statistics: Unsized vs Sized -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Performance Statistics: Unsized vs Sized</h2>
+    </div>
+    <div class="section-content">
+        <div class="comparison-grid">
+            <div class="comparison-box">
+                <h3>Unsized (f = 1.0, full capital)</h3>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Mean OOS Performance</span>
+                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.unsized_mean) if performance_comparison.unsized_mean is not none else 'N/A' }}</span>
+                </div>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Std Dev</span>
+                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.unsized_std) if performance_comparison.unsized_std is not none else 'N/A' }}</span>
+                </div>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Min</span>
+                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.unsized_min) if performance_comparison.unsized_min is not none else 'N/A' }}</span>
+                </div>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Max</span>
+                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.unsized_max) if performance_comparison.unsized_max is not none else 'N/A' }}</span>
+                </div>
+            </div>
+
+            <div class="comparison-box sized-box">
+                <h3>Sized (Optimal f)</h3>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Mean OOS Performance</span>
+                    <span class="comparison-stat-value {{ 'positive' if performance_comparison.sized_mean > performance_comparison.unsized_mean else 'negative' }}">
+                        {{ "%.4f"|format(performance_comparison.sized_mean) if performance_comparison.sized_mean is not none else 'N/A' }}
+                    </span>
+                </div>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Std Dev</span>
+                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.sized_std) if performance_comparison.sized_std is not none else 'N/A' }}</span>
+                </div>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Min</span>
+                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.sized_min) if performance_comparison.sized_min is not none else 'N/A' }}</span>
+                </div>
+                <div class="comparison-stat">
+                    <span class="comparison-stat-label">Max</span>
+                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.sized_max) if performance_comparison.sized_max is not none else 'N/A' }}</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Benefit Summary -->
+        <div class="metric-row">
+            <span class="metric-label">Mean Sizing Benefit (sized - unsized)</span>
+            <span class="metric-value {{ 'positive' if performance_comparison.mean_benefit and performance_comparison.mean_benefit > 0 else 'negative' }}">
+                {{ "%.4f"|format(performance_comparison.mean_benefit) if performance_comparison.mean_benefit is not none else 'N/A' }}
+            </span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Total Accumulated Benefit</span>
+            <span class="metric-value {{ 'positive' if performance_comparison.total_benefit and performance_comparison.total_benefit > 0 else 'negative' }}">
+                {{ "%.4f"|format(performance_comparison.total_benefit) if performance_comparison.total_benefit is not none else 'N/A' }}
+            </span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Overall Sizing Beneficial?</span>
+            <span class="metric-value {{ 'positive' if performance_comparison.is_beneficial else 'negative' }}">
+                {{ 'YES' if performance_comparison.is_beneficial else 'NO' }}
+            </span>
+        </div>
+    </div>
+</div>
+
+<!-- Optimal f Statistics -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Optimal f Statistics</h2>
+    </div>
+    <div class="section-content">
+        <div class="metric-row">
+            <span class="metric-label">Final Optimal f (last period)</span>
+            <span class="metric-value">{{ "%.4f"|format(sizing_summary.final_optimal_f) }}</span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Mean Optimal f (across sized periods)</span>
+            <span class="metric-value">{{ "%.4f"|format(sizing_summary.mean_optimal_f) if sizing_summary.mean_optimal_f is not none else 'N/A' }}</span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Min Optimal f</span>
+            <span class="metric-value">{{ "%.4f"|format(sizing_summary.min_optimal_f) if sizing_summary.min_optimal_f is not none else 'N/A' }}</span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Max Optimal f</span>
+            <span class="metric-value">{{ "%.4f"|format(sizing_summary.max_optimal_f) if sizing_summary.max_optimal_f is not none else 'N/A' }}</span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Min Trades Required for Sizing</span>
+            <span class="metric-value">{{ sizing_summary.min_trades_for_sizing }}</span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Total Accumulated Trades</span>
+            <span class="metric-value">{{ sizing_summary.total_accumulated_trades }}</span>
+        </div>
+    </div>
+</div>
+
+<!-- Period-by-Period Details -->
+{% if period_details %}
+<div class="section-card">
+    <div class="section-header">
+        <h2>Period-by-Period Results</h2>
+    </div>
+    <div class="section-content" style="overflow-x: auto;">
+        <table class="period-table">
+            <thead>
+                <tr>
+                    <th>Period</th>
+                    <th>Accum. Trades</th>
+                    <th>Sizing Applied</th>
+                    <th>Optimal f</th>
+                    <th>Unsized Performance</th>
+                    <th>Sized Performance</th>
+                    <th>Benefit</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in period_details %}
+                <tr>
+                    <td>{{ row.period }}</td>
+                    <td>{{ row.accumulated_trades }}</td>
+                    <td>
+                        {% if row.sizing_applied %}
+                        <span class="badge badge-success">YES</span>
+                        {% else %}
+                        <span class="badge badge-warning">NO</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ "%.4f"|format(row.optimal_f) }}</td>
+                    <td>{{ "%.4f"|format(row.unsized_performance) if row.unsized_performance is not none else '—' }}</td>
+                    <td>{{ "%.4f"|format(row.sized_performance) if row.sized_performance is not none else '—' }}</td>
+                    <td class="{{ 'positive' if row.sizing_benefit is not none and row.sizing_benefit > 0 else 'negative' if row.sizing_benefit is not none and row.sizing_benefit < 0 else '' }}">
+                        {{ "%.4f"|format(row.sizing_benefit) if row.sizing_benefit is not none else '—' }}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+<!-- Configuration Summary -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Position Sizing Configuration</h2>
+    </div>
+    <div class="section-content">
+        <div class="config-grid">
+            <div class="config-item">
+                <span class="config-key">Window Type</span>
+                <span class="config-val">{{ config_summary.window_type }}</span>
+            </div>
+            <div class="config-item">
+                <span class="config-key">Min Trades for Sizing</span>
+                <span class="config-val">{{ config_summary.min_trades_for_sizing }}</span>
+            </div>
+            <div class="config-item">
+                <span class="config-key">N Clusters</span>
+                <span class="config-val">{{ config_summary.n_clusters }}</span>
+            </div>
+            <div class="config-item">
+                <span class="config-key">Max Drawdown Threshold</span>
+                <span class="config-val">{{ config_summary.max_dd_threshold }}</span>
+            </div>
+            <div class="config-item">
+                <span class="config-key">Use CAR</span>
+                <span class="config-val">{{ 'Yes' if config_summary.use_car else 'No' }}</span>
+            </div>
+            <div class="config-item">
+                <span class="config-key">CAR Confidence</span>
+                <span class="config-val">{{ config_summary.car_confidence }}</span>
+            </div>
+            <div class="config-item">
+                <span class="config-key">Ruin Threshold</span>
+                <span class="config-val">{{ config_summary.ruin_threshold }}</span>
+            </div>
+            <div class="config-item">
+                <span class="config-key">f Bounds</span>
+                <span class="config-val">{{ config_summary.f_bounds }}</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Recommendation Note -->
+<div class="recommendation-note">
+    <strong>Recommendation:</strong> {{ sizing_summary.recommendation }}
+    &mdash; {{ sizing_summary.recommendation_reason }}
+</div>
+
+<div style="margin-top: 30px; text-align: center; color: #666; font-size: 0.9em;">
+    <p>Phase 5 Position Sizing Report generated: {{ generated_at.strftime('%Y-%m-%d %H:%M:%S') }}</p>
+    <p><strong>Strategy:</strong> {{ strategy_info.name or 'Unknown' }} | <strong>Phase:</strong> 5 of 5 — Position Sizing Validation</p>
+</div>
+{% endblock %}

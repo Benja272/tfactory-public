@@ -133,10 +133,12 @@ class TestComprehensiveVisualization:
                 dynamic_stepping=True,
             )
 
-            backtest_result = backtester.run_backtest(signals, log_returns)
+            backtest_result = backtester.run_backtest(signals, log_returns)[0]
+            # extract_trades gives DetailedTradeAnalysis with .trades, .num_trades, .win_rate
+            detailed_result = backtester.extract_trades([0])[0]
 
             # Create realistic LSM metrics for demonstration
-            trade_returns = np.array([trade.gross_trade_return for trade in backtest_result.trades])
+            trade_returns = np.array([trade.gross_trade_return for trade in detailed_result.trades])
 
             # Calculate basic metrics for LSM display
             total_ret = backtest_result.total_return
@@ -169,15 +171,16 @@ class TestComprehensiveVisualization:
 
             strategy_results[strategy_info["name"]] = {
                 "backtest_result": backtest_result,
+                "detailed_result": detailed_result,
                 "lsm_result": lsm_result,
                 "optimization_result": opt_result,
                 "strategy_params": strategy_info["base_params"],
             }
 
             print(f"      📈 Total Return: {backtest_result.total_return * 100:.2f}%")
-            print(f"      🎯 Total Trades: {backtest_result.num_trades}")
-            if backtest_result.num_trades > 0:
-                print(f"      🎲 Win Rate: {backtest_result.win_rate * 100:.1f}%")
+            print(f"      🎯 Total Trades: {detailed_result.num_trades}")
+            if detailed_result.num_trades > 0:
+                print(f"      🎲 Win Rate: {detailed_result.win_rate * 100:.1f}%")
 
         return strategy_results
 
@@ -317,6 +320,7 @@ class TestComprehensiveVisualization:
         # Add strategy cards
         for name, results in strategy_results.items():
             result = results["backtest_result"]
+            detailed = results["detailed_result"]
             is_best = name == best_strategy
             card_class = "positive" if result.total_return > 0 else "negative"
             if is_best:
@@ -326,7 +330,7 @@ class TestComprehensiveVisualization:
                         <div class="stat-card {card_class}">
                             <div class="stat-label">{name} Strategy{"⭐" if is_best else ""}</div>
                             <div class="stat-value text-mono">{result.total_return * 100:.2f}%</div>
-                            <small>{result.num_trades} trades, {result.win_rate * 100 if result.num_trades > 0 else 0:.1f}% win rate</small>
+                            <small>{detailed.num_trades} trades, {detailed.win_rate * 100 if detailed.num_trades > 0 else 0:.1f}% win rate</small>
                         </div>
             """
 
@@ -359,7 +363,7 @@ class TestComprehensiveVisualization:
         </html>
         """
 
-        with open(summary_path, "w") as f:
+        with open(summary_path, "w", encoding="utf-8") as f:
             f.write(summary_html)
 
         print(f"   ✅ Summary report saved: {summary_path}")

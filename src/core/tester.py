@@ -523,7 +523,8 @@ class TesterCore:
         # Initialize caches for intelligent computation sharing (always enabled)
         self._optimization_cache = {}  # Period -> OptimizationResult
         self._backtest_cache = {}  # (Period, Params) -> BacktestResult
-        self._trade_returns_cache = {}  # Period -> List[float]
+        self._trade_returns_cache = {}  # Period -> List[float] (in-sample/train)
+        self._oos_trade_returns_cache = {}  # Period -> List[float] (OOS per-trade returns)
         self._accumulated_returns = []  # Progressive accumulation
         self._signals_cache = {}  # (Period, Params) -> signals
         self._base_walk_forward_complete = False
@@ -556,6 +557,7 @@ class TesterCore:
         self._optimization_cache.clear()
         self._backtest_cache.clear()
         self._trade_returns_cache.clear()
+        self._oos_trade_returns_cache.clear()
         self._accumulated_returns.clear()
         self._signals_cache.clear()
         self._base_walk_forward_complete = False
@@ -786,12 +788,15 @@ class TesterCore:
                     trade_returns = oos_trade_analysis.trade_returns
                     oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, "log")
                     self._accumulated_returns.extend(list(trade_returns))
+                    self._oos_trade_returns_cache[period_idx] = list(trade_returns)
                 else:
                     warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
                     oos_performance = np.nan
+                    self._oos_trade_returns_cache[period_idx] = []
             except Exception:
                 warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
                 oos_performance = np.nan
+                self._oos_trade_returns_cache[period_idx] = []
 
             # CACHE: Store OOS results
             cache_key = (period_idx, "oos", str(best_params))
@@ -1098,31 +1103,25 @@ class TesterCore:
                 cached_opt = self._optimization_cache[period_idx]
 
                 # Get cached OOS performance if available
-                cache_key = (period_idx, "oos", str(cached_opt["best_params"]))
-                if cache_key in self._backtest_cache:
-                    oos_backtest = self._backtest_cache[cache_key]
-                    if "trade_returns" in oos_backtest and len(oos_backtest["trade_returns"]) > 0:
-                        oos_performance = calculate_performance_metrics(
-                            np.array(oos_backtest["trade_returns"]), self.config.metric, "log"
-                        )
-                    else:
-                        oos_performance = np.nan
+                cached_returns = self._oos_trade_returns_cache.get(period_idx, [])
+                if len(cached_returns) > 0:
+                    oos_performance = calculate_performance_metrics(np.array(cached_returns), self.config.metric, "log")
                 else:
                     oos_performance = np.nan
 
                 oos_results.append(
-                    {
-                        "period": period_idx + 1,
-                        "train_start": cached_opt["train_start"],
-                        "train_end": cached_opt["train_end"],
-                        "oos_start": cached_opt["oos_start"],
-                        "oos_end": cached_opt["oos_end"],
-                        "train_size": cached_opt["train_end"] - cached_opt["train_start"],
-                        "oos_size": cached_opt["oos_end"] - cached_opt["oos_start"],
-                        "best_params": cached_opt["best_params"],
-                        "oos_performance": oos_performance,
-                        "train_performance": cached_opt["best_metric_value"],
-                    }
+                    OOSPeriodResult(
+                        period=period_idx + 1,
+                        train_start=cached_opt["train_start"],
+                        train_end=cached_opt["train_end"],
+                        oos_start=cached_opt["oos_start"],
+                        oos_end=cached_opt["oos_end"],
+                        train_size=cached_opt["train_end"] - cached_opt["train_start"],
+                        oos_size=cached_opt["oos_end"] - cached_opt["oos_start"],
+                        best_params=cached_opt["best_params"],
+                        oos_performance=oos_performance,
+                        train_performance=cached_opt["best_metric_value"],
+                    )
                 )
 
             original_walk_forward = WalkForwardResults(

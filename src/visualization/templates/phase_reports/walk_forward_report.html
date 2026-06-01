@@ -1,0 +1,604 @@
+{% extends "base.html" %}
+
+{% block extra_css %}
+<style>
+    /* Phase 3 Walk-Forward Report Styles */
+    .phase-header {
+        padding: 30px;
+        border-radius: 10px;
+        margin-bottom: 30px;
+        text-align: center;
+        color: white;
+    }
+
+    .phase-header.pass {
+        background: linear-gradient(135deg, #43A047 0%, #66BB6A 100%);
+    }
+
+    .phase-header.fail {
+        background: linear-gradient(135deg, #E53935 0%, #EF5350 100%);
+    }
+
+    .phase-badge {
+        background: rgba(255, 255, 255, 0.2);
+        padding: 5px 15px;
+        border-radius: 20px;
+        font-size: 0.9em;
+        margin-bottom: 10px;
+        display: inline-block;
+    }
+
+    .verdict-badge {
+        display: inline-block;
+        padding: 8px 24px;
+        border-radius: 24px;
+        font-size: 1.2em;
+        font-weight: bold;
+        margin-top: 10px;
+        background: rgba(255, 255, 255, 0.25);
+        letter-spacing: 2px;
+    }
+
+    /* Overview stat cards */
+    .overview-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 20px;
+        margin-bottom: 30px;
+    }
+
+    .stat-card {
+        background: white;
+        padding: 20px;
+        border-radius: 8px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        text-align: center;
+        transition: transform 0.2s ease;
+    }
+
+    .stat-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    }
+
+    .stat-number {
+        font-size: 2em;
+        font-weight: bold;
+        margin-bottom: 8px;
+    }
+
+    .stat-label {
+        color: #666;
+        font-size: 0.85em;
+        text-transform: uppercase;
+    }
+
+    /* Positive / Negative / Neutral */
+    .positive { color: #43A047; }
+    .negative { color: #E53935; }
+    .neutral  { color: #FB8C00; }
+
+    /* Chart sections */
+    .chart-section {
+        background: white;
+        border-radius: 10px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        margin-bottom: 30px;
+        overflow: hidden;
+    }
+
+    .section-header {
+        background: #f8f9fa;
+        padding: 18px 24px;
+        border-bottom: 1px solid #e9ecef;
+    }
+
+    .section-header h2, .section-header h3 {
+        margin: 0;
+        font-size: 1.2em;
+        color: #333;
+    }
+
+    .section-content {
+        padding: 24px;
+    }
+
+    /* Period table */
+    .period-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.9em;
+    }
+
+    .period-table th {
+        background: #f8f9fa;
+        padding: 12px 16px;
+        text-align: left;
+        font-weight: 600;
+        color: #555;
+        border-bottom: 2px solid #dee2e6;
+    }
+
+    .period-table td {
+        padding: 10px 16px;
+        border-bottom: 1px solid #f0f0f0;
+    }
+
+    .period-table tr:last-child td {
+        border-bottom: none;
+    }
+
+    .period-table tr:hover td {
+        background: #f8f9fa;
+    }
+
+    /* Stability section */
+    .stability-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 16px;
+        margin-top: 16px;
+    }
+
+    .stability-item {
+        background: #f8f9fa;
+        border-radius: 8px;
+        padding: 16px;
+        text-align: center;
+    }
+
+    .stability-value {
+        font-size: 1.8em;
+        font-weight: bold;
+        margin-bottom: 6px;
+    }
+
+    .stability-label {
+        color: #666;
+        font-size: 0.85em;
+        text-transform: uppercase;
+    }
+
+    /* Statistical test cards */
+    .test-card {
+        background: white;
+        border: 1px solid #e9ecef;
+        border-radius: 8px;
+        padding: 20px;
+        margin-bottom: 16px;
+    }
+
+    .test-card.significant {
+        border-left: 4px solid #43A047;
+    }
+
+    .test-card.not-significant {
+        border-left: 4px solid #FB8C00;
+    }
+
+    .test-title {
+        font-weight: 600;
+        font-size: 1em;
+        margin-bottom: 8px;
+        color: #333;
+    }
+
+    .test-metrics {
+        display: flex;
+        gap: 24px;
+        flex-wrap: wrap;
+        margin-top: 8px;
+        font-size: 0.9em;
+        color: #555;
+    }
+
+    .test-metric strong {
+        color: #333;
+    }
+
+    .badge-sig {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 12px;
+        font-size: 0.8em;
+        font-weight: bold;
+    }
+
+    .badge-sig.yes  { background: #e8f5e9; color: #2e7d32; }
+    .badge-sig.no   { background: #fff3e0; color: #e65100; }
+
+    /* Parameter evolution mini-table */
+    .param-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.88em;
+        margin-top: 12px;
+    }
+
+    .param-table th {
+        background: #f8f9fa;
+        padding: 8px 14px;
+        text-align: left;
+        border-bottom: 1px solid #dee2e6;
+        color: #555;
+        font-weight: 600;
+    }
+
+    .param-table td {
+        padding: 8px 14px;
+        border-bottom: 1px solid #f0f0f0;
+        font-family: 'Courier New', monospace;
+    }
+
+    .next-phase-note {
+        background: #e3f2fd;
+        color: #1565c0;
+        padding: 20px;
+        border-radius: 8px;
+        text-align: center;
+        border-left: 4px solid #2196F3;
+        margin-top: 30px;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+
+{# ─── Phase Header ─── #}
+<div class="phase-header {{ 'pass' if verdict_pass else 'fail' }}">
+    <div class="phase-badge">Phase {{ phase_number }} of 5</div>
+    <h1>{{ title }}</h1>
+    <p>{{ strategy_info.description or 'Out-of-sample walk-forward validation across multiple time periods' }}</p>
+    <div class="verdict-badge">{{ verdict }}</div>
+</div>
+
+{# ─── Overview Stats ─── #}
+<div class="overview-grid">
+    <div class="stat-card">
+        <div class="stat-number neutral">{{ wf_summary.n_periods }}</div>
+        <div class="stat-label">Walk-Forward Periods</div>
+    </div>
+
+    <div class="stat-card">
+        <div class="stat-number {{ 'positive' if wf_summary.mean_oos_simple > 0 else 'negative' }}">
+            {% if wf_summary.mean_oos_simple is not none and wf_summary.mean_oos_simple == wf_summary.mean_oos_simple %}
+                {{ "%.2f"|format(wf_summary.mean_oos_simple * 100) }}%
+            {% else %}
+                N/A
+            {% endif %}
+        </div>
+        <div class="stat-label">Mean OOS Return</div>
+    </div>
+
+    <div class="stat-card">
+        <div class="stat-number neutral">
+            {{ wf_summary.positive_periods }}/{{ wf_summary.valid_periods }}
+        </div>
+        <div class="stat-label">Positive OOS Periods</div>
+    </div>
+
+    <div class="stat-card">
+        <div class="stat-number {{ 'positive' if wf_summary.success_rate >= 0.6 else 'negative' }}">
+            {{ "%.1f"|format(wf_summary.success_rate * 100) }}%
+        </div>
+        <div class="stat-label">Success Rate</div>
+    </div>
+
+    <div class="stat-card">
+        <div class="stat-number neutral">{{ wf_summary.window_type | title }}</div>
+        <div class="stat-label">Window Type</div>
+    </div>
+
+    <div class="stat-card">
+        <div class="stat-number neutral">{{ "%.1f"|format(wf_summary.data_completeness * 100) }}%</div>
+        <div class="stat-label">Data Completeness</div>
+    </div>
+</div>
+
+{# ─── IS vs OOS Performance Chart ─── #}
+{% if performance_chart %}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>In-Sample vs Out-of-Sample Performance by Period</h2>
+    </div>
+    <div class="section-content">
+        {{ performance_chart | safe }}
+    </div>
+</div>
+{% endif %}
+
+{# ─── Cumulative OOS Equity Curve ─── #}
+{% if cumulative_chart %}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>Cumulative OOS Equity Curve</h2>
+    </div>
+    <div class="section-content">
+        {{ cumulative_chart | safe }}
+    </div>
+</div>
+{% endif %}
+
+{# ─── Per-Period Detail Table ─── #}
+{% if period_rows %}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>Period-by-Period Results</h2>
+    </div>
+    <div class="section-content">
+        <table class="period-table">
+            <thead>
+                <tr>
+                    <th>Period</th>
+                    <th>Train Size</th>
+                    <th>OOS Size</th>
+                    <th>IS Return (%)</th>
+                    <th>OOS Return (%)</th>
+                    <th>Degradation (%)</th>
+                    <th>Best Params</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in period_rows %}
+                <tr>
+                    <td><strong>Period {{ row.period }}</strong></td>
+                    <td>{{ row.train_size }}</td>
+                    <td>{{ row.oos_size }}</td>
+                    <td class="{{ 'positive' if row.is_pct is not none and row.is_pct > 0 else 'negative' if row.is_pct is not none and row.is_pct < 0 else '' }}">
+                        {% if row.is_pct is not none %}{{ "%.2f"|format(row.is_pct) }}%{% else %}N/A{% endif %}
+                    </td>
+                    <td class="{{ 'positive' if row.is_positive else 'negative' }}">
+                        {% if row.oos_pct is not none %}{{ "%.2f"|format(row.oos_pct) }}%{% else %}N/A{% endif %}
+                    </td>
+                    <td class="{{ 'positive' if row.degradation_pct is not none and row.degradation_pct < 0 else 'negative' if row.degradation_pct is not none and row.degradation_pct > 0 else '' }}">
+                        {% if row.degradation_pct is not none %}{{ "%.2f"|format(row.degradation_pct) }}%{% else %}N/A{% endif %}
+                    </td>
+                    <td style="font-family: monospace; font-size: 0.85em;">{{ row.best_params }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{# ─── Statistical Tests ─── #}
+{% if statistical_tests %}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>Statistical Test Results</h2>
+    </div>
+    <div class="section-content">
+
+        {% if statistical_tests.consistency is defined %}
+        {% set ct = statistical_tests.consistency %}
+        <div class="test-card {{ 'significant' if ct.is_significant else 'not-significant' }}">
+            <div class="test-title">Consistency Test (H₀: Mean OOS return ≤ 0)</div>
+            <p style="color:#555; font-size:0.9em;">{{ ct.interpretation }}</p>
+            <div class="test-metrics">
+                <span><strong>Statistic:</strong>
+                    {% if ct.statistic is not none %}{{ "%.4f"|format(ct.statistic) }}{% else %}N/A{% endif %}
+                </span>
+                <span><strong>P-value:</strong>
+                    {% if ct.p_value is not none %}{{ "%.4f"|format(ct.p_value) }}{% else %}N/A{% endif %}
+                </span>
+                <span>
+                    <span class="badge-sig {{ 'yes' if ct.is_significant else 'no' }}">
+                        {{ 'Significant' if ct.is_significant else 'Not Significant' }}
+                    </span>
+                </span>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if statistical_tests.stability is defined %}
+        {% set st = statistical_tests.stability %}
+        <div class="test-card {{ 'significant' if st.is_significant else 'not-significant' }}">
+            <div class="test-title">Stability Test (Levene — variance across time)</div>
+            <p style="color:#555; font-size:0.9em;">{{ st.interpretation }}</p>
+            <div class="test-metrics">
+                <span><strong>Statistic:</strong>
+                    {% if st.statistic is not none %}{{ "%.4f"|format(st.statistic) }}{% else %}N/A{% endif %}
+                </span>
+                <span><strong>P-value:</strong>
+                    {% if st.p_value is not none %}{{ "%.4f"|format(st.p_value) }}{% else %}N/A{% endif %}
+                </span>
+                <span>
+                    <span class="badge-sig {{ 'yes' if st.is_significant else 'no' }}">
+                        {{ 'Significant' if st.is_significant else 'Not Significant' }}
+                    </span>
+                </span>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if statistical_tests.trend is defined %}
+        {% set tt = statistical_tests.trend %}
+        <div class="test-card {{ 'significant' if tt.is_significant else 'not-significant' }}">
+            <div class="test-title">Trend Test (Spearman — monotonic trend in OOS)</div>
+            <p style="color:#555; font-size:0.9em;">{{ tt.interpretation }}</p>
+            <div class="test-metrics">
+                <span><strong>Statistic:</strong>
+                    {% if tt.statistic is not none %}{{ "%.4f"|format(tt.statistic) }}{% else %}N/A{% endif %}
+                </span>
+                <span><strong>P-value:</strong>
+                    {% if tt.p_value is not none %}{{ "%.4f"|format(tt.p_value) }}{% else %}N/A{% endif %}
+                </span>
+                <span>
+                    <span class="badge-sig {{ 'yes' if tt.is_significant else 'no' }}">
+                        {{ 'Significant' if tt.is_significant else 'Not Significant' }}
+                    </span>
+                </span>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if not statistical_tests.consistency is defined and not statistical_tests.stability is defined and not statistical_tests.trend is defined %}
+        <p style="color:#666;">No statistical tests were run (insufficient data — need at least 2 valid OOS periods).</p>
+        {% endif %}
+
+    </div>
+</div>
+{% endif %}
+
+{# ─── Parameter Stability ─── #}
+{% if stability_analysis %}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>Parameter Stability Across Periods</h2>
+    </div>
+    <div class="section-content">
+
+        <div class="stability-grid">
+            <div class="stability-item">
+                <div class="stability-value {{ 'positive' if stability_analysis.overall_stability >= 0.6 else 'negative' }}">
+                    {{ "%.2f"|format(stability_analysis.overall_stability) }}
+                </div>
+                <div class="stability-label">Overall Stability Score</div>
+            </div>
+            <div class="stability-item">
+                <div class="stability-value {{ 'positive' if stability_analysis.parameter_drift <= 0.4 else 'negative' }}">
+                    {{ "%.2f"|format(stability_analysis.parameter_drift) }}
+                </div>
+                <div class="stability-label">Parameter Drift Rate</div>
+            </div>
+        </div>
+
+        {% if stability_analysis.individual_stabilities %}
+        <h3 style="margin: 20px 0 10px; font-size: 1em; color: #444;">Per-Parameter Stability</h3>
+        <div class="stability-grid">
+            {% for param, score in stability_analysis.individual_stabilities.items() %}
+            <div class="stability-item">
+                <div class="stability-value {{ 'positive' if score >= 0.6 else 'negative' }}">
+                    {{ "%.3f"|format(score) }}
+                </div>
+                <div class="stability-label">{{ param.replace('_', ' ').title() }}</div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if stability_analysis.param_evolution and stability_analysis.has_stability_data %}
+        <h3 style="margin: 20px 0 10px; font-size: 1em; color: #444;">Parameter Values Across Periods</h3>
+        <table class="param-table">
+            <thead>
+                <tr>
+                    <th>Parameter</th>
+                    {% for i in range(phase_results.n_periods) %}
+                    <th>Period {{ i + 1 }}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for param_name, values in stability_analysis.param_evolution.items() %}
+                <tr>
+                    <td><strong>{{ param_name.replace('_', ' ').title() }}</strong></td>
+                    {% for v in values %}
+                    <td>{{ v }}</td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        {% if not stability_analysis.has_stability_data %}
+        <p style="color:#666; margin-top: 12px;">Insufficient periods to compute stability (need &ge; 2 periods).</p>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+
+{# ─── OOS Performance Range ─── #}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>OOS Performance Range Summary</h2>
+    </div>
+    <div class="section-content">
+        <div class="overview-grid">
+            <div class="stat-card">
+                <div class="stat-number {{ 'positive' if wf_summary.min_oos_simple is not none and wf_summary.min_oos_simple > 0 else 'negative' }}">
+                    {% if wf_summary.min_oos_simple is not none and wf_summary.min_oos_simple == wf_summary.min_oos_simple %}
+                        {{ "%.2f"|format(wf_summary.min_oos_simple * 100) }}%
+                    {% else %}N/A{% endif %}
+                </div>
+                <div class="stat-label">Min OOS Return</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-number {{ 'positive' if wf_summary.mean_oos_simple is not none and wf_summary.mean_oos_simple > 0 else 'negative' }}">
+                    {% if wf_summary.mean_oos_simple is not none and wf_summary.mean_oos_simple == wf_summary.mean_oos_simple %}
+                        {{ "%.2f"|format(wf_summary.mean_oos_simple * 100) }}%
+                    {% else %}N/A{% endif %}
+                </div>
+                <div class="stat-label">Mean OOS Return</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-number {{ 'positive' if wf_summary.max_oos_simple is not none and wf_summary.max_oos_simple > 0 else 'negative' }}">
+                    {% if wf_summary.max_oos_simple is not none and wf_summary.max_oos_simple == wf_summary.max_oos_simple %}
+                        {{ "%.2f"|format(wf_summary.max_oos_simple * 100) }}%
+                    {% else %}N/A{% endif %}
+                </div>
+                <div class="stat-label">Max OOS Return</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-number neutral">
+                    {% if wf_summary.std_oos_log is not none and wf_summary.std_oos_log == wf_summary.std_oos_log %}
+                        {{ "%.4f"|format(wf_summary.std_oos_log) }}
+                    {% else %}N/A{% endif %}
+                </div>
+                <div class="stat-label">OOS Std Dev (log)</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{# ─── Signal Legend ─── #}
+{% if signal_legend %}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>Signal Legend</h2>
+        <p style="margin:4px 0 0; color:#555; font-size:0.9em;">
+            Long enabled: <strong>{{ 'Yes' if allow_long else 'No' }}</strong>
+            &nbsp;&mdash;&nbsp;
+            Short enabled: <strong>{{ 'Yes' if allow_short else 'No' }}</strong>
+        </p>
+    </div>
+    <div class="section-content">
+        <table style="width:100%; border-collapse:collapse; font-size:0.9em;">
+            <thead>
+                <tr>
+                    <th style="text-align:left; padding:10px 12px; background:#f8f9fa; border-bottom:2px solid #dee2e6; color:#555; font-weight:600; width:120px;">Signal value</th>
+                    <th style="text-align:left; padding:10px 12px; background:#f8f9fa; border-bottom:2px solid #dee2e6; color:#555; font-weight:600;">Meaning</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for code, description in signal_legend.items() %}
+                <tr>
+                    <td style="padding:9px 12px; border-bottom:1px solid #f0f0f0; font-family:'Courier New',monospace; font-weight:bold; color:#2196F3;">{{ code }}</td>
+                    <td style="padding:9px 12px; border-bottom:1px solid #f0f0f0; color:#333;">{{ description }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+{# ─── Footer note ─── #}
+<div class="next-phase-note">
+    <strong>What's Next?</strong><br>
+    Walk-forward results feed into Phase 4 (Walk-Forward Permutation Testing) to confirm statistical significance
+    of OOS performance across periods.
+    <br><small>Return to the progressive validation report to monitor overall progress.</small>
+</div>
+
+<div style="margin-top: 24px; text-align: center; color: #666; font-size: 0.9em;">
+    <p>Phase 3 Walk-Forward Report generated: {{ generated_at.strftime('%Y-%m-%d %H:%M:%S') }}</p>
+    <p>
+        <strong>Strategy:</strong> {{ strategy_info.name or 'Unknown' }} &nbsp;|&nbsp;
+        <strong>Periods:</strong> {{ phase_results.n_periods }} &nbsp;|&nbsp;
+        <strong>Window:</strong> {{ phase_results.window_type | title }}
+    </p>
+</div>
+
+{% endblock %}

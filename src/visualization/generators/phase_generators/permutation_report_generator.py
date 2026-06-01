@@ -1,0 +1,221 @@
+"""
+Phase 2: In-Sample Permutation Test Report Generator
+
+Generates detailed HTML reports for Phase 2 permutation test results including:
+- Null distribution histogram with observed test statistic marker
+- P-value and significance verdict
+- Confidence interval of the null distribution
+- Effect size analysis (Cohen's d)
+- Statistical power analysis
+"""
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+
+from src.visualization.core.chart_factory import ChartFactory
+
+from .base_phase_generator import BasePhaseGenerator
+
+if TYPE_CHECKING:
+    from src.core.result_types.tester_results import PermutationResults
+
+
+class PermutationReportGenerator(BasePhaseGenerator):
+    """
+    Generate Phase 2 In-Sample Permutation Test detailed reports.
+
+    Creates comprehensive analysis of permutation testing results including
+    null distribution visualization, p-value interpretation, effect size
+    analysis, and significance verdict for overfitting detection.
+    """
+
+    def __init__(self, template_dir: Optional[str] = None):
+        """Initialize permutation report generator."""
+        super().__init__(template_dir)
+        self.phase_number = 2
+        self.phase_name = "In-Sample Permutation Test"
+
+    def generate_phase_report(
+        self,
+        phase_results: "PermutationResults",
+        output_path: Union[str, Path],
+        strategy_info: Dict[str, Any],
+        title: Optional[str] = None,
+        **kwargs,
+    ) -> Path:
+        """
+        Generate Phase 2 permutation test detailed report.
+
+        Parameters
+        ----------
+        phase_results : PermutationResults
+            Results from Phase 2 permutation testing
+        output_path : str or Path
+            Output file path for HTML report
+        strategy_info : Dict[str, Any]
+            Information about the strategy being validated
+        title : str, optional
+            Custom report title
+        **kwargs
+            Additional parameters
+
+        Returns
+        -------
+        Path
+            Path to generated HTML report
+        """
+        if title is None:
+            strategy_name = strategy_info.get("name", "Strategy")
+            title = f"{strategy_name} - Phase 2: In-Sample Permutation Test"
+
+        # Build template context using base helper
+        context = self.get_phase_template_context(phase_results, strategy_info, title)
+
+        # Add permutation-specific data
+        context.update(
+            {
+                "permutation_summary": self._create_permutation_summary(phase_results),
+                "significance_verdict": self._create_significance_verdict(phase_results),
+                "null_distribution_chart": self._create_null_distribution_chart(phase_results),
+                "effect_size_analysis": phase_results.get_effect_size_analysis(),
+                "power_analysis": phase_results.get_statistical_power_analysis(),
+                "confidence_interval_display": self._format_confidence_interval(phase_results),
+            }
+        )
+
+        return self.generate_report("permutation_report.html", output_path, context)
+
+    def _create_permutation_summary(self, result: "PermutationResults") -> Dict[str, Any]:
+        """Build the top-level summary dict for the template."""
+        return {
+            "test_statistic": result.test_statistic,
+            "test_statistic_display": f"{result.test_statistic:.4f}",
+            "p_value": result.p_value,
+            "p_value_display": f"{result.p_value:.4f}",
+            "is_significant": result.is_significant,
+            "n_samples": result.n_samples,
+            "method": result.method,
+            "method_display": result.method.replace("_", " ").title(),
+            "effect_size": result.effect_size,
+            "effect_size_display": f"{result.effect_size:.4f}",
+            "ci_lower": result.confidence_interval[0],
+            "ci_upper": result.confidence_interval[1],
+            "ci_lower_display": f"{result.confidence_interval[0]:.4f}",
+            "ci_upper_display": f"{result.confidence_interval[1]:.4f}",
+        }
+
+    def _create_significance_verdict(self, result: "PermutationResults") -> Dict[str, Any]:
+        """Create human-readable significance verdict section."""
+        if result.is_significant:
+            verdict = "PASS"
+            verdict_label = "Likely Genuine Strategy"
+            verdict_class = "positive"
+            interpretation = (
+                f"The strategy's in-sample performance (test statistic = "
+                f"{result.test_statistic:.4f}) is statistically significant "
+                f"(p = {result.p_value:.4f} < 0.05). "
+                f"This is NOT consistent with random overfitting — the strategy "
+                f"appears to have found genuine patterns in the data."
+            )
+        else:
+            verdict = "FAIL"
+            verdict_label = "Possible Overfitting"
+            verdict_class = "negative"
+            interpretation = (
+                f"The strategy's in-sample performance (test statistic = "
+                f"{result.test_statistic:.4f}) is NOT statistically significant "
+                f"(p = {result.p_value:.4f} >= 0.05). "
+                f"This is consistent with random overfitting — the performance "
+                f"could be explained by curve-fitting on permuted data."
+            )
+
+        return {
+            "verdict": verdict,
+            "verdict_label": verdict_label,
+            "verdict_class": verdict_class,
+            "interpretation": interpretation,
+            "alpha": 0.05,
+        }
+
+    def _create_null_distribution_chart(self, result: "PermutationResults") -> str:
+        """
+        Create null distribution histogram with observed statistic marker.
+
+        Uses PermutationResults.get_pvalue_distribution() — if the actual
+        permuted statistics are stored they are used; otherwise the method
+        returns a synthetic distribution for visualization.
+        """
+        null_distribution = result.get_pvalue_distribution()
+        observed = result.test_statistic
+
+        fig = go.Figure()
+
+        # Null distribution histogram
+        fig.add_trace(
+            go.Histogram(
+                x=null_distribution,
+                nbinsx=40,
+                name="Null Distribution",
+                marker_color="rgba(100, 149, 237, 0.7)",
+                opacity=0.8,
+            )
+        )
+
+        # Vertical line for null mean
+        null_mean = float(np.mean(null_distribution))
+        fig.add_vline(
+            x=null_mean,
+            line_dash="dash",
+            line_color="steelblue",
+            annotation_text=f"Null Mean: {null_mean:.3f}",
+            annotation_position="top left",
+        )
+
+        # Vertical line for the observed test statistic
+        line_color = "#28a745" if result.is_significant else "#dc3545"
+        fig.add_vline(
+            x=observed,
+            line_dash="solid",
+            line_color=line_color,
+            line_width=2,
+            annotation_text=f"Observed: {observed:.3f}",
+            annotation_position="top right",
+        )
+
+        # 95% CI boundaries of the null distribution
+        ci_lower = float(np.percentile(null_distribution, 2.5))
+        ci_upper = float(np.percentile(null_distribution, 97.5))
+        fig.add_vrect(
+            x0=ci_lower,
+            x1=ci_upper,
+            fillcolor="rgba(100, 149, 237, 0.1)",
+            line_width=0,
+            annotation_text="95% CI",
+            annotation_position="top left",
+        )
+
+        fig.update_layout(
+            title="Permutation Null Distribution vs Observed Test Statistic",
+            xaxis_title="Optimization Metric Value (Permuted Data)",
+            yaxis_title="Frequency",
+            width=1200,
+            height=450,
+            template="plotly_white",
+            showlegend=True,
+        )
+
+        return self.serialize_chart(fig)
+
+    def _format_confidence_interval(self, result: "PermutationResults") -> Dict[str, str]:
+        """Format confidence interval for template display."""
+        ci_lower, ci_upper = result.confidence_interval
+        return {
+            "lower": f"{ci_lower:.4f}",
+            "upper": f"{ci_upper:.4f}",
+            "range": f"[{ci_lower:.4f}, {ci_upper:.4f}]",
+            "width": f"{ci_upper - ci_lower:.4f}",
+        }

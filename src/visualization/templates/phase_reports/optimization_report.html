@@ -404,9 +404,41 @@
 </div>
 {% endif %}
 
+<!-- Signal Legend -->
+{% if signal_legend %}
+<div class="parameters-section">
+    <div class="parameters-header">
+        <h2>Signal Legend</h2>
+        <p>
+            Long enabled: <strong>{{ 'Yes' if allow_long else 'No' }}</strong>
+            &nbsp;&mdash;&nbsp;
+            Short enabled: <strong>{{ 'Yes' if allow_short else 'No' }}</strong>
+        </p>
+    </div>
+    <div class="parameters-content">
+        <table style="width:100%; border-collapse:collapse; font-size:0.95em;">
+            <thead>
+                <tr>
+                    <th style="text-align:left; padding:10px 12px; background:#f8f9fa; border-bottom:2px solid #dee2e6; color:#555; font-weight:600; width:120px;">Signal value</th>
+                    <th style="text-align:left; padding:10px 12px; background:#f8f9fa; border-bottom:2px solid #dee2e6; color:#555; font-weight:600;">Meaning</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for code, description in signal_legend.items() %}
+                <tr>
+                    <td style="padding:9px 12px; border-bottom:1px solid #f0f0f0; font-family:'Courier New',monospace; font-weight:bold; color:#2196F3;">{{ code }}</td>
+                    <td style="padding:9px 12px; border-bottom:1px solid #f0f0f0; color:#333;">{{ description }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
 <!-- Navigation to Next Phase -->
 <div class="coming-soon">
-    <strong>🔄 What's Next?</strong><br>
+    <strong>What's Next?</strong><br>
     These optimized parameters will be used in Phase 2 (Permutation Testing) to validate statistical significance.
     <br><small>Return to the progressive validation report to monitor overall progress.</small>
 </div>

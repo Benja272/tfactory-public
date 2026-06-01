@@ -7,7 +7,7 @@ extracted from the original WalkForwardConfig and PositionSizingConfig.
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Tuple
+from typing import Optional, Tuple
 
 from ....preprocessing import MetricType
 
@@ -64,6 +64,16 @@ class WalkForwardLayerConfig:
     # Statistical testing
     metric: MetricType = MetricType.ROMAD
     alpha: float = 0.05
+
+    # Indicator warm-up configuration
+    warmup_bars: int = 250  # Pre-OOS bars to feed strategy for indicator warm-up (clamped to oos_start)
+
+    # Minimum trades filter: OOS periods with fewer trades are marked not validatable
+    min_trades_per_oos_period: int = 1
+
+    # Optional per-run direction overrides (None = use strategy.ALLOW_LONG / ALLOW_SHORT)
+    allow_long: Optional[bool] = None
+    allow_short: Optional[bool] = None
 
     # Data splitting configuration for temporal separation
     oos_start_ratio: float = 0.10  # Walk-forward starts at 10% point for Layers 3-5

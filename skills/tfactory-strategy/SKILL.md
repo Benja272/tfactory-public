@@ -25,18 +25,79 @@ metadata:
 
 ---
 
+## Signal Vocabulary
+
+`generate_signals()` emits **sparse events** using `SignalCode` — intents, not held positions:
+
+| Value | `SignalCode` | Meaning |
+|-------|-------------|---------|
+| `1` | `GO_LONG` | Long-side trigger (enter long, or reverse from short to long) |
+| `-1` | `GO_SHORT` | Short-side trigger (enter short, or close long if `ALLOW_SHORT=False`) |
+| `2` | `CLOSE` | Explicit exit to flat, regardless of current side or allow-flags |
+| `0` | `NO_ACTION` | Hold current position unchanged |
+
+**No forward-fill** in `generate_signals()` — emitting `0` means "nothing happened this bar", not "stay long". The interpreter (`events_to_positions`) carries state forward.
+
+### Capability flags
+
+```python
+ALLOW_LONG: bool = True   # default: long-side enabled
+ALLOW_SHORT: bool = False  # default: short-side disabled (long-only)
+```
+
+Interpreter behavior with `ALLOW_SHORT=False`:
+- `GO_SHORT` when flat → ignored
+- `GO_SHORT` when long → close to flat (not a reversal)
+- `CLOSE` → always exits to flat (no flag check)
+
+Set `ALLOW_SHORT = True` in the class body for a long/short strategy.
+
+### Conversion pipeline
+
+```
+generate_signals()  →  events_to_positions()  →  held positions {-1, 0, 1}  →  run_backtest()
+     (sparse events)        (via resolve_positions)      (dense, cost on transitions)
+```
+
+`resolve_positions(data, allow_long, allow_short)` is the single call site used by the backtester and all validation layers. A strategy never needs to call `events_to_positions` directly.
+
+### Held-position override
+
+If your strategy tracks state internally and already emits dense positions, set `SIGNALS_ARE_EVENTS = False`. `resolve_positions()` will then call `generate_holding_signals()` directly and skip the event interpreter. `MeanReversionStrategy` uses this pattern.
+
+### Signal legend
+
+Every strategy should override `signal_legend()` with strategy-specific wording. The base implementation generates generic descriptions from the capability flags. The legend is shown in Phase 1 and Phase 3 reports.
+
+```python
+def signal_legend(self) -> Dict[int, str]:
+    return {
+        1:  "Enter long — fast MA crosses above slow MA",
+        -1: "Short-side trigger (disabled: long-only)",
+        2:  "Close position to flat (explicit exit)",
+        0:  "No action — hold current position",
+    }
+```
+
+---
+
 ## Strategy ABC Interface
 
 Subclass `Strategy` from `src.core.strategies` and implement 3 required methods:
 
 ```python
 from src.core.strategies import Strategy
+from src.core.signal_conversion import SignalCode
 from src.preprocessing import OHLCData
 import pandas as pd
 import numpy as np
 from typing import Dict, Any, Union, List
 
 class MyStrategy(Strategy):
+
+    # Capability flags — override as needed
+    ALLOW_LONG: bool = True
+    ALLOW_SHORT: bool = False  # set True for long/short strategies
 
     def _validate_parameters(self) -> None:
         defaults = {'fast_window': 10, 'slow_window': 30}
@@ -49,22 +110,23 @@ class MyStrategy(Strategy):
         if self.parameters['fast_window'] >= self.parameters['slow_window']:
             raise ValueError("fast_window must be less than slow_window")
 
-    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
-        """Return DataFrame: 1 (entry), -1 (exit), 0 (no action)."""
+    def generate_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.Series:
+        """Sparse events using SignalCode: GO_LONG=1, GO_SHORT=-1, CLOSE=2, NO_ACTION=0.
+        Do NOT forward-fill — emit 0 on bars where nothing happens."""
         ohlc_data = self._ensure_ohlc_data(data)  # Converts to price space
         close = ohlc_data['Close']
 
         fast_ma = close.rolling(self.parameters['fast_window']).mean()
         slow_ma = close.rolling(self.parameters['slow_window']).mean()
 
-        signals = pd.Series(0, index=close.index, dtype=int)
-        signals[(fast_ma > slow_ma) & (fast_ma.shift(1) <= slow_ma.shift(1))] = 1
-        signals[(fast_ma < slow_ma) & (fast_ma.shift(1) >= slow_ma.shift(1))] = -1
+        signals = pd.Series(SignalCode.NO_ACTION, index=close.index, dtype=int)
+        signals[(fast_ma > slow_ma) & (fast_ma.shift(1) <= slow_ma.shift(1))] = SignalCode.GO_LONG
+        signals[(fast_ma < slow_ma) & (fast_ma.shift(1) >= slow_ma.shift(1))] = SignalCode.GO_SHORT
 
-        return signals.to_frame('signals')
+        return signals  # pd.Series, not DataFrame
 
     def generate_holding_signals(self, data: Union[OHLCData, pd.DataFrame]) -> pd.DataFrame:
-        """Return DataFrame: 1 (long), -1 (short), 0 (flat)."""
+        """Dense held positions {-1, 0, 1}. Only used when SIGNALS_ARE_EVENTS=False."""
         ohlc_data = self._ensure_ohlc_data(data)
         close = ohlc_data['Close']
 
@@ -75,6 +137,16 @@ class MyStrategy(Strategy):
         positions['position'] = 0
         positions.loc[fast_ma > slow_ma, 'position'] = 1
         return positions
+
+    def signal_legend(self) -> Dict[int, str]:
+        fast = self.parameters.get('fast_window', 'fast')
+        slow = self.parameters.get('slow_window', 'slow')
+        return {
+            1:  f"Enter long — fast MA ({fast}) crosses above slow MA ({slow})",
+            -1: f"Short-side trigger (disabled: long-only)",
+            2:  "Close position to flat (explicit exit)",
+            0:  "No action — hold current position",
+        }
 ```
 
 ---
