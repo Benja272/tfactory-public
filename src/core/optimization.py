@@ -272,8 +272,17 @@ class StrategyOptimizer(BaseOptimizer):
         """
         log_returns = data.compute_log_returns()
 
-        # Run matrix backtest for all strategies at once
-        backtest_results = self.backtester.run_backtest(signals_df, log_returns)
+        # Run matrix backtest for all strategies at once.
+        # Forward SIGNALS_ARE_EVENTS, ALLOW_LONG, and ALLOW_SHORT from the strategy
+        # class so that dense-position strategies (SIGNALS_ARE_EVENTS=False) are not
+        # corrupted by events_to_positions, which treats 0 as NO_ACTION (hold).
+        backtest_results = self.backtester.run_backtest(
+            signals_df,
+            log_returns,
+            signals_are_events=self.strategy_class.SIGNALS_ARE_EVENTS,
+            allow_long=self.strategy_class.ALLOW_LONG,
+            allow_short=self.strategy_class.ALLOW_SHORT,
+        )
 
         # Extract trade returns for each strategy
         trade_returns_list = []

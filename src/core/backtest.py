@@ -20,6 +20,7 @@ import pandas as pd
 # Removed align_signals_and_prices import - no longer needed
 from .result_types.backtest_results import BacktestResult, DetailedTradeAnalysis, Trade
 from .result_types.matrix_backtest_cache import MatrixBacktestCache
+from .signal_conversion import events_to_positions
 
 # Note: vectorbt import will be added when the package is installed
 # import vectorbt as vbt
@@ -186,8 +187,6 @@ class Backtester:
 
         # Convert sparse event signals to dense held positions if needed
         if signals_are_events:
-            from .signal_conversion import events_to_positions
-
             aligned_signals = events_to_positions(aligned_signals, allow_long, allow_short)
 
         # Convert to numpy arrays for matrix operations
@@ -203,8 +202,10 @@ class Backtester:
         # Apply costs at position transitions only (entry/exit/reversal) - vectorized
         # prev[0] is 0 (start flat), prev[i] = signals_matrix[i-1] for i > 0
         prev = np.vstack([np.zeros((1, signals_matrix.shape[1])), signals_matrix[:-1, :]])
-        transition_mask = signals_matrix != prev  # True where position changed
-        cost_matrix = transition_mask * (slippage + commission_cost_pct)
+        transition_mask = signals_matrix != prev  # True where position changed (used for reporting)
+        # Cost magnitude: 1× for entry/exit (0→±1 or ±1→0), 2× for direct reversal (±1→∓1).
+        # np.abs(signals_matrix - prev) gives exactly this: |1-0|=1, |-1-1|=2, |0-1|=1, etc.
+        cost_matrix = np.abs(signals_matrix - prev) * (slippage + commission_cost_pct)
 
         # Net returns matrix
         net_returns_matrix = returns_matrix - cost_matrix

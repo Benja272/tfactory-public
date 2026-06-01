@@ -333,7 +333,7 @@ class WalkForwardLayer(BaseValidationLayer):
         if context.enable_phase_reports and context.output_dir:
             validation_logger.log_operation("Generating Phase 3 report...")
             try:
-                report_path = self._generate_phase_report(context, result)
+                report_path = self._generate_phase_report(context, result, config)
                 if report_path:
                     validation_logger.log_operation(f"Phase 3 report generated: {report_path}")
                     result.detailed_report_path = str(report_path)
@@ -345,13 +345,20 @@ class WalkForwardLayer(BaseValidationLayer):
 
         return result
 
-    def _generate_phase_report(self, context: LayerExecutionContext, wf_results: WalkForwardResults) -> Optional[Path]:
+    def _generate_phase_report(
+        self,
+        context: LayerExecutionContext,
+        wf_results: WalkForwardResults,
+        config: WalkForwardLayerConfig,
+    ) -> Optional[Path]:
         """
         Generate detailed Phase 3 walk-forward report.
 
         Args:
             context: Execution context with strategy info and output directory
             wf_results: Walk-forward results to render
+            config: Layer config whose allow_long/allow_short overrides take precedence
+                    over strategy class flags (mirrors the resolution in the loop).
 
         Returns:
             Path to generated report or None if failed
@@ -367,6 +374,14 @@ class WalkForwardLayer(BaseValidationLayer):
             # Use best params from the last walk-forward period, or {} if no periods ran.
             _last_params = wf_results.parameter_stability[-1] if wf_results.parameter_stability else {}
             _strat_instance = context.strategy_class(_last_params)
+            # Resolve allow_long / allow_short the same way the loop does so the report
+            # reflects config overrides, not just the class-level defaults.
+            resolved_allow_long = (
+                config.allow_long if config.allow_long is not None else context.strategy_class.ALLOW_LONG
+            )
+            resolved_allow_short = (
+                config.allow_short if config.allow_short is not None else context.strategy_class.ALLOW_SHORT
+            )
             strategy_info = {
                 "name": context.strategy_name or "Unknown Strategy",
                 "description": (
@@ -374,8 +389,8 @@ class WalkForwardLayer(BaseValidationLayer):
                 ),
                 "parameters": _last_params,
                 "signal_legend": _strat_instance.signal_legend(),
-                "allow_long": context.strategy_class.ALLOW_LONG,
-                "allow_short": context.strategy_class.ALLOW_SHORT,
+                "allow_long": resolved_allow_long,
+                "allow_short": resolved_allow_short,
             }
 
             strategy_safe_name = strategy_info["name"].replace(" ", "_").lower()

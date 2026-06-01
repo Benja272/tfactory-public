@@ -190,15 +190,44 @@ class TestNoPreOOSLeakage:
         assert detailed.num_trades >= 1, f"Expected >=1 trade in warmed OOS, got {detailed.num_trades}"
 
     def test_no_trade_entry_before_oos_start(self):
-        """No trade entry index may be earlier than oos_start."""
-        _, detailed, _ = self._run_warmed_oos_backtest()
-        for i, tr in enumerate(detailed.trade_returns):
-            # Trade returns are ordered chronologically; all come from OOS bars
-            pass
-        # Verify via the detailed analysis: all trade_returns correspond to OOS bars
-        # The extract_trades result starts from position=0, so any entry is at bar index >=0
-        # within the OOS segment. We just check num_trades>0 to ensure we enter.
-        assert detailed.num_trades >= 1
+        """
+        No trade entry date may be earlier than the first OOS bar.
+
+        Asserts:
+        (a) Every trade's entry_date >= oos_log_returns.index[0]  (the first OOS bar).
+        (b) Numerically: the single trade's net return equals sum(oos_log_returns) over
+            the held OOS bars, to atol=1e-10.  Zero costs are set in setup_method so
+            gross == net, and the position is long throughout the entire OOS window
+            (crossover fires during warm-up, flat OOS prices → position held, then
+            closed at the final bar).
+        """
+        _, detailed, oos_log_returns = self._run_warmed_oos_backtest()
+        oos_start_date = oos_log_returns.index[0]
+
+        # (a) Every trade entry must be on or after the first OOS bar.
+        assert detailed.num_trades >= 1, "Expected at least 1 trade in the warmed OOS backtest, got 0"
+        for idx, trade in enumerate(detailed.trades):
+            assert trade.entry_date >= oos_start_date, (
+                f"Trade {idx} entry_date {trade.entry_date} is BEFORE oos_start "
+                f"{oos_start_date} — pre-OOS bar contributing P&L (leakage detected)"
+            )
+
+        # (b) The single trade held over the entire OOS window (prices flat at 120,
+        #     so log returns are ~0).  With zero costs, gross trade return ==
+        #     sum of all OOS log returns consumed while in position.
+        #     Because the position is 1 (long) for every OOS bar from bar 0 to bar N-1,
+        #     the trade return == sum(oos_log_returns).
+        expected_return = float(np.sum(oos_log_returns.values))
+        actual_return = float(detailed.trade_returns[0])
+        np.testing.assert_allclose(
+            actual_return,
+            expected_return,
+            atol=1e-10,
+            err_msg=(
+                f"Trade return {actual_return:.12f} != sum(oos_log_returns) "
+                f"{expected_return:.12f}: a pre-OOS bar must be contributing P&L"
+            ),
+        )
 
     def test_cold_start_gives_zero_trades(self):
         """Cold-start (warmup=0): strategy starts flat with insufficient indicator history -> 0 trades."""

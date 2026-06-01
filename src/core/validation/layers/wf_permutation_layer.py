@@ -225,14 +225,20 @@ class WFPermutationLayer(BaseValidationLayer):
                     permuted_df = permuted_datasets[0].to_price_space().data
 
                     # Test strategy on permuted OOS data using cached optimal parameters (PERFORMANCE GAIN!)
+                    # Resolve positions using the strategy's own flags so the null distribution
+                    # is built under the same rules as the real walk-forward (Layer 3).
                     strategy = context.strategy_class(best_params)
-                    permuted_signals = strategy.generate_signals(permuted_df)
+                    permuted_positions = strategy.resolve_positions(
+                        permuted_df, strategy.ALLOW_LONG, strategy.ALLOW_SHORT
+                    )
                     # Create OHLCData object from permuted data to properly compute log returns
                     permuted_ohlc = OHLCData(
                         permuted_df, context.data.symbol, context.data.timeframe, is_log_space=False
                     )
                     permuted_log_returns = permuted_ohlc.compute_log_returns()
-                    context.backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
+                    context.backtester_oos.run_backtest(
+                        permuted_positions, permuted_log_returns, signals_are_events=False
+                    )
                     permuted_detailed = context.backtester_oos.extract_trades([0])[0]
 
                     # Calculate permuted performance

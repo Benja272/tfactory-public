@@ -99,18 +99,87 @@ class TestTransitionCostHeldPositions:
     # --- 2. Long-then-reverse-short: [1,1,-1,-1] ---
 
     def test_long_then_reverse_two_transitions(self):
-        """[1,1,-1,-1] → 2 transitions (enter long bar-0, reverse-to-short bar-2)."""
+        """[1,1,-1,-1] → 2 transition events (enter long bar-0, reverse-to-short bar-2).
+
+        Slippage reporting counts *events* (2), not legs (3).
+        Commission magnitude: enter 1× + reversal 2× = 3× total deducted.
+        """
         signals, log_returns = _make_signals([1, 1, -1, -1])
         [result] = self.bt.run_backtest(signals, log_returns, signals_are_events=False)
 
-        n_transitions = _count_transitions([1, 1, -1, -1])  # 2
-        expected_slippage = n_transitions * SLIPPAGE
+        n_transitions = _count_transitions([1, 1, -1, -1])  # 2 events
+        expected_slippage = n_transitions * SLIPPAGE  # 0.002 — event count only
 
         np.testing.assert_allclose(
             result.total_slippage_costs,
             expected_slippage,
             atol=1e-12,
-            err_msg="[1,1,-1,-1]: expected 2 transition costs (entry + reversal)",
+            err_msg="[1,1,-1,-1]: slippage reports 2 transition events (entry + reversal)",
+        )
+
+        # Commission deducted: 3 legs × (slippage + commission) = 3 × 0.002 = 0.006
+        # (enter long = 1 leg, reverse +1→-1 = 2 legs)
+        expected_commission = 3 * (SLIPPAGE + COMMISSION)
+        np.testing.assert_allclose(
+            result.total_commission_costs,
+            expected_commission,
+            atol=1e-12,
+            err_msg="[1,1,-1,-1]: commission must charge 3 legs (1 entry + 2 reversal)",
+        )
+
+    def test_reversal_charges_double_with_nonzero_returns(self):
+        """A direct reversal (+1→-1) costs exactly 2× (slippage + commission) at that bar.
+
+        Setup: positions [1, -1], log_returns [r0, r1].
+          bar-0: 0→+1  cost = 1 × (s+c)  P&L = r0 - (s+c)
+          bar-1: +1→-1 cost = 2 × (s+c)  P&L = -r1 - 2×(s+c)
+
+        total_return = r0 - r1 - 3×(s+c)
+        total_commission_costs = 3×(s+c)
+        total_slippage_costs = 2×s  (2 transition events: bar-0, bar-1)
+
+        Long-only equivalent [1, 0] (exit, no reversal) costs 2×(s+c) — verify
+        the reversal adds exactly one extra leg's worth.
+        """
+        s_plus_c = SLIPPAGE + COMMISSION  # 0.002
+        r0, r1 = 0.01, 0.005
+        dates = pd.date_range("2024-01-01", periods=2, freq="D")
+
+        # --- reversal case ---
+        sig_rev = pd.DataFrame({"strategy_0": [1, -1]}, index=dates)
+        ret_rev = pd.Series([r0, r1], index=dates)
+        [result_rev] = self.bt.run_backtest(sig_rev, ret_rev, signals_are_events=False)
+
+        expected_return_rev = r0 * 1 + r1 * (-1) - 3 * s_plus_c
+        np.testing.assert_allclose(
+            result_rev.total_return,
+            expected_return_rev,
+            atol=1e-12,
+            err_msg="Reversal total_return: r0 - r1 - 3×(s+c)",
+        )
+        np.testing.assert_allclose(
+            result_rev.total_commission_costs,
+            3 * s_plus_c,
+            atol=1e-12,
+            err_msg="Reversal total_commission_costs must be 3×(s+c) — 1 entry + 2 reversal legs",
+        )
+        np.testing.assert_allclose(
+            result_rev.total_slippage_costs,
+            2 * SLIPPAGE,
+            atol=1e-12,
+            err_msg="Reversal total_slippage_costs reports 2 transition events, not legs",
+        )
+
+        # --- exit (no reversal) case: [1, 0] costs 2× ---
+        sig_exit = pd.DataFrame({"strategy_0": [1, 0]}, index=dates)
+        ret_exit = pd.Series([r0, r1], index=dates)
+        [result_exit] = self.bt.run_backtest(sig_exit, ret_exit, signals_are_events=False)
+
+        np.testing.assert_allclose(
+            result_exit.total_commission_costs,
+            2 * s_plus_c,
+            atol=1e-12,
+            err_msg="Exit [1,0] costs 2×(s+c) — one extra leg vs reversal confirms delta",
         )
 
     # --- 3. Enter then exit: [0,1,1,0] ---

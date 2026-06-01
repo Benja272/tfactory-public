@@ -12,6 +12,9 @@ from typing import Optional
 import numpy as np
 
 from ....logger_instance import validation_logger
+from ....visualization.generators.phase_generators.position_sizing_report_generator import (
+    PositionSizingReportGenerator,
+)
 from ...metrics import calculate_performance_metrics, compute_hpr
 from ...position_sizing import find_optimal_f
 from ...result_types.tester_results import (
@@ -393,10 +396,6 @@ class PositionSizingLayer(BaseValidationLayer):
             Path to generated report or None if failed
         """
         try:
-            from ....visualization.generators.phase_generators.position_sizing_report_generator import (
-                PositionSizingReportGenerator,
-            )
-
             report_generator = PositionSizingReportGenerator()
 
             strategy_info = {
