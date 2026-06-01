@@ -90,7 +90,10 @@ class OptimizationReportGenerator(BasePhaseGenerator):
             'optimization_charts': self._create_optimization_charts(optimization_result),
             'backtest_analysis': self._create_backtest_analysis(optimization_result),
             'convergence_analysis': self._create_convergence_analysis(optimization_result),
-            'parameter_sensitivity': self._create_parameter_sensitivity(optimization_result)
+            'parameter_sensitivity': self._create_parameter_sensitivity(optimization_result),
+            'signal_legend': strategy_info.get('signal_legend', {}),
+            'allow_long': strategy_info.get('allow_long', True),
+            'allow_short': strategy_info.get('allow_short', False),
         })
         
         # Add price chart if OHLC data and best signals available

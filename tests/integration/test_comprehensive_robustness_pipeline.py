@@ -29,6 +29,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from src.core.backtest import Backtester
+from src.core.optimization import StrategyOptimizer
 from src.core.strategies import MovingAverageCrossStrategy
 from src.core.tester import (
     PositionSizingConfig,
@@ -140,9 +142,13 @@ class TestComprehensiveRobustnessPipeline:
             max_dd_threshold=0.30,  # More lenient threshold
         )
 
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=ohlc,
             config=wf_cfg,
             sizing_config=sizing_cfg,
@@ -294,9 +300,13 @@ class TestComprehensiveRobustnessPipeline:
         # Create Tester with very small windows for maximum crossovers
         param_grid = {"fast_window": [3], "slow_window": [10]}
 
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=ohlc_data,
             config=WalkForwardConfig(
                 train_size=200,  # Longer training for more trades
@@ -310,8 +320,14 @@ class TestComprehensiveRobustnessPipeline:
             ),
         )
 
+        # Run walk-forward first to populate the optimization cache (needed for permutation baseline)
+        wf_result = tester.run_walk_forward_test()
+        # Get best in-sample performance from first OOS period
+        in_sample_perf = wf_result.oos_results[0].train_performance if wf_result.oos_results else 0.0
+
         # Test bar permutation with more samples for better statistics
         bar_result = tester.run_bar_permutation_test(
+            in_sample_performance=in_sample_perf,
             n_permutations=25,  # More permutations for better statistics
             preserve_trend=False,
             alpha=0.05,
@@ -388,9 +404,13 @@ class TestComprehensiveRobustnessPipeline:
         for window_type in [WindowType.FIXED, WindowType.INCREMENTAL]:
             param_grid = {"fast_window": [3], "slow_window": [12]}  # Much smaller windows for more crossovers
 
-            tester = TesterCore(
+            optimizer = StrategyOptimizer(
                 strategy_class=MovingAverageCrossStrategy,
                 param_grid=param_grid,
+                backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+            )
+            tester = TesterCore(
+                optimizer=optimizer,
                 data=ohlc_data,
                 config=WalkForwardConfig(
                     train_size=150,
@@ -550,9 +570,13 @@ class TestComprehensiveRobustnessPipeline:
         # Create Tester with position sizing
         param_grid = {"fast_window": [12], "slow_window": [25]}
 
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=ohlc_data,
             config=WalkForwardConfig(
                 train_size=180,
@@ -631,9 +655,13 @@ class TestComprehensiveRobustnessPipeline:
         # Create Tester
         param_grid = {"fast_window": [9], "slow_window": [22]}
 
-        tester = TesterCore(
+        optimizer = StrategyOptimizer(
             strategy_class=MovingAverageCrossStrategy,
             param_grid=param_grid,
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(
+            optimizer=optimizer,
             data=ohlc_data,
             config=WalkForwardConfig(
                 train_size=150,

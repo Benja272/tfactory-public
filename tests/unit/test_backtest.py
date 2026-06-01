@@ -331,60 +331,68 @@ class TestBacktester:
         assert trade.exit_date == self.log_returns.index[3], "Exit should be at last date"
 
     def test_position_with_explicit_exit(self):
-        """Test position that opens and explicitly closes with -1."""
-        # Create signals: open, hold, hold, close
+        """Test position that opens with GO_LONG and is closed by a GO_SHORT event.
+
+        SEMANTICS (Stage 2, signals_are_events=True, allow_short=False default):
+          [1, 1, 1, -1] are treated as SignalCode events:
+            bar0: GO_LONG  → position 1
+            bar1: GO_LONG  → already long, no-op (stay 1)
+            bar2: GO_LONG  → already long, no-op (stay 1)
+            bar3: GO_SHORT → long + allow_short=False → close to flat (position 0)
+          Converted positions: [1, 1, 1, 0]
+          Result: 1 trade, long bar0-bar2, closes when position goes flat at bar3.
+          exit_date = bar2 (last held bar before the flat at bar3).
+
+        OLD behavior (pre-Stage-2) was incorrect: treated -1 as a direct SHORT
+        position, producing 2 trades. That was a bug — -1 is GO_SHORT intent, not
+        a held position. With allow_short=False the GO_SHORT just closes the long.
+        """
         explicit_exit_signals = pd.DataFrame({"strategy_0": [1, 1, 1, -1]}, index=self.log_returns.index[:4])
 
         [result] = self.backtester.run_backtest(explicit_exit_signals, self.log_returns.iloc[:4])
         trades = self.backtester.extract_trades([0])
 
-        print("Explicit exit test:")
-        print(f"  Number of trades: {trades[0].num_trades}")
-        print(f"  Total return: {result.total_return}")
-        if trades[0].num_trades > 0:
-            for i, trade in enumerate(trades[0].trades):
-                print(
-                    f"  Trade {i}: entry={trade.entry_date.strftime('%Y-%m-%d')}, exit={trade.exit_date.strftime('%Y-%m-%d')}"
-                )
-
-        # Should create exactly TWO trades: long position (closed by -1) + short position (opened by -1)
-        assert trades[0].num_trades == 2, (
-            f"Expected 2 trades (long + short) for [1,1,1,-1] signal, got {trades[0].num_trades}"
+        # Exactly 1 trade: long position opened at bar0, closed at bar3 (exit)
+        assert trades[0].num_trades == 1, (
+            f"Expected 1 trade for [1,1,1,-1] events (GO_LONG x3 + GO_SHORT-as-close), got {trades[0].num_trades}"
         )
 
-        # Trade 0: Long position (days 1-3, closed by -1 signal on day 4)
         long_trade = trades[0].trades[0]
+        # Entry at bar0 (first GO_LONG), exit at bar2 (last held bar before flat at bar3)
         assert long_trade.entry_date == self.log_returns.index[0], "Long trade entry should be at first date"
-        assert long_trade.exit_date == self.log_returns.index[2], "Long trade should exit before -1 signal day"
-
-        # Trade 1: Short position (day 4, opened by -1 signal, closed at end)
-        short_trade = trades[0].trades[1]
-        assert short_trade.entry_date == self.log_returns.index[3], "Short trade should start on -1 signal day"
-        assert short_trade.exit_date == self.log_returns.index[3], "Short trade should close same day (end of data)"
+        assert long_trade.exit_date == self.log_returns.index[2], (
+            "Long trade exit should be bar2 (last held bar; position goes flat on bar3)"
+        )
 
     def test_position_left_open_at_end(self):
-        """Test original case: position opens but has no explicit close."""
-        # Create signals that open but don't close position (no more 1s, no -1)
+        """Test that a GO_LONG with subsequent NO_ACTION creates a held position through end.
+
+        SEMANTICS (Stage 2, signals_are_events=True, allow_long=True default):
+          [1, 0, 0, 0] are SignalCode events:
+            bar0: GO_LONG   → position 1
+            bar1: NO_ACTION → hold 1
+            bar2: NO_ACTION → hold 1
+            bar3: NO_ACTION → hold 1
+          Converted positions: [1, 1, 1, 1]
+          Result: 1 trade open at bar0, still open at end → exit_date = bar3 (last bar).
+
+        OLD behavior (pre-Stage-2) was wrong: treated 0 as a position change (exit),
+        so a 0 after a 1 immediately closed the position → 1-bar trades. That was the
+        root cause of the degenerate P&L bug. Now 0 = NO_ACTION = hold.
+
+        This is the core P&L fix: a strategy that fires GO_LONG at bar0 and then
+        emits NO_ACTION holds the position for the entire remaining window.
+        """
         open_signals = pd.DataFrame({"strategy_0": [1, 0, 0, 0]}, index=self.log_returns.index[:4])
 
         [result] = self.backtester.run_backtest(open_signals, self.log_returns.iloc[:4])
         trades = self.backtester.extract_trades([0])
 
-        print("Position left open test:")
-        print(f"  Number of trades: {trades[0].num_trades}")
-        print(f"  Total return: {result.total_return}")
-        if trades[0].num_trades > 0:
-            for i, trade in enumerate(trades[0].trades):
-                print(
-                    f"  Trade {i}: entry={trade.entry_date.strftime('%Y-%m-%d')}, exit={trade.exit_date.strftime('%Y-%m-%d')}"
-                )
-
-        # Matrix implementation: [1,0,0,0] creates single-day trade (entry and exit same day)
-        # This is logical behavior - no continuous 1s means no position holding
-        assert trades[0].num_trades == 1, f"Expected 1 same-day trade, got {trades[0].num_trades}"
+        # 1 trade: entered at bar0, held through all NO_ACTION bars, open at end → exit bar3
+        assert trades[0].num_trades == 1, f"Expected 1 trade (held position to end of data), got {trades[0].num_trades}"
         trade = trades[0].trades[0]
         assert trade.entry_date == self.log_returns.index[0], "Entry should be at first date"
-        assert trade.exit_date == self.log_returns.index[0], "Exit should be same day (no continuous 1s)"
+        assert trade.exit_date == self.log_returns.index[3], "Position open at end: exit_date should be last bar (bar3)"
 
     def test_parameter_override_functionality(self):
         """Test that run_backtest can override default parameters."""

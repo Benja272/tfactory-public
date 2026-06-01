@@ -139,6 +139,7 @@ class OOSPeriodResult:
     train_performance: float
 
     # Optional fields for enhanced results
+    validatable: Optional[bool] = None  # False when OOS trades < min_trades_per_oos_period
     accumulated_trades_count: Optional[int] = None
     position_sizing_applied: Optional[bool] = None
     optimal_f: Optional[float] = None
@@ -956,8 +957,8 @@ class ComprehensiveResults:
                 status=self.layer_4_walk_forward_permutation,
                 description="Statistical significance of walk-forward results",
                 passed=self.layer_4_walk_forward_permutation == "PASS",
-                p_value=self.walk_forward_permutation_test.p_value,
-                is_significant=self.walk_forward_permutation_test.is_significant,
+                p_value=self.walk_forward_permutation_test.aggregate_analysis.mean_p_value,
+                is_significant=self.walk_forward_permutation_test.aggregate_analysis.is_robust,
             )
         else:
             layer_details["layer_4_wf_permutation"] = ValidationLayerDetail(
@@ -970,9 +971,9 @@ class ComprehensiveResults:
                 status=self.layer_5_walk_forward_position_sizing,
                 description="Position sizing optimization effectiveness",
                 passed=self.layer_5_walk_forward_position_sizing == "PASS",
-                sizing_success_rate=self.position_sizing_results.summary.sizing_success_rate,
-                improvement_rate=self.position_sizing_results.summary.improvement_rate,
-                final_optimal_f=self.position_sizing_results.summary.optimal_f_statistics.final_f,
+                sizing_success_rate=self.position_sizing_results.position_sizing_summary.sizing_success_rate,
+                improvement_rate=self.position_sizing_results.position_sizing_summary.improvement_rate,
+                final_optimal_f=self.position_sizing_results.position_sizing_summary.optimal_f_statistics.final_f,
             )
         else:
             layer_details["layer_5_position_sizing"] = ValidationLayerDetail(

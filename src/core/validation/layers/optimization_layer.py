@@ -153,11 +153,16 @@ class OptimizationLayer(BaseValidationLayer):
             # Create report generator
             report_generator = OptimizationReportGenerator()
 
-            # Build strategy info for report
+            # Build strategy info for report — include signal legend and direction flags
+            # Instantiate the strategy with best params to call signal_legend()
+            _strat_instance = context.strategy_class(optimization_result.best_params)
             strategy_info = {
                 "name": context.strategy_name or "Unknown Strategy",
                 "description": f"Phase 1 optimization using {context.optimizer.__class__.__name__}",
                 "parameters": optimization_result.best_params,
+                "signal_legend": _strat_instance.signal_legend(),
+                "allow_long": context.strategy_class.ALLOW_LONG,
+                "allow_short": context.strategy_class.ALLOW_SHORT,
             }
 
             # Generate report path

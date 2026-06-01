@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Union
 import pandas as pd
 
 from ..preprocessing import OHLCData
+from .signal_conversion import SignalCode, events_to_positions
 
 
 class Strategy(ABC):
@@ -25,7 +26,20 @@ class Strategy(ABC):
     - Traditional technical analysis calculations
     - Direct price-based comparisons
     - Simpler strategy logic
+
+    Class-level capability flags (overridable per subclass):
+      ALLOW_LONG        : strategy may take long positions (default True)
+      ALLOW_SHORT       : strategy may take short positions (default False)
+      SIGNALS_ARE_EVENTS: generate_signals() returns sparse event codes
+                          (SignalCode) that require conversion via
+                          events_to_positions().  Set False only when
+                          generate_signals() already returns dense held
+                          positions {-1, 0, 1}.
     """
+
+    ALLOW_LONG: bool = True
+    ALLOW_SHORT: bool = False
+    SIGNALS_ARE_EVENTS: bool = True
 
     def __init__(self, parameters: Dict[str, Any], color: str = None):
         """
@@ -102,6 +116,63 @@ class Strategy(ABC):
         else:
             raise ValueError(f"Unsupported data type: {type(data)}")
 
+    def resolve_positions(
+        self,
+        data: Union[OHLCData, pd.DataFrame],
+        allow_long: bool,
+        allow_short: bool,
+    ) -> pd.Series:
+        """
+        Resolve strategy signals into held positions {-1, 0, 1}.
+
+        When SIGNALS_ARE_EVENTS is True (default), calls generate_signals() and
+        converts the sparse event codes through events_to_positions() using the
+        provided capability flags.
+
+        When SIGNALS_ARE_EVENTS is False, the strategy already produces dense
+        held positions internally — generate_holding_signals() is called directly
+        and no conversion is applied.
+
+        Args:
+            data: OHLC data passed through to the underlying signal generator.
+            allow_long: Allow opening / holding long positions.
+            allow_short: Allow opening / holding short positions.
+
+        Returns:
+            pd.Series of held positions (dtype int, values in {-1, 0, 1}).
+        """
+        if self.SIGNALS_ARE_EVENTS:
+            raw = self.generate_signals(data)
+            # generate_signals may return a Series or single-column DataFrame
+            if isinstance(raw, pd.DataFrame):
+                raw = raw.iloc[:, 0]
+            return events_to_positions(raw, allow_long=allow_long, allow_short=allow_short)
+        else:
+            held = self.generate_holding_signals(data)
+            if isinstance(held, pd.DataFrame):
+                return held.iloc[:, 0].astype(int)
+            return held.astype(int)
+
+    def signal_legend(self) -> Dict[int, str]:
+        """
+        Human-readable description of every signal code this strategy emits.
+
+        Returns a dict keyed by raw SignalCode integer values {1, -1, 2, 0}.
+        Subclasses may override to provide strategy-specific wording.
+        The base implementation derives its long/short descriptions from the
+        ALLOW_LONG / ALLOW_SHORT capability flags.
+        """
+        long_desc = (
+            "Enter long position" if self.ALLOW_LONG else "Enter long (disabled: strategy is short-only or neutral)"
+        )
+        short_desc = "Enter short position" if self.ALLOW_SHORT else "Short-side trigger (disabled: long-only strategy)"
+        return {
+            int(SignalCode.GO_LONG): long_desc,
+            int(SignalCode.GO_SHORT): short_desc,
+            int(SignalCode.CLOSE): "Close position to flat (explicit exit)",
+            int(SignalCode.NO_ACTION): "No action — hold current position",
+        }
+
     def generate_signals_batch(
         self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]
     ) -> pd.DataFrame:
@@ -161,6 +232,19 @@ class MovingAverageCrossStrategy(Strategy):
     - Simpler calculations
     """
 
+    def signal_legend(self) -> Dict[int, str]:
+        """MA-specific signal legend with crossover wording."""
+        fast = self.parameters.get("fast_window", "fast")
+        slow = self.parameters.get("slow_window", "slow")
+        return {
+            int(SignalCode.GO_LONG): (f"Enter long — fast MA ({fast}) crosses above slow MA ({slow})"),
+            int(SignalCode.GO_SHORT): (
+                f"Short-side trigger (disabled: long-only) — fast MA ({fast}) crosses below slow MA ({slow})"
+            ),
+            int(SignalCode.CLOSE): "Close position to flat (explicit exit)",
+            int(SignalCode.NO_ACTION): "No action — hold current position",
+        }
+
     def _validate_parameters(self) -> None:
         """Validate MA cross parameters"""
         required_params = ["fast_window", "slow_window"]
@@ -219,10 +303,6 @@ class MovingAverageCrossStrategy(Strategy):
         # Sell signal: fast MA crosses below slow MA
         sell_condition = (fast_ma < slow_ma) & (fast_ma.shift(1) >= slow_ma.shift(1))
         signals[sell_condition] = -1
-
-        # Hold positions between crossovers
-        signals = signals.ffill()  # Forward fill to hold positions
-        signals = signals.fillna(0)  # Fill initial NaN values with 0
 
         return signals
 
@@ -286,10 +366,6 @@ class MovingAverageCrossStrategy(Strategy):
                 # Sell signal: fast MA crosses below slow MA
                 sell_condition = (fast_ma < slow_ma) & (fast_ma.shift(1) >= slow_ma.shift(1))
                 signals[sell_condition] = -1
-
-                # Hold positions between crossovers
-                signals = signals.ffill()  # Forward fill to hold positions
-                signals = signals.fillna(0)  # Fill initial NaN values with 0
 
                 signals_dict[i] = signals
 
@@ -471,7 +547,14 @@ class MeanReversionStrategy(Strategy):
     - Traditional mean reversion analysis
     - Price-based Z-scores
     - Clear price level signals
+
+    SIGNALS_ARE_EVENTS = False because generate_signals() implements a stateful
+    Z-score loop that already emits dense held positions {-1, 0, 1} (it carries
+    current_position internally).  resolve_positions() therefore calls
+    generate_holding_signals() directly without running events_to_positions().
     """
+
+    SIGNALS_ARE_EVENTS: bool = False
 
     def _validate_parameters(self) -> None:
         """Validate mean reversion parameters"""

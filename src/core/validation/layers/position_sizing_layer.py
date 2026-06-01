@@ -5,15 +5,21 @@ This layer performs position sizing validation using cached trade returns for ma
 Extracted from TesterCore.run_position_sizing_validation() lines 1318-1621.
 """
 
+import traceback
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
+from ....logger_instance import validation_logger
 from ...metrics import calculate_performance_metrics, compute_hpr
 from ...position_sizing import find_optimal_f
 from ...result_types.tester_results import (
+    OptimalFStatistics,
+    PerformanceStatistics,
     PositionSizingResults,
     PositionSizingSummary,
+    SizingBenefitStatistics,
     WalkForwardResults,
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
@@ -173,7 +179,7 @@ class PositionSizingLayer(BaseValidationLayer):
 
             # Calculate unsized performance (f=1, 100% capital)
             if len(oos_trade_returns) > 0:
-                unsized_performance = calculate_performance_metrics(oos_trade_returns, config.metric.value, "log")
+                unsized_performance = calculate_performance_metrics(oos_trade_returns, config.metric, "log")
             else:
                 unsized_performance = np.nan
 
@@ -198,9 +204,7 @@ class PositionSizingLayer(BaseValidationLayer):
 
                     # Convert HPRs to simple returns for metric calculation
                     sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
-                    sized_performance = calculate_performance_metrics(
-                        sized_simple_returns, config.metric.value, "simple"
-                    )
+                    sized_performance = calculate_performance_metrics(sized_simple_returns, config.metric, "simple")
 
                     print(
                         f"   Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
@@ -289,15 +293,17 @@ class PositionSizingLayer(BaseValidationLayer):
                 "worst_period": np.argmin(valid_benefits) + 1 if valid_benefits else None,
             },
             "optimal_f_statistics": {
+                # When no period applied sizing, optimal f defaults to 1.0 (full capital, unsized) —
+                # a valid f in [0,1], not nan (OptimalFStatistics rejects nan).
                 "mean": np.mean([r["optimal_f"] for r in enhanced_oos_results if r["position_sizing_applied"]])
                 if periods_with_sizing > 0
-                else np.nan,
+                else 1.0,
                 "min": np.min([r["optimal_f"] for r in enhanced_oos_results if r["position_sizing_applied"]])
                 if periods_with_sizing > 0
-                else np.nan,
+                else 1.0,
                 "max": np.max([r["optimal_f"] for r in enhanced_oos_results if r["position_sizing_applied"]])
                 if periods_with_sizing > 0
-                else np.nan,
+                else 1.0,
                 "final_f": position_sizing_evolution[-1]["optimal_f"] if position_sizing_evolution else 1.0,
             },
         }
@@ -322,8 +328,17 @@ class PositionSizingLayer(BaseValidationLayer):
         print(f"   Mean benefit: {mean_benefit:.4f}")
         print(f"   Total accumulated trades: {len(accumulated_returns)}")
 
-        # Create PositionSizingSummary object from the dict
-        position_sizing_summary = PositionSizingSummary(**position_sizing_summary_dict)
+        # Create PositionSizingSummary with typed nested objects (not raw dicts)
+        summary_fields = dict(position_sizing_summary_dict)
+        summary_fields["unsized_performance"] = PerformanceStatistics(
+            **position_sizing_summary_dict["unsized_performance"]
+        )
+        summary_fields["sized_performance"] = PerformanceStatistics(**position_sizing_summary_dict["sized_performance"])
+        summary_fields["sizing_benefits"] = SizingBenefitStatistics(**position_sizing_summary_dict["sizing_benefits"])
+        summary_fields["optimal_f_statistics"] = OptimalFStatistics(
+            **position_sizing_summary_dict["optimal_f_statistics"]
+        )
+        position_sizing_summary = PositionSizingSummary(**summary_fields)
 
         result = PositionSizingResults(
             strategy_class=context.strategy_class.__name__,
@@ -348,7 +363,70 @@ class PositionSizingLayer(BaseValidationLayer):
             recommendation_reason=recommendation_reason,
         )
 
+        # Generate Phase 5 detailed report if enabled and output directory available
+        if context.enable_phase_reports and context.output_dir:
+            validation_logger.log_operation("Generating Phase 5 report...")
+            try:
+                report_path = self._generate_phase_report(context, result)
+                if report_path:
+                    validation_logger.log_operation(f"Phase 5 report generated: {report_path}")
+                    result.detailed_report_path = str(report_path)
+                else:
+                    validation_logger.log_operation("Phase 5 report generation returned None")
+            except Exception as e:
+                validation_logger.log_operation(f"Phase 5 report generation failed with error: {e}")
+                traceback.print_exc()
+
         return result
+
+    def _generate_phase_report(
+        self, context: LayerExecutionContext, ps_results: PositionSizingResults
+    ) -> Optional[Path]:
+        """
+        Generate detailed Phase 5 position sizing report.
+
+        Args:
+            context: Execution context with strategy info and output directory
+            ps_results: Position sizing results to render
+
+        Returns:
+            Path to generated report or None if failed
+        """
+        try:
+            from ....visualization.generators.phase_generators.position_sizing_report_generator import (
+                PositionSizingReportGenerator,
+            )
+
+            report_generator = PositionSizingReportGenerator()
+
+            strategy_info = {
+                "name": context.strategy_name or "Unknown Strategy",
+                "description": (
+                    f"Phase 5 position sizing validation "
+                    f"({ps_results.position_sizing_summary.periods_with_sizing} periods sized)"
+                ),
+                "parameters": ps_results.position_sizing_config,
+            }
+
+            strategy_safe_name = strategy_info["name"].replace(" ", "_").lower()
+            if context.output_dir is None:
+                raise ValueError("Output directory is not set")
+            report_path = context.output_dir / f"{strategy_safe_name}_phase5_position_sizing.html"
+
+            generated_path = report_generator.generate_phase_report(
+                phase_results=ps_results,
+                output_path=report_path,
+                strategy_info=strategy_info,
+                title=f"{strategy_info['name']} - Phase 5: Position Sizing",
+            )
+
+            validation_logger.log_operation(f"Generated Phase 5 report: {generated_path.name}")
+            return generated_path
+
+        except Exception as e:
+            validation_logger.log_operation(f"Failed to generate Phase 5 report: {str(e)}")
+            traceback.print_exc()
+            return None
 
     def _estimate_computation_time(self) -> float:
         """Estimate computation time for caching metadata."""

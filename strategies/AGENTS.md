@@ -4,6 +4,49 @@
 
 ---
 
+## Signal Vocabulary
+
+`generate_signals()` returns **sparse events** using `SignalCode` (from `src.core.signal_conversion`):
+
+| Value | Name | Meaning |
+|-------|------|---------|
+| `1` | `GO_LONG` | Long-side trigger: enter long, or reverse from short to long |
+| `-1` | `GO_SHORT` | Short-side trigger: enter short, or close long (if `ALLOW_SHORT=False`) |
+| `2` | `CLOSE` | Explicit exit to flat — regardless of current side or allow-flags |
+| `0` | `NO_ACTION` | Hold current position unchanged |
+
+These are **intents**, not positions. `events_to_positions()` (called via `resolve_positions()`) converts them to held positions `{-1, 0, 1}`.
+
+### Capability flags
+
+Declared as class attributes on every strategy (overridable by subclass or run-time config):
+
+```python
+ALLOW_LONG: bool = True   # strategy may open/hold long positions
+ALLOW_SHORT: bool = False  # never assume always-in-market; short-side is opt-in
+```
+
+Interpreter behavior with `ALLOW_SHORT=False` (long-only default):
+- `GO_SHORT` when **flat** → ignored (stay flat)
+- `GO_SHORT` when **long** → close to flat (not a reversal)
+- `CLOSE` → always exits to flat, regardless of flags
+
+To build a long/short strategy: set `ALLOW_SHORT = True` in the class body.
+
+### Held-position override (`SIGNALS_ARE_EVENTS`)
+
+The default path is: `generate_signals()` → `events_to_positions()` → held positions.
+
+If your strategy tracks state internally and already emits dense positions (`1,1,1,0,-1,-1,…`), set:
+
+```python
+SIGNALS_ARE_EVENTS: bool = False
+```
+
+Then `resolve_positions()` calls `generate_holding_signals()` directly — no event conversion applied. `MeanReversionStrategy` uses this pattern.
+
+---
+
 ## Rules
 
 ### ALWAYS
@@ -11,13 +54,15 @@
 - Subclass `Strategy` ABC from `src.core.strategies`
 - Implement all 3 abstract methods: `_validate_parameters()`, `generate_signals()`, `generate_holding_signals()`
 - Use `_ensure_ohlc_data(data)` to convert input, then work in price space
-- Signal values must be exactly `1` (entry), `-1` (exit), `0` (no action)
-- Return `pd.DataFrame` from signal methods
+- `generate_signals()` emits only `SignalCode` values `{1, -1, 2, 0}` — sparse events, no ffill
+- `generate_signals()` returns `pd.Series`; `generate_holding_signals()` returns `pd.DataFrame`
 - Include both `strategy_config.json` and `validation_config.json` in `config/`
+- Override `signal_legend()` to provide human-readable descriptions of your signal codes
 
 ### NEVER
 - Generate signals from log-space data — always convert to price space first
-- Return signals outside `{-1, 0, 1}`
+- Return values outside `{1, -1, 2, 0}` from `generate_signals()`, or outside `{-1, 0, 1}` from `generate_holding_signals()`
+- Forward-fill event signals — that is the interpreter's job, not the strategy's
 - Skip parameter validation — raise `ValueError` for invalid inputs
 - Import from relative paths — use absolute imports (`from src.core.strategies import Strategy`)
 
@@ -60,7 +105,10 @@ python src/scripts/strategy_validation_analysis.py --strategy custom --custom-st
 
 - [ ] All 3 abstract methods implemented
 - [ ] `_validate_parameters()` raises `ValueError` for invalid params
-- [ ] Signals contain only `{-1, 0, 1}`
+- [ ] `generate_signals()` returns `pd.Series` with values only in `{1, -1, 2, 0}` (SignalCode), no ffill
+- [ ] `generate_holding_signals()` returns `pd.DataFrame` with values only in `{-1, 0, 1}`
+- [ ] `ALLOW_LONG` / `ALLOW_SHORT` declared (or inherited defaults are intentional)
+- [ ] `signal_legend()` returns non-empty dict covering all codes the strategy emits
 - [ ] Both config JSON files present with valid structure
 - [ ] Strategy runs without error via validation script
 

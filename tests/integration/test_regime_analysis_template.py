@@ -149,7 +149,7 @@ class TestRegimeAnalysisTemplate:
         )
 
         assert output_file.exists()
-        content = output_file.read_text()
+        content = output_file.read_text(encoding="utf-8")
         assert "Performance by Regime" in content
 
     def test_regime_statistics_calculation(self):
