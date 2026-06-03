@@ -7,10 +7,20 @@ Contains validation implementations moved from the main module for testing.
 from typing import Optional
 
 import numpy as np
-import pandas as pd
+import pytest
 from scipy.stats import norm
 
 from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
+
+
+def _gpu_available() -> bool:
+    """True only when cupy is importable AND a CUDA device is present."""
+    try:
+        import cupy as cp
+
+        return cp.cuda.runtime.getDeviceCount() > 0
+    except Exception:
+        return False
 
 
 def _vince_drawdown_risk_sequential(
@@ -56,8 +66,14 @@ def _vince_drawdown_risk_sequential(
     if random_state is not None:
         np.random.seed(random_state)
 
-    all_equity = []
+    # Per-path drawdown reference (matches the production impl): drawdown is
+    # computed WITHIN each path, never across path boundaries.
+    path_max_dds = []
+    final_equities = []
     ruin_count = 0
+    worst_peaks = np.array([])
+    worst_drawdowns = np.array([])
+    worst_path_max_dd = -np.inf
     for _ in range(n_sims):
         perm = np.random.permutation(log_returns_array)
         if is_log_returns:
@@ -67,27 +83,34 @@ def _vince_drawdown_risk_sequential(
 
         # Include starting capital for proper drawdown calculation
         eq_with_start = np.concatenate([[initial_capital], eq])
-        all_equity.append(eq_with_start)
+        running_max = np.maximum.accumulate(eq_with_start)
+        dd = np.where(running_max > 0, (running_max - eq_with_start) / running_max, 0.0)
+        path_max_dd = float(dd.max())
+
+        path_max_dds.append(path_max_dd)
+        final_equities.append(eq_with_start[-1])
+        if path_max_dd > worst_path_max_dd:
+            worst_path_max_dd = path_max_dd
+            worst_peaks = running_max
+            worst_drawdowns = dd
         if np.min(eq) < initial_capital * ruin_threshold:
             ruin_count += 1
 
-    # 3) Stack for drawdown calculation
-    big_equity = np.concatenate(all_equity)
-    equity = pd.Series(big_equity)
+    # 3) Aggregate per-path drawdowns across paths
+    path_max_dds = np.asarray(path_max_dds)
+    max_dd = float(path_max_dds.max())
 
-    # 4) Compute drawdowns
-    peaks = np.asarray(equity.cummax().values)
-    equity_values = np.asarray(equity.values)
-    dd = (peaks - equity_values) / peaks
-    max_dd = float(dd.max())
+    # 4) CAR quantile over the per-path max drawdown distribution
+    car = float(np.quantile(path_max_dds, confidence))
 
-    # 5) CAR quantile
-    car = float(np.quantile(dd, confidence))
+    # 5) Representative (worst) path peaks/drawdowns
+    peaks = worst_peaks
+    dd = worst_drawdowns
 
-    # 6) CAGR
-    num_periods = len(equity)
+    # 6) CAGR — one period per simulated path, mean final equity
+    num_periods = n_sims
     years = num_periods / periods_per_year
-    start_val, end_val = equity.iloc[0], equity.iloc[-1]
+    start_val, end_val = initial_capital, float(np.mean(final_equities))
     cagr = (end_val / start_val) ** (1 / years) - 1
 
     # 7) RRR
@@ -181,3 +204,130 @@ class TestPositionSizingVectorization:
             # Check structure consistency
             assert batch_result.confidence_level == seq_result.confidence_level
             assert batch_result.initial_capital == seq_result.initial_capital
+
+    def test_vince_drawdown_per_path_max_dd_analytical(self):
+        """Per-path max drawdown must not bleed peaks across permutation paths.
+
+        Fixture with analytical ground truth: a two-trade array whose every
+        permutation yields the SAME per-path max drawdown of 0.5, so the correct
+        answer is deterministic regardless of the Monte Carlo seed.
+
+          [up, down]: equity [C, 1.5C, 0.75C] -> running max [C, 1.5C, 1.5C]
+                      dd = [0, 0, 0.5]                 -> path max dd = 0.5
+          [down, up]: equity [C, 0.5C, 0.75C] -> running max [C, C, C]
+                      dd = [0, 0.5, 0.25]              -> path max dd = 0.5
+
+        The buggy implementation concatenates all paths and runs a single cummax,
+        so the 1.5C peak of one path bleeds into the next path's trough
+        (0.5C) -> dd = (1.5C - 0.5C) / 1.5C = 0.667 > 0.5. This test fails on the
+        concatenated impl and passes once drawdown is computed per path.
+        """
+        from src.core.position_sizing import vince_drawdown_risk
+
+        arr = np.array([np.log(1.5), np.log(0.5)])
+
+        result = vince_drawdown_risk([arr], confidence=0.95, random_state=42)[0]
+
+        assert result.max_dd == pytest.approx(0.5, abs=1e-9)
+        assert result.car == pytest.approx(0.5, abs=1e-9)
+
+    @pytest.mark.skipif(not _gpu_available(), reason="GPU/cupy not available")
+    def test_gpu_uses_permutation_not_bootstrap(self):
+        """GPU must permute trades (without replacement), not resample with
+        replacement.
+
+        Fixture ``[log(1.5), log(0.5)]``: the only true permutations are
+        [up, down] and [down, up], both with per-path max drawdown 0.5. If the GPU
+        samples WITH replacement it can draw [down, down] = [0.5, 0.5] ->
+        equity [C, 0.5C, 0.25C] -> max drawdown 0.75, which no permutation can
+        produce. Asserting 0.5 catches the bootstrap bug.
+        """
+        from src.core.position_sizing import _convert_to_batch_structure, _gpu_matrix_optimized
+
+        arr = np.array([np.log(1.5), np.log(0.5)])
+
+        gpu = _gpu_matrix_optimized(
+            _convert_to_batch_structure([arr]),
+            confidence=0.95,
+            error=0.01,
+            periods_per_year=365,
+            initial_capital=10000.0,
+            is_log_returns=True,
+            ruin_threshold=0.5,
+            random_state=42,
+            gpu_batch_size=1000,
+            gpu_memory_gb=8.0,
+        )[0]
+
+        assert gpu.max_dd == pytest.approx(0.5, abs=1e-9)
+        assert gpu.car == pytest.approx(0.5, abs=1e-9)
+
+    @pytest.mark.skipif(not _gpu_available(), reason="GPU/cupy not available")
+    def test_cpu_gpu_drawdown_parity(self):
+        """CPU and GPU paths must agree on max_dd/car for a shared fixture.
+
+        With the initial-capital prepend and permutation (not bootstrap) on both
+        engines, the analytical two-trade fixture yields max drawdown 0.5 on every
+        permutation, so both engines must report exactly 0.5.
+        """
+        from src.core.position_sizing import (
+            _convert_to_batch_structure,
+            _gpu_matrix_optimized,
+            vince_drawdown_risk,
+        )
+
+        arr = np.array([np.log(1.5), np.log(0.5)])
+
+        cpu = vince_drawdown_risk([arr], confidence=0.95, random_state=42)[0]
+        gpu = _gpu_matrix_optimized(
+            _convert_to_batch_structure([arr]),
+            confidence=0.95,
+            error=0.01,
+            periods_per_year=365,
+            initial_capital=10000.0,
+            is_log_returns=True,
+            ruin_threshold=0.5,
+            random_state=42,
+            gpu_batch_size=1000,
+            gpu_memory_gb=8.0,
+        )[0]
+
+        assert cpu.max_dd == pytest.approx(gpu.max_dd, abs=1e-9)
+        assert cpu.car == pytest.approx(gpu.car, abs=1e-9)
+
+    @pytest.mark.skipif(not _gpu_available(), reason="GPU/cupy not available")
+    def test_gpu_first_trade_drawdown_from_initial_capital(self):
+        """GPU path must measure drawdown from the initial capital, not from the
+        first trade's equity.
+
+        Fixture: a single losing trade ``[log(0.5)]`` (a 50% loss). The only
+        drawdown is the drop from the starting capital C to 0.5C, which is 0.5.
+
+          with start: equity [C, 0.5C] -> running max [C, C] -> dd [0, 0.5] -> 0.5
+          no start:   equity [0.5C]     -> running max [0.5C] -> dd [0]       -> 0.0
+
+        The buggy GPU impl builds the equity curve without prepending the initial
+        capital, so ``running_max`` starts at 0.5C and the first-trade loss is
+        invisible -> max_dd = 0.0. This test fails on that impl and passes once the
+        GPU curve prepends the initial capital (mirroring the CPU path).
+        """
+        from src.core.position_sizing import _convert_to_batch_structure, _gpu_matrix_optimized
+
+        arr = np.array([np.log(0.5)])
+        batch = _convert_to_batch_structure([arr])
+
+        result = _gpu_matrix_optimized(
+            batch,
+            confidence=0.95,
+            error=0.01,
+            periods_per_year=365,
+            initial_capital=10000.0,
+            is_log_returns=True,
+            ruin_threshold=0.5,
+            random_state=42,
+            gpu_batch_size=1000,
+            gpu_memory_gb=8.0,
+        )[0]
+
+        assert result.max_dd == pytest.approx(0.5, abs=1e-9)
+        assert result.car == pytest.approx(0.5, abs=1e-9)

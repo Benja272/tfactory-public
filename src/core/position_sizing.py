@@ -11,7 +11,6 @@ from itertools import product
 from typing import List, Optional, Tuple
 
 import numpy as np
-import pandas as pd
 import pygad
 from scipy.optimize import minimize
 from scipy.stats import norm
@@ -282,8 +281,12 @@ def _gpu_matrix_optimized(
         max_trades = gpu_matrix.shape[1]
         valid_mask = cp.arange(max_trades)[None, :] < valid_counts[:, None]
 
-        # Generate ALL permutations for ALL strategies simultaneously
-        perm_indices = cp.random.choice(max_trades, size=(n_permutations, max_trades))
+        # Generate ALL permutations for ALL strategies simultaneously.
+        # Permute WITHOUT replacement (argsort of uniform noise gives an independent
+        # random permutation per row) — using cp.random.choice would sample WITH
+        # replacement (bootstrap), letting a path repeat/drop trades and inflate the
+        # drawdown beyond anything a real reordering can produce.
+        perm_indices = cp.argsort(cp.random.random((n_permutations, max_trades)), axis=1)
 
         # MASSIVE VECTORIZATION: All strategies × all permutations at once
         # Shape: (n_strategies, n_permutations, max_trades)
@@ -301,6 +304,13 @@ def _gpu_matrix_optimized(
             equity_curves = initial_capital * cp.cumprod(cp.exp(all_permuted), axis=2)
         else:
             equity_curves = initial_capital * cp.cumprod(1 + all_permuted, axis=2)
+
+        # Prepend the initial capital as t=0 so a first-trade loss is measured as a
+        # drawdown from the starting equity (mirrors the CPU path's eq_with_start).
+        # Without this, running_max starts at the first trade and the opening drop is
+        # invisible.
+        start_column = cp.full((equity_curves.shape[0], equity_curves.shape[1], 1), initial_capital)
+        equity_curves = cp.concatenate([start_column, equity_curves], axis=2)
 
         # Vectorized drawdown calculation across all strategies simultaneously
         # Use efficient scan operation instead of accumulate for running maximum
@@ -331,8 +341,9 @@ def _gpu_matrix_optimized(
             # Convert valid count to int for indexing and slicing
             valid_count = int(valid_counts[i])
 
-            # Calculate ruin risk with validity mask
-            valid_equity = equity_curves[i, :, :valid_count]
+            # Calculate ruin risk with validity mask. Column 0 is the prepended
+            # initial capital, so the valid trade equity is columns 1..valid_count.
+            valid_equity = equity_curves[i, :, 1 : valid_count + 1]
             min_equity = cp.min(valid_equity, axis=1)
             ruin_count = cp.sum(min_equity < initial_capital * ruin_threshold)
             ruin_risk = float(ruin_count / n_permutations)
@@ -398,12 +409,24 @@ def _vince_drawdown_risk_single(
     p = 0.5
     n_sims = int((z / error) ** 2 * p * (1 - p))
 
+    # Degenerate config (e.g. error >= 1.0) can round n_sims to 0; bail out with an
+    # empty result instead of reducing over an empty array later.
+    if n_sims == 0:
+        return _create_empty_result(confidence, initial_capital, ruin_threshold, is_log_returns)
+
     # 2) Generate equity curves and record minima
     if random_state is not None:
         np.random.seed(random_state)
 
-    all_equity = []
+    # Per-path drawdown, mirroring the GPU semantics: compute drawdown WITHIN each
+    # path and never across path boundaries (a concatenated cummax would let one
+    # path's peak bleed into the next path, inflating max_dd and car).
+    path_max_dds = []
+    final_equities = []
     ruin_count = 0
+    worst_peaks = np.array([])
+    worst_drawdowns = np.array([])
+    worst_path_max_dd = -np.inf
     for _ in range(n_sims):
         perm = np.random.permutation(log_returns_array)
         if is_log_returns:
@@ -413,27 +436,36 @@ def _vince_drawdown_risk_single(
 
         # Include starting capital for proper drawdown calculation
         eq_with_start = np.concatenate([[initial_capital], eq])
-        all_equity.append(eq_with_start)
+        running_max = np.maximum.accumulate(eq_with_start)
+        # Guard division by zero exactly as the GPU path does (running_max can only
+        # hit 0 with non-positive capital or a -100% simple return).
+        dd = np.where(running_max > 0, (running_max - eq_with_start) / running_max, 0.0)
+        path_max_dd = float(dd.max())
+
+        path_max_dds.append(path_max_dd)
+        final_equities.append(eq_with_start[-1])
+        if path_max_dd > worst_path_max_dd:
+            worst_path_max_dd = path_max_dd
+            worst_peaks = running_max
+            worst_drawdowns = dd
         if np.min(eq) < initial_capital * ruin_threshold:
             ruin_count += 1
 
-    # 3) Stack for drawdown calculation
-    big_equity = np.concatenate(all_equity)
-    equity = pd.Series(big_equity)
+    # 3) Aggregate per-path drawdowns across paths (GPU semantics)
+    path_max_dds = np.asarray(path_max_dds)
+    max_dd = float(path_max_dds.max())
 
-    # 4) Compute drawdowns
-    peaks = np.asarray(equity.cummax().values)
-    equity_values = np.asarray(equity.values)
-    dd = (peaks - equity_values) / peaks
-    max_dd = float(dd.max())
+    # 4) CAR quantile over the per-path max drawdown distribution
+    car = float(np.quantile(path_max_dds, confidence))
 
-    # 5) CAR quantile
-    car = float(np.quantile(dd, confidence))
+    # 5) Representative (worst) path peaks/drawdowns
+    peaks = worst_peaks
+    dd = worst_drawdowns
 
-    # 6) CAGR
-    num_periods = len(equity)
+    # 6) CAGR — mirror GPU: one period per simulated path, mean final equity
+    num_periods = n_sims
     years = num_periods / periods_per_year
-    start_val, end_val = equity.iloc[0], equity.iloc[-1]
+    start_val, end_val = initial_capital, float(np.mean(final_equities))
     cagr = (end_val / start_val) ** (1 / years) - 1
 
     # 7) RRR
