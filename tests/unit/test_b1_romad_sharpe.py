@@ -12,11 +12,15 @@ import os
 import sys
 
 import numpy as np
+import pandas as pd
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../.."))
 
+from src.core.backtest import Backtester
 from src.core.metrics import compute_lsm_metrics, sharpe_ratio
-from src.preprocessing import MetricType
+from src.core.optimization import StrategyOptimizer
+from src.core.strategies import MovingAverageCrossStrategy
+from src.preprocessing import MetricType, create_ohlc_data
 
 # ---------------------------------------------------------------------------
 # B8: Sharpe Ratio Annualization
@@ -327,3 +331,77 @@ class TestComputeLsmMetricsForwardsSharpeParams:
             rtol=1e-10,
             err_msg="compute_lsm_metrics sharpe_ratio must match direct sharpe_ratio() call",
         )
+
+
+# ---------------------------------------------------------------------------
+# B1: real optimization path populates romad / romad_car distinctly
+# (execution-based regression — replaces the deleted brittle source-text guard)
+# ---------------------------------------------------------------------------
+
+
+class TestOptimizationRomadCarRealPath:
+    """Run the REAL grid-search optimization and assert romad vs romad_car separation.
+
+    The previous guard read optimization.py and text-matched a string, which was
+    brittle and flaky under full-suite ordering. This drives the actual production
+    code path instead and asserts on the emitted metrics.
+    """
+
+    def setup_method(self):
+        np.random.seed(42)
+        dates = pd.date_range("2024-01-01", periods=300, freq="D")
+        # Trending segments guarantee MA crossovers (so some param sets trade).
+        returns = np.random.normal(0.001, 0.02, len(dates))
+        returns[:100] += 0.005
+        returns[100:200] -= 0.005
+        returns[200:] += 0.003
+        closes = 100 * np.cumprod(1 + returns)
+        opens = closes * np.random.normal(1, 0.001, len(dates))
+        highs = np.maximum(opens, closes) * np.random.normal(1, 0.001, len(dates))
+        lows = np.minimum(opens, closes) * np.random.normal(1, 0.001, len(dates))
+        volumes = np.random.randint(10000, 100000, len(dates))
+        price_data = pd.DataFrame(
+            {"Open": opens, "High": highs, "Low": lows, "Close": closes, "Volume": volumes},
+            index=dates,
+        )
+        self.ohlc_data = create_ohlc_data(price_data, "TEST", "1d", log_space=False)
+        self.param_grid = {"fast_window": [5, 10], "slow_window": [20, 30]}
+
+    def test_permutation_path_populates_romad_car_distinct_from_romad(self):
+        """use_permutations=True must emit distinct 'romad' and 'romad_car' columns."""
+        optimizer = StrategyOptimizer(
+            MovingAverageCrossStrategy,
+            self.param_grid,
+            Backtester(),
+            objective_metric=MetricType.ROMAD_CAR,
+        )
+        result = optimizer.optimize(self.ohlc_data, use_permutations=True)
+
+        df = result.all_results
+        assert "romad" in df.columns, "real optimization must emit a 'romad' column"
+        assert "romad_car" in df.columns, "real optimization must emit a 'romad_car' column"
+
+        # Analytic ROMAD (total_return / max_dd) and the Vince RRR (romad_car) are
+        # computed differently; they must NOT collapse to the same value. That
+        # collapse was the B1 bug (rrr written under the 'romad' key).
+        traded = df[df["n_trades"] > 0]
+        assert len(traded) > 0, "expected at least one param set with trades"
+        assert (traded["romad"] != traded["romad_car"]).any(), (
+            "romad and romad_car are identical for every traded param set — "
+            "vince rrr appears to be written under the 'romad' key (B1 regression)"
+        )
+
+    def test_objective_romad_car_selects_by_romad_car_column(self):
+        """End-to-end: objective=ROMAD_CAR must select the param set with the max romad_car."""
+        optimizer = StrategyOptimizer(
+            MovingAverageCrossStrategy,
+            self.param_grid,
+            Backtester(),
+            objective_metric=MetricType.ROMAD_CAR,
+        )
+        result = optimizer.optimize(self.ohlc_data, use_permutations=True)
+
+        df = result.all_results
+        expected_best = df.loc[df["romad_car"].idxmax(), "params"]
+        assert result.best_params == expected_best, "objective ROMAD_CAR must select the row with the highest romad_car"
+        np.testing.assert_allclose(result.best_metric_value, float(df["romad_car"].max()))
