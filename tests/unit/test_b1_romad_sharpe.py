@@ -405,3 +405,49 @@ class TestOptimizationRomadCarRealPath:
         expected_best = df.loc[df["romad_car"].idxmax(), "params"]
         assert result.best_params == expected_best, "objective ROMAD_CAR must select the row with the highest romad_car"
         np.testing.assert_allclose(result.best_metric_value, float(df["romad_car"].max()))
+
+
+# ---------------------------------------------------------------------------
+# B1: calculate_performance_metrics must support every layer config's default
+# (regression guard for the Layer-5 ROMAD_CAR blocker)
+# ---------------------------------------------------------------------------
+
+
+class TestCalculatePerformanceMetricsSupportsConfigDefaults:
+    """calculate_performance_metrics must handle the default metric of every layer config.
+
+    PositionSizingLayerConfig defaults to ROMAD_CAR; before the fix the function had
+    no branch for it and Layer 5 crashed with ValueError on the default config (the
+    call site at position_sizing_layer.py:186 is not wrapped in try/except).
+    """
+
+    def setup_method(self):
+        self.returns = np.array([0.02, -0.01, 0.015, -0.008, 0.025, -0.012, 0.018, 0.005, -0.003, 0.02])
+
+    def test_romad_car_returns_finite_not_raises(self):
+        """ROMAD_CAR must return a finite value (Vince RRR) for both log and simple returns."""
+        from src.core.metrics import calculate_performance_metrics
+
+        for return_type, data in (("log", self.returns), ("simple", np.exp(self.returns) - 1)):
+            value = calculate_performance_metrics(data, MetricType.ROMAD_CAR, return_type)
+            assert np.isfinite(value), f"ROMAD_CAR must be finite for {return_type} returns, got {value}"
+
+    def test_all_layer_config_default_metrics_are_computable(self):
+        """Every layer config's default .metric must be computable without raising."""
+        from src.core.metrics import calculate_performance_metrics
+        from src.core.validation.base.config_classes import (
+            OptimizationLayerConfig,
+            PermutationLayerConfig,
+            PositionSizingLayerConfig,
+            WalkForwardLayerConfig,
+        )
+
+        configs = [
+            OptimizationLayerConfig(),
+            PermutationLayerConfig(),
+            WalkForwardLayerConfig(),
+            PositionSizingLayerConfig(),
+        ]
+        for config in configs:
+            value = calculate_performance_metrics(self.returns, config.metric, "log")
+            assert value is not None, f"metric {config.metric} produced no value"

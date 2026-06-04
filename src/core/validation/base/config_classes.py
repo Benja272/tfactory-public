@@ -96,9 +96,10 @@ class WalkForwardLayerConfig:
     enable_regime_breakdown: bool = False
     """Compute per-regime OOS performance breakdown using the HMM detector."""
 
-    # Granger causality guard
+    # Look-ahead causality guard
     enable_causality_check: bool = True
-    """Run a lightweight Granger-causality check to detect look-ahead leakage."""
+    """Run a 1-bar lookahead guardrail (re-run with a 1-bar-shifted signal and
+    compare) to detect strategies that peek at future data."""
 
     # Caching
     enable_cache: bool = True
@@ -118,8 +119,9 @@ class WFPermutationLayerConfig:
 
     # Pooled analysis configuration
     aggregation_method: str = "pooled"
-    """How to aggregate window results: 'pooled' (treat all OOS bars as one series)
-    or 'per_window' (test each window independently and combine p-values)."""
+    """How to aggregate window results: 'pooled' (treat all OOS bars as one series),
+    'fdr_bh' (per-window p-values with Benjamini-Hochberg FDR correction), or
+    'both' (run pooled and FDR-BH together)."""
     pooled_statistic: MetricType = MetricType.TOTAL_RETURN
     """Metric used to compute the pooled observed statistic across all OOS windows."""
     window_weighting: str = "oos_length"

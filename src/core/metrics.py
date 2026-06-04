@@ -622,6 +622,50 @@ def calculate_romad_from_returns(
         return float(total_return) if total_return > 0 else 0.0
 
 
+def calculate_romad_car_from_returns(
+    returns: Union[pd.Series, np.ndarray],
+    return_type: str = "log",
+    confidence: float = 0.95,
+    error: float = 0.01,
+    periods_per_year: int = 365,
+    ruin_threshold: float = 0.5,
+) -> float:
+    """
+    Calculate the Vince CAGR/CAR return-over-risk ratio (RoMaD-CAR) from a returns series.
+
+    This is the permutation-based CAR ratio (Vince RRR) — the SAME value the optimizer
+    stores under the "romad_car" key (see optimization.py). It is intentionally distinct
+    from the analytic RoMaD (total_return / max_drawdown) computed by
+    calculate_romad_from_returns; keeping them separate is the B1 key-disambiguation.
+
+    Args:
+        returns: Series or array of per-trade returns
+        return_type: 'log' for log returns, 'simple' for arithmetic returns
+        confidence: Quantile for the CAR estimate
+        error: Error margin for the Monte Carlo CAR estimate
+        periods_per_year: Bars per year for annualization
+        ruin_threshold: Fraction of initial equity defining ruin
+
+    Returns:
+        Vince RRR (CAGR/CAR ratio); -inf if it cannot be computed (fewer than 2 trades or NaN)
+    """
+    from .position_sizing import vince_drawdown_risk
+
+    returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
+    if len(returns_array) < 2:
+        return float(-np.inf)
+
+    [vince_result] = vince_drawdown_risk(
+        log_returns_array=[returns_array],
+        confidence=confidence,
+        error=error,
+        periods_per_year=periods_per_year,
+        is_log_returns=(return_type == "log"),
+        ruin_threshold=ruin_threshold,
+    )
+    return float(vince_result.rrr) if not np.isnan(vince_result.rrr) else float(-np.inf)
+
+
 def calculate_sharpe_from_returns(returns: Union[pd.Series, np.ndarray], risk_free_rate: float = 0.0) -> float:
     """
     Calculate Sharpe ratio from returns series.
@@ -775,6 +819,15 @@ def calculate_performance_metrics(
             returns,
             return_type,
             use_permutations=use_permutations,
+            confidence=confidence,
+            error=error,
+            periods_per_year=periods_per_year,
+            ruin_threshold=ruin_threshold,
+        )
+    elif metric == MetricType.ROMAD_CAR:
+        return calculate_romad_car_from_returns(
+            returns,
+            return_type,
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
