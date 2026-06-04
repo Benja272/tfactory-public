@@ -240,38 +240,73 @@
         <h4>Parameter Stability Analysis</h4>
         <table class="metrics-table">
             <tr>
-                <td>Parameter Drift Score</td>
-                <td class="metric-value">{{ walkforward_results.parameter_stability.drift_score | number(3) }}</td>
+                <td>Overall Stability</td>
+                <td class="metric-value">{{ walkforward_results.parameter_stability.overall_stability | number(3) }}</td>
             </tr>
             <tr>
-                <td>Stability Rating</td>
-                <td class="metric-value">{{ walkforward_results.parameter_stability.stability_rating }}</td>
-            </tr>
-            <tr>
-                <td>Max Parameter Change</td>
-                <td class="metric-value">{{ (walkforward_results.parameter_stability.max_change * 100) | number(2) }}%</td>
+                <td>Parameter Drift</td>
+                <td class="metric-value">{{ walkforward_results.parameter_stability.parameter_drift | number(3) }}</td>
             </tr>
         </table>
         {% endif %}
-        
+
         <!-- Overfitting Indicators -->
         {% if walkforward_results.overfitting_indicators %}
         <h4>Overfitting Detection</h4>
         <table class="metrics-table">
             <tr>
-                <td>IS/OOS Performance Ratio</td>
-                <td class="metric-value">{{ walkforward_results.overfitting_indicators.is_oos_ratio | number(3) }}</td>
+                <td>IS/OOS Correlation</td>
+                <td class="metric-value">{{ walkforward_results.overfitting_indicators.is_oos_correlation | number(3) }}</td>
             </tr>
             <tr>
-                <td>Overfitting Score</td>
-                <td class="metric-value">{{ walkforward_results.overfitting_indicators.overfitting_score | number(3) }}</td>
+                <td>Overfitting Risk Score</td>
+                <td class="metric-value">{{ walkforward_results.overfitting_indicators.overfitting_risk_score | number(3) }}</td>
             </tr>
             <tr>
-                <td>Overfitting Risk</td>
-                <td class="metric-value">{{ walkforward_results.overfitting_indicators.risk_level }}</td>
+                <td>Mean Performance Degradation</td>
+                <td class="metric-value">{{ walkforward_results.overfitting_indicators.mean_performance_degradation | number(3) }}</td>
             </tr>
         </table>
         {% endif %}
+    </div>
+    {% endif %}
+
+    <!-- Regime Breakdown (diagnostic, no pass/fail) -->
+    {% if regime_breakdown %}
+    <div class="validation-section">
+        <details open>
+            <summary style="cursor:pointer; font-size:1.2em; font-weight:bold; padding: 8px 0;">
+                Regime Breakdown
+            </summary>
+            <p style="color:#555; margin-top:8px; margin-bottom:12px;">
+                Per-regime OOS performance diagnostic based on HMM volatility regimes.
+                This section is informational only — it does not affect the validation outcome.
+            </p>
+            <table class="metrics-table">
+                <thead>
+                    <tr>
+                        <th>Regime</th>
+                        <th>Periods</th>
+                        <th>Coverage</th>
+                        <th>Mean OOS</th>
+                        <th>Std OOS</th>
+                        <th>Positive Periods</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for row in regime_breakdown %}
+                    <tr>
+                        <td class="metric-value">{{ row.regime_label }}</td>
+                        <td>{{ row.n_periods }}</td>
+                        <td>{{ (row.coverage_pct * 100) | round(1) }}%</td>
+                        <td class="metric-value">{{ (row.mean_oos_performance * 100) | round(3) }}%</td>
+                        <td>{{ (row.std_oos_performance * 100) | round(3) }}%</td>
+                        <td>{{ row.positive_periods }} / {{ row.n_periods }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </details>
     </div>
     {% endif %}
 

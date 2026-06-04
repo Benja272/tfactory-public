@@ -30,6 +30,16 @@ class VinceDrawdownRiskResult:
     ruin_threshold: float
     returns_mode: bool  # True if input was returns, False if P&L
 
+    # Path-risk distribution diagnostics (populated when compute_path_risk_diagnostic=True)
+    path_max_dds_distribution: Optional[np.ndarray] = None
+    """Array of per-path maximum drawdowns (simple return, positive) from the simulation."""
+    tuw_p50: Optional[float] = None
+    """Median time under water (in bars) across simulated paths."""
+    tuw_p95: Optional[float] = None
+    """95th-percentile time under water (in bars) across simulated paths."""
+    tuw_max: Optional[float] = None
+    """Maximum time under water observed across all simulated paths (in bars)."""
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         # Validate ranges

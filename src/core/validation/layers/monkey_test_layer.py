@@ -14,7 +14,7 @@ from scipy import stats
 
 from ....preprocessing import MetricType, OHLCData
 from ...metrics import calculate_performance_metrics
-from ...result_types.tester_results import MonkeyTestResults
+from ...result_types.tester_results import MonkeyTestResults, RandomDistributionStats
 from ..base.config_classes import MonkeyTestLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
@@ -56,6 +56,33 @@ class SimulationConfig:
 
     # Random state
     random_state: Optional[int] = None
+
+
+def _generate_random_signals_activity_matched(
+    n_periods: int, p_hold: float, random_state: Optional[int] = None
+) -> np.ndarray:
+    """
+    Generate random signals matched to the real strategy's empirical trading frequency.
+
+    Hold probability (p_hold) is derived from the OOS position series of the real
+    strategy. Long and short probabilities split the remaining probability equally:
+        p_long = p_short = (1 - p_hold) / 2
+
+    This sampler replaces the fixed [0.2, 0.6, 0.2] / Dirichlet prior when
+    MonkeyTestLayerConfig.match_activity=True.
+
+    Args:
+        n_periods: Number of bars to generate signals for.
+        p_hold: Empirical hold probability, already clamped to [0.01, 0.99].
+        random_state: Random seed for reproducibility.
+
+    Returns:
+        numpy array of float values in {-1.0, 0.0, 1.0}.
+    """
+    rng = np.random.default_rng(random_state)
+    p_side = (1.0 - p_hold) / 2.0
+    signals = rng.choice([-1, 0, 1], size=n_periods, p=[p_side, p_hold, p_side])
+    return signals.astype(float)
 
 
 def _generate_advanced_random_signals(
@@ -149,6 +176,8 @@ def monkey_test(
     alpha: float = 0.05,
     random_state: Optional[int] = None,
     config: Optional[SimulationConfig] = None,
+    p_hold: float = 0.6,
+    match_activity: bool = False,
 ) -> Dict[str, Any]:
     """
     Enhanced monkey test using simulation module's advanced sampling.
@@ -167,6 +196,8 @@ def monkey_test(
         alpha: Significance level
         random_state: Random seed
         config: SimulationConfig for enhanced settings
+        p_hold: Empirical hold probability for activity-matched sampling
+        match_activity: If True, use activity-matched sampler instead of legacy sampler
 
     Returns:
         Dictionary with percentile rank, p-value, and enhanced distribution stats
@@ -187,20 +218,26 @@ def monkey_test(
     original_performance = strategy_func(data)
 
     # Generate random strategies using enhanced sampling
-    random_results = []
+    raw_results = []
     n_periods = len(data)
 
     # Initialize statistical tests for enhanced analysis
     stat_tests = StatisticalTests()
 
-    print(f"   Generating {n_random_strategies} random strategies using {config.sampling_method}...")
+    print(f"   Generating {n_random_strategies} random strategies...")
 
     for i in range(n_random_strategies):
         if i > 0 and i % 200 == 0:
             print(f"   Progress: {i}/{n_random_strategies} random strategies completed")
 
-        # Generate enhanced random signals
-        if config.advanced_sampling:
+        # Generate random signals
+        if match_activity:
+            random_signals = _generate_random_signals_activity_matched(
+                n_periods=n_periods,
+                p_hold=p_hold,
+                random_state=random_state + i if random_state is not None else None,
+            )
+        elif config.advanced_sampling:
             random_signals = _generate_advanced_random_signals(
                 n_periods=n_periods,
                 method=config.sampling_method,
@@ -218,19 +255,29 @@ def monkey_test(
         try:
             # Use enhanced performance calculation
             perf = _calculate_random_strategy_performance(random_data, random_signals, metric)
-            random_results.append(perf)
+            raw_results.append(perf)
         except Exception as e:
             warnings.warn(f"Random strategy {i} failed: {e}")
             continue
 
-    random_results = np.array(random_results)
+    # Filter NaN results before building statistics
+    raw_array = np.array(raw_results, dtype=float)
+    valid_mask = np.isfinite(raw_array)
+    random_results = raw_array[valid_mask]
+
+    if len(random_results) < 10:
+        raise ValueError(
+            f"Fewer than 10 valid random strategy results after NaN filtering "
+            f"({len(random_results)} valid out of {len(raw_array)} total). "
+            "Cannot build a reliable null distribution."
+        )
 
     # Enhanced statistical analysis using simulation module
     percentile_rank = stats.percentileofscore(random_results, original_performance)
 
-    # Statistical test with enhanced p-value calculation
+    # Statistical test with conservative p-value (Barnard 1945)
     n_better = np.sum(random_results >= original_performance)
-    p_value = (n_better + 1) / (len(random_results) + 1)  # Conservative p-value
+    p_value = (n_better + 1) / (len(random_results) + 1)
 
     # Enhanced effect size calculation
     effect_size = stat_tests.cohens_d(np.array([original_performance]), null_mean=float(np.mean(random_results)))
@@ -271,14 +318,83 @@ def monkey_test(
             "kurtosis": stats.kurtosis(random_results),
         },
         "enhanced_analysis": {
-            "sampling_method": config.sampling_method,
+            "sampling_method": config.sampling_method if not match_activity else "activity_matched",
             "bootstrap_ci_percentile": bootstrap_ci,
             "sample_size_adequate": power_result["power"] >= config.min_statistical_power,
             "effect_size_adequate": abs(effect_size) >= config.min_effect_size,
         },
         "n_random_strategies": len(random_results),
         "recommendation": "PASS" if percentile_rank > 95 and power_result["power"] >= 0.8 else "FAIL",
+        "empirical_hold_prob": p_hold,
+        "oos_only": True,
+        "match_activity": match_activity,
     }
+
+
+def _compute_empirical_hold_prob(
+    memory_cache: Dict[str, Any],
+    context: LayerExecutionContext,
+    oos_data: "OHLCData",
+    best_params: Dict[str, Any],
+) -> float:
+    """
+    Compute the empirical hold probability from the OOS position series.
+
+    Primary source: `_signals_cache` in memory_cache (OOS keys from Layer 3).
+    Fallback: run the strategy over oos_data with best_params.
+
+    Args:
+        memory_cache: Shared memory cache from LayerExecutionContext.
+        context: Full execution context (needed for strategy fallback).
+        oos_data: OOS OHLCData slice.
+        best_params: Best parameters to use for the fallback strategy run.
+
+    Returns:
+        Float p_hold clamped to [0.01, 0.99].
+    """
+    signals_cache: Dict = memory_cache.get("_signals_cache", {})
+
+    # Collect all OOS position series from the cache
+    oos_positions = []
+    for key, pos in signals_cache.items():
+        # Key format: (period_idx, split_type, str(best_params))
+        if isinstance(key, tuple) and len(key) >= 2 and key[1] == "oos":
+            if isinstance(pos, (pd.Series, np.ndarray)):
+                oos_positions.append(np.asarray(pos))
+
+    if oos_positions:
+        all_pos = np.concatenate(oos_positions)
+        p_hold = float((all_pos == 0).mean())
+    else:
+        # Fallback: run strategy over OOS data to get positions
+        strategy = context.strategy_class(best_params)
+        oos_df = oos_data.data
+        # Use resolve_positions if available, else generate_signals
+        if hasattr(strategy, "resolve_positions"):
+            fallback_pos = strategy.resolve_positions(oos_df, strategy.ALLOW_LONG, strategy.ALLOW_SHORT)
+        else:
+            signals = strategy.generate_signals(oos_df)
+            fallback_pos = signals.iloc[:, 0] if hasattr(signals, "iloc") else signals
+        all_pos = np.asarray(fallback_pos)
+        p_hold = float((all_pos == 0).mean())
+
+    # Clamp to [0.01, 0.99] to avoid degenerate distributions
+    if p_hold < 0.01:
+        warnings.warn(
+            f"Empirical hold probability {p_hold:.4f} is below 0.01; clamping to 0.01. "
+            "The strategy appears to always trade.",
+            stacklevel=3,
+        )
+        p_hold = 0.01
+    elif p_hold > 0.99:
+        warnings.warn(
+            f"Empirical hold probability {p_hold:.4f} exceeds 0.99; clamping to 0.99. "
+            "The strategy almost never trades (p_hold would reach 1.0).",
+            stacklevel=3,
+        )
+        p_hold = 0.99
+
+    return p_hold
 
 
 class MonkeyTestLayer(BaseValidationLayer):
@@ -288,6 +404,12 @@ class MonkeyTestLayer(BaseValidationLayer):
     This layer performs monkey testing using cached baseline performance.
     Compares strategy against random strategies to assess if performance
     is statistically significant compared to random chance.
+
+    By default (use_oos_only=True, match_activity=True):
+      - Evaluates the real strategy and generates random-signal baselines
+        exclusively over the OOS portion of the dataset.
+      - Draws random signals with a hold probability that matches the
+        empirical OOS trading frequency of the real strategy.
     """
 
     def __init__(self):
@@ -332,7 +454,20 @@ class MonkeyTestLayer(BaseValidationLayer):
             optimization_result = context.optimizer.optimize(insample_data)
             best_params = optimization_result.best_params
 
-        # Create monkey strategy function
+        # Resolve data scope based on use_oos_only flag
+        if config.use_oos_only:
+            eval_data = context.get_oos_data()
+        else:
+            eval_data = context.data
+
+        # Compute empirical hold probability (only used when match_activity=True)
+        if config.match_activity:
+            p_hold = _compute_empirical_hold_prob(memory_cache, context, eval_data, best_params)
+        else:
+            # Legacy default
+            p_hold = 0.6
+
+        # Create monkey strategy function evaluated on the chosen data slice
         def monkey_strategy_func(df):
             try:
                 strategy = context.strategy_class(best_params)
@@ -351,14 +486,29 @@ class MonkeyTestLayer(BaseValidationLayer):
             except Exception:
                 return np.nan
 
-        # Run monkey test using existing implementation
+        # Run monkey test using the chosen data slice
         monkey_results = monkey_test(
             monkey_strategy_func,
-            context.data.data,
+            eval_data.data,
             n_random_strategies=config.n_monkey_strategies,
             metric=config.metric,
             alpha=config.alpha,
             random_state=context.random_state,
+            p_hold=p_hold,
+            match_activity=config.match_activity,
+        )
+
+        # Build RandomDistributionStats typed object from the dict
+        dist_dict = monkey_results["random_distribution"]
+        random_distribution = RandomDistributionStats(
+            mean=dist_dict["mean"],
+            std=dist_dict["std"],
+            min=dist_dict["min"],
+            max=dist_dict["max"],
+            p5=dist_dict["p5"],
+            p95=dist_dict["p95"],
+            skewness=dist_dict["skewness"],
+            kurtosis=dist_dict["kurtosis"],
         )
 
         result = MonkeyTestResults(
@@ -366,14 +516,17 @@ class MonkeyTestLayer(BaseValidationLayer):
             percentile_rank=monkey_results["percentile_rank"],
             p_value=monkey_results["p_value"],
             is_significant=monkey_results["is_significant"],
-            random_distribution=monkey_results["random_distribution"],
+            random_distribution=random_distribution,
             n_random_strategies=monkey_results["n_random_strategies"],
             recommendation=monkey_results["recommendation"],
+            oos_only=config.use_oos_only,
+            empirical_hold_prob=monkey_results.get("empirical_hold_prob", p_hold),
         )
 
         print(f"   Monkey test complete: {result.recommendation}")
         print(f"   Percentile rank: {result.percentile_rank:.1f}%")
         print(f"   P-value: {result.p_value:.4f}")
+        print(f"   OOS only: {result.oos_only}  |  empirical_hold_prob: {result.empirical_hold_prob:.3f}")
 
         return result
 

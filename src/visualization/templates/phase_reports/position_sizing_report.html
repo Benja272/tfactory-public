@@ -482,6 +482,72 @@
 </div>
 {% endif %}
 
+<!-- Path Risk Diagnostic -->
+{% if path_risk %}
+<div class="section-card">
+    <div class="section-header">
+        <h2>Path Risk Diagnostic</h2>
+    </div>
+    <div class="section-content">
+        <p style="color:#555; margin-bottom:20px; font-size:0.95em;">
+            The Vince Monte Carlo simulation ({{ path_risk.n_simulations }} paths) was used to compare your
+            realized drawdown against all possible orderings of your own trades. A high percentile means
+            the realized sequence was unlucky relative to the permutation distribution.
+        </p>
+
+        <!-- Percentile gauge row -->
+        <div class="metric-row">
+            <span class="metric-label">Realized DD Percentile (within simulated distribution)</span>
+            <span class="metric-value {{ path_risk.gauge_class }}" style="font-size:1.4em;">
+                {{ path_risk.path_risk_percentile_pct }}%
+            </span>
+        </div>
+
+        <!-- Realized vs CAR -->
+        <div class="metric-row">
+            <span class="metric-label">Realized Max Drawdown (historical)</span>
+            <span class="metric-value {{ 'negative' if path_risk.realized_max_dd > path_risk.car_95 else 'positive' }}">
+                {{ path_risk.realized_max_dd_pct }}%
+            </span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">CAR {{ (path_risk.car_95 * 100)|round(0)|int }}th-pct (simulation)</span>
+            <span class="metric-value info">{{ path_risk.car_95_pct }}%</span>
+        </div>
+
+        <!-- TUW bars -->
+        <div class="metric-row">
+            <span class="metric-label">Time Under Water — Median (p50) [bars]</span>
+            <span class="metric-value neutral">{{ "%.1f"|format(path_risk.tuw_p50) }}</span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Time Under Water — Near-Worst (p95) [bars]</span>
+            <span class="metric-value neutral">{{ "%.1f"|format(path_risk.tuw_p95) }}</span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Time Under Water — Absolute Worst [bars]</span>
+            <span class="metric-value {{ 'negative' if path_risk.tuw_max > 20 else 'neutral' }}">
+                {{ "%.1f"|format(path_risk.tuw_max) }}
+            </span>
+        </div>
+
+        <div class="recommendation-note" style="margin-top:16px;">
+            <strong>Interpretation:</strong>
+            {% if path_risk.path_risk_percentile > 0.8 %}
+            The realized drawdown sits in the top 20% of the simulation distribution — the sequence of trades
+            was unusually unfavorable. Consider whether this reflects luck or a structural risk in the strategy.
+            {% elif path_risk.path_risk_percentile > 0.5 %}
+            The realized drawdown is above the simulation median — slightly unfavorable ordering but within
+            expected variability.
+            {% else %}
+            The realized drawdown sits in the lower half of the simulation distribution — the trade sequence
+            was relatively favorable compared to permuted alternatives.
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endif %}
+
 <!-- Configuration Summary -->
 <div class="section-card">
     <div class="section-header">

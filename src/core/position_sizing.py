@@ -418,61 +418,62 @@ def _vince_drawdown_risk_single(
     if random_state is not None:
         np.random.seed(random_state)
 
-    # Per-path drawdown, mirroring the GPU semantics: compute drawdown WITHIN each
-    # path and never across path boundaries (a concatenated cummax would let one
-    # path's peak bleed into the next path, inflating max_dd and car).
-    path_max_dds = []
-    final_equities = []
-    ruin_count = 0
-    worst_peaks = np.array([])
-    worst_drawdowns = np.array([])
-    worst_path_max_dd = -np.inf
-    for _ in range(n_sims):
-        perm = np.random.permutation(log_returns_array)
-        if is_log_returns:
-            eq = initial_capital * np.cumprod(np.exp(perm))
-        else:
-            eq = initial_capital * np.cumprod(1 + perm)
+    # Per-path drawdown, fully vectorized over simulations: compute drawdown WITHIN
+    # each path and never across path boundaries (a concatenated cummax would let one
+    # path's peak bleed into the next path, inflating max_dd and car). Permuting via
+    # argsort of uniform noise samples WITHOUT replacement (a true reordering of the
+    # trades), matching np.random.permutation while keeping the work in numpy.
+    n_trades = len(log_returns_array)
+    perm_indices = np.argsort(np.random.random((n_sims, n_trades)), axis=1)
+    permuted = log_returns_array[perm_indices]  # (n_sims, n_trades)
+    if is_log_returns:
+        equity = initial_capital * np.cumprod(np.exp(permuted), axis=1)
+    else:
+        equity = initial_capital * np.cumprod(1 + permuted, axis=1)
 
-        # Include starting capital for proper drawdown calculation
-        eq_with_start = np.concatenate([[initial_capital], eq])
-        running_max = np.maximum.accumulate(eq_with_start)
-        # Guard division by zero exactly as the GPU path does (running_max can only
-        # hit 0 with non-positive capital or a -100% simple return).
-        dd = np.where(running_max > 0, (running_max - eq_with_start) / running_max, 0.0)
-        path_max_dd = float(dd.max())
+    # Prepend starting capital so a first-trade loss registers as a drawdown.
+    start_col = np.full((n_sims, 1), initial_capital)
+    equity = np.concatenate([start_col, equity], axis=1)  # (n_sims, n_trades + 1)
 
-        path_max_dds.append(path_max_dd)
-        final_equities.append(eq_with_start[-1])
-        if path_max_dd > worst_path_max_dd:
-            worst_path_max_dd = path_max_dd
-            worst_peaks = running_max
-            worst_drawdowns = dd
-        if np.min(eq) < initial_capital * ruin_threshold:
-            ruin_count += 1
+    running_max = np.maximum.accumulate(equity, axis=1)
+    # Guard division by zero exactly as the GPU path does (running_max can only hit 0
+    # with non-positive capital or a -100% simple return).
+    drawdowns_matrix = np.where(running_max > 0, (running_max - equity) / running_max, 0.0)
+    path_max_dds = drawdowns_matrix.max(axis=1)  # (n_sims,)
 
     # 3) Aggregate per-path drawdowns across paths (GPU semantics)
-    path_max_dds = np.asarray(path_max_dds)
     max_dd = float(path_max_dds.max())
 
     # 4) CAR quantile over the per-path max drawdown distribution
     car = float(np.quantile(path_max_dds, confidence))
 
     # 5) Representative (worst) path peaks/drawdowns
-    peaks = worst_peaks
-    dd = worst_drawdowns
+    worst_idx = int(path_max_dds.argmax())
+    peaks = running_max[worst_idx]
+    dd = drawdowns_matrix[worst_idx]
 
     # 6) CAGR — mirror GPU: one period per simulated path, mean final equity
     num_periods = n_sims
     years = num_periods / periods_per_year
-    start_val, end_val = initial_capital, float(np.mean(final_equities))
+    start_val, end_val = initial_capital, float(np.mean(equity[:, -1]))
     cagr = (end_val / start_val) ** (1 / years) - 1
 
     # 7) RRR
     rrr = float(cagr / car) if car > 0 else np.nan
 
-    # 8) Ruin risk
-    ruin_risk = ruin_count / n_sims
+    # 8) Ruin risk — minimum trade equity per path (exclude the prepended start col)
+    min_equity = equity[:, 1:].min(axis=1)
+    ruin_risk = float(np.sum(min_equity < initial_capital * ruin_threshold)) / n_sims
+
+    # 9) Time-under-water (TUW): max consecutive bars with dd > 0 per path.
+    # dd[t] > 0 means equity is below its running peak at bar t.
+    # drawdowns_matrix shape: (n_sims, n_trades + 1); column 0 is always 0.0 (start).
+    under_water = (drawdowns_matrix > 0).astype(np.int8)  # (n_sims, n_trades + 1)
+    path_max_tuws = _compute_max_run_length(under_water)  # (n_sims,)
+
+    tuw_p50 = float(np.percentile(path_max_tuws, 50))
+    tuw_p95 = float(np.percentile(path_max_tuws, 95))
+    tuw_max = float(np.max(path_max_tuws))
 
     return VinceDrawdownRiskResult(
         peaks=peaks,
@@ -486,7 +487,32 @@ def _vince_drawdown_risk_single(
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
         returns_mode=is_log_returns,
+        path_max_dds_distribution=path_max_dds.copy(),
+        tuw_p50=tuw_p50,
+        tuw_p95=tuw_p95,
+        tuw_max=tuw_max,
     )
+
+
+def _compute_max_run_length(binary_matrix: np.ndarray) -> np.ndarray:
+    """Compute the maximum consecutive-True run length for each row of a 2D binary matrix.
+
+    Args:
+        binary_matrix: Shape (n_rows, n_cols), dtype int8. 1 = True, 0 = False.
+
+    Returns:
+        Array of shape (n_rows,) with the max run length per row.
+    """
+    n_rows, n_cols = binary_matrix.shape
+    max_runs = np.zeros(n_rows, dtype=np.int32)
+    current_runs = np.zeros(n_rows, dtype=np.int32)
+
+    for col in range(n_cols):
+        col_vals = binary_matrix[:, col]
+        current_runs = np.where(col_vals == 1, current_runs + 1, 0)
+        max_runs = np.maximum(max_runs, current_runs)
+
+    return max_runs
 
 
 def _create_empty_result(

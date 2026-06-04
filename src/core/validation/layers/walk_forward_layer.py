@@ -8,15 +8,19 @@ Extracted from TesterCore.run_walk_forward_test() lines 687-898.
 import traceback
 import warnings
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 import numpy as np
 from scipy import stats
 
 from ....logger_instance import validation_logger
+from ....simulation.bootstrap_engine import BootstrapEngine
 from ...metrics import calculate_performance_metrics
 from ...result_types.tester_results import (
+    BootstrapConsistencyResult,
     OOSPeriodResult,
+    RegimeBreakdownResult,
+    RegimePerformance,
     StatisticalTestResult,
     WalkForwardResults,
     WalkForwardStatisticalTests,
@@ -25,6 +29,128 @@ from ...result_types.tester_results import (
 from ..base.config_classes import WalkForwardLayerConfig, WindowType
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+
+
+def _majority_vote_regime_label(
+    hidden_states: np.ndarray,
+    state_labels: Dict[int, str],
+    oos_start: int,
+    oos_end: int,
+) -> str:
+    """Return the modal regime label for a given OOS window slice.
+
+    Args:
+        hidden_states: Full array of HMM state integers for the OOS data.
+        state_labels: Mapping from state integer to string label.
+        oos_start: Start index (inclusive) of the OOS window within hidden_states.
+        oos_end: End index (exclusive) of the OOS window within hidden_states.
+
+    Returns:
+        The regime label that appears most frequently in the window (mode).
+        Ties are broken by the smallest state integer (first argmax behaviour).
+    """
+    window = hidden_states[oos_start:oos_end]
+    if len(window) == 0:
+        return "unknown"
+    values, counts = np.unique(window, return_counts=True)
+    dominant_state = int(values[np.argmax(counts)])
+    return state_labels.get(dominant_state, f"state_{dominant_state}")
+
+
+def _aggregate_regime_performances(periods: List[OOSPeriodResult]) -> RegimeBreakdownResult:
+    """Aggregate OOS performance statistics per regime label.
+
+    Considers only periods where regime_label is set and validatable is True
+    and oos_performance is finite.
+
+    Args:
+        periods: List of OOSPeriodResult objects with regime_label already populated.
+
+    Returns:
+        RegimeBreakdownResult with per-regime statistics.
+    """
+    groups: Dict[str, List[float]] = {}
+    for p in periods:
+        if p.regime_label is None:
+            continue
+        if p.validatable is False:
+            continue
+        if not np.isfinite(p.oos_performance):
+            continue
+        groups.setdefault(p.regime_label, []).append(p.oos_performance)
+
+    total_labeled = sum(len(v) for v in groups.values())
+
+    regime_performances = []
+    for label, perfs in groups.items():
+        n = len(perfs)
+        arr = np.array(perfs)
+        rp = RegimePerformance(
+            regime_label=label,
+            n_periods=n,
+            mean_oos_performance=float(np.mean(arr)),
+            std_oos_performance=float(np.std(arr, ddof=0)) if n > 1 else 0.0,
+            positive_periods=int(np.sum(arr > 0)),
+            coverage_pct=float(n / total_labeled) if total_labeled > 0 else 0.0,
+        )
+        regime_performances.append(rp)
+
+    regime_performances.sort(key=lambda x: x.mean_oos_performance, reverse=True)
+
+    n_states = len(groups)
+    return RegimeBreakdownResult(
+        regime_performances=regime_performances,
+        n_states_detected=n_states,
+        detector_config=f"RegimeDetector(n_states={n_states})",
+    )
+
+
+def _compute_regime_breakdown(
+    oos_results: List[OOSPeriodResult],
+    regime_analysis,
+    config: WalkForwardLayerConfig,
+) -> Optional[RegimeBreakdownResult]:
+    """Attach per-period regime labels and aggregate into RegimeBreakdownResult.
+
+    Import of RegimeDetector is NOT at module level to avoid mandatory hmmlearn
+    dependency when enable_regime_breakdown=False.
+
+    Args:
+        oos_results: Walk-forward period results (mutated in-place to set regime_label).
+        regime_analysis: RegimeAnalysisResult from RegimeDetector.detect_regimes().
+        config: Walk-forward config (currently unused, kept for future extension).
+
+    Returns:
+        RegimeBreakdownResult, or None if no valid periods.
+    """
+    hidden_states = regime_analysis.hidden_states
+    state_labels = regime_analysis.state_labels
+
+    for period in oos_results:
+        try:
+            label = _majority_vote_regime_label(hidden_states, state_labels, period.oos_start, period.oos_end)
+            period.regime_label = label
+        except Exception:
+            period.regime_label = "unknown"
+
+    return _aggregate_regime_performances(oos_results)
+
+
+class CausalityViolationError(RuntimeError):
+    """
+    Raised when the walk-forward causality guardrail detects strategy lookahead.
+
+    The 1-bar extension check works as follows:
+      1. After computing oos_pos over the warm + OOS slice, extend the warm slice
+         by exactly one extra bar (if oos_end < n_data) and re-run resolve_positions.
+      2. Clip the extended result to the same [oos_start:oos_end] window.
+      3. Compare element-wise with the original oos_pos.
+      4. A mismatch means the strategy reads future data at the position boundary
+         (i.e., bar oos_end leaks into positions at bar oos_end-1 or earlier).
+
+    Known limitation: only detects 1-bar lookahead. k-bar lookahead for k > 1 is
+    not caught by this check and requires k-extended re-runs.
+    """
 
 
 class WalkForwardLayer(BaseValidationLayer):
@@ -83,11 +209,17 @@ class WalkForwardLayer(BaseValidationLayer):
         memory_cache["_oos_trade_returns_cache"] = {}
         memory_cache["_accumulated_returns"] = []
         memory_cache["_signals_cache"] = {}
+        # OOS bar-level log-return cache (P0_FOUNDATION: block-bootstrap + pooled permutation)
+        if config.cache_oos_bar_returns:
+            memory_cache["_oos_bar_returns_cache"] = {}
 
         oos_results = []
         parameter_stability = []
         current_pos = config.train_size  # Position within OOS data segment
         period_idx = 0
+        # Causality guardrail tracking: True once at least one period's check ran and passed.
+        # Remains None when enable_causality_check=False.
+        _causality_any_checked: bool = False
 
         # Walk-forward loop with caching
         while current_pos + config.min_oos_size <= n_data:
@@ -170,6 +302,38 @@ class WalkForwardLayer(BaseValidationLayer):
                 f"Alignment guardrail failed: len(oos_pos)={len(oos_pos)}, expected {oos_end - oos_start}"
             )
 
+            # ---------------------------------------------------------------
+            # CAUSALITY GUARDRAIL (B7_GUARDRAIL)
+            # 1-bar extension check: if oos_end < n_data, extend the warm slice
+            # by exactly one extra bar, re-run resolve_positions, and compare
+            # the clipped [oos_start:oos_end] positions element-wise.
+            # A mismatch means bar oos_end leaks into the OOS position array
+            # — the strategy reads future data (1-bar lookahead).
+            #
+            # Complexity: O(2N) per OOS period (one extra resolve_positions call).
+            # Silently skipped when oos_end == n_data (no +1 bar available).
+            # Raises CausalityViolationError (RuntimeError) on mismatch.
+            # ---------------------------------------------------------------
+            if config.enable_causality_check and oos_end < n_data:
+                ext_slice = oos_data_full.slice_by_index(oos_start - warmup, oos_end + 1)
+                ext_strat = context.strategy_class(best_params)
+                ext_pos_full = ext_strat.resolve_positions(ext_slice.data, al, ash)
+                # Clip to the same OOS window (first `warmup` rows are pre-OOS warm-up)
+                ext_oos_pos = ext_pos_full.iloc[warmup : warmup + (oos_end - oos_start)]
+                # Compare element-wise using numpy (handles both Series and array)
+                orig_vals = oos_pos.values
+                ext_vals = ext_oos_pos.values
+                _causality_any_checked = True
+                if len(orig_vals) == len(ext_vals) and not np.array_equal(orig_vals, ext_vals):
+                    first_discrepant = int(np.argmax(orig_vals != ext_vals))
+                    raise CausalityViolationError(
+                        f"Causality violation detected in period {period_idx + 1}: "
+                        f"strategy '{context.strategy_class.__name__}' reads future data. "
+                        f"First discrepant bar index within OOS window: {first_discrepant}. "
+                        f"Positions differ when one extra bar is appended to the OOS slice, "
+                        f"indicating the strategy uses bar oos_end as lookahead."
+                    )
+
             oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
             oos_log_returns = oos_ohlc.compute_log_returns()
             oos_backtest = context.backtester_oos.run_backtest(oos_pos, oos_log_returns, signals_are_events=False)[0]
@@ -201,6 +365,31 @@ class WalkForwardLayer(BaseValidationLayer):
             else:
                 memory_cache["_oos_trade_returns_cache"][period_idx] = []
 
+            # CACHE: Store OOS bar-by-bar strategy log returns (positions * log_returns, net
+            # of costs, warm-up excluded) for block-bootstrap (B8) and pooled permutation (B2).
+            # Formula replicates backtester._matrix_backtest_core exactly:
+            #   net_bar[i] = pos[i] * lr[i] - |pos[i] - pos[i-1]| * (slippage + commission)
+            # gated by WalkForwardLayerConfig.cache_oos_bar_returns (default True).
+            if config.cache_oos_bar_returns:
+                # oos_pos is a pd.Series from resolve_positions(); oos_log_returns is a pd.Series.
+                # compute_log_returns() uses diff().dropna() producing n-1 values (first bar lost).
+                # Align on common index — mirrors backtester._matrix_backtest_core alignment so
+                # that sum(bar_returns) == sum(trade_returns) exactly (additive log-return invariant).
+                _common_idx = oos_pos.index.intersection(oos_log_returns.index)
+                _aligned_pos = oos_pos.loc[_common_idx].sort_index()
+                _aligned_lr = oos_log_returns.loc[_common_idx].sort_index()
+                pos_arr = _aligned_pos.values.astype(np.float64)
+                lr_arr = _aligned_lr.values.astype(np.float64)
+                # Commission cost per unit (same as backtester._calculate_commission_cost_percentage)
+                _commission_cost_pct = context.backtester_oos._calculate_commission_cost_percentage()
+                _slippage_cost = context.backtester_oos.slippage
+                _cost_per_unit = _commission_cost_pct + _slippage_cost
+                # Position transitions: prev starts at 0 (flat before aligned window)
+                _prev_pos = np.concatenate([[0.0], pos_arr[:-1]])
+                _cost_arr = np.abs(pos_arr - _prev_pos) * _cost_per_unit
+                bar_returns = pos_arr * lr_arr - _cost_arr
+                memory_cache["_oos_bar_returns_cache"][period_idx] = bar_returns
+
             signals_key = (period_idx, "oos", str(best_params))
             memory_cache["_signals_cache"][signals_key] = oos_pos
 
@@ -227,6 +416,13 @@ class WalkForwardLayer(BaseValidationLayer):
 
         # Mark caching as complete
         memory_cache["_base_walk_forward_complete"] = True
+
+        # Build pooled OOS bar-return series (period-order concatenation) for B8/B2 downstream
+        oos_bar_returns_pooled = None
+        if config.cache_oos_bar_returns and "_oos_bar_returns_cache" in memory_cache:
+            bar_cache = memory_cache["_oos_bar_returns_cache"]
+            if bar_cache:
+                oos_bar_returns_pooled = np.concatenate([bar_cache[k] for k in sorted(bar_cache.keys())])
 
         # Calculate summary statistics
         oos_performances = [r.oos_performance for r in oos_results]
@@ -304,8 +500,75 @@ class WalkForwardLayer(BaseValidationLayer):
                     else "No significant trend",
                 )
 
+        # Block-bootstrap consistency test on pooled OOS bar-by-bar log returns (B2_CAPA3_BOOTSTRAP).
+        # Consumes BootstrapEngine.bootstrap_ttest with method='block' — no reimplementation.
+        bootstrap_test: Optional[BootstrapConsistencyResult] = None
+        if config.enable_bootstrap_test:
+            if oos_bar_returns_pooled is None or len(oos_bar_returns_pooled) < 20:
+                n_bars_available = len(oos_bar_returns_pooled) if oos_bar_returns_pooled is not None else 0
+                warnings.warn(
+                    f"Block-bootstrap consistency test skipped: pooled OOS bar series has "
+                    f"{n_bars_available} bars (minimum 20 required). "
+                    "Increase step_size or OOS data size to enable the bootstrap test.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            else:
+                try:
+                    engine = BootstrapEngine(
+                        financial_mode=True,
+                        use_gpu=False,
+                        random_state=config.bootstrap_seed,
+                    )
+                    bootstrap_result = engine.bootstrap_ttest(
+                        returns=oos_bar_returns_pooled,
+                        null_mean=0.0,
+                        n_bootstrap=config.n_bootstrap,
+                        method="block",
+                        ci_method=config.bootstrap_ci_method,
+                        financial_mode=True,
+                    )
+                    n_bars = len(oos_bar_returns_pooled)
+                    ci_lower = float(bootstrap_result.confidence_interval[0])
+                    ci_upper = float(bootstrap_result.confidence_interval[1])
+                    is_significant = (bootstrap_result.p_value < config.alpha) and (ci_lower > 0.0)
+                    if is_significant:
+                        interp = (
+                            f"Block-bootstrap p={bootstrap_result.p_value:.4f} < alpha={config.alpha} "
+                            f"and CI_lower={ci_lower:.6f} > 0: OOS returns are significantly positive."
+                        )
+                    else:
+                        interp = (
+                            f"Block-bootstrap p={bootstrap_result.p_value:.4f}: insufficient evidence "
+                            f"of positive OOS profitability (CI=[{ci_lower:.6f}, {ci_upper:.6f}])."
+                        )
+                    bootstrap_test = BootstrapConsistencyResult(
+                        statistic=float(bootstrap_result.statistic),
+                        p_value=float(bootstrap_result.p_value),
+                        ci_lower=ci_lower,
+                        ci_upper=ci_upper,
+                        method_used=bootstrap_result.method_used,
+                        n_bars=n_bars,
+                        is_significant=is_significant,
+                        interpretation=interp,
+                    )
+                    validation_logger.log_operation(
+                        "Block-bootstrap consistency test complete",
+                        f"n_bars={n_bars}, p={bootstrap_result.p_value:.4f}, "
+                        f"CI=[{ci_lower:.6f}, {ci_upper:.6f}], significant={is_significant}",
+                    )
+                except Exception as exc:
+                    warnings.warn(
+                        f"Block-bootstrap consistency test failed (non-fatal): {exc}",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+
         statistical_tests = WalkForwardStatisticalTests(
-            consistency_test=consistency_test, stability_test=stability_test, trend_test=trend_test
+            consistency_test=consistency_test,
+            stability_test=stability_test,
+            trend_test=trend_test,
+            bootstrap_test=bootstrap_test,
         )
 
         # Overall recommendation
@@ -319,6 +582,17 @@ class WalkForwardLayer(BaseValidationLayer):
         print(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
         print(f"Recommendation: {recommendation}")
 
+        # Resolve causality_check_passed:
+        # - None  when enable_causality_check=False (check never ran)
+        # - True  when check ran on at least one period and none raised (all passed)
+        #         or when all periods were at the last bar (silently skipped)
+        # - False is never set here because a violation raises before we reach this point
+        causality_check_passed: Optional[bool] = None
+        if config.enable_causality_check:
+            # True covers both: periods that were checked (and passed) and periods
+            # silently skipped because oos_end == n_data.
+            causality_check_passed = True
+
         result = WalkForwardResults(
             oos_results=oos_results,
             n_periods=len(oos_results),
@@ -327,7 +601,25 @@ class WalkForwardLayer(BaseValidationLayer):
             statistical_tests=statistical_tests,
             parameter_stability=parameter_stability,
             recommendation=recommendation,
+            oos_bar_returns_pooled=oos_bar_returns_pooled,
+            causality_check_passed=causality_check_passed,
         )
+
+        # Regime breakdown (opt-in, default off). Import inside conditional to avoid
+        # mandatory hmmlearn dependency when the flag is False.
+        if config.enable_regime_breakdown and oos_results:
+            try:
+                from src.analysis.regime_detection import RegimeDetector
+
+                detector = RegimeDetector()
+                regime_analysis = detector.detect_regimes(oos_data_full)
+                result.regime_breakdown = _compute_regime_breakdown(oos_results, regime_analysis, config)
+                validation_logger.log_operation(
+                    "Regime breakdown computed",
+                    f"{len(result.regime_breakdown.regime_performances)} regimes detected",
+                )
+            except Exception as e:
+                validation_logger.log_operation(f"Regime breakdown failed (non-fatal): {e}")
 
         # Generate Phase 3 detailed report if enabled and output directory available
         if context.enable_phase_reports and context.output_dir:

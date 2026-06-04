@@ -287,19 +287,32 @@ def profit_factor(pl_array: np.ndarray) -> float:
     return total_wins / total_losses if total_losses > 0 else np.inf
 
 
-def sharpe_ratio(returns: Union[pd.Series, ArrayLike], risk_free_rate: float = 0.0) -> float:
+def sharpe_ratio(
+    returns: Union[pd.Series, ArrayLike],
+    risk_free_rate: float = 0.0,
+    annualize: bool = True,
+    periods_per_year: int = 252,
+) -> float:
     """
-    Calculate Sharpe ratio
+    Calculate Sharpe ratio, annualized by default.
 
     Args:
-        returns: Series or array of returns
-        risk_free_rate: Risk-free rate (annual)
+        returns: Series or array of per-trade log returns
+        risk_free_rate: Risk-free rate expressed per-period (same frequency as returns).
+            Default 0.0. Note: this is NOT an annual rate — pass the per-period equivalent.
+        annualize: If True (default), multiply by sqrt(periods_per_year) to produce an
+            annualized Sharpe. Set to False to obtain the raw per-trade ratio for
+            diagnostic purposes; do NOT use the non-annualized value to compare
+            strategies run at different data frequencies.
+        periods_per_year: Trading periods per calendar year used for annualization.
+            Default 252 (equity trading-day convention). Pass 365 for crypto/FX daily data.
 
     Returns:
-        Sharpe ratio
+        Annualized Sharpe ratio (or per-trade ratio when annualize=False).
 
     Formula:
-        Sharpe = (mean_return - risk_free_rate) / std_return
+        Sharpe = (mean_return - risk_free_rate) / std_return * sqrt(periods_per_year)
+        (std uses ddof=1; guards: < 2 points -> 0.0, std == 0 -> 0.0)
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
 
@@ -316,7 +329,10 @@ def sharpe_ratio(returns: Union[pd.Series, ArrayLike], risk_free_rate: float = 0
     if std_return == 0:
         return 0.0
 
-    return (mean_return - risk_free_rate) / std_return
+    per_period = (mean_return - risk_free_rate) / std_return
+    if annualize:
+        return per_period * float(np.sqrt(periods_per_year))
+    return per_period
 
 
 def compute_lsm_metrics(
@@ -366,7 +382,7 @@ def compute_lsm_metrics(
 
     romad_value = romad(egm_value, max_dd_value)
     pf_value = profit_factor(log_returns_array)  # Note: profit_factor should handle log returns
-    sharpe_value = sharpe_ratio(log_returns_array)  # Note: sharpe_ratio should handle log returns
+    sharpe_value = sharpe_ratio(log_returns_array, annualize=True, periods_per_year=periods_per_year)
 
     return LSMMetricsResult(
         f_fraction=f,

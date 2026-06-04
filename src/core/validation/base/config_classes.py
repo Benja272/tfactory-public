@@ -79,6 +79,27 @@ class WalkForwardLayerConfig:
     oos_start_ratio: float = 0.10  # Walk-forward starts at 10% point for Layers 3-5
     minimum_oos_periods: int = 5  # Ensure minimum number of OOS periods for validation
 
+    # OOS bar-level return caching (used by block-bootstrap and regime breakdown)
+    cache_oos_bar_returns: bool = True
+
+    # Bootstrap test configuration
+    enable_bootstrap_test: bool = True
+    """Run a block-bootstrap consistency test on the pooled OOS bar returns."""
+    n_bootstrap: int = 5000
+    """Number of bootstrap resamples for the block-bootstrap test."""
+    bootstrap_seed: Optional[int] = None
+    """Random seed for reproducibility; None = non-deterministic."""
+    bootstrap_ci_method: str = "percentile"
+    """CI construction method: 'percentile', 'bca', or 'basic'."""
+
+    # Regime breakdown
+    enable_regime_breakdown: bool = False
+    """Compute per-regime OOS performance breakdown using the HMM detector."""
+
+    # Granger causality guard
+    enable_causality_check: bool = True
+    """Run a lightweight Granger-causality check to detect look-ahead leakage."""
+
     # Caching
     enable_cache: bool = True
 
@@ -94,6 +115,16 @@ class WFPermutationLayerConfig:
     # Statistical testing
     metric: MetricType = MetricType.ROMAD
     alpha: float = 0.05
+
+    # Pooled analysis configuration
+    aggregation_method: str = "pooled"
+    """How to aggregate window results: 'pooled' (treat all OOS bars as one series)
+    or 'per_window' (test each window independently and combine p-values)."""
+    pooled_statistic: MetricType = MetricType.TOTAL_RETURN
+    """Metric used to compute the pooled observed statistic across all OOS windows."""
+    window_weighting: str = "oos_length"
+    """How to weight per-window contributions: 'oos_length' (proportional to OOS bar count)
+    or 'equal' (uniform weight per window)."""
 
     # Caching
     enable_cache: bool = True
@@ -114,11 +145,15 @@ class PositionSizingLayerConfig:
     car_confidence: float = 0.95
     ruin_threshold: float = 0.5
 
-    # Performance metric
-    metric: MetricType = MetricType.ROMAD
+    # Performance metric (ROMAD_CAR = CAGR/CAR, preferred for position-sizing layer)
+    metric: MetricType = MetricType.ROMAD_CAR
 
     # Optimization method
     optimization_method: str = "genetic"
+
+    # Path-risk diagnostic
+    compute_path_risk_diagnostic: bool = True
+    """Compute the full path-risk diagnostic (TUW percentiles, CAR distribution) after sizing."""
 
     # Caching
     enable_cache: bool = True
@@ -136,6 +171,14 @@ class MonkeyTestLayerConfig:
     # Advanced sampling configuration
     sampling_method: str = "quasi_monte_carlo"
     advanced_sampling: bool = True
+
+    # OOS-only comparison (avoids in-sample contamination)
+    use_oos_only: bool = True
+    """Restrict the monkey test to OOS bars only, excluding IS data from the comparison."""
+
+    # Activity matching (avoids always-in-market bias)
+    match_activity: bool = True
+    """Match random strategy hold probability to the real strategy's empirical hold probability."""
 
     # Caching
     enable_cache: bool = True

@@ -1,0 +1,188 @@
+# Marco estadístico de tfactory
+
+Referencia única de **qué testea cada capa**: hipótesis nula (H0), alternativa (H1), estadístico,
+cómo se construye la distribución nula, qué asunciones hace y qué viola el código hoy. Complementa
+[`NOTION_GAP_AUDIT.md`](./NOTION_GAP_AUDIT.md) y [`OPEN_QUESTIONS.md`](./OPEN_QUESTIONS.md).
+
+> **El enemigo:** data-snooping / overfitting. Si probás muchas cosas, alguna se ve genial por azar.
+> Todo este marco existe para responder, con control de error, **"¿edge real o suerte?"** desde
+> ángulos complementarios.
+
+---
+
+## 0. Dos preguntas ortogonales (leé esto primero)
+
+Hay **dos** preguntas distintas, y un buen diseño las trata como **módulos separados que se componen**,
+no como una sola cosa:
+
+| | Pregunta | Familia / unidad | Herramienta correcta |
+|---|---|---|---|
+| **Eje A — comparativa entre estrategias** | "De mis M candidatas (seleccionadas de muchas), ¿cuáles tienen edge real?" | las **M candidatas**, 1 p-value de edge cada una | corrección de **tests múltiples** (FWER / FDR) |
+| **Eje B — consistencia temporal** | "Para UNA estrategia, ¿su edge es estable en el tiempo o lo trae un período con suerte?" | los **K períodos** OOS de esa estrategia | **agregación / estabilidad** (bootstrap de la media, sign test, varianza entre períodos) |
+
+**Por qué no es la misma operación:** el Eje A corrige una familia de hipótesis (idealmente)
+independientes — una por estrategia. El Eje B agrega resultados **correlacionados** (los K períodos de
+una misma estrategia comparten datos vía warm-up y dependencia serial). Aplicar una corrección de tests
+múltiples (FDR) "a través de los K períodos" es un **error de categoría**: trata períodos como si fueran
+estrategias independientes, y responde "en cuántos períodos sueltos fue significativa", que no es lo
+mismo que "es consistente".
+
+**La composición correcta es jerárquica, en dos etapas (y es totalmente modular):**
+
+```
+Etapa 1 (Eje B, por estrategia):  K períodos OOS ──agregación robusta──▶ 1 p-value de edge por estrategia
+Etapa 2 (Eje A, entre estrategias): M p-values ──corrección múltiple (FWER/FDR)──▶ cuáles sobreviven
+```
+
+Cada etapa es un módulo reutilizable: la Etapa 1 colapsa la dimensión temporal con un test que tolera
+dependencia (block-bootstrap / sign test); la Etapa 2 corrige la multiplicidad entre candidatas con un
+procedimiento que tolera correlación (Romano-Wolf / Westfall-Young / Benjamini-Hochberg). **Sí es lo
+suficientemente general:** la misma maquinaria sirve para 1 estrategia × K períodos, M estrategias × 1
+período, o M × K. Lo que falta hoy NO es generalidad de los algoritmos (existen y están desacoplados en
+`src/simulation/`) sino el **cableado de orquestación** que arme las dos etapas y exponga el eje
+"candidata" (hoy el pipeline corrige períodos de una sola estrategia).
+
+---
+
+## 1. Fundamento — el test de permutación (un solo test)
+
+Casi todas las capas se apoyan en esto.
+
+- **Idea:** construir la distribución nula **empíricamente**, destruyendo la estructura que la
+  estrategia dice explotar, y ver si lo observado es extremo contra ese azar.
+- **H0:** la estrategia no tiene edge; su performance es indistinguible de la que produce el azar tras
+  romper la estructura relevante.
+- **H1:** la performance observada excede esa nula.
+- **Estadístico T:** la métrica (Sharpe, ROMAD, retorno total).
+- **Nula:** permutar (barras o trades) B veces, recomputar T → `{T*_1,…,T*_B}`.
+  `p = (#{T*_b ≥ T_obs} + 1) / (B + 1)` (corrección Phipson-Smyth: el +1 evita p=0 y mantiene validez).
+- **Asunciones:**
+  1. **Intercambiabilidad bajo H0:** la serie permutada es estadísticamente equivalente a la real *si
+     H0 es cierta*. Si existe estructura serial que la estrategia no usa pero que mueve la métrica, la
+     permutación de barras la rompe y **sesga** el p-value (por eso existe `preserve_trend` con
+     permutación por bloques).
+  2. **Mismo cómputo** de T en real y permutado (misma optimización, mismos costos).
+  3. **Resolución:** `p ≥ 1/(B+1)`; con B=1000 no podés detectar p<~0.001.
+
+**Permutar BARRAS vs TRADES — nulas distintas:**
+- Barras → rompe la estructura temporal del mercado. H0: "el edge depende de patrones temporales reales".
+- Trades → mantiene el set de retornos, baraja el **orden**. H0: "la performance es independiente de la
+  secuencia realizada" → testea *path-dependency*.
+
+---
+
+## 2. Las capas del pipeline
+
+| Capa | Tipo | H0 | H1 | Estadístico / construcción de la nula | Asunciones clave | Estado en el código |
+|---|---|---|---|---|---|---|
+| **1. Optimización (IS)** | Selección, no test | — | — | Optimiza params en in-sample y elige el mejor por métrica. Filtro `compute_adaptive_min_trades` (`optimization.py:34`). | Suficientes trades por set; la métrica es estimable | ✅ Default métrica: clase=Sharpe, TesterCore=ROMAD (ver [OQ B1](./OPEN_QUESTIONS.md#b1)) |
+| **2. Permutación in-sample (MCPT de entrenamiento)** | Test de permutación | El pico de optimización IS es alcanzable sobre datos con estructura temporal destruida (= el optimizador "encontró" ruido) | El pico IS real supera lo que el optimizador saca de ruido | Permuta barras IS (opcional por bloques con `preserve_trend`), **re-optimiza** en cada permutación, arma la nula del mejor metric IS. `p=(#≥+1)/(n+1)` | Intercambiabilidad de barras bajo H0; misma optimización en cada permutación | ✅ Correcto (método Masters/neurotrader). `permutation_layer.py` |
+| **3. Walk-forward** | Agregación temporal (Eje B) | Media de performance OOS ≤ 0 a través de los períodos | Media OOS > 0 | Ventanas (expanding/rolling), re-optimiza por ventana, evalúa OOS. `ttest_1samp(valid_performances, 0)` (`walk_forward_layer.py:268`) + `levene` de estabilidad | **Normalidad** de las medias por período (✗ con colas pesadas, n chico); **independencia** entre períodos (✗ warm-up solapa) | ⚠️ t-test paramétrico frágil → ver [OQ B8](./OPEN_QUESTIONS.md#b8) |
+| **4. Permutación walk-forward (OOS)** | Test de permutación + corrección | Con params **fijos**, la performance OOS es indistinguible de esos params sobre barras OOS permutadas | La OOS real supera la nula permutada | Por ventana OOS: permuta barras OOS, aplica best params (sin re-optimizar), arma nula por período; combina los p-values por período con **FDR-BH** (`wf_permutation_layer.py:338`) | Intercambiabilidad OOS; **la corrección se hace sobre PERÍODOS, no estrategias** (mismatch, ver §3) | ⚠️ Solo FDR-BH; RW/WY caen a FDR (`:55-60`) |
+| **5. Position sizing** | Estimación, no test | — | — | Walk-forward anclado (inicio fijo), acumula trades, `optimal_f` de Vince; drawdown/ruina por simulación Monte-Carlo (permuta trades) | Distribución empírica de trades representativa; f normalizado por mayor pérdida | 🔴 Bug C1: max_dd CPU inflado (`position_sizing.py:421`) |
+| **6. Monkey test** | Test no paramétrico | La estrategia no supera a timing de señales aleatorio sobre los mismos precios | La estrategia está en la cola superior de los monos | N estrategias random (LHS), corren sobre los datos; `percentile_rank` + `p=(#mejores+1)/(N+1)` | La nula random representa "sin selectividad" de señal | ⚠️ Corre sobre dataset completo (no OOS) + señal sesgada 60% hold → ver [OQ B5](./OPEN_QUESTIONS.md#b5) |
+
+---
+
+## 3. Tests múltiples — FWER vs FDR (el corazón de B2)
+
+**Problema.** Con M candidatas a α=0.05, bajo la nula global esperás **α·M falsos positivos**. Y como
+elegís la mejor, muestreás la cola del ruido a propósito. Necesitás controlar un error a nivel **familia**.
+Nula de la familia: `H0_completa = ∩ H0_i` ("ninguna de las M sirve").
+
+### 3.1 FWER — Family-Wise Error Rate
+- **Definición:** `FWER = P(rechazar ≥1 H0_i verdadera) ≤ α`. "Ni un solo falso positivo en toda la
+  familia". Vara estricta.
+- **Bonferroni** (cada una a α/M): válido siempre, pero **ignora la dependencia** → muy conservador con
+  estrategias correlacionadas.
+- **Romano-Wolf (step-down)** — `src/simulation/romano_wolf.py`:
+  1. Ordená por estadístico descendente.
+  2. Crítico de la #1 = quantile `(1−α)` de la distribución del **MÁXIMO** estadístico sobre las M, bajo
+     la nula **conjunta** (por remuestreo). Rechazás si tu máximo lo supera.
+  3. Sacá la rechazada, recalculá el máximo **sobre las que quedan**, nuevo crítico (menor), seguí. Step
+     down hasta no rechazar.
+  - **Por qué funciona:** la distribución del *máximo* contabiliza el "mejor de M"; el remuestreo captura
+    la correlación → mucho menos conservador que Bonferroni manteniendo FWER.
+  - **Asunción:** *subset pivotality* — la nula conjunta de cualquier subconjunto no depende de la
+    verdad/falsedad de las otras. Vale en general para estadísticos de retornos.
+- **Westfall-Young (maxT)** — `westfall_young.py`: misma idea construyendo la nula conjunta por
+  **remuestreo de los datos** y recomputando el máximo estadístico.
+
+### 3.2 FDR — False Discovery Rate (Benjamini-Hochberg)
+- **Definición:** `FDR = E[V/R]` (V=falsos rechazos, R=total rechazos). Controla la **proporción**
+  esperada de falsos entre los declarados significativos.
+- **Procedimiento:** ordená `p_(1)≤…≤p_(M)`; el mayor `k` con `p_(k) ≤ (k/M)·α`; rechazá hasta `k`.
+- **Asunción:** independencia o **PRDS** (dependencia positiva). Para dependencia arbitraria,
+  Benjamini-Yekutieli (paga un factor `log M`). Estrategias positivamente correlacionadas → BH razonable.
+- **Cuándo:** mucha más potencia que FWER con M grande; bancás una fracción de falsos → armar portfolio.
+
+### 3.3 Regla de decisión
+- **FWER** = gate final antes de shipear UNA estrategia (un falso positivo = plata real).
+- **FDR** = screening de muchas candidatas.
+
+### 3.4 Familias de hipótesis disponibles (ya formalizadas en código, sin cablear)
+`src/simulation/hypothesis_families.py` define H0/H1 explícitas:
+- `returns_vs_zero` — `H0_i: μ_i = 0` vs `H_i: μ_i ≠ 0`.
+- `pairwise_comparisons` — `H0_ij: μ_i = μ_j`.
+- `best_vs_rest` — `H0_i: μ_best ≤ μ_i` vs `H_i: μ_best > μ_i`.
+- `significance_levels` — familia multi-umbral.
+Corrección vía `RomanoWolf` / `WestfallYoung` / `BenjaminiHochberg`. **Todo esto vive en
+`StrategyValidator` (`multiple_testing.py`), NO cableado al orchestrator.**
+
+### 3.5 Lo que el código viola hoy
+- 🔴 El pipeline corrige **por período**, no por estrategia → responde la pregunta del Eje B con la
+  herramienta del Eje A. Es el mismatch central de [OQ B2](./OPEN_QUESTIONS.md#b2).
+- 🔴 `RomanoWolfProcedure._estimate_power` (`romano_wolf.py:211-221`) mide la tasa de rechazo **bajo la
+  nula** (= tamaño/Type-I), no la potencia (que se mide contra la **alternativa**).
+- 🔴 `WestfallYoungProcedure` usa una **cópula gaussiana sobre p-values** en vez de remuestrear datos →
+  FWER no garantizado.
+- 🟠 RW necesita la matriz nula conjunta `(B×M)` que el pipeline **nunca arma** → por eso cae a FDR.
+- ⚠️ No se fuerza monotonicidad de los valores críticos en RW (Romano-Wolf 2005, Remark 3.1).
+
+---
+
+## 4. Diseño objetivo (modular, dos etapas)
+
+```
+                 ┌─────────────────────── por estrategia ───────────────────────┐
+  K períodos OOS │  agregación robusta (block-bootstrap / sign test de la media) │ ─▶ 1 p-value edge
+                 └──────────────────────────────────────────────────────────────┘
+                                            ×M estrategias
+                 ┌──────────────────── entre estrategias ───────────────────────┐
+  M p-values     │  corrección múltiple dependence-aware (RW/WY para FWER;       │ ─▶ sobrevivientes
+                 │  BH/BY para FDR), sobre la familia returns_vs_zero/best_vs_rest│
+                 └──────────────────────────────────────────────────────────────┘
+```
+
+- **Etapa 1 (Eje B):** colapsa el tiempo con un test que **tolera dependencia serial** (las performances
+  por período NO son independientes — warm-up + autocorrelación). Block-bootstrap o sign test, no t-test.
+- **Etapa 2 (Eje A):** corrige la multiplicidad entre candidatas con un procedimiento **dependence-aware**
+  (las variantes de una idea están correlacionadas) — RW/WY (FWER) o BH/BY (FDR).
+- **Generalidad:** la misma maquinaria cubre 1×K, M×1 y M×K. Las piezas (`hypothesis_families`,
+  `romano_wolf`, `westfall_young`, `multiple_testing`, `bootstrap_engine`) ya están **desacopladas**; lo
+  que falta es el orquestador que arme las dos etapas y exponga el eje "candidata".
+
+---
+
+## 5. Cheat-sheet de asunciones y trampas
+
+| Asunción | Dónde aplica | Si se viola |
+|---|---|---|
+| Intercambiabilidad bajo H0 | tests de permutación (Capas 2, 4, monkey) | p-value sesgado si hay estructura serial no usada por la estrategia |
+| Independencia entre períodos | Capa 3 (t-test), corrección por período | anti-conservador (sobreestima significancia) — ver [OQ B7](./OPEN_QUESTIONS.md#b7) |
+| Normalidad de medias OOS | Capa 3 t-test | inválido con n chico + colas pesadas → usar bootstrap/sign |
+| Independencia / PRDS de p-values | FDR-BH | usar Benjamini-Yekutieli si dependencia arbitraria |
+| Subset pivotality | Romano-Wolf | FWER no garantizado |
+| Distribución empírica representativa | Vince sizing (Capa 5) | tail risk mal estimado; además bug C1 |
+
+---
+
+## Referencias
+- Masters, T. *Testing and Tuning Market Trading Systems* (permutación de entrenamiento / MCPT).
+- Romano, J. & Wolf, M. (2005) *Stepwise Multiple Testing as Formalized Data Snooping*.
+- Westfall, P. & Young, S. (1993) *Resampling-Based Multiple Testing*.
+- Benjamini, Y. & Hochberg, Y. (1995); Benjamini & Yekutieli (2001).
+- White, H. (2000) *A Reality Check for Data Snooping*.
+- Bailey, D. & López de Prado, M. — Probability of Backtest Overfitting (PBO/CSCV).
+- Vince, R. *The Mathematics of Money Management* (optimal-f / leverage space).
+- Politis, D. & Romano, J. — stationary bootstrap.

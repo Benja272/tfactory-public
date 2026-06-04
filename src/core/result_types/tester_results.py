@@ -147,6 +147,7 @@ class OOSPeriodResult:
     unsized_performance: Optional[float] = None
     sized_performance: Optional[float] = None
     sizing_benefit: Optional[float] = None
+    regime_label: Optional[str] = None  # HMM regime label for this OOS period (e.g. "bull", "bear")
 
     def __post_init__(self):
         """Validate period result fields."""
@@ -217,23 +218,134 @@ class WalkForwardSummaryStats:
 
 
 @dataclass
+class BootstrapConsistencyResult:
+    """Result of a block-bootstrap consistency test on pooled OOS bar returns."""
+
+    statistic: float
+    """Observed test statistic (e.g. mean or Sharpe of pooled OOS returns)."""
+    p_value: float
+    """Bootstrap p-value: fraction of resampled statistics >= observed statistic."""
+    ci_lower: float
+    """Lower bound of the bootstrap confidence interval."""
+    ci_upper: float
+    """Upper bound of the bootstrap confidence interval."""
+    method_used: str
+    """Bootstrap variant used: 'stationary', 'circular', or 'auto'."""
+    n_bars: int
+    """Number of OOS bars pooled for the test."""
+    is_significant: bool
+    """True when p_value < alpha."""
+    interpretation: str
+    """Human-readable interpretation of the test outcome."""
+
+
+@dataclass
+class RegimePerformance:
+    """OOS performance statistics for a single HMM regime."""
+
+    regime_label: str
+    """Regime identifier (e.g. 'bull', 'bear', 'sideways')."""
+    n_periods: int
+    """Number of OOS windows where this regime was dominant."""
+    mean_oos_performance: float
+    """Mean OOS metric value across periods assigned to this regime."""
+    std_oos_performance: float
+    """Standard deviation of OOS metric values within this regime."""
+    positive_periods: int
+    """Number of OOS periods with positive performance within this regime."""
+    coverage_pct: float
+    """Fraction of total OOS periods covered by this regime (0–1)."""
+
+
+@dataclass
+class RegimeBreakdownResult:
+    """Per-regime breakdown of OOS performance from walk-forward testing."""
+
+    regime_performances: List[RegimePerformance]
+    """One entry per detected regime, sorted by mean_oos_performance descending."""
+    n_states_detected: int
+    """Number of distinct HMM states detected across all OOS periods."""
+    detector_config: str
+    """Human-readable summary of the HMM detector configuration used."""
+
+
+@dataclass
+class PooledPermutationResult:
+    """Result of the pooled walk-forward permutation test (Layer 4 pooled analysis)."""
+
+    observed_statistic: float
+    """The real strategy's pooled statistic (e.g. weighted total return across windows)."""
+    pooled_p_value: float
+    """Fraction of permuted pooled statistics >= observed_statistic."""
+    n_permutations: int
+    """Number of permutation resamples performed."""
+    pooled_statistic_name: str
+    """Name of the pooled statistic (e.g. 'total_return', 'romad')."""
+    window_weighting: str
+    """Weighting scheme used: 'oos_length' or 'equal'."""
+    n_windows: int
+    """Number of walk-forward windows included in the pooled test."""
+    is_significant: bool
+    """True when pooled_p_value < alpha."""
+    null_statistics: List[float] = field(default_factory=list)
+    """Null distribution of pooled statistics (one per permutation)."""
+
+
+@dataclass
+class PathRiskDiagnostic:
+    """Diagnostic summary of path-level risk from the position sizing Monte Carlo simulation."""
+
+    path_risk_percentile: float
+    """Percentile of the realized max drawdown within the simulated distribution (0–1)."""
+    realized_max_dd: float
+    """Realized maximum drawdown from the OOS equity curve (simple return, positive)."""
+    car_95: float
+    """95th-percentile Conditional Account Risk across all simulated paths."""
+    tuw_p50: float
+    """Median time under water (in bars) across simulated paths."""
+    tuw_p95: float
+    """95th-percentile time under water (in bars) across simulated paths."""
+    tuw_max: float
+    """Maximum time under water observed across all simulated paths (in bars)."""
+    n_simulations: int
+    """Number of Monte Carlo paths used to build the distribution."""
+
+    def __post_init__(self) -> None:
+        """Validate field ranges after initialization."""
+        if not (0.0 <= self.path_risk_percentile <= 1.0):
+            raise ValueError(f"path_risk_percentile must be in [0, 1], got {self.path_risk_percentile}")
+        if self.tuw_p50 < 0.0:
+            raise ValueError(f"tuw_p50 must be non-negative, got {self.tuw_p50}")
+        if self.tuw_p95 < 0.0:
+            raise ValueError(f"tuw_p95 must be non-negative, got {self.tuw_p95}")
+        if self.tuw_max < 0.0:
+            raise ValueError(f"tuw_max must be non-negative, got {self.tuw_max}")
+
+
+@dataclass
 class WalkForwardStatisticalTests:
     """Statistical tests from walk-forward analysis."""
 
     consistency_test: Optional[StatisticalTestResult] = None
     stability_test: Optional[StatisticalTestResult] = None
     trend_test: Optional[StatisticalTestResult] = None
+    bootstrap_test: Optional[BootstrapConsistencyResult] = None
+    """Block-bootstrap consistency test on pooled OOS bar returns (None when disabled)."""
 
     @property
     def any_significant(self) -> bool:
         """Check if any test is significant."""
-        tests = [self.consistency_test, self.stability_test, self.trend_test]
+        tests = [self.consistency_test, self.stability_test, self.trend_test, self.bootstrap_test]
         return any(test and test.is_significant for test in tests if test is not None)
 
     @property
     def all_significant(self) -> bool:
         """Check if all available tests are significant."""
-        tests = [test for test in [self.consistency_test, self.stability_test, self.trend_test] if test is not None]
+        tests = [
+            test
+            for test in [self.consistency_test, self.stability_test, self.trend_test, self.bootstrap_test]
+            if test is not None
+        ]
         return len(tests) > 0 and all(test.is_significant for test in tests)
 
 
@@ -248,6 +360,14 @@ class WalkForwardResults:
     statistical_tests: WalkForwardStatisticalTests
     parameter_stability: List[Dict[str, Any]]  # Keep as dict for now (parameter combinations)
     recommendation: str
+
+    # Extended optional fields
+    oos_bar_returns_pooled: Optional[np.ndarray] = None
+    """Concatenated OOS bar-level log returns across all windows (cached when cache_oos_bar_returns=True)."""
+    regime_breakdown: Optional[RegimeBreakdownResult] = None
+    """Per-regime OOS performance breakdown (None when enable_regime_breakdown=False)."""
+    causality_check_passed: Optional[bool] = None
+    """Result of the Granger-causality leakage guard (None when enable_causality_check=False)."""
 
     def get_period_comparison_table(self) -> pd.DataFrame:
         """Get detailed IS vs OOS comparison table."""
@@ -693,6 +813,10 @@ class WalkForwardPermutationResults:
     aggregate_analysis: AggregateAnalysis
     interpretation: PermutationInterpretation
 
+    # Pooled permutation analysis (new in scaffold)
+    pooled_analysis: Optional[PooledPermutationResult] = None
+    """Pooled permutation result across all OOS windows (None when aggregation_method != 'pooled')."""
+
 
 @dataclass
 class PositionSizingEvolution:
@@ -825,6 +949,10 @@ class PositionSizingResults:
     recommendation: str
     recommendation_reason: str
 
+    # Path-risk diagnostic (computed when PositionSizingLayerConfig.compute_path_risk_diagnostic=True)
+    path_risk_diagnostic: Optional[PathRiskDiagnostic] = None
+    """Full path-risk diagnostic including TUW percentiles and CAR distribution summary."""
+
 
 @dataclass
 class RandomDistributionStats:
@@ -868,6 +996,12 @@ class MonkeyTestResults:
     random_distribution: RandomDistributionStats
     n_random_strategies: int
     recommendation: str
+
+    # Activity-matching metadata
+    oos_only: bool = True
+    """True when the monkey test was run on OOS bars only (recommended default)."""
+    empirical_hold_prob: float = 0.6
+    """Empirical hold probability of the real strategy, used for activity-matching random signals."""
 
 
 @dataclass
@@ -1003,48 +1137,47 @@ class ComprehensiveResults:
         layer_details = self.get_validation_layer_details()
 
         for layer_name, details in layer_details.items():
-            if not details.passed and details["status"] != "SKIPPED":
+            if not details.passed and details.status != "SKIPPED":
                 reasons = []
 
                 if layer_name == "layer_1_optimization":
-                    if details["metrics"].get("best_score", 0) <= 0:
+                    if details.metrics.get("best_score", 0) <= 0:
                         reasons.append("Strategy shows negative or zero returns")
-                    if details["metrics"].get("num_trades", 0) < 10:
+                    if details.metrics.get("num_trades", 0) < 10:
                         reasons.append("Insufficient number of trades for reliable analysis")
 
                 elif layer_name == "layer_2_permutation":
-                    if details.get("p_value", 1.0) > 0.05:
-                        reasons.append(
-                            f"P-value ({details.get('p_value', 'N/A'):.3f}) exceeds significance threshold (0.05)"
-                        )
-                    if not details.get("is_significant", False):
+                    p_val = details.p_value if details.p_value is not None else 1.0
+                    if p_val > 0.05:
+                        reasons.append(f"P-value ({p_val:.3f}) exceeds significance threshold (0.05)")
+                    if not details.is_significant:
                         reasons.append("Strategy performance not statistically significant")
 
                 elif layer_name == "layer_3_walkforward":
-                    if details.get("mean_oos_performance", 0) <= 0:
+                    moos = details.mean_oos_performance if details.mean_oos_performance is not None else 0.0
+                    if moos <= 0:
                         reasons.append("Negative mean out-of-sample performance")
-                    if details.get("performance_consistency", 0) < 0.5:
-                        reasons.append("Inconsistent performance across validation periods")
+                    # performance_consistency not stored in ValidationLayerDetail; skip check
 
                 elif layer_name == "layer_4_wf_permutation":
-                    if details.get("p_value", 1.0) > 0.05:
-                        reasons.append(f"Walk-forward p-value ({details.get('p_value', 'N/A'):.3f}) not significant")
-                    if not details.get("is_significant", False):
+                    p_val = details.p_value if details.p_value is not None else 1.0
+                    if p_val > 0.05:
+                        reasons.append(f"Walk-forward p-value ({p_val:.3f}) not significant")
+                    if not details.is_significant:
                         reasons.append("Walk-forward results not statistically significant")
 
                 elif layer_name == "layer_5_position_sizing":
-                    if details.get("sizing_success_rate", 0) < 0.6:
-                        reasons.append(
-                            f"Low position sizing success rate ({details.get('sizing_success_rate', 0):.1%})"
-                        )
-                    if details.get("improvement_rate", 0) < 0.5:
+                    sr = details.sizing_success_rate if details.sizing_success_rate is not None else 0.0
+                    if sr < 0.6:
+                        reasons.append(f"Low position sizing success rate ({sr:.1%})")
+                    ir = details.improvement_rate if details.improvement_rate is not None else 0.0
+                    if ir < 0.5:
                         reasons.append("Position sizing improves performance in <50% of periods")
 
                 elif layer_name == "optional_monkey_test":
-                    if details.get("percentile_rank", 0) < 95:
-                        reasons.append(
-                            f"Strategy ranks below 95th percentile ({details.get('percentile_rank', 0):.1f}%)"
-                        )
+                    pr = details.percentile_rank if details.percentile_rank is not None else 0.0
+                    if pr < 95:
+                        reasons.append(f"Strategy ranks below 95th percentile ({pr:.1f}%)")
 
                 if not reasons:
                     reasons.append("Failed to meet validation criteria")
@@ -1078,24 +1211,24 @@ class ComprehensiveResults:
         for layer_name, details in layer_details.items():
             row = {
                 "Layer": layer_name.replace("_", " ").title(),
-                "Status": details["status"],
-                "Description": details["description"],
-                "Passed": "✅" if details.get("passed", False) else "❌",
+                "Status": details.status,
+                "Description": details.description,
+                "Passed": "✅" if details.passed else "❌",
                 "Key_Metric": "",
                 "Failure_Reasons": "",
             }
 
             # Add key metric based on layer type
-            if layer_name == "layer_1_optimization" and "metrics" in details:
-                row["Key_Metric"] = f"Score: {details['metrics'].get('best_score', 0):.3f}"
-            elif "p_value" in details:
-                row["Key_Metric"] = f"P-value: {details['p_value']:.3f}"
-            elif "mean_oos_performance" in details:
-                row["Key_Metric"] = f"OOS Performance: {details['mean_oos_performance']:.3f}"
-            elif "sizing_success_rate" in details:
-                row["Key_Metric"] = f"Success Rate: {details['sizing_success_rate']:.1%}"
-            elif "percentile_rank" in details:
-                row["Key_Metric"] = f"Percentile: {details['percentile_rank']:.1f}%"
+            if layer_name == "layer_1_optimization" and details.metrics:
+                row["Key_Metric"] = f"Score: {details.metrics.get('best_score', 0):.3f}"
+            elif details.p_value is not None:
+                row["Key_Metric"] = f"P-value: {details.p_value:.3f}"
+            elif details.mean_oos_performance is not None:
+                row["Key_Metric"] = f"OOS Performance: {details.mean_oos_performance:.3f}"
+            elif details.sizing_success_rate is not None:
+                row["Key_Metric"] = f"Success Rate: {details.sizing_success_rate:.1%}"
+            elif details.percentile_rank is not None:
+                row["Key_Metric"] = f"Percentile: {details.percentile_rank:.1f}%"
 
             # Add failure reasons
             if layer_name in failure_analysis:

@@ -15,10 +15,11 @@ from ....logger_instance import validation_logger
 from ....visualization.generators.phase_generators.position_sizing_report_generator import (
     PositionSizingReportGenerator,
 )
-from ...metrics import calculate_performance_metrics, compute_hpr
-from ...position_sizing import find_optimal_f
+from ...metrics import calculate_performance_metrics, compute_hpr, max_drawdown
+from ...position_sizing import find_optimal_f, vince_drawdown_risk
 from ...result_types.tester_results import (
     OptimalFStatistics,
+    PathRiskDiagnostic,
     PerformanceStatistics,
     PositionSizingResults,
     PositionSizingSummary,
@@ -331,6 +332,43 @@ class PositionSizingLayer(BaseValidationLayer):
         print(f"   Mean benefit: {mean_benefit:.4f}")
         print(f"   Total accumulated trades: {len(accumulated_returns)}")
 
+        # Compute path-risk diagnostic from accumulated OOS trade returns
+        path_risk_diagnostic = None
+        if config.compute_path_risk_diagnostic and len(accumulated_returns) >= 2:
+            try:
+                accumulated_oos_array = np.array(accumulated_returns)
+                vince_results = vince_drawdown_risk(
+                    [accumulated_oos_array],
+                    confidence=config.car_confidence,
+                    random_state=42,
+                )
+                vr = vince_results[0]
+                realized_max_dd = max_drawdown(accumulated_oos_array, use_permutations=False)
+
+                if vr.path_max_dds_distribution is not None and vr.n_simulations > 0:
+                    n_sims = vr.n_simulations
+                    distribution = vr.path_max_dds_distribution
+                    path_risk_percentile = float(np.sum(distribution <= realized_max_dd) / n_sims)
+                    path_risk_percentile = float(np.clip(path_risk_percentile, 0.0, 1.0))
+
+                    path_risk_diagnostic = PathRiskDiagnostic(
+                        path_risk_percentile=path_risk_percentile,
+                        realized_max_dd=realized_max_dd,
+                        car_95=vr.car,
+                        tuw_p50=vr.tuw_p50 if vr.tuw_p50 is not None else 0.0,
+                        tuw_p95=vr.tuw_p95 if vr.tuw_p95 is not None else 0.0,
+                        tuw_max=vr.tuw_max if vr.tuw_max is not None else 0.0,
+                        n_simulations=n_sims,
+                    )
+                    print(
+                        f"   Path-risk diagnostic: percentile={path_risk_percentile:.3f}, "
+                        f"realized_dd={realized_max_dd:.4f}, TUW p50/p95/max="
+                        f"{path_risk_diagnostic.tuw_p50:.1f}/{path_risk_diagnostic.tuw_p95:.1f}/"
+                        f"{path_risk_diagnostic.tuw_max:.1f}"
+                    )
+            except Exception as e:
+                print(f"   Path-risk diagnostic skipped: {e}")
+
         # Create PositionSizingSummary with typed nested objects (not raw dicts)
         summary_fields = dict(position_sizing_summary_dict)
         summary_fields["unsized_performance"] = PerformanceStatistics(
@@ -364,6 +402,7 @@ class PositionSizingLayer(BaseValidationLayer):
             final_optimal_f=position_sizing_summary_dict["optimal_f_statistics"]["final_f"],
             recommendation=recommendation,
             recommendation_reason=recommendation_reason,
+            path_risk_diagnostic=path_risk_diagnostic,
         )
 
         # Generate Phase 5 detailed report if enabled and output directory available

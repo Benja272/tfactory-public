@@ -34,6 +34,11 @@ class LSMMetricsResult:
     use_permutations: bool
     confidence: float
 
+    # Extended metrics (optional — nan when not computable)
+    romad_car: float = float("nan")
+    """CAGR divided by CAR (Conditional Account Risk at confidence level).
+    NaN when CAR is zero or undefined (e.g. no drawdown in simulation)."""
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         if self.n_trades < 0:

@@ -383,7 +383,13 @@ class StrategyOptimizer(BaseOptimizer):
                 no_trades_count += 1
                 if self.verbose:
                     print(f"   ⚠️  Parameter set {i + 1}: No trades generated with params {params}")
-                metrics_dict = {"romad": -np.inf, "total_return": -np.inf, "sharpe_ratio": -np.inf, "n_trades": 0}
+                metrics_dict = {
+                    "romad": -np.inf,
+                    "romad_car": -np.inf,
+                    "total_return": -np.inf,
+                    "sharpe_ratio": -np.inf,
+                    "n_trades": 0,
+                }
             else:
                 if use_permutations:
                     # Use results from vectorized position sizing
@@ -403,15 +409,25 @@ class StrategyOptimizer(BaseOptimizer):
                         insufficient_trades_count += 1
                         sharpe = -np.inf
 
-                    # Build metrics dictionary using vince results
+                    # Build metrics dictionary using vince results.
+                    # KEY SEPARATION: analytic EGM/MaxDD ROMAD goes under "romad";
+                    # permutation CAGR/CAR ratio (vince rrr) goes under "romad_car".
+                    # Keeping them distinct prevents ambiguous metric selection.
+                    analytic_total_return = float(np.sum(trade_returns_array))
+                    analytic_romad = (
+                        analytic_total_return / vince_result.max_dd
+                        if vince_result.max_dd > 0
+                        else (-np.inf if analytic_total_return < 0 else 0.0)
+                    )
                     metrics_dict = {
                         "f_fraction": f_optimization,
                         "largest_log_loss": largest_log_loss,
                         "n_trades": n_trades,
                         "max_drawdown": vince_result.max_dd,
-                        "romad": vince_result.rrr if not np.isnan(vince_result.rrr) else -np.inf,
+                        "romad": analytic_romad,
+                        "romad_car": vince_result.rrr if not np.isnan(vince_result.rrr) else -np.inf,
                         "car": vince_result.car,
-                        "total_return": np.exp(np.sum(trade_returns_array)) - 1,
+                        "total_return": np.exp(analytic_total_return) - 1,
                         "sharpe_ratio": sharpe,
                     }
                 else:

@@ -11,6 +11,7 @@ import pytest
 from scipy.stats import norm
 
 from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
+from src.core.result_types.tester_results import PathRiskDiagnostic, PositionSizingResults
 
 
 def _gpu_available() -> bool:
@@ -331,3 +332,265 @@ class TestPositionSizingVectorization:
 
         assert result.max_dd == pytest.approx(0.5, abs=1e-9)
         assert result.car == pytest.approx(0.5, abs=1e-9)
+
+
+# =============================================================================
+# B3_PATHRISK: Path-risk diagnostic tests (TDD RED → GREEN phase)
+# =============================================================================
+
+
+class TestPathRiskTUW:
+    """Test time-under-water accumulation inside _vince_drawdown_risk_single."""
+
+    def test_tuw_monotone_up_is_zero(self):
+        """For a strictly increasing equity sequence all positive log returns,
+        every permutation is identical and the equity never dips below the running peak.
+        Expected: tuw_p50 = tuw_p95 = tuw_max = 0.0
+        """
+        from src.core.position_sizing import vince_drawdown_risk
+
+        # All positive returns → equity only grows, no drawdown
+        returns = np.full(20, np.log(1.01))  # +1% every trade
+
+        result = vince_drawdown_risk([returns], confidence=0.95, random_state=42)[0]
+
+        assert result.tuw_p50 is not None
+        assert result.tuw_p95 is not None
+        assert result.tuw_max is not None
+        assert result.tuw_p50 == pytest.approx(0.0, abs=1e-9)
+        assert result.tuw_p95 == pytest.approx(0.0, abs=1e-9)
+        assert result.tuw_max == pytest.approx(0.0, abs=1e-9)
+
+    def test_tuw_monotone_down_equals_n_trades(self):
+        """For a series of identical negative log returns, every permutation is
+        identical; after bar 0 (the prepended initial capital) equity is always below
+        the starting peak. So TUW per path = len(returns).
+        Expected: tuw_max == len(returns)
+        """
+        from src.core.position_sizing import vince_drawdown_risk
+
+        n_trades = 15
+        # Same negative return: every permutation is identical
+        returns = np.full(n_trades, np.log(0.99))  # -1% every trade
+
+        result = vince_drawdown_risk([returns], confidence=0.95, random_state=42)[0]
+
+        assert result.tuw_max is not None
+        # After bar 0 every equity bar is below the running peak → TUW = n_trades for every path
+        assert result.tuw_max == pytest.approx(n_trades, abs=1e-9)
+
+    def test_path_max_dds_distribution_shape_and_range(self):
+        """path_max_dds_distribution must have shape (n_sims,) and all values in [0,1].
+        n_sims is computed as int((z/error)^2 * 0.25).
+        """
+        from scipy.stats import norm
+
+        from src.core.position_sizing import vince_drawdown_risk
+
+        np.random.seed(42)
+        returns = np.random.normal(0.001, 0.02, 50)
+        confidence = 0.95
+        error = 0.01
+
+        z = norm.ppf(1 - (1 - confidence) / 2)
+        expected_n_sims = int((z / error) ** 2 * 0.25)
+
+        result = vince_drawdown_risk([returns], confidence=confidence, error=error, random_state=42)[0]
+
+        assert result.path_max_dds_distribution is not None
+        assert result.path_max_dds_distribution.shape == (expected_n_sims,)
+        assert float(np.min(result.path_max_dds_distribution)) >= 0.0
+        assert float(np.max(result.path_max_dds_distribution)) <= 1.0
+
+
+class TestPathRiskPercentile:
+    """Test the path_risk_percentile computation at the layer boundary."""
+
+    def _make_path_risk_diagnostic(
+        self,
+        distribution: np.ndarray,
+        realized_max_dd: float,
+        n_sims: int = 100,
+    ) -> PathRiskDiagnostic:
+        """Helper: build PathRiskDiagnostic with the same percentile formula used in the layer."""
+        path_risk_percentile = float(np.sum(distribution <= realized_max_dd) / n_sims)
+        return PathRiskDiagnostic(
+            path_risk_percentile=path_risk_percentile,
+            realized_max_dd=realized_max_dd,
+            car_95=float(np.quantile(distribution, 0.95)),
+            tuw_p50=0.0,
+            tuw_p95=0.0,
+            tuw_max=0.0,
+            n_simulations=n_sims,
+        )
+
+    def test_path_risk_percentile_at_median(self):
+        """When realized_max_dd equals the median of the distribution,
+        path_risk_percentile should be approximately 0.5 (within 0.05).
+        """
+        np.random.seed(0)
+        distribution = np.sort(np.random.uniform(0.0, 0.5, 1000))
+        realized_max_dd = float(np.median(distribution))
+
+        diagnostic = self._make_path_risk_diagnostic(distribution, realized_max_dd, n_sims=1000)
+
+        assert abs(diagnostic.path_risk_percentile - 0.5) <= 0.05
+
+    def test_path_risk_percentile_at_zero_dd(self):
+        """When realized_max_dd is 0.0, percentile should be approx 0.0 for any
+        non-trivial distribution (all paths have dd > 0 for random returns).
+        """
+        np.random.seed(1)
+        # Distribution with all values > 0
+        distribution = np.abs(np.random.uniform(0.01, 0.5, 500))
+
+        diagnostic = self._make_path_risk_diagnostic(distribution, realized_max_dd=0.0, n_sims=500)
+
+        assert diagnostic.path_risk_percentile == pytest.approx(0.0, abs=1e-9)
+
+    def test_path_risk_percentile_range(self):
+        """path_risk_percentile must always be in [0.0, 1.0] for arbitrary realized_max_dd."""
+        np.random.seed(2)
+        distribution = np.random.uniform(0.0, 0.3, 200)
+
+        for realized_dd in [0.0, 0.1, 0.2, 0.5, 1.0]:
+            diagnostic = self._make_path_risk_diagnostic(distribution, realized_dd, n_sims=200)
+            assert 0.0 <= diagnostic.path_risk_percentile <= 1.0, (
+                f"path_risk_percentile={diagnostic.path_risk_percentile} out of range for realized_dd={realized_dd}"
+            )
+
+
+class TestResultTypeValidation:
+    """Test dataclass construction and validation for new fields."""
+
+    def test_vince_result_new_fields_default_to_none(self):
+        """VinceDrawdownRiskResult constructed without new optional fields defaults to None."""
+        result = VinceDrawdownRiskResult(
+            peaks=np.array([10000.0, 10100.0]),
+            drawdowns=np.array([0.0, 0.0]),
+            max_dd=0.0,
+            car=0.1,
+            rrr=1.5,
+            ruin_risk=0.01,
+            confidence_level=0.95,
+            n_simulations=100,
+            initial_capital=10000.0,
+            ruin_threshold=0.5,
+            returns_mode=True,
+        )
+        assert result.path_max_dds_distribution is None
+        assert result.tuw_p50 is None
+        assert result.tuw_p95 is None
+        assert result.tuw_max is None
+
+    def test_path_risk_diagnostic_validates_percentile_range(self):
+        """PathRiskDiagnostic.__post_init__ raises ValueError when percentile out of [0,1]."""
+        with pytest.raises(ValueError, match="path_risk_percentile"):
+            PathRiskDiagnostic(
+                path_risk_percentile=-0.01,
+                realized_max_dd=0.1,
+                car_95=0.2,
+                tuw_p50=1.0,
+                tuw_p95=2.0,
+                tuw_max=3.0,
+                n_simulations=100,
+            )
+        with pytest.raises(ValueError, match="path_risk_percentile"):
+            PathRiskDiagnostic(
+                path_risk_percentile=1.01,
+                realized_max_dd=0.1,
+                car_95=0.2,
+                tuw_p50=1.0,
+                tuw_p95=2.0,
+                tuw_max=3.0,
+                n_simulations=100,
+            )
+
+    def test_path_risk_diagnostic_validates_tuw_non_negative(self):
+        """PathRiskDiagnostic.__post_init__ raises ValueError when any TUW field is negative."""
+        with pytest.raises(ValueError, match="tuw"):
+            PathRiskDiagnostic(
+                path_risk_percentile=0.5,
+                realized_max_dd=0.1,
+                car_95=0.2,
+                tuw_p50=-1.0,
+                tuw_p95=2.0,
+                tuw_max=3.0,
+                n_simulations=100,
+            )
+        with pytest.raises(ValueError, match="tuw"):
+            PathRiskDiagnostic(
+                path_risk_percentile=0.5,
+                realized_max_dd=0.1,
+                car_95=0.2,
+                tuw_p50=1.0,
+                tuw_p95=-0.5,
+                tuw_max=3.0,
+                n_simulations=100,
+            )
+        with pytest.raises(ValueError, match="tuw"):
+            PathRiskDiagnostic(
+                path_risk_percentile=0.5,
+                realized_max_dd=0.1,
+                car_95=0.2,
+                tuw_p50=1.0,
+                tuw_p95=2.0,
+                tuw_max=-1.0,
+                n_simulations=100,
+            )
+
+    def test_position_sizing_results_diagnostic_is_none_by_default(self):
+        """PositionSizingResults.path_risk_diagnostic defaults to None."""
+        from src.core.result_types.tester_results import (
+            OptimalFStatistics,
+            PerformanceStatistics,
+            PositionSizingSummary,
+            SizingBenefitStatistics,
+            WalkForwardResults,
+            WalkForwardStatisticalTests,
+            WalkForwardSummaryStats,
+        )
+
+        # Minimal valid PositionSizingSummary
+        summary = PositionSizingSummary(
+            total_periods=1,
+            periods_with_trades=1,
+            periods_with_sizing=0,
+            periods_improved_by_sizing=0,
+            sizing_success_rate=0.0,
+            improvement_rate=0.0,
+            unsized_performance=PerformanceStatistics(mean=0.0, std=0.0, min=0.0, max=0.0),
+            sized_performance=PerformanceStatistics(mean=0.0, std=0.0, min=0.0, max=0.0),
+            sizing_benefits=SizingBenefitStatistics(
+                mean=0.0, std=0.0, total_benefit=0.0, best_period=None, worst_period=None
+            ),
+            optimal_f_statistics=OptimalFStatistics(mean=1.0, min=1.0, max=1.0, final_f=1.0),
+        )
+
+        base_wf = WalkForwardResults(
+            oos_results=[],
+            n_periods=0,
+            window_type="incremental",
+            summary_stats=WalkForwardSummaryStats(total_periods=1, valid_periods=1, nan_periods=0),
+            statistical_tests=WalkForwardStatisticalTests(),
+            parameter_stability=[],
+            recommendation="",
+        )
+
+        ps_results = PositionSizingResults(
+            strategy_class="TestStrategy",
+            optimizer_id="test_opt",
+            window_type="incremental",
+            min_trades_for_sizing=30,
+            position_sizing_config={},
+            base_walk_forward_results=base_wf,
+            oos_results=[],
+            position_sizing_evolution=[],
+            position_sizing_summary=summary,
+            total_accumulated_trades=0,
+            final_optimal_f=1.0,
+            recommendation="FAIL",
+            recommendation_reason="No trades",
+        )
+
+        assert ps_results.path_risk_diagnostic is None

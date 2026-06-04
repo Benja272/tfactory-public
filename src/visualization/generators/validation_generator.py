@@ -84,6 +84,7 @@ class ValidationReportGenerator(BaseGenerator):
                     "walkforward_results": self._extract_walkforward_summary(walk_forward_results),
                     "walkforward_table_chart": self._create_walkforward_table_chart(walk_forward_results),
                     "walkforward_performance_chart": self._create_walkforward_performance_chart(walk_forward_results),
+                    "regime_breakdown": self._extract_regime_breakdown(walk_forward_results),
                 }
             )
 
@@ -133,7 +134,7 @@ class ValidationReportGenerator(BaseGenerator):
                 "mean_oos_performance": detail.mean_oos_performance,
                 "percentile_rank": detail.percentile_rank,
                 "sizing_success_rate": detail.sizing_success_rate,
-                "parameters_stable": detail.parameters_stable,
+                "parameters_stable": None,  # Not stored in ValidationLayerDetail
                 "failure_reasons": failure_analysis.get(layer_name, []),
             }
             enhanced_details[layer_name] = enhanced_detail
@@ -171,18 +172,19 @@ class ValidationReportGenerator(BaseGenerator):
 
         return {
             "parameter_stability": {
-                "drift_score": parameter_stability.drift_score,
-                "stability_rating": parameter_stability.stability_rating,
-                "max_change": parameter_stability.max_parameter_change,
-                "stable_parameters": parameter_stability.stable_parameters,
+                "overall_stability": parameter_stability.overall_stability,
+                "parameter_drift": parameter_stability.parameter_drift,
+                "individual_stabilities": parameter_stability.individual_stabilities,
             }
             if parameter_stability
             else None,
             "overfitting_indicators": {
-                "is_oos_ratio": overfitting_indicators.is_oos_performance_ratio,
-                "overfitting_score": overfitting_indicators.overfitting_score,
-                "risk_level": overfitting_indicators.overfitting_risk_level,
-                "degradation_detected": overfitting_indicators.performance_degradation,
+                "mean_performance_degradation": overfitting_indicators.mean_performance_degradation,
+                "degradation_consistency": overfitting_indicators.degradation_consistency,
+                "is_oos_correlation": overfitting_indicators.is_oos_correlation,
+                "oos_performance_consistency": overfitting_indicators.oos_performance_consistency,
+                "positive_periods_ratio": overfitting_indicators.positive_periods_ratio,
+                "overfitting_risk_score": overfitting_indicators.overfitting_risk_score,
             }
             if overfitting_indicators
             else None,
@@ -213,6 +215,31 @@ class ValidationReportGenerator(BaseGenerator):
             if power_analysis
             else None,
         }
+
+    def _extract_regime_breakdown(self, walk_forward_results: WalkForwardResults) -> Optional[List[Dict[str, Any]]]:
+        """Extract regime breakdown data for template rendering.
+
+        Returns None when regime_breakdown is absent (enable_regime_breakdown=False).
+        Returns a list of dicts (one per regime) when present — no pass/fail logic.
+        """
+
+        breakdown = walk_forward_results.regime_breakdown
+        if breakdown is None:
+            return None
+
+        rows = []
+        for rp in breakdown.regime_performances:
+            rows.append(
+                {
+                    "regime_label": rp.regime_label,
+                    "n_periods": rp.n_periods,
+                    "mean_oos_performance": rp.mean_oos_performance,
+                    "std_oos_performance": rp.std_oos_performance,
+                    "positive_periods": rp.positive_periods,
+                    "coverage_pct": rp.coverage_pct,
+                }
+            )
+        return rows
 
     def _create_main_dashboard_chart(self, comprehensive_results: ComprehensiveResults) -> str:
         """Create main 5-layer validation dashboard chart."""

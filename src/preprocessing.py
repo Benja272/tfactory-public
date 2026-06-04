@@ -18,7 +18,8 @@ import pandas as pd
 class MetricType(Enum):
     """Performance metrics for optimization and validation"""
 
-    ROMAD = "romad"  # Return over Maximum Drawdown (requires drawdown calculation)
+    ROMAD = "romad"  # Return over Maximum Drawdown (total log-return / max_dd)
+    ROMAD_CAR = "romad_car"  # CAGR divided by CAR (Compound Annual Growth Rate / Conditional Account Risk)
     SHARPE_RATIO = "sharpe_ratio"  # Sharpe Ratio (fast calculation)
     TOTAL_RETURN = "total_return"  # Total return (fast calculation)
     MAX_DRAWDOWN = "max_drawdown"  # Maximum Drawdown (requires drawdown calculation)

@@ -35,6 +35,7 @@ from .advanced_optimization import (
     estimate_computational_complexity,
 )
 from .autocorr_detection import AutocorrelationDetector
+from .block_bootstrap_aggregator import BlockBootstrapAggregateResult, BlockBootstrapAggregator
 
 # Phase 6.1: Bootstrap Engine and Core Testing
 from .bootstrap_engine import BootstrapEngine, BootstrapResult
@@ -65,6 +66,9 @@ from .westfall_young import (
 
 # Convenience functions and high-level interfaces
 __all__ = [
+    # P0_FOUNDATION: Block Bootstrap Aggregator
+    "BlockBootstrapAggregator",
+    "BlockBootstrapAggregateResult",
     # Phase 6.1: Bootstrap Engine
     "BootstrapEngine",
     "BootstrapResult",

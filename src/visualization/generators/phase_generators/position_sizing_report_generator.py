@@ -88,6 +88,7 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
                 "performance_comparison_chart": self._create_performance_comparison_chart(phase_results),
                 "period_details": self._create_period_details(phase_results),
                 "config_summary": self._create_config_summary(phase_results),
+                "path_risk": self._create_path_risk_section(phase_results),
             }
         )
 
@@ -230,7 +231,6 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
         )
 
         # Add a reference line at f=1.0 (no sizing)
-        import plotly.graph_objects as go
 
         fig.add_hline(
             y=1.0,
@@ -242,6 +242,36 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
         fig.update_yaxes(range=[0, 1.05])
 
         return self.serialize_chart(fig)
+
+    def _create_path_risk_section(self, result: "PositionSizingResults") -> Optional[Dict[str, Any]]:
+        """Extract path-risk diagnostic data for template rendering.
+
+        Returns None when the diagnostic was not computed (e.g. too few accumulated trades).
+        """
+        diag = result.path_risk_diagnostic
+        if diag is None:
+            return None
+
+        return {
+            "path_risk_percentile": diag.path_risk_percentile,
+            "path_risk_percentile_pct": round(diag.path_risk_percentile * 100, 1),
+            "realized_max_dd": diag.realized_max_dd,
+            "realized_max_dd_pct": round(diag.realized_max_dd * 100, 2),
+            "car_95": diag.car_95,
+            "car_95_pct": round(diag.car_95 * 100, 2),
+            "tuw_p50": diag.tuw_p50,
+            "tuw_p95": diag.tuw_p95,
+            "tuw_max": diag.tuw_max,
+            "n_simulations": diag.n_simulations,
+            # Gauge colour: percentile > 0.8 = risky (red), 0.5-0.8 = caution (orange), < 0.5 = ok (green)
+            "gauge_class": (
+                "negative"
+                if diag.path_risk_percentile > 0.8
+                else "neutral"
+                if diag.path_risk_percentile > 0.5
+                else "positive"
+            ),
+        }
 
     def _create_performance_comparison_chart(self, result: "PositionSizingResults") -> str:
         """
