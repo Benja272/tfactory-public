@@ -21,6 +21,17 @@ from ...core.result_types.tester_results import (
 )
 
 
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    """Convert a #RRGGBB hex color to an rgba() string with the given alpha.
+
+    Plotly gauge ``steps`` do not accept an ``opacity`` key; transparency must be
+    baked into the color itself via rgba().
+    """
+    hex_color = hex_color.lstrip("#")
+    r, g, b = (int(hex_color[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
 class ValidationCharts:
     """
     Factory class for creating validation visualization charts.
@@ -246,9 +257,9 @@ class ValidationCharts:
                     "axis": {"range": [None, 100]},
                     "bar": {"color": config["neutral_color"]},
                     "steps": [
-                        {"range": [0, 40], "color": config["fail_color"], "opacity": 0.3},
-                        {"range": [40, 80], "color": config["skip_color"], "opacity": 0.3},
-                        {"range": [80, 100], "color": config["pass_color"], "opacity": 0.3},
+                        {"range": [0, 40], "color": _hex_to_rgba(config["fail_color"], 0.3)},
+                        {"range": [40, 80], "color": _hex_to_rgba(config["skip_color"], 0.3)},
+                        {"range": [80, 100], "color": _hex_to_rgba(config["pass_color"], 0.3)},
                     ],
                     "threshold": {"line": {"color": "black", "width": 4}, "thickness": 0.75, "value": 80},
                 },
@@ -290,8 +301,25 @@ class ValidationCharts:
                 col=col,
             )
 
-            # Add significance threshold line
-            fig.add_hline(y=0.05, line_dash="dash", line_color="red", annotation_text="α = 0.05", row=row, col=col)
+            # Significance threshold at p=0.05, drawn as a cell-scoped Scatter line.
+            # add_hline/add_vline scan every subplot (including indicator cells, which
+            # have no x/y axis) and raise PlotlyKeyError under the installed plotly version.
+            x_lo, x_hi = min(effect_sizes), max(effect_sizes)
+            if x_lo == x_hi:
+                x_lo, x_hi = x_lo - 0.1, x_hi + 0.1
+            fig.add_trace(
+                go.Scatter(
+                    x=[x_lo, x_hi],
+                    y=[0.05, 0.05],
+                    mode="lines",
+                    line=dict(dash="dash", color="red"),
+                    name="α = 0.05",
+                    showlegend=False,
+                    hoverinfo="skip",
+                ),
+                row=row,
+                col=col,
+            )
 
     @staticmethod
     def _add_deployment_readiness(
@@ -584,8 +612,24 @@ class ValidationCharts:
             col=1,
         )
 
-        # Add significance threshold
-        fig.add_vline(x=0.05, line_dash="dash", line_color="red", annotation_text="α = 0.05", row=1, col=1)
+        # Significance threshold at α=0.05, drawn as a cell-scoped Scatter line.
+        # add_vline scans every subplot (incl. the indicator cell at (1,2)) and raises
+        # PlotlyKeyError under the installed plotly version; a Scatter avoids that path.
+        counts, _ = np.histogram(pvalue_dist, bins=50)
+        y_hi = float(counts.max()) if counts.size and counts.max() > 0 else 1.0
+        fig.add_trace(
+            go.Scatter(
+                x=[0.05, 0.05],
+                y=[0, y_hi],
+                mode="lines",
+                line=dict(dash="dash", color="red"),
+                name="α = 0.05",
+                showlegend=False,
+                hoverinfo="skip",
+            ),
+            row=1,
+            col=1,
+        )
 
         # 2. Effect Size Indicator
         effect_color = (
