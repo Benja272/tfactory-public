@@ -106,12 +106,13 @@ class StrategyReportGenerator(BaseGenerator):
         if lsm_result is not None:
             context["lsm_dashboard"] = self._create_lsm_dashboard(lsm_result)
 
-        # Add validation dashboard if available
+        # Add validation dashboard + OOS pooled metrics if available
         if comprehensive_results is not None:
             context.update(
                 {
                     "validation_summary": self._extract_validation_summary(comprehensive_results),
                     "validation_dashboard": self._create_validation_dashboard(comprehensive_results),
+                    "oos_pooled_metrics": self._extract_oos_pooled_metrics(comprehensive_results),
                 }
             )
 
@@ -489,6 +490,60 @@ class StrategyReportGenerator(BaseGenerator):
                 formatted[param] = {"value": value, "description": "Strategy parameter"}
 
         return formatted
+
+    def _extract_oos_pooled_metrics(self, comprehensive_results: "ComprehensiveResults") -> Optional[Dict[str, Any]]:
+        """Compute OOS pooled metrics from walk-forward bar-level log returns.
+
+        Returns None when:
+        - comprehensive_results.walk_forward_test is None
+        - oos_bar_returns_pooled is None
+        - oos_bar_returns_pooled has length 0
+
+        When data is present, returns a dict with keys:
+            total_return, annual_return, max_drawdown, sharpe_ratio,
+            n_oos_bars, n_oos_windows, success_rate, mean_oos_performance
+
+        All return/drawdown values are in simple-return space (display-ready).
+        Sharpe is bar-annualized (daily bars assumed, 252/yr).
+        """
+        wf = comprehensive_results.walk_forward_test
+        if wf is None:
+            return None
+
+        r: Optional[np.ndarray] = wf.oos_bar_returns_pooled
+        if r is None or len(r) == 0:
+            return None
+
+        r = np.asarray(r, dtype=float)
+        n = len(r)
+
+        # Total return: exp(sum of log returns) - 1
+        total_return = float(np.exp(np.sum(r)) - 1)
+
+        # Annual return: annualize from per-bar mean assuming 252 bars/year
+        mean_r = float(np.mean(r))
+        annual_return = float(np.exp(mean_r * 252) - 1)
+
+        # Max drawdown in log space, then convert to simple
+        cum = np.cumsum(r)
+        peak = np.maximum.accumulate(cum)
+        dd_log = float(np.max(peak - cum))
+        max_drawdown = float(1 - np.exp(-dd_log))
+
+        # Sharpe: bar-level annualized (daily, 252/yr)
+        std_r = float(np.std(r, ddof=1))
+        sharpe_ratio = float((mean_r / std_r) * np.sqrt(252)) if std_r > 0 else 0.0
+
+        return {
+            "total_return": total_return,
+            "annual_return": annual_return,
+            "max_drawdown": max_drawdown,
+            "sharpe_ratio": sharpe_ratio,
+            "n_oos_bars": n,
+            "n_oos_windows": len(wf.oos_results),
+            "success_rate": wf.summary_stats.success_rate,
+            "mean_oos_performance": wf.summary_stats.mean_oos_performance,
+        }
 
     def _extract_validation_summary(self, comprehensive_results: "ComprehensiveResults") -> Dict[str, Any]:
         """Extract validation summary for template display."""

@@ -28,6 +28,7 @@ from src.core.metrics import compute_lsm_metrics
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
+from src.visualization.generators.summary_generator import SummaryGenerator
 from src.visualization.generators.validation_generator import ValidationReportGenerator
 
 
@@ -460,16 +461,20 @@ def run_strategy_validation(
             strategy_generator = StrategyReportGenerator()
             strategy_report_path = output_dir / f"{strategy_safe_name}_strategy_report.html"
 
-            # Pass comprehensive results if validation was successful
+            # Pass comprehensive results whenever the pipeline produced them, so the
+            # out-of-sample (walk-forward) diagnostic renders even when validation FAILED.
+            # The OOS view is diagnostic, not a reward for passing — it matters MOST for
+            # overfit strategies that look great in-sample but fail the gates.
             validation_results_to_pass = None
             if (
-                validation_successful
-                and hasattr(comprehensive_results, "layers_passed")
-                and comprehensive_results.layers_passed > 0
+                comprehensive_results is not None
+                and getattr(comprehensive_results, "walk_forward_test", None) is not None
             ):
                 validation_results_to_pass = comprehensive_results
+                layers_passed = getattr(comprehensive_results, "layers_passed", 0)
+                total_layers = getattr(comprehensive_results, "total_layers", 0)
                 print(
-                    f"   📊 Including validation results in strategy report ({comprehensive_results.layers_passed}/{comprehensive_results.total_layers} layers passed)"
+                    f"   📊 Including validation diagnostics in strategy report ({layers_passed}/{total_layers} layers passed)"
                 )
 
             strategy_generator.generate_strategy_report(
@@ -530,11 +535,8 @@ def create_summary_report(validation_results: List[Dict[str, Any]], output_dir: 
         print("   ⚠️  No successful validations to summarize")
         return
 
-    summary_html = generate_summary_html(successful_validations, symbol)
-
     summary_path = output_dir / "validation_summary.html"
-    with open(summary_path, "w", encoding="utf-8") as f:
-        f.write(summary_html)
+    SummaryGenerator().generate_summary_report(successful_validations, summary_path, symbol=symbol)
 
     export_summary_json(successful_validations, output_dir)
 
@@ -557,115 +559,6 @@ def create_summary_report(validation_results: List[Dict[str, Any]], output_dir: 
             print(f"      • {result['strategy_name']}: {score:.1f}% validation score, {simple_return:.2f}% return")
     else:
         print("\n   ⚠️  No strategies passed all validation requirements")
-
-
-def generate_summary_html(validation_results: List[Dict[str, Any]], symbol: str) -> str:
-    """Generate summary HTML report."""
-
-    html = f"""<!DOCTYPE html>
-<html>
-<head>
-    <title>Strategy Validation Summary - {symbol}</title>
-    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
-    <style>
-        body {{ font-family: Arial, sans-serif; margin: 20px; background-color: #f5f5f5; }}
-        .container {{ max-width: 1200px; margin: 0 auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 0 20px rgba(0,0,0,0.1); }}
-        .header {{ text-align: center; margin-bottom: 40px; border-bottom: 2px solid #e0e0e0; padding-bottom: 20px; }}
-        .summary-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap: 25px; margin-bottom: 40px; }}
-        .strategy-card {{ border: 1px solid #ddd; padding: 25px; border-radius: 10px; background: #fafafa; }}
-        .ready {{ border-left: 5px solid #28a745; }}
-        .not-ready {{ border-left: 5px solid #dc3545; }}
-        .score {{ font-size: 28px; font-weight: bold; color: #333; }}
-        .metric {{ margin: 10px 0; }}
-        .metric-label {{ font-weight: bold; color: #666; }}
-        .metric-value {{ font-family: monospace; font-size: 16px; }}
-        .reports {{ margin-top: 20px; }}
-        .reports a {{ display: inline-block; margin-right: 15px; padding: 8px 16px; background: #007bff; color: white; text-decoration: none; border-radius: 5px; }}
-        .reports a:hover {{ background: #0056b3; }}
-        .summary-stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px; }}
-        .stat-box {{ text-align: center; padding: 20px; background: #e9ecef; border-radius: 8px; }}
-        .stat-number {{ font-size: 32px; font-weight: bold; color: #007bff; }}
-        .stat-label {{ font-size: 14px; color: #666; margin-top: 5px; }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Strategy Validation Summary</h1>
-            <h2>{symbol}</h2>
-            <p>Comprehensive 5-Layer Validation Analysis Results</p>
-            <p>Generated on {date.today().strftime("%Y-%m-%d")}</p>
-        </div>
-
-        <div class="summary-stats">
-            <div class="stat-box">
-                <div class="stat-number">{len(validation_results)}</div>
-                <div class="stat-label">Strategies Tested</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-number">{len([r for r in validation_results if r["deployment_ready"]])}</div>
-                <div class="stat-label">Deployment Ready</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-number">{(sum(r["overall_score"] for r in validation_results) / len(validation_results) * 100):.1f}%</div>
-                <div class="stat-label">Average Score</div>
-            </div>
-        </div>
-
-        <div class="summary-grid">"""
-
-    for result in sorted(validation_results, key=lambda x: x["overall_score"], reverse=True):
-        ready_class = "ready" if result["deployment_ready"] else "not-ready"
-        ready_text = "✅ Ready for Deployment" if result["deployment_ready"] else "⚠️ Requires Further Development"
-        score = result["overall_score"] * 100
-        # total_return is log return, convert to simple return for display
-        log_return = result["backtest_result"].total_return
-        total_return = (np.exp(log_return) - 1) * 100
-        # Professional validation: use actual trade count from detailed analysis
-        num_trades = result["backtest_result"].num_trades
-
-        html += f"""
-            <div class="strategy-card {ready_class}">
-                <h3>{result["strategy_name"]}</h3>
-                <div class="score">{score:.1f}%</div>
-                <p><strong>{ready_text}</strong></p>
-
-                <div class="metric">
-                    <span class="metric-label">Total Return:</span>
-                    <span class="metric-value">{total_return:.2f}%</span>
-                </div>
-                <div class="metric">
-                    <span class="metric-label">Number of Trades:</span>
-                    <span class="metric-value">{num_trades}</span>
-                </div>
-                <div class="metric">
-                    <span class="metric-label">Layers Passed:</span>
-                    <span class="metric-value">{result["validation_results"].layers_passed}/{result["validation_results"].total_layers}</span>
-                </div>
-                <div class="metric">
-                    <span class="metric-label">Robustness Rating:</span>
-                    <span class="metric-value">{result["validation_results"].robustness_rating}</span>
-                </div>
-
-                <div class="reports">"""
-
-    # Add report links only if they exist
-    if result.get("validation_report_path"):
-        html += f'<a href="{result["validation_report_path"].name}">Validation Report</a>'
-    if result.get("strategy_report_path"):
-        html += f'<a href="{result["strategy_report_path"].name}">Strategy Report</a>'
-
-    html += """
-                </div>
-            </div>"""
-
-    html += """
-        </div>
-    </div>
-</body>
-</html>"""
-
-    return html
 
 
 def export_summary_json(validation_results: List[Dict[str, Any]], output_dir: Path):

@@ -5,6 +5,7 @@ Generates HTML reports that update incrementally as each validation layer comple
 Provides real-time feedback during long-running validation processes without JavaScript complexity.
 """
 
+import os
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -214,11 +215,23 @@ class ProgressiveValidationGenerator(BaseGenerator):
         report_title = title or f"{self.strategy_info.get('name', 'Strategy')} Validation Progress"
         context = self.get_default_context(report_title)
 
+        # Compute relative hrefs for per-layer detailed reports at render time.
+        # We derive the relative path from the stored absolute value without mutating
+        # the LayerInfo, so this is idempotent across re-renders.
+        report_dir = self.report_path.parent
+        layer_hrefs: Dict[int, Optional[str]] = {}
+        for layer_num, layer in self.layers.items():
+            if layer.detailed_report_path:
+                layer_hrefs[layer_num] = os.path.relpath(layer.detailed_report_path, start=report_dir)
+            else:
+                layer_hrefs[layer_num] = None
+
         # Add progressive-specific context
         context.update(
             {
                 "strategy_info": self.strategy_info,
                 "layers": self.layers,
+                "layer_hrefs": layer_hrefs,
                 "validation_started": self.validation_started,
                 "is_final": final,
                 "progress_stats": self._calculate_progress_stats(),
@@ -230,15 +243,8 @@ class ProgressiveValidationGenerator(BaseGenerator):
         if hasattr(self, "comprehensive_results"):
             context["comprehensive_results"] = self.comprehensive_results
 
-        # Render template
-        html_content = self.render_template("progressive_validation.html", context)
-
-        # Save to file
-        self.report_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.report_path, "w", encoding="utf-8") as f:
-            f.write(html_content)
-
-        return self.report_path
+        # generate_report() sets css_path + nav_links, renders, mkdirs, and writes.
+        return self.generate_report("progressive_validation.html", self.report_path, context)
 
     def _calculate_progress_stats(self) -> Dict[str, Any]:
         """Calculate overall progress statistics."""

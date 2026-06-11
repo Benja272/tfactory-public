@@ -10,7 +10,16 @@
     <!-- Strategy Metrics Summary -->
     {% if strategy_metrics %}
     <div class="performance-summary">
-        <h2>Performance Summary</h2>
+        <h2>In-Sample Performance (Optimized Parameters)</h2>
+        <div class="insample-warning" style="background-color:#fff8e1;border-left:4px solid #f59e0b;padding:12px 16px;margin-bottom:16px;border-radius:0 4px 4px 0;">
+            <strong>In-Sample / Overfit-Prone</strong> — The metrics below come from a full-sample backtest run
+            using the best parameters found by optimization. These parameters were <em>chosen to maximise
+            performance on this same data</em>, so the results are likely to be overstated relative to live trading.
+            {% if strategy_params %}
+            The optimized parameters used are shown in the <em>Strategy Configuration</em> section below.
+            {% endif %}
+            For an honest out-of-sample view, see the <strong>Out-of-Sample Performance</strong> section further down.
+        </div>
         <div class="regime-stats">
             <div class="stat-card {% if strategy_metrics['total_return'] > 0 %}positive{% elif strategy_metrics['total_return'] < 0 %}negative{% else %}neutral{% endif %}">
                 <div class="stat-label">Total Return</div>
@@ -97,6 +106,54 @@
         <h2>Rolling Performance</h2>
         <p>Rolling Sharpe ratio and return metrics over time windows.</p>
         {{ rolling_performance_chart | safe }}
+    </div>
+    {% endif %}
+
+    <!-- Out-of-Sample Performance (Walk-Forward, pooled) -->
+    {% if oos_pooled_metrics %}
+    <div class="performance-summary">
+        <h2>Out-of-Sample Performance (Walk-Forward, Pooled)</h2>
+        <div class="chart-description" style="margin-bottom:14px;">
+            Metrics computed from bar-level log returns pooled across all walk-forward OOS windows.
+            This is the <strong>honest</strong> view of strategy performance — these bars were never
+            seen during parameter optimization.
+            <span class="oos-windows-meta" style="color:#6b7280;font-size:0.88em;">
+                ({{ oos_pooled_metrics.n_oos_bars }} OOS bars across {{ oos_pooled_metrics.n_oos_windows }} windows)
+            </span>
+        </div>
+        <div class="regime-stats">
+            <div class="stat-card {% if oos_pooled_metrics.total_return > 0 %}positive{% elif oos_pooled_metrics.total_return < 0 %}negative{% else %}neutral{% endif %}">
+                <div class="stat-label">Total Return (OOS)</div>
+                <div class="stat-value text-mono">{{ oos_pooled_metrics.total_return | percentage }}</div>
+            </div>
+            <div class="stat-card {% if oos_pooled_metrics.annual_return > 0 %}positive{% elif oos_pooled_metrics.annual_return < 0 %}negative{% else %}neutral{% endif %}">
+                <div class="stat-label">Annual Return (OOS)</div>
+                <div class="stat-value text-mono">{{ oos_pooled_metrics.annual_return | percentage }}</div>
+            </div>
+            <div class="stat-card {% if oos_pooled_metrics.sharpe_ratio > 1 %}positive{% elif oos_pooled_metrics.sharpe_ratio > 0 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Sharpe Ratio (OOS)</div>
+                <div class="stat-value text-mono">{{ oos_pooled_metrics.sharpe_ratio | number(3) }}</div>
+            </div>
+            <div class="stat-card {% if oos_pooled_metrics.max_drawdown < 0.1 %}positive{% elif oos_pooled_metrics.max_drawdown < 0.2 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Max Drawdown (OOS)</div>
+                <div class="stat-value text-mono">{{ oos_pooled_metrics.max_drawdown | percentage }}</div>
+            </div>
+            <div class="stat-card {% if oos_pooled_metrics.success_rate > 0.6 %}positive{% elif oos_pooled_metrics.success_rate > 0.4 %}neutral{% else %}negative{% endif %}">
+                <div class="stat-label">Window Success Rate</div>
+                <div class="stat-value text-mono">{{ oos_pooled_metrics.success_rate | percentage }}</div>
+            </div>
+            <div class="stat-card neutral">
+                <div class="stat-label">Mean OOS Performance</div>
+                <div class="stat-value text-mono">{{ oos_pooled_metrics.mean_oos_performance | number(4) }}</div>
+            </div>
+        </div>
+        <div class="oos-sharpe-footnote" style="margin-top:10px;padding:8px 12px;background:#f8f9fa;border-radius:4px;font-size:0.85em;color:#6b7280;">
+            <strong>Note on Sharpe basis:</strong> The OOS Sharpe above is <em>bar-annualized</em>
+            (daily bar mean/std &times; &radic;252). The in-sample Sharpe in the section above is
+            <em>per-trade annualized</em> (trade-level mean/std &times; &radic;trades-per-year).
+            These two bases are <strong>not directly comparable</strong> — use total return and
+            max drawdown for head-to-head comparison between in-sample and OOS.
+        </div>
     </div>
     {% endif %}
 

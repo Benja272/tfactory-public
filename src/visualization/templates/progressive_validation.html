@@ -320,10 +320,10 @@
         </div>
         {% endif %}
         
-        <!-- NEW: Add "View Detailed Report" button -->
-        {% if layer.detailed_report_path %}
+        <!-- Detailed phase report link (relative path, same-tab navigation) -->
+        {% if layer_hrefs[layer_num] %}
         <div class="layer-actions">
-            <a href="{{ layer.detailed_report_path }}" class="btn-detailed-report" target="_blank">
+            <a href="{{ layer_hrefs[layer_num] }}" class="btn-detailed-report">
                 View {{ layer.layer_name }} Report
             </a>
         </div>
