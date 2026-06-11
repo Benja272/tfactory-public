@@ -258,6 +258,45 @@ class WalkForwardLayer(BaseValidationLayer):
                 "optimization_result": optimization_result,
             }
 
+            # Degenerate training window: the per-window optimization found no parameter
+            # set with a finite objective metric (best_signals is None — every candidate
+            # produced zero tradeable signals or a non-finite metric). There is no strategy
+            # to backtest. Mark the period not-validatable and continue, mirroring the OOS
+            # min-trades graceful path below, instead of passing None into the backtester
+            # (which crashes in _matrix_backtest_core: 'NoneType' has no attribute 'index').
+            if optimization_result.best_signals is None:
+                warnings.warn(
+                    f"Training window for period {period_idx + 1} is degenerate "
+                    f"(no tradeable parameter set); marking period not validatable."
+                )
+                validation_logger.log_operation(
+                    f"Period {period_idx + 1} not validatable",
+                    "degenerate training window: optimizer returned no signals (best_signals is None)",
+                )
+                memory_cache["_trade_returns_cache"][period_idx] = []
+                memory_cache["_oos_trade_returns_cache"][period_idx] = []
+                if config.cache_oos_bar_returns:
+                    memory_cache["_oos_bar_returns_cache"][period_idx] = np.array([], dtype=np.float64)
+                oos_results.append(
+                    OOSPeriodResult(
+                        period=period_idx + 1,
+                        train_start=train_start,
+                        train_end=train_end,
+                        oos_start=oos_start,
+                        oos_end=oos_end,
+                        train_size=train_end - train_start,
+                        oos_size=oos_end - oos_start,
+                        best_params=best_params,
+                        oos_performance=np.nan,
+                        train_performance=train_performance,
+                        validatable=False,
+                    )
+                )
+                parameter_stability.append(best_params)
+                current_pos += config.step_size
+                period_idx += 1
+                continue
+
             # Resolve direction flags: config overrides take precedence over strategy attributes
             oos_strategy_for_flags = context.strategy_class(best_params)
             al = config.allow_long if config.allow_long is not None else oos_strategy_for_flags.ALLOW_LONG

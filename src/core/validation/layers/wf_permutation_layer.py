@@ -17,6 +17,7 @@ from ....simulation import BenjaminiHochbergFDR, MonteCarloEngine
 from ...metrics import calculate_performance_metrics
 from ...result_types.tester_results import (
     AggregateAnalysis,
+    OOSPeriodResult,
     PermutationInterpretation,
     PooledPermutationResult,
     WalkForwardPermutationResults,
@@ -134,39 +135,9 @@ class WFPermutationLayer(BaseValidationLayer):
         print("   Using cached walk-forward results...")
 
         # Create minimal walk-forward results from cache
-        oos_results = []
         optimization_cache = memory_cache.get("_optimization_cache", {})
         oos_trade_returns_cache = memory_cache.get("_oos_trade_returns_cache", {})
-
-        for period_idx in sorted(optimization_cache.keys()):
-            cached_opt = optimization_cache[period_idx]
-
-            # Get cached OOS performance from trade returns cache
-            cached_oos_returns = oos_trade_returns_cache.get(period_idx, [])
-            if len(cached_oos_returns) > 0:
-                oos_performance = calculate_performance_metrics(np.array(cached_oos_returns), config.metric, "log")
-            else:
-                oos_performance = np.nan
-
-            # Create OOSPeriodResult-like object for compatibility
-            oos_result = type(
-                "OOSResult",
-                (),
-                {
-                    "period": period_idx + 1,
-                    "train_start": cached_opt["train_start"],
-                    "train_end": cached_opt["train_end"],
-                    "oos_start": cached_opt["oos_start"],
-                    "oos_end": cached_opt["oos_end"],
-                    "train_size": cached_opt["train_end"] - cached_opt["train_start"],
-                    "oos_size": cached_opt["oos_end"] - cached_opt["oos_start"],
-                    "best_params": cached_opt["best_params"],
-                    "oos_performance": oos_performance,
-                    "train_performance": cached_opt["best_metric_value"],
-                },
-            )()
-
-            oos_results.append(oos_result)
+        oos_results = self._build_oos_results_from_cache(optimization_cache, oos_trade_returns_cache, config)
 
         original_walk_forward = WalkForwardResults(
             oos_results=oos_results,
@@ -475,6 +446,46 @@ class WFPermutationLayer(BaseValidationLayer):
                 traceback.print_exc()
 
         return result
+
+    def _build_oos_results_from_cache(
+        self,
+        optimization_cache: dict,
+        oos_trade_returns_cache: dict,
+        config: WFPermutationLayerConfig,
+    ) -> list:
+        """Rebuild per-period OOS results from Layer 3's in-memory cache.
+
+        Returns real ``OOSPeriodResult`` instances (NOT an anonymous ``type()``
+        class). The list is embedded in ``WalkForwardResults`` which the persistent
+        cache pickles; pickle serializes by class reference, so every element must
+        be an importable, module-level type or the cache write/read crashes.
+        """
+        oos_results = []
+        for period_idx in sorted(optimization_cache.keys()):
+            cached_opt = optimization_cache[period_idx]
+
+            cached_oos_returns = oos_trade_returns_cache.get(period_idx, [])
+            if len(cached_oos_returns) > 0:
+                oos_performance = calculate_performance_metrics(np.array(cached_oos_returns), config.metric, "log")
+            else:
+                oos_performance = np.nan
+
+            oos_results.append(
+                OOSPeriodResult(
+                    period=period_idx + 1,
+                    train_start=cached_opt["train_start"],
+                    train_end=cached_opt["train_end"],
+                    oos_start=cached_opt["oos_start"],
+                    oos_end=cached_opt["oos_end"],
+                    train_size=cached_opt["train_end"] - cached_opt["train_start"],
+                    oos_size=cached_opt["oos_end"] - cached_opt["oos_start"],
+                    best_params=cached_opt["best_params"],
+                    oos_performance=oos_performance,
+                    train_performance=cached_opt["best_metric_value"],
+                )
+            )
+
+        return oos_results
 
     def _compute_pooled_analysis(
         self,
