@@ -347,7 +347,7 @@
                 </div>
                 <div class="comparison-stat">
                     <span class="comparison-stat-label">Std Dev</span>
-                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.unsized_std) if performance_comparison.unsized_std is not none else 'N/A' }}</span>
+                    <span class="comparison-stat-value">{{ performance_comparison.unsized_std_display }}</span>
                 </div>
                 <div class="comparison-stat">
                     <span class="comparison-stat-label">Min</span>
@@ -369,7 +369,7 @@
                 </div>
                 <div class="comparison-stat">
                     <span class="comparison-stat-label">Std Dev</span>
-                    <span class="comparison-stat-value">{{ "%.4f"|format(performance_comparison.sized_std) if performance_comparison.sized_std is not none else 'N/A' }}</span>
+                    <span class="comparison-stat-value">{{ performance_comparison.sized_std_display }}</span>
                 </div>
                 <div class="comparison-stat">
                     <span class="comparison-stat-label">Min</span>
@@ -506,28 +506,30 @@
         <!-- Realized vs CAR -->
         <div class="metric-row">
             <span class="metric-label">Realized Max Drawdown (historical)</span>
-            <span class="metric-value {{ 'negative' if path_risk.realized_max_dd > path_risk.car_95 else 'positive' }}">
-                {{ path_risk.realized_max_dd_pct }}%
+            <span class="metric-value {{ 'negative' if (path_risk.realized_max_dd is not none and path_risk.car_95 is not none and path_risk.realized_max_dd > path_risk.car_95) else ('positive' if (path_risk.realized_max_dd is not none and path_risk.car_95 is not none) else 'neutral') }}">
+                {% if path_risk.realized_max_dd_pct is not none %}{{ path_risk.realized_max_dd_pct }}%{% else %}N/A{% endif %}
             </span>
         </div>
         <div class="metric-row">
-            <span class="metric-label">CAR {{ (path_risk.car_95 * 100)|round(0)|int }}th-pct (simulation)</span>
-            <span class="metric-value info">{{ path_risk.car_95_pct }}%</span>
+            <span class="metric-label">
+                CAR {% if path_risk.car_95 is not none %}{{ (path_risk.car_95 * 100)|round(0)|int }}{% else %}N/A{% endif %}th-pct (simulation)
+            </span>
+            <span class="metric-value info">{% if path_risk.car_95_pct is not none %}{{ path_risk.car_95_pct }}%{% else %}N/A{% endif %}</span>
         </div>
 
         <!-- TUW bars -->
         <div class="metric-row">
             <span class="metric-label">Time Under Water — Median (p50) [bars]</span>
-            <span class="metric-value neutral">{{ "%.1f"|format(path_risk.tuw_p50) }}</span>
+            <span class="metric-value neutral">{% if path_risk.tuw_p50 is not none %}{{ "%.1f"|format(path_risk.tuw_p50) }}{% else %}N/A{% endif %}</span>
         </div>
         <div class="metric-row">
             <span class="metric-label">Time Under Water — Near-Worst (p95) [bars]</span>
-            <span class="metric-value neutral">{{ "%.1f"|format(path_risk.tuw_p95) }}</span>
+            <span class="metric-value neutral">{% if path_risk.tuw_p95 is not none %}{{ "%.1f"|format(path_risk.tuw_p95) }}{% else %}N/A{% endif %}</span>
         </div>
         <div class="metric-row">
             <span class="metric-label">Time Under Water — Absolute Worst [bars]</span>
-            <span class="metric-value {{ 'negative' if path_risk.tuw_max > 20 else 'neutral' }}">
-                {{ "%.1f"|format(path_risk.tuw_max) }}
+            <span class="metric-value {{ 'negative' if (path_risk.tuw_max is not none and path_risk.tuw_max > 20) else 'neutral' }}">
+                {% if path_risk.tuw_max is not none %}{{ "%.1f"|format(path_risk.tuw_max) }}{% else %}N/A{% endif %}
             </span>
         </div>
 

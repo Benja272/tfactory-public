@@ -310,4 +310,10 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
 
         output["any_significant"] = tests.any_significant
         output["all_significant"] = tests.all_significant
+        # Significance level (alpha) used for the consistency/stability/trend tests.
+        # WalkForwardLayerConfig.alpha (default 0.05) is not currently threaded through
+        # WalkForwardResults into this generator (result-type/layer contract is frozen).
+        # Mirrors the project-wide default alpha=0.05 used elsewhere (e.g. Phase 2's
+        # PermutationReportGenerator hardcodes the same default for the same reason).
+        output["alpha"] = 0.05
         return output

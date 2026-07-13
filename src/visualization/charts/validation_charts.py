@@ -584,6 +584,21 @@ class ValidationCharts:
         power_analysis = permutation_results.get_statistical_power_analysis()
         pvalue_dist = permutation_results.get_pvalue_distribution()
 
+        # NOT_COMPUTABLE guard: get_effect_size_analysis()/get_statistical_power_analysis()
+        # return all-None numeric fields (never a faked/capped number) when the observed
+        # test statistic or effect size is non-finite (e.g. -inf from a fully-filtered
+        # permutation baseline, see Phase 1 min-trades gate). Render an explicit
+        # "not computable" annotation for the affected subplot(s) instead of crashing
+        # on abs(None)/None*100, matching the Phase 2 report's convention.
+        effect_computable = effect_analysis.effect_size_magnitude != "NOT_COMPUTABLE"
+        power_computable = power_analysis.power_assessment != "NOT_COMPUTABLE"
+        stat_finite = bool(np.isfinite(permutation_results.test_statistic))
+
+        # The Effect Size cell renders a go.Indicator (a "domain"-type subplot) when
+        # computable; a domain-type subplot cannot host fig.add_annotation, so fall
+        # back to a plain "xy" cell (no axes shown) to carry the not-computable text.
+        effect_spec = {"type": "indicator"} if effect_computable else {"type": "xy"}
+
         # Create subplots
         fig = make_subplots(
             rows=2,
@@ -594,7 +609,7 @@ class ValidationCharts:
                 "Statistical Power Analysis",
                 "Confidence Intervals",
             ],
-            specs=[[{"type": "histogram"}, {"type": "indicator"}], [{"type": "bar"}, {"type": "scatter"}]],
+            specs=[[{"type": "histogram"}, effect_spec], [{"type": "bar"}, {"type": "scatter"}]],
             vertical_spacing=0.15,
         )
 
@@ -632,84 +647,120 @@ class ValidationCharts:
         )
 
         # 2. Effect Size Indicator
-        effect_color = (
-            chart_config["pass_color"] if effect_analysis.practical_significance else chart_config["skip_color"]
-        )
+        if effect_computable:
+            effect_color = (
+                chart_config["pass_color"] if effect_analysis.practical_significance else chart_config["skip_color"]
+            )
 
-        fig.add_trace(
-            go.Indicator(
-                mode="gauge+number",
-                value=abs(effect_analysis.cohens_d),
-                domain={"x": [0, 1], "y": [0, 1]},
-                title={
-                    "text": f"Effect Size<br><span style='font-size:0.8em'>{effect_analysis.effect_size_magnitude}</span>"
-                },
-                number={"font": {"size": 20}},
-                gauge={
-                    "axis": {"range": [None, 2.0]},
-                    "bar": {"color": effect_color},
-                    "steps": [
-                        {"range": [0, 0.2], "color": "lightgray"},
-                        {"range": [0.2, 0.5], "color": "gray"},
-                        {"range": [0.5, 0.8], "color": "darkgray"},
-                    ],
-                    "threshold": {
-                        "line": {"color": "black", "width": 4},
-                        "thickness": 0.75,
-                        "value": 0.3,  # Practical significance threshold
+            fig.add_trace(
+                go.Indicator(
+                    mode="gauge+number",
+                    value=abs(effect_analysis.cohens_d),
+                    domain={"x": [0, 1], "y": [0, 1]},
+                    title={
+                        "text": f"Effect Size<br><span style='font-size:0.8em'>{effect_analysis.effect_size_magnitude}</span>"
                     },
-                },
-            ),
-            row=1,
-            col=2,
-        )
+                    number={"font": {"size": 20}},
+                    gauge={
+                        "axis": {"range": [None, 2.0]},
+                        "bar": {"color": effect_color},
+                        "steps": [
+                            {"range": [0, 0.2], "color": "lightgray"},
+                            {"range": [0.2, 0.5], "color": "gray"},
+                            {"range": [0.5, 0.8], "color": "darkgray"},
+                        ],
+                        "threshold": {
+                            "line": {"color": "black", "width": 4},
+                            "thickness": 0.75,
+                            "value": 0.3,  # Practical significance threshold
+                        },
+                    },
+                ),
+                row=1,
+                col=2,
+            )
+        else:
+            fig.update_xaxes(visible=False, row=1, col=2)
+            fig.update_yaxes(visible=False, row=1, col=2)
+            fig.add_annotation(
+                text="Not computable — observed statistic is not finite (see Phase 1).",
+                xref="x domain",
+                yref="y domain",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+                font=dict(size=13, color="#dc3545"),
+                align="center",
+                row=1,
+                col=2,
+            )
 
         # 3. Statistical Power Analysis
-        power_categories = ["Current Power", "80% Power", "90% Power", "95% Power"]
-        power_values = [power_analysis.estimated_power * 100, 80, 90, 95]
-        sample_sizes = [  # noqa: F841 — latent bug: computed for secondary y-axis but never added to chart
-            len(pvalue_dist),  # Current sample size
-            power_analysis.n_for_power_80,
-            power_analysis.n_for_power_90,
-            power_analysis.n_for_power_95,
-        ]
+        if power_computable:
+            power_categories = ["Current Power", "80% Power", "90% Power", "95% Power"]
+            power_values = [power_analysis.estimated_power * 100, 80, 90, 95]
 
-        # Create secondary y-axis for sample sizes
-        fig.add_trace(
-            go.Bar(
-                x=power_categories,
-                y=power_values,
-                name="Power %",
-                marker_color=[
-                    chart_config["pass_color"] if p >= 80 else chart_config["fail_color"] for p in power_values
-                ],
-                hovertemplate="%{x}<br>Power: %{y:.1f}%<extra></extra>",
-            ),
-            row=2,
-            col=1,
-        )
+            fig.add_trace(
+                go.Bar(
+                    x=power_categories,
+                    y=power_values,
+                    name="Power %",
+                    marker_color=[
+                        chart_config["pass_color"] if p >= 80 else chart_config["fail_color"] for p in power_values
+                    ],
+                    hovertemplate="%{x}<br>Power: %{y:.1f}%<extra></extra>",
+                ),
+                row=2,
+                col=1,
+            )
+        else:
+            fig.update_xaxes(visible=False, row=2, col=1)
+            fig.update_yaxes(visible=False, row=2, col=1)
+            fig.add_annotation(
+                text="Not computable — observed statistic is not finite (see Phase 1).",
+                xref="x domain",
+                yref="y domain",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+                font=dict(size=13, color="#dc3545"),
+                align="center",
+                row=2,
+                col=1,
+            )
 
         # 4. Confidence Intervals
-        ci_data = pd.DataFrame(
+        # Non-finite metrics (test statistic and/or effect size, see NOT_COMPUTABLE
+        # guard above) are excluded row-by-row rather than plotted as -inf points —
+        # a marker/error-bar "at infinity" is not a real confidence interval.
+        ci_rows: List[Dict[str, Any]] = []
+        if stat_finite:
+            ci_rows.append(
+                {
+                    "Metric": "Test Statistic",
+                    "Point_Estimate": permutation_results.test_statistic,
+                    "CI_Lower": permutation_results.confidence_interval[0],
+                    "CI_Upper": permutation_results.confidence_interval[1],
+                }
+            )
+        if effect_computable:
+            ci_rows.append(
+                {
+                    "Metric": "Effect Size",
+                    "Point_Estimate": effect_analysis.cohens_d,
+                    "CI_Lower": effect_analysis.effect_size_ci_lower,
+                    "CI_Upper": effect_analysis.effect_size_ci_upper,
+                }
+            )
+        ci_rows.append(
             {
-                "Metric": ["Effect Size", "Test Statistic", "P-value"],
-                "Point_Estimate": [
-                    effect_analysis.cohens_d,
-                    permutation_results.test_statistic,
-                    permutation_results.p_value,
-                ],
-                "CI_Lower": [
-                    effect_analysis.effect_size_ci_lower,
-                    permutation_results.confidence_interval[0],
-                    max(0, permutation_results.p_value - 0.01),  # Rough CI for p-value
-                ],
-                "CI_Upper": [
-                    effect_analysis.effect_size_ci_upper,
-                    permutation_results.confidence_interval[1],
-                    min(1, permutation_results.p_value + 0.01),  # Rough CI for p-value
-                ],
+                "Metric": "P-value",
+                "Point_Estimate": permutation_results.p_value,
+                "CI_Lower": max(0, permutation_results.p_value - 0.01),  # Rough CI for p-value
+                "CI_Upper": min(1, permutation_results.p_value + 0.01),  # Rough CI for p-value
             }
         )
+        ci_data = pd.DataFrame(ci_rows)
 
         fig.add_trace(
             go.Scatter(
@@ -733,6 +784,20 @@ class ValidationCharts:
                 y0=i,
                 y1=i,
                 line=dict(color=chart_config["neutral_color"], width=3),
+                row=2,
+                col=2,
+            )
+
+        if not stat_finite or not effect_computable:
+            fig.add_annotation(
+                text="Test Statistic / Effect Size omitted — not computable (see Phase 1).",
+                xref="x domain",
+                yref="y domain",
+                x=0.5,
+                y=1.08,
+                showarrow=False,
+                font=dict(size=11, color="#dc3545"),
+                align="center",
                 row=2,
                 col=2,
             )

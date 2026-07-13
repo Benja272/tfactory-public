@@ -332,7 +332,7 @@
         {% if layer.state.value == 'completed' and layer.result %}
         <div class="layer-summary">
             <h4>Results Summary</h4>
-            {% if layer.result.recommendation is defined and layer.result.recommendation %}
+            {% if layer.result.recommendation is defined and layer.result.recommendation is not none and layer.result.recommendation %}
             <p><strong>Recommendation:</strong> {{ layer.result.recommendation }}</p>
             {% endif %}
             {% if layer.result.p_value is defined and layer.result.p_value is not none %}

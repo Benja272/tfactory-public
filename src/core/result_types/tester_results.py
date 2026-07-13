@@ -60,24 +60,35 @@ class OverfittingIndicators:
 
 @dataclass
 class EffectSizeAnalysis:
-    """Effect size analysis results."""
+    """
+    Effect size analysis results.
 
-    cohens_d: float
+    All numeric fields are None when the underlying observed statistic or
+    effect size is non-finite (e.g. -inf from a fully-filtered permutation
+    baseline) — not computable, never a faked/capped number.
+    """
+
+    cohens_d: Optional[float]
     effect_size_magnitude: str
-    practical_significance: int
-    effect_size_ci_lower: float
-    effect_size_ci_upper: float
+    practical_significance: Optional[int]
+    effect_size_ci_lower: Optional[float]
+    effect_size_ci_upper: Optional[float]
 
 
 @dataclass
 class StatisticalPowerAnalysis:
-    """Statistical power analysis results."""
+    """
+    Statistical power analysis results.
 
-    estimated_power: float
+    All numeric fields are None when the underlying observed statistic or
+    effect size is non-finite — not computable, never a faked/capped number.
+    """
+
+    estimated_power: Optional[float]
     power_assessment: str
-    n_for_power_80: int
-    n_for_power_90: int
-    n_for_power_95: int
+    n_for_power_80: Optional[int]
+    n_for_power_90: Optional[int]
+    n_for_power_95: Optional[int]
 
 
 @dataclass
@@ -602,6 +613,18 @@ class PermutationResults:
     n_samples: int
     method: str
 
+    # Phase 1 objective metric reused verbatim as the permutation test statistic's name
+    # (e.g. "sharpe_ratio"). None when not populated by the caller.
+    observed_metric_name: Optional[str] = None
+    # Adaptive minimum-trades threshold used to filter permutation param sets.
+    min_trades_threshold: Optional[int] = None
+    # Total param sets filtered by the min-trades gate, summed across all permutation iterations.
+    n_filtered_param_sets: int = 0
+    # Number of permutation iterations where ALL param sets were filtered by the min-trades gate.
+    iterations_fully_filtered: int = 0
+    # Overall verdict: "PASS" / "FAIL" (mirrors WalkForwardResults / PositionSizingResults convention).
+    recommendation: Optional[str] = None
+
     def get_pvalue_distribution(self) -> np.ndarray:
         """Get p-value distribution for visualization."""
         # For single test results, create a synthetic distribution around the actual p-value
@@ -619,6 +642,18 @@ class PermutationResults:
 
     def get_effect_size_analysis(self) -> EffectSizeAnalysis:
         """Get effect size metrics and confidence intervals."""
+        # Not computable when the observed statistic or effect size is non-finite
+        # (e.g. -inf baseline from a fully-filtered permutation run). Return an
+        # explicit not-computable state instead of a faked/capped number.
+        if not np.isfinite(self.test_statistic) or not np.isfinite(self.effect_size):
+            return EffectSizeAnalysis(
+                cohens_d=None,
+                effect_size_magnitude="NOT_COMPUTABLE",
+                practical_significance=None,
+                effect_size_ci_lower=None,
+                effect_size_ci_upper=None,
+            )
+
         # Add effect size confidence interval if available
         if hasattr(self, "effect_size_ci") and self.effect_size_ci is not None:
             ci_lower = self.effect_size_ci[0]
@@ -640,6 +675,18 @@ class PermutationResults:
 
     def get_statistical_power_analysis(self) -> StatisticalPowerAnalysis:
         """Get statistical power and sample size recommendations."""
+        # Not computable when the observed statistic or effect size is non-finite
+        # (e.g. -inf baseline from a fully-filtered permutation run). Return an
+        # explicit not-computable state instead of a faked/capped number.
+        if not np.isfinite(self.test_statistic) or not np.isfinite(self.effect_size):
+            return StatisticalPowerAnalysis(
+                estimated_power=None,
+                power_assessment="NOT_COMPUTABLE",
+                n_for_power_80=None,
+                n_for_power_90=None,
+                n_for_power_95=None,
+            )
+
         # Estimate statistical power based on effect size and sample size
         # Using Cohen's power analysis approximations
         if self.n_samples > 0:

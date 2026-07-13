@@ -116,7 +116,12 @@ class OptimizationLayer(BaseValidationLayer):
                 if context.enable_phase_reports and context.output_dir:
                     validation_logger.log_operation("Generating Phase 1 report...")
                     try:
-                        report_path = self._generate_phase_report(context, optimization_result)
+                        report_path = self._generate_phase_report(
+                            context,
+                            optimization_result,
+                            adaptive_min_trades=adaptive_min_trades,
+                            best_n_trades=best_n_trades,
+                        )
                         if report_path:
                             validation_logger.log_operation(f"Phase 1 report generated: {report_path}")
                             result.detailed_report_path = str(report_path)
@@ -137,7 +142,11 @@ class OptimizationLayer(BaseValidationLayer):
                 raise RuntimeError(f"Layer 1 optimization failed: {str(e)}")
 
     def _generate_phase_report(
-        self, context: LayerExecutionContext, optimization_result: OptimizationResult
+        self,
+        context: LayerExecutionContext,
+        optimization_result: OptimizationResult,
+        adaptive_min_trades: Optional[int] = None,
+        best_n_trades: Optional[int] = None,
     ) -> Optional[Path]:
         """
         Generate detailed Phase 1 optimization report.
@@ -145,6 +154,10 @@ class OptimizationLayer(BaseValidationLayer):
         Args:
             context: Execution context with strategy info
             optimization_result: Results from optimization
+            adaptive_min_trades: Adaptive minimum-trades threshold used for Phase 1
+                filtering (threaded through to the report generator via kwargs).
+            best_n_trades: Trade count of the best-performing parameter set
+                (threaded through to the report generator via kwargs).
 
         Returns:
             Path to generated report or None if failed
@@ -178,6 +191,8 @@ class OptimizationLayer(BaseValidationLayer):
                 strategy_info=strategy_info,
                 ohlc_data=context.data,  # Original data for price charts
                 title=f"{strategy_info['name']} - Phase 1: In-Sample Optimization",
+                adaptive_min_trades=adaptive_min_trades,
+                best_n_trades=best_n_trades,
             )
 
             validation_logger.log_operation(f"Generated Phase 1 report: {generated_path.name}")

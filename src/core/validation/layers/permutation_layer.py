@@ -226,6 +226,11 @@ class PermutationLayer(BaseValidationLayer):
             is_significant=is_significant,
             n_samples=len(permuted_results),
             method=f"in_sample_overfitting_test_{'trend_preserving' if config.preserve_trend else 'full_shuffle'}",
+            observed_metric_name=config.metric.value,
+            min_trades_threshold=min_trades_threshold,
+            n_filtered_param_sets=total_filtered_param_sets,
+            iterations_fully_filtered=iterations_fully_filtered,
+            recommendation="PASS" if is_significant else "FAIL",
         )
 
         # Generate Phase 2 detailed report if enabled and output directory available

@@ -5,6 +5,7 @@ Provides common functionality for all visualization generators including
 template loading, chart serialization, and output management.
 """
 
+import math
 import os
 from datetime import datetime
 from pathlib import Path
@@ -12,6 +13,20 @@ from typing import Any, Dict, List, Optional, Union
 
 import plotly.graph_objects as go
 from jinja2 import Environment, FileSystemLoader
+
+
+def _is_displayable_number(value: Any) -> bool:
+    """Check whether a value can be rendered as a real number.
+
+    Returns False for None and for non-finite floats (NaN, +inf, -inf) so
+    templates render an explicit "N/A" instead of leaking "-inf"/"nan" text.
+    """
+    if value is None:
+        return False
+    try:
+        return math.isfinite(value)
+    except (TypeError, ValueError):
+        return False
 
 
 class BaseGenerator:
@@ -58,20 +73,32 @@ class BaseGenerator:
         """Setup custom Jinja2 filters for trading data."""
 
         def format_percentage(value: float, decimals: int = 2) -> str:
-            """Format float as percentage with specified decimals."""
-            if value is None:
+            """Format float as percentage with specified decimals.
+
+            Guards against None and non-finite values (NaN, +inf, -inf) —
+            these render as "N/A" rather than leaking "-inf%"/"nan%".
+            """
+            if not _is_displayable_number(value):
                 return "N/A"
             return f"{value * 100:.{decimals}f}%"
 
         def format_currency(value: float, symbol: str = "$") -> str:
-            """Format float as currency."""
-            if value is None:
+            """Format float as currency.
+
+            Guards against None and non-finite values (NaN, +inf, -inf) —
+            these render as "N/A" rather than leaking "-inf"/"nan".
+            """
+            if not _is_displayable_number(value):
                 return "N/A"
             return f"{symbol}{value:,.2f}"
 
         def format_number(value: float, decimals: int = 2) -> str:
-            """Format float with specified decimals."""
-            if value is None:
+            """Format float with specified decimals.
+
+            Guards against None and non-finite values (NaN, +inf, -inf) —
+            these render as "N/A" rather than leaking "-inf"/"nan".
+            """
+            if not _is_displayable_number(value):
                 return "N/A"
             return f"{value:.{decimals}f}"
 
@@ -79,6 +106,11 @@ class BaseGenerator:
         self.env.filters["percentage"] = format_percentage
         self.env.filters["currency"] = format_currency
         self.env.filters["number"] = format_number
+
+        # Register a shared "finite" test so templates can guard raw
+        # "%.4f"|format(value) calls that don't go through the filters above,
+        # e.g. {% if value is finite %}{{ "%.4f"|format(value) }}{% else %}N/A{% endif %}
+        self.env.tests["finite"] = _is_displayable_number
 
     def serialize_chart(self, figure: go.Figure) -> str:
         """

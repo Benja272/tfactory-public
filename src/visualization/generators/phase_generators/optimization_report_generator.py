@@ -9,6 +9,7 @@ Generates detailed HTML reports for Phase 1 optimization results including:
 - Asset price chart with trade signals
 """
 
+import re
 from typing import Dict, Any, Optional, Union, List, TYPE_CHECKING
 from pathlib import Path
 import pandas as pd
@@ -47,11 +48,13 @@ class OptimizationReportGenerator(BasePhaseGenerator):
         strategy_info: Dict[str, Any],
         ohlc_data: Optional['OHLCData'] = None,
         title: Optional[str] = None,
+        adaptive_min_trades: Optional[int] = None,
+        best_n_trades: Optional[int] = None,
         **kwargs
     ) -> Path:
         """
         Generate Phase 1 optimization detailed report.
-        
+
         Parameters
         ----------
         optimization_result : OptimizationResult
@@ -64,9 +67,15 @@ class OptimizationReportGenerator(BasePhaseGenerator):
             Original OHLC data for price charts
         title : str, optional
             Custom report title
+        adaptive_min_trades : int, optional
+            Adaptive minimum-trades threshold used to filter parameter
+            combinations during Phase 1 optimization. Used to explain why
+            best_metric_value may be non-finite (all combinations filtered).
+        best_n_trades : int, optional
+            Number of trades produced by the best-performing parameter set.
         **kwargs
             Additional parameters
-            
+
         Returns
         -------
         Path
@@ -75,17 +84,19 @@ class OptimizationReportGenerator(BasePhaseGenerator):
         if title is None:
             strategy_name = strategy_info.get('name', 'Strategy')
             title = f"{strategy_name} - Phase 1: In-Sample Optimization"
-        
+
         # Build template context
         context = self.get_phase_template_context(
-            optimization_result, 
-            strategy_info, 
+            optimization_result,
+            strategy_info,
             title
         )
-        
+
         # Add optimization-specific data
         context.update({
-            'optimization_summary': self._create_optimization_summary(optimization_result),
+            'optimization_summary': self._create_optimization_summary(
+                optimization_result, strategy_info, adaptive_min_trades, best_n_trades
+            ),
             'best_parameters': self._format_best_parameters(optimization_result.best_params),
             'optimization_charts': self._create_optimization_charts(optimization_result),
             'backtest_analysis': self._create_backtest_analysis(optimization_result),
@@ -113,20 +124,122 @@ class OptimizationReportGenerator(BasePhaseGenerator):
         # Generate report using optimization template
         return self.generate_report('optimization_report.html', output_path, context)
     
-    def _create_optimization_summary(self, result: 'OptimizationResult') -> Dict[str, Any]:
-        """Create optimization summary statistics."""
+    def _resolve_optimization_method_label(self, strategy_info: Dict[str, Any]) -> str:
+        """
+        Derive a human-readable optimizer method label without hardcoding a
+        specific optimizer name.
+
+        OptimizationLayer._generate_phase_report sets strategy_info['description']
+        to f"Phase 1 optimization using {context.optimizer.__class__.__name__}"
+        (e.g. "Phase 1 optimization using HybridBayesianOptimizer"). We parse the
+        real optimizer class name out of that description rather than assuming
+        which optimizer implementation was used.
+        """
+        description = strategy_info.get('description') or ''
+        match = re.search(r'using\s+([A-Za-z0-9_]+)', description)
+        if match:
+            class_name = match.group(1)
+            # Insert spaces between camelCase words: HybridBayesianOptimizer -> Hybrid Bayesian Optimizer
+            return re.sub(r'(?<!^)(?=[A-Z])', ' ', class_name).strip()
+        return description or "Optimization method not available"
+
+    def _create_optimization_summary(
+        self,
+        result: 'OptimizationResult',
+        strategy_info: Dict[str, Any],
+        adaptive_min_trades: Optional[int] = None,
+        best_n_trades: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Create optimization summary statistics.
+
+        best_metric_value can be -inf when every parameter combination was
+        filtered by the adaptive min-trades gate (n_filtered_by_min_trades ==
+        n_evaluations). In that case the raw value must never be shown to the
+        user — display an explicit "Not measurable" state with a caption
+        explaining why, instead of leaking "-inf".
+        """
+        best_metric_finite = np.isfinite(result.best_metric_value)
+        n_filtered = result.n_filtered_by_min_trades
+        metric_label = result.objective_metric.replace('_', ' ').title()
+
+        if not best_metric_finite:
+            # n_filtered only explains the non-finite result when it actually filtered
+            # something (0 < n_filtered <= n_evaluations). n_filtered == 0 means the
+            # min-trades gate is NOT the reason (e.g. no evaluation ever succeeded) —
+            # blaming the gate in that case would be an inaccurate caption.
+            if adaptive_min_trades is not None and n_filtered >= result.n_evaluations:
+                not_measurable_caption = (
+                    f"All {result.n_evaluations} parameter combinations produced fewer than "
+                    f"{adaptive_min_trades} in-sample trades (adaptive minimum for this period). "
+                    f"{metric_label} cannot be reliably computed."
+                )
+            elif adaptive_min_trades is not None and 0 < n_filtered < result.n_evaluations:
+                not_measurable_caption = (
+                    f"{n_filtered} of {result.n_evaluations} parameter combinations produced fewer than "
+                    f"{adaptive_min_trades} in-sample trades (adaptive minimum for this period); "
+                    f"none of the remaining combinations produced a measurable {metric_label}."
+                )
+            else:
+                not_measurable_caption = (
+                    f"{metric_label} could not be reliably computed for any of the "
+                    f"{result.n_evaluations} parameter combinations evaluated."
+                )
+            threshold_caption = None
+            overall_status_icon = '⚠️'
+            overall_status_class = 'neutral'
+            overall_status_label = 'Not Measurable'
+        else:
+            not_measurable_caption = None
+            if adaptive_min_trades is not None:
+                threshold_caption = (
+                    f"{adaptive_min_trades}-trade minimum; {n_filtered} of {result.n_evaluations} "
+                    f"combinations filtered"
+                )
+            elif n_filtered > 0:
+                threshold_caption = f"{n_filtered} of {result.n_evaluations} combinations filtered by min-trades gate"
+            else:
+                threshold_caption = None
+
+            # Surface the best combination's trade count alongside the threshold
+            # context (best_n_trades is threaded through generate_phase_report but
+            # was previously computed and never rendered).
+            if best_n_trades is not None:
+                if threshold_caption is not None:
+                    threshold_caption = f"{threshold_caption} (best combination: {best_n_trades} trades)"
+                else:
+                    threshold_caption = f"Best combination: {best_n_trades} trades"
+
+            if result.optimization_success:
+                overall_status_icon = '✅'
+                overall_status_class = 'positive'
+                overall_status_label = 'Success'
+            else:
+                overall_status_icon = '❌'
+                overall_status_class = 'negative'
+                overall_status_label = 'Failed'
+
         summary = {
             'optimization_success': result.optimization_success,
             'n_evaluations': result.n_evaluations,
             'objective_metric': result.objective_metric,
             'best_metric_value': result.best_metric_value,
-            'optimization_method': 'Hybrid Bayesian Optimization'  # Since we're using HybridBayesianOptimizer
+            'best_metric_finite': bool(best_metric_finite),
+            'best_metric_display': f"{result.best_metric_value:.4f}" if best_metric_finite else "Not measurable",
+            'optimization_method': self._resolve_optimization_method_label(strategy_info),
+            'n_filtered_by_min_trades': n_filtered,
+            'adaptive_min_trades': adaptive_min_trades,
+            'best_n_trades': best_n_trades,
+            'not_measurable_caption': not_measurable_caption,
+            'threshold_caption': threshold_caption,
+            'overall_status_icon': overall_status_icon,
+            'overall_status_class': overall_status_class,
+            'overall_status_label': overall_status_label,
         }
-        
+
         # Add error information if optimization failed
         if not result.optimization_success and result.error:
             summary['error_message'] = result.error
-            
+
         return summary
     
     def _format_best_parameters(self, params: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -175,12 +288,35 @@ class OptimizationReportGenerator(BasePhaseGenerator):
         return analysis
     
     def _create_convergence_analysis(self, result: 'OptimizationResult') -> Dict[str, Any]:
-        """Create convergence analysis section."""
-        # Placeholder - in real implementation would analyze convergence from optimization history
+        """Create convergence analysis section.
+
+        Note: when best_metric_value is non-finite (-inf), the optimization
+        loop may still have "succeeded" (no exception), but the objective was
+        never actually measurable. In that case the status must show a
+        neutral/warning state, not a misleading green "Achieved".
+        """
+        final_objective_finite = np.isfinite(result.best_metric_value)
+
+        if not final_objective_finite:
+            status_label = 'Not Measurable'
+            status_class = 'neutral'
+        elif result.optimization_success:
+            status_label = 'Achieved'
+            status_class = 'positive'
+        else:
+            status_label = 'Failed'
+            status_class = 'negative'
+
         return {
             'total_evaluations': result.n_evaluations,
             'convergence_achieved': result.optimization_success,
-            'final_objective_value': result.best_metric_value
+            'final_objective_value': result.best_metric_value,
+            'final_objective_finite': bool(final_objective_finite),
+            'final_objective_display': (
+                f"{result.best_metric_value:.6f}" if final_objective_finite else "Not measurable"
+            ),
+            'status_label': status_label,
+            'status_class': status_class,
         }
     
     def _create_parameter_sensitivity(self, result: 'OptimizationResult') -> Dict[str, Any]:

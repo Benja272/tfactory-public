@@ -10,6 +10,7 @@ including:
 - Interpretation recommendation and robustness score
 """
 
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
@@ -28,6 +29,20 @@ def _get_period_field(period_obj: Any, field: str, default: Any = None) -> Any:
     if isinstance(period_obj, dict):
         return period_obj.get(field, default)
     return getattr(period_obj, field, default)
+
+
+def _fmt4(value: Any) -> str:
+    """Format a value to 4 decimals, guarding non-finite values (NaN, +/-inf).
+
+    Bare f"{val:.4f}" happily formats -inf as the literal string "-inf" with
+    no explanation — guard renders "N/A" instead of leaking that into the report.
+    """
+    try:
+        if not math.isfinite(value):
+            return "N/A"
+    except TypeError:
+        return "N/A"
+    return f"{value:.4f}"
 
 
 class WFPermutationReportGenerator(BasePhaseGenerator):
@@ -147,16 +162,16 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
                 {
                     "period": period_num,
                     "raw_p_value": raw_p,
-                    "raw_p_value_fmt": f"{raw_p:.4f}",
+                    "raw_p_value_fmt": _fmt4(raw_p),
                     "corrected_p_value": corrected_p,
-                    "corrected_p_value_fmt": f"{corrected_p:.4f}",
+                    "corrected_p_value_fmt": _fmt4(corrected_p),
                     "is_significant": significant,
                     "effect_size": effect,
-                    "effect_size_fmt": f"{effect:.4f}",
+                    "effect_size_fmt": _fmt4(effect),
                     "original_oos_performance": oos_perf,
-                    "oos_perf_fmt": f"{oos_perf:.4f}",
+                    "oos_perf_fmt": _fmt4(oos_perf),
                     "permuted_mean": permuted_mean,
-                    "permuted_mean_fmt": f"{permuted_mean:.4f}",
+                    "permuted_mean_fmt": _fmt4(permuted_mean),
                     "n_permutations": n_perms,
                     "failed_permutations": failed,
                 }

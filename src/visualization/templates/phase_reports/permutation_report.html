@@ -92,6 +92,14 @@
         letter-spacing: 0.05em;
     }
 
+    .perm-stat-caption {
+        color: #777;
+        font-size: 0.78em;
+        margin-top: 6px;
+        text-transform: none;
+        letter-spacing: normal;
+    }
+
     .positive { color: #28a745; }
     .negative { color: #dc3545; }
     .neutral  { color: #ffc107; }
@@ -263,10 +271,13 @@
     </div>
 
     <div class="perm-stat-card">
-        <div class="perm-stat-number neutral">
+        <div class="perm-stat-number {{ 'neutral' if permutation_summary.test_statistic_finite else 'negative' }}">
             {{ permutation_summary.test_statistic_display }}
         </div>
-        <div class="perm-stat-label">Observed Test Statistic</div>
+        <div class="perm-stat-label">{{ permutation_summary.statistic_label }}</div>
+        {% if not permutation_summary.test_statistic_finite %}
+        <div class="perm-stat-caption">See Phase 1 min-trades filter</div>
+        {% endif %}
     </div>
 
     <div class="perm-stat-card">
@@ -277,7 +288,7 @@
     </div>
 
     <div class="perm-stat-card">
-        <div class="perm-stat-number">
+        <div class="perm-stat-number {{ 'neutral' if not permutation_summary.effect_size_finite else '' }}">
             {{ permutation_summary.effect_size_display }}
         </div>
         <div class="perm-stat-label">Effect Size (Cohen's d)</div>
@@ -306,9 +317,24 @@
     </div>
     <div class="section-body">
         <div class="metric-item">
-            <div class="metric-name">Observed Test Statistic</div>
-            <div class="metric-value">{{ permutation_summary.test_statistic_display }}</div>
+            <div class="metric-name">{{ permutation_summary.statistic_label }}</div>
+            <div class="metric-value {{ '' if permutation_summary.test_statistic_finite else 'negative' }}">
+                {{ permutation_summary.test_statistic_display }}
+            </div>
         </div>
+        <p style="margin: -8px 0 12px; color:#777; font-size:0.85em;">
+            {% if permutation_summary.test_statistic_finite %}
+            This is the in-sample optimized metric from Phase 1, tested here against the permutation
+            (pattern-broken) null distribution above.
+            {% else %}
+            Not computable — see Phase 1 min-trades filter for why this metric could not be measured.
+            {% endif %}
+        </p>
+        {% if permutation_summary.threshold_caption %}
+        <p style="margin: -8px 0 12px; color:#777; font-size:0.85em;">
+            {{ permutation_summary.threshold_caption }}
+        </p>
+        {% endif %}
         <div class="metric-item">
             <div class="metric-name">P-Value (conservative)</div>
             <div class="metric-value {{ 'positive' if permutation_summary.p_value < 0.05 else 'negative' }}">
@@ -344,6 +370,11 @@
         <p>Practical significance of the observed performance difference from the null</p>
     </div>
     <div class="section-body">
+        {% if effect_size_analysis.effect_size_magnitude == 'NOT_COMPUTABLE' %}
+        <p style="color:#dc3545; font-size:0.95em;">
+            Not computable — observed statistic is not finite (see Phase 1).
+        </p>
+        {% else %}
         <div class="metric-item">
             <div class="metric-name">Cohen's d</div>
             <div class="metric-value">{{ "%.4f" | format(effect_size_analysis.cohens_d) }}</div>
@@ -369,6 +400,7 @@
                 {{ "%.4f" | format(effect_size_analysis.effect_size_ci_upper) }}]
             </div>
         </div>
+        {% endif %}
     </div>
 </div>
 {% endif %}
@@ -381,6 +413,11 @@
         <p>Probability of detecting a true effect given the current sample size and effect magnitude</p>
     </div>
     <div class="section-body">
+        {% if power_analysis.power_assessment == 'NOT_COMPUTABLE' %}
+        <p style="color:#dc3545; font-size:0.95em;">
+            Not computable — observed statistic is not finite (see Phase 1).
+        </p>
+        {% else %}
         <div class="metric-item">
             <div class="metric-name">Estimated Power</div>
             <div class="metric-value">{{ "%.1f%%" | format(power_analysis.estimated_power * 100) }}</div>
@@ -405,6 +442,7 @@
             <div class="metric-name">N for 95% Power</div>
             <div class="metric-value">{{ power_analysis.n_for_power_95 }}</div>
         </div>
+        {% endif %}
     </div>
 </div>
 {% endif %}

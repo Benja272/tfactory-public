@@ -54,6 +54,14 @@
         font-size: 0.9em;
         text-transform: uppercase;
     }
+
+    .opt-stat-caption {
+        color: #777;
+        font-size: 0.8em;
+        margin-top: 8px;
+        line-height: 1.4;
+        text-transform: none;
+    }
     
     .parameters-section {
         background: white;
@@ -214,22 +222,34 @@
 <!-- Optimization Overview -->
 <div class="optimization-overview">
     <div class="opt-stat-card">
-        <div class="opt-stat-number {{ 'positive' if optimization_summary.optimization_success else 'negative' }}">
-            {{ '✅' if optimization_summary.optimization_success else '❌' }}
+        <div class="opt-stat-number {{ optimization_summary.overall_status_class }}">
+            {{ optimization_summary.overall_status_icon }}
         </div>
         <div class="opt-stat-label">Optimization Status</div>
+        {% if not optimization_summary.best_metric_finite %}
+        <div class="opt-stat-caption">Objective metric not measurable — see score card below</div>
+        {% endif %}
     </div>
-    
+
     <div class="opt-stat-card">
         <div class="opt-stat-number">{{ optimization_summary.n_evaluations }}</div>
         <div class="opt-stat-label">Parameter Combinations</div>
     </div>
-    
+
     <div class="opt-stat-card">
-        <div class="opt-stat-number positive">{{ "%.4f"|format(optimization_summary.best_metric_value) }}</div>
+        {% if optimization_summary.best_metric_finite %}
+        <div class="opt-stat-number positive">{{ optimization_summary.best_metric_display }}</div>
         <div class="opt-stat-label">Optimization Score ({{ optimization_summary.objective_metric }})</div>
+        {% if optimization_summary.threshold_caption %}
+        <div class="opt-stat-caption">{{ optimization_summary.threshold_caption }}</div>
+        {% endif %}
+        {% else %}
+        <div class="opt-stat-number neutral">Not measurable</div>
+        <div class="opt-stat-label">Optimization Score ({{ optimization_summary.objective_metric }})</div>
+        <div class="opt-stat-caption">{{ optimization_summary.not_measurable_caption }}</div>
+        {% endif %}
     </div>
-    
+
     <div class="opt-stat-card">
         <div class="opt-stat-number neutral">{{ optimization_summary.optimization_method }}</div>
         <div class="opt-stat-label">Method Used</div>
@@ -392,14 +412,28 @@
         </div>
         <div class="parameter-item">
             <div class="parameter-name">Convergence Status</div>
-            <div class="parameter-value {{ 'positive' if convergence_analysis.convergence_achieved else 'negative' }}">
-                {{ 'Achieved' if convergence_analysis.convergence_achieved else 'Failed' }}
+            <div class="parameter-value {{ convergence_analysis.status_class }}">
+                {{ convergence_analysis.status_label }}
             </div>
         </div>
         <div class="parameter-item">
             <div class="parameter-name">Final Objective Value</div>
-            <div class="parameter-value">{{ "%.6f"|format(convergence_analysis.final_objective_value) }}</div>
+            <div class="parameter-value">
+                {% if convergence_analysis.final_objective_finite %}
+                {{ convergence_analysis.final_objective_display }}
+                {% else %}
+                Not measurable
+                {% endif %}
+            </div>
         </div>
+        {% if not convergence_analysis.final_objective_finite and optimization_summary.not_measurable_caption %}
+        <div class="parameter-item">
+            <div class="parameter-name">Note</div>
+            <div class="parameter-value neutral" style="font-weight:normal; text-align:left; font-family:inherit;">
+                {{ optimization_summary.not_measurable_caption }}
+            </div>
+        </div>
+        {% endif %}
     </div>
 </div>
 {% endif %}
@@ -445,6 +479,6 @@
 
 <div style="margin-top: 30px; text-align: center; color: #666; font-size: 0.9em;">
     <p>Phase 1 Optimization Report generated: {{ generated_at.strftime('%Y-%m-%d %H:%M:%S') }}</p>
-    <p><strong>Strategy:</strong> {{ strategy_info.name or 'Unknown' }} | <strong>Method:</strong> Hybrid Bayesian Optimization</p>
+    <p><strong>Strategy:</strong> {{ strategy_info.name or 'Unknown' }} | <strong>Method:</strong> {{ optimization_summary.optimization_method }}</p>
 </div>
 {% endblock %}

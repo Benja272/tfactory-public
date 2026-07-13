@@ -90,10 +90,44 @@ class PermutationReportGenerator(BasePhaseGenerator):
         return self.generate_report("permutation_report.html", output_path, context)
 
     def _create_permutation_summary(self, result: "PermutationResults") -> Dict[str, Any]:
-        """Build the top-level summary dict for the template."""
+        """Build the top-level summary dict for the template.
+
+        test_statistic can be -inf when every permutation iteration was fully
+        filtered by the adaptive min-trades gate (see Phase 1 / min_trades_threshold).
+        In that case the raw value must never leak as "-inf" text — render an
+        explicit "Not measurable" state pointing back to the Phase 1 filter instead.
+        """
+        stat_finite = bool(np.isfinite(result.test_statistic))
+        # The effect-size card is only computable when BOTH the observed test
+        # statistic AND the effect size are finite — consistent with the
+        # NOT_COMPUTABLE guard in PermutationResults.get_effect_size_analysis().
+        # A finite effect_size next to a non-finite test_statistic must still
+        # show "N/A", not a misleading "0.0000".
+        effect_finite = stat_finite and bool(np.isfinite(result.effect_size))
+
+        if result.observed_metric_name:
+            statistic_label = f"Observed {result.observed_metric_name} (from Phase 1 optimization)"
+        else:
+            statistic_label = "Observed Test Statistic"
+
+        threshold_caption = None
+        if result.min_trades_threshold is not None:
+            threshold_caption = (
+                f"{result.min_trades_threshold}-trade minimum; {result.n_filtered_param_sets} param "
+                f"sets filtered across permutation iterations"
+            )
+            if result.iterations_fully_filtered > 0:
+                plural = "s" if result.iterations_fully_filtered != 1 else ""
+                threshold_caption += f" ({result.iterations_fully_filtered} iteration{plural} fully filtered)"
+
         return {
             "test_statistic": result.test_statistic,
-            "test_statistic_display": f"{result.test_statistic:.4f}",
+            "test_statistic_finite": stat_finite,
+            "test_statistic_display": (
+                f"{result.test_statistic:.4f}" if stat_finite else f"Not measurable ({result.test_statistic})"
+            ),
+            "statistic_label": statistic_label,
+            "observed_metric_name": result.observed_metric_name,
             "p_value": result.p_value,
             "p_value_display": f"{result.p_value:.4f}",
             "is_significant": result.is_significant,
@@ -101,22 +135,30 @@ class PermutationReportGenerator(BasePhaseGenerator):
             "method": result.method,
             "method_display": result.method.replace("_", " ").title(),
             "effect_size": result.effect_size,
-            "effect_size_display": f"{result.effect_size:.4f}",
+            "effect_size_finite": effect_finite,
+            "effect_size_display": f"{result.effect_size:.4f}" if effect_finite else "N/A",
             "ci_lower": result.confidence_interval[0],
             "ci_upper": result.confidence_interval[1],
             "ci_lower_display": f"{result.confidence_interval[0]:.4f}",
             "ci_upper_display": f"{result.confidence_interval[1]:.4f}",
+            "min_trades_threshold": result.min_trades_threshold,
+            "n_filtered_param_sets": result.n_filtered_param_sets,
+            "iterations_fully_filtered": result.iterations_fully_filtered,
+            "threshold_caption": threshold_caption,
         }
 
     def _create_significance_verdict(self, result: "PermutationResults") -> Dict[str, Any]:
         """Create human-readable significance verdict section."""
+        stat_finite = np.isfinite(result.test_statistic)
+        stat_display = f"{result.test_statistic:.4f}" if stat_finite else f"not measurable ({result.test_statistic})"
+
         if result.is_significant:
             verdict = "PASS"
             verdict_label = "Likely Genuine Strategy"
             verdict_class = "positive"
             interpretation = (
                 f"The strategy's in-sample performance (test statistic = "
-                f"{result.test_statistic:.4f}) is statistically significant "
+                f"{stat_display}) is statistically significant "
                 f"(p = {result.p_value:.4f} < 0.05). "
                 f"This is NOT consistent with random overfitting — the strategy "
                 f"appears to have found genuine patterns in the data."
@@ -127,7 +169,7 @@ class PermutationReportGenerator(BasePhaseGenerator):
             verdict_class = "negative"
             interpretation = (
                 f"The strategy's in-sample performance (test statistic = "
-                f"{result.test_statistic:.4f}) is NOT statistically significant "
+                f"{stat_display}) is NOT statistically significant "
                 f"(p = {result.p_value:.4f} >= 0.05). "
                 f"This is consistent with random overfitting — the performance "
                 f"could be explained by curve-fitting on permuted data."
@@ -175,16 +217,32 @@ class PermutationReportGenerator(BasePhaseGenerator):
             annotation_position="top left",
         )
 
-        # Vertical line for the observed test statistic
-        line_color = "#28a745" if result.is_significant else "#dc3545"
-        fig.add_vline(
-            x=observed,
-            line_dash="solid",
-            line_color=line_color,
-            line_width=2,
-            annotation_text=f"Observed: {observed:.3f}",
-            annotation_position="top right",
-        )
+        # Vertical line for the observed test statistic.
+        # When the observed statistic is non-finite (-inf from a fully-filtered
+        # permutation baseline, see Phase 1 min-trades gate), it cannot be placed
+        # on the chart — annotate that fact instead of leaking "-inf" into the
+        # serialized chart JSON/text.
+        if np.isfinite(observed):
+            line_color = "#28a745" if result.is_significant else "#dc3545"
+            fig.add_vline(
+                x=observed,
+                line_dash="solid",
+                line_color=line_color,
+                line_width=2,
+                annotation_text=f"Observed: {observed:.3f}",
+                annotation_position="top right",
+            )
+        else:
+            fig.add_annotation(
+                text="Observed statistic not measurable — see Phase 1 min-trades filter",
+                xref="paper",
+                yref="paper",
+                x=0.98,
+                y=0.98,
+                showarrow=False,
+                font=dict(size=12, color="#dc3545"),
+                align="right",
+            )
 
         # 95% CI boundaries of the null distribution
         ci_lower = float(np.percentile(null_distribution, 2.5))

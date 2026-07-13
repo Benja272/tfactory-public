@@ -120,19 +120,29 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
         }
 
     def _create_performance_comparison(self, result: "PositionSizingResults") -> Dict[str, Any]:
-        """Build unsized vs sized performance comparison data."""
+        """Build unsized vs sized performance comparison data.
+
+        Note: pandas std() on a single-period sample is NaN (n=1, insufficient
+        degrees of freedom) — not a bare "is not none" case. Guard explicitly
+        and render an informative "N/A (single period)" instead of leaking NaN.
+        """
         summary = result.position_sizing_summary
         unsized = summary.unsized_performance
         sized = summary.sized_performance
         benefits = summary.sizing_benefits
 
+        unsized_std_finite = np.isfinite(unsized.std)
+        sized_std_finite = np.isfinite(sized.std)
+
         return {
             "unsized_mean": unsized.mean,
             "unsized_std": unsized.std,
+            "unsized_std_display": f"{unsized.std:.4f}" if unsized_std_finite else "N/A (single period)",
             "unsized_min": unsized.min,
             "unsized_max": unsized.max,
             "sized_mean": sized.mean,
             "sized_std": sized.std,
+            "sized_std_display": f"{sized.std:.4f}" if sized_std_finite else "N/A (single period)",
             "sized_min": sized.min,
             "sized_max": sized.max,
             "mean_benefit": benefits.mean,
@@ -247,23 +257,35 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
         """Extract path-risk diagnostic data for template rendering.
 
         Returns None when the diagnostic was not computed (e.g. too few accumulated trades).
+
+        Note: PathRiskDiagnostic.__post_init__ only range-validates path_risk_percentile
+        (guaranteed finite), but realized_max_dd, car_95, and the TUW percentile fields
+        (tuw_p50/p95/max) have no such guard and can be NaN (e.g. degenerate simulation
+        with too few paths) — guard them explicitly so the template never leaks NaN.
         """
         diag = result.path_risk_diagnostic
         if diag is None:
             return None
 
+        realized_max_dd_finite = np.isfinite(diag.realized_max_dd)
+        car_95_finite = np.isfinite(diag.car_95)
+        tuw_p50_finite = np.isfinite(diag.tuw_p50)
+        tuw_p95_finite = np.isfinite(diag.tuw_p95)
+        tuw_max_finite = np.isfinite(diag.tuw_max)
+
         return {
             "path_risk_percentile": diag.path_risk_percentile,
             "path_risk_percentile_pct": round(diag.path_risk_percentile * 100, 1),
-            "realized_max_dd": diag.realized_max_dd,
-            "realized_max_dd_pct": round(diag.realized_max_dd * 100, 2),
-            "car_95": diag.car_95,
-            "car_95_pct": round(diag.car_95 * 100, 2),
-            "tuw_p50": diag.tuw_p50,
-            "tuw_p95": diag.tuw_p95,
-            "tuw_max": diag.tuw_max,
+            "realized_max_dd": diag.realized_max_dd if realized_max_dd_finite else None,
+            "realized_max_dd_pct": round(diag.realized_max_dd * 100, 2) if realized_max_dd_finite else None,
+            "car_95": diag.car_95 if car_95_finite else None,
+            "car_95_pct": round(diag.car_95 * 100, 2) if car_95_finite else None,
+            "tuw_p50": diag.tuw_p50 if tuw_p50_finite else None,
+            "tuw_p95": diag.tuw_p95 if tuw_p95_finite else None,
+            "tuw_max": diag.tuw_max if tuw_max_finite else None,
             "n_simulations": diag.n_simulations,
             # Gauge colour: percentile > 0.8 = risky (red), 0.5-0.8 = caution (orange), < 0.5 = ok (green)
+            # path_risk_percentile is always finite (range-validated in __post_init__)
             "gauge_class": (
                 "negative"
                 if diag.path_risk_percentile > 0.8

@@ -367,13 +367,18 @@
 <div class="chart-section">
     <div class="section-header">
         <h2>Statistical Test Results</h2>
+        <p style="margin:4px 0 0; color:#555; font-size:0.9em;">
+            Significance level: α = {{ "%.2f"|format(statistical_tests.alpha) }} &mdash;
+            the PASS/FAIL verdict above is driven by the Consistency Test only;
+            Stability and Trend tests are informational.
+        </p>
     </div>
     <div class="section-content">
 
         {% if statistical_tests.consistency is defined %}
         {% set ct = statistical_tests.consistency %}
         <div class="test-card {{ 'significant' if ct.is_significant else 'not-significant' }}">
-            <div class="test-title">Consistency Test (H₀: Mean OOS return ≤ 0)</div>
+            <div class="test-title">Consistency Test (H₀: Mean OOS return ≤ 0) — drives the verdict</div>
             <p style="color:#555; font-size:0.9em;">{{ ct.interpretation }}</p>
             <div class="test-metrics">
                 <span><strong>Statistic:</strong>
@@ -394,7 +399,7 @@
         {% if statistical_tests.stability is defined %}
         {% set st = statistical_tests.stability %}
         <div class="test-card {{ 'significant' if st.is_significant else 'not-significant' }}">
-            <div class="test-title">Stability Test (Levene — variance across time)</div>
+            <div class="test-title">Stability Test (Levene — variance across time) — informational only</div>
             <p style="color:#555; font-size:0.9em;">{{ st.interpretation }}</p>
             <div class="test-metrics">
                 <span><strong>Statistic:</strong>
@@ -415,7 +420,7 @@
         {% if statistical_tests.trend is defined %}
         {% set tt = statistical_tests.trend %}
         <div class="test-card {{ 'significant' if tt.is_significant else 'not-significant' }}">
-            <div class="test-title">Trend Test (Spearman — monotonic trend in OOS)</div>
+            <div class="test-title">Trend Test (Spearman — monotonic trend in OOS) — informational only</div>
             <p style="color:#555; font-size:0.9em;">{{ tt.interpretation }}</p>
             <div class="test-metrics">
                 <span><strong>Statistic:</strong>
