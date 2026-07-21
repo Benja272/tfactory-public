@@ -139,7 +139,7 @@
     <div class="validation-section">
         <div class="validation-header">
             <h3>{{ layer_name.replace('_', ' ').title() }}</h3>
-            <div class="validation-status {{ 'status-passed' if layer_data.passed else 'status-failed' if layer_data.status != 'SKIPPED' else 'status-skipped' }}">
+            <div class="validation-status {{ 'status-passed' if layer_data.passed else 'status-skipped' if layer_data.status in ['SKIPPED', 'NOT_VALIDATABLE'] else 'status-failed' }}">
                 {{ layer_data.status }}
             </div>
         </div>
@@ -355,7 +355,13 @@
                 <table class="metrics-table">
                     <tr>
                         <td>Estimated Power</td>
-                        <td class="metric-value">{{ (statistical_results.power_analysis.estimated_power * 100) | number(1) }}%</td>
+                        <td class="metric-value">
+                            {% if statistical_results.power_analysis.estimated_power is finite %}
+                            {{ (statistical_results.power_analysis.estimated_power * 100) | number(1) }}%
+                            {% else %}
+                            N/A
+                            {% endif %}
+                        </td>
                     </tr>
                     <tr>
                         <td>Sample Size (80% power)</td>

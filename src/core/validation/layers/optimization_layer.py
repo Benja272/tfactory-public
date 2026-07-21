@@ -9,6 +9,8 @@ import traceback
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
+
 from src.core.optimization import compute_adaptive_min_trades
 from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
 
@@ -133,7 +135,24 @@ class OptimizationLayer(BaseValidationLayer):
                         traceback.print_exc()
 
                 validation_logger.log_result("Best Parameters", best_in_sample_params)
-                validation_logger.log_result(f"Best {config.metric.value}", best_in_sample_performance, True)
+                if np.isfinite(best_in_sample_performance):
+                    validation_logger.log_result(f"Best {config.metric.value}", best_in_sample_performance, True)
+                elif optimization_result.n_filtered_by_min_trades == n_combinations:
+                    # Only blame the min-trades gate when it actually filtered
+                    # EVERY param set — otherwise this claims a root cause that
+                    # was never verified.
+                    validation_logger.log_result(
+                        f"Best {config.metric.value}",
+                        f"not measurable (all {n_combinations} param sets below "
+                        f"min-trades threshold {adaptive_min_trades})",
+                        warning=True,
+                    )
+                else:
+                    validation_logger.log_result(
+                        f"Best {config.metric.value}",
+                        "not measurable (non-finite optimization metric)",
+                        warning=True,
+                    )
 
                 return result
 

@@ -44,6 +44,7 @@ class Colors:
     # Special markers
     SUCCESS = f"{GREEN}✓{RESET}"
     FAILED = f"{RED}✗{RESET}"
+    WARNING = f"{YELLOW}⚠{RESET}"
     ARROW = f"{GRAY}└─{RESET}"
 
 
@@ -302,8 +303,18 @@ class ValidationLogger:
                 progress_msg = f"  {Colors.ARROW} {message}"
             self._print_and_log(progress_msg, Colors.CYAN)
 
-    def log_result(self, result_type: str, value: Any, passed: Optional[bool] = None):
-        """Log a validation result."""
+    def log_result(self, result_type: str, value: Any, passed: Optional[bool] = None, warning: bool = False):
+        """
+        Log a validation result.
+
+        Args:
+            result_type: Label for the result (e.g. "Best sharpe_ratio").
+            value: Result value to display.
+            passed: True/False renders a PASSED/FAILED marker. Ignored when warning=True.
+            warning: When True, renders a WARNING marker instead of PASSED/FAILED --
+                use for results that are not measurable/computable (e.g. non-finite
+                metrics), never a real pass or fail. Takes precedence over `passed`.
+        """
         if self.config.level in [LogLevel.MINIMAL, LogLevel.NORMAL, LogLevel.VERBOSE]:
             # Format value
             if isinstance(value, float):
@@ -313,9 +324,13 @@ class ValidationLogger:
 
             message = f"  {Colors.ARROW} {result_type}: {value_str}"
 
-            # Add pass/fail indicator and choose color
+            # Add pass/fail/warning indicator and choose color
             color = Colors.MAGENTA
-            if passed is not None:
+            if warning:
+                status = f"{Colors.WARNING} WARNING"
+                color = Colors.YELLOW
+                message += f" ({status})"
+            elif passed is not None:
                 if passed:
                     status = f"{Colors.SUCCESS} PASSED"
                     color = Colors.GREEN

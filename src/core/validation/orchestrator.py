@@ -438,8 +438,50 @@ class ValidationOrchestrator:
             deployment_ready=self._determine_overall_recommendation(all_results) == "PASS",
         )
 
+        # Propagate each layer's actual outcome (PASS/FAIL/NOT_VALIDATABLE/SKIPPED)
+        # onto the individual layer status fields. These were previously left at
+        # their dataclass default ("FAIL") regardless of the real result, which
+        # broke get_validation_layer_details()/failure analysis for every layer,
+        # including a degenerate Layer 2 permutation null (NOT_VALIDATABLE) that
+        # must never be silently downgraded to a plain "FAIL".
+        comprehensive_result.layer_1_in_sample_optimization = self._resolve_layer_status(all_results.get(1))
+        comprehensive_result.layer_2_in_sample_permutation = self._resolve_layer_status(all_results.get(2))
+        comprehensive_result.layer_3_walk_forward = self._resolve_layer_status(all_results.get(3))
+        comprehensive_result.layer_4_walk_forward_permutation = self._resolve_layer_status(all_results.get(4))
+        comprehensive_result.layer_5_walk_forward_position_sizing = self._resolve_layer_status(all_results.get(5))
+        if include_monkey_test:
+            comprehensive_result.optional_monkey_test = self._resolve_layer_status(all_results.get(6))
+
         print(f"Comprehensive validation completed: {comprehensive_result.robustness_rating}")
         return comprehensive_result
+
+    @staticmethod
+    def _resolve_layer_status(result: object) -> str:
+        """Resolve a layer result object into a PASS/FAIL/NOT_VALIDATABLE/SKIPPED status.
+
+        Checks, in order: an explicit `recommendation` attribute (PermutationResults,
+        WalkForwardResults, PositionSizingResults, MonkeyTestResults), a nested
+        `interpretation.recommendation` (WalkForwardPermutationResults), then an
+        `optimization_success` boolean (OptimizationLayerResult, which has no
+        recommendation field). Returns "SKIPPED" when the layer was never run.
+        """
+        if result is None:
+            return "SKIPPED"
+
+        recommendation = getattr(result, "recommendation", None)
+        if recommendation is not None:
+            return recommendation
+
+        interpretation = getattr(result, "interpretation", None)
+        interpretation_recommendation = getattr(interpretation, "recommendation", None)
+        if interpretation_recommendation is not None:
+            return interpretation_recommendation
+
+        optimization_success = getattr(result, "optimization_success", None)
+        if optimization_success is not None:
+            return "PASS" if optimization_success else "FAIL"
+
+        return "FAIL"
 
     def _run_layers_interactive(
         self,
@@ -559,7 +601,12 @@ class ValidationOrchestrator:
                 # Show brief result summary
                 recommendation = getattr(result, "recommendation", None)
                 if recommendation:
-                    status = "PASSED" if recommendation == "PASS" else "FAILED"
+                    if recommendation == "PASS":
+                        status = "PASSED"
+                    elif recommendation == "NOT_VALIDATABLE":
+                        status = "NOT VALIDATABLE"
+                    else:
+                        status = "FAILED"
                     print(f"Layer {layer_number} Result: {status}")
                 else:
                     print(f"📋 Layer {layer_number} completed successfully")
@@ -749,17 +796,23 @@ class ValidationOrchestrator:
             "total_layers": len(results),
             "layers_passed": 0,
             "layers_failed": 0,
+            "layers_not_validatable": 0,
             "execution_time_estimate": 0.0,
         }
 
         # Analyze each layer
         for layer_num, result in results.items():
-            # Count passes/fails
+            # Count passes/fails. NOT_VALIDATABLE (e.g. a degenerate permutation
+            # null, see PermutationLayer) is counted explicitly instead of being
+            # silently dropped — it must never count as a pass or a fail, but it
+            # must also never disappear from the accounting.
             if hasattr(result, "recommendation"):
                 if result.recommendation == "PASS":
                     summary["layers_passed"] += 1
                 elif result.recommendation == "FAIL":
                     summary["layers_failed"] += 1
+                elif result.recommendation == "NOT_VALIDATABLE":
+                    summary["layers_not_validatable"] += 1
             elif hasattr(result, "is_significant"):
                 if result.is_significant:
                     summary["layers_passed"] += 1

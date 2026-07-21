@@ -379,6 +379,10 @@ class WalkForwardResults:
     """Per-regime OOS performance breakdown (None when enable_regime_breakdown=False)."""
     causality_check_passed: Optional[bool] = None
     """Result of the Granger-causality leakage guard (None when enable_causality_check=False)."""
+    alpha: float = 0.05
+    """Significance threshold used by the layer's statistical tests (config.alpha). Default
+    0.05 is only for legacy pickles created before this field existed; the layer always
+    populates it."""
 
     def get_period_comparison_table(self) -> pd.DataFrame:
         """Get detailed IS vs OOS comparison table."""
@@ -622,8 +626,12 @@ class PermutationResults:
     n_filtered_param_sets: int = 0
     # Number of permutation iterations where ALL param sets were filtered by the min-trades gate.
     iterations_fully_filtered: int = 0
-    # Overall verdict: "PASS" / "FAIL" (mirrors WalkForwardResults / PositionSizingResults convention).
+    # Overall verdict: "PASS" / "FAIL" / "NOT_VALIDATABLE" (mirrors WalkForwardResults /
+    # PositionSizingResults convention).
     recommendation: Optional[str] = None
+    # Significance threshold used for is_significant (config.alpha). Default 0.05 is only
+    # for legacy pickles created before this field existed; the layer always populates it.
+    alpha: float = 0.05
 
     def get_pvalue_distribution(self) -> np.ndarray:
         """Get p-value distribution for visualization."""

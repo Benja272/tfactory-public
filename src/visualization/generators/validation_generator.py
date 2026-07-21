@@ -207,10 +207,15 @@ class ValidationReportGenerator(BaseGenerator):
             else None,
             "power_analysis": {
                 "estimated_power": power_analysis.estimated_power,
+                "power_assessment": power_analysis.power_assessment,
                 "n_for_power_80": power_analysis.n_for_power_80,
                 "n_for_power_90": power_analysis.n_for_power_90,
                 "n_for_power_95": power_analysis.n_for_power_95,
-                "power_adequate": power_analysis.power_adequate,
+                # StatisticalPowerAnalysis has no `power_adequate` field (real fields:
+                # estimated_power, power_assessment, n_for_power_80/90/95) — derive it
+                # from power_assessment. False (not None/AttributeError) in the
+                # NOT_COMPUTABLE case, consistent with power_assessment == "NOT_COMPUTABLE".
+                "power_adequate": power_analysis.power_assessment == "ADEQUATE",
             }
             if power_analysis
             else None,

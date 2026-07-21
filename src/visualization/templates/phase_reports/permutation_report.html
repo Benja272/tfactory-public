@@ -41,6 +41,11 @@
         border-left: 6px solid #dc3545;
     }
 
+    .verdict-banner.neutral {
+        background: linear-gradient(135deg, #fff8e1 0%, #ffecb3 100%);
+        border-left: 6px solid #ffc107;
+    }
+
     .verdict-icon {
         font-size: 3em;
         flex-shrink: 0;
@@ -242,12 +247,16 @@
 {% if significance_verdict %}
 <div class="verdict-banner {{ significance_verdict.verdict_class }}">
     <div class="verdict-icon">
-        {{ '✅' if significance_verdict.verdict == 'PASS' else '❌' }}
+        {% if significance_verdict.verdict == 'PASS' %}✅{% elif significance_verdict.verdict == 'NOT_VALIDATABLE' %}⚠️{% else %}❌{% endif %}
     </div>
     <div class="verdict-text">
         <h2>
+            {% if significance_verdict.verdict == 'NOT_VALIDATABLE' %}
+            Phase 2 Not Validatable
+            {% else %}
             Phase 2 {{ significance_verdict.verdict }}:
             {{ significance_verdict.verdict_label }}
+            {% endif %}
         </h2>
         <p>{{ significance_verdict.interpretation }}</p>
     </div>
@@ -257,17 +266,24 @@
 <!-- Overview Stats -->
 <div class="permutation-overview">
     <div class="perm-stat-card">
-        <div class="perm-stat-number {{ 'positive' if permutation_summary.is_significant else 'negative' }}">
+        <div class="perm-stat-number {{ 'neutral' if significance_verdict.verdict == 'NOT_VALIDATABLE' else ('positive' if permutation_summary.is_significant else 'negative') }}">
+            {% if significance_verdict.verdict == 'NOT_VALIDATABLE' %}
+            ⚠️ NOT VALIDATABLE
+            {% else %}
             {{ '✅ SIGNIFICANT' if permutation_summary.is_significant else '❌ NOT SIGNIFICANT' }}
+            {% endif %}
         </div>
         <div class="perm-stat-label">Statistical Significance (α = {{ significance_verdict.alpha }})</div>
     </div>
 
     <div class="perm-stat-card">
-        <div class="perm-stat-number {{ 'positive' if permutation_summary.p_value < 0.05 else 'negative' }}">
+        <div class="perm-stat-number {{ 'neutral' if not permutation_summary.p_value_finite else ('positive' if permutation_summary.p_value < significance_verdict.alpha else 'negative') }}">
             {{ permutation_summary.p_value_display }}
         </div>
         <div class="perm-stat-label">P-Value</div>
+        {% if not permutation_summary.p_value_finite %}
+        <div class="perm-stat-caption">Null distribution degenerate — not interpretable</div>
+        {% endif %}
     </div>
 
     <div class="perm-stat-card">
@@ -337,7 +353,7 @@
         {% endif %}
         <div class="metric-item">
             <div class="metric-name">P-Value (conservative)</div>
-            <div class="metric-value {{ 'positive' if permutation_summary.p_value < 0.05 else 'negative' }}">
+            <div class="metric-value {{ 'neutral' if not permutation_summary.p_value_finite else ('positive' if permutation_summary.p_value < significance_verdict.alpha else 'negative') }}">
                 {{ permutation_summary.p_value_display }}
             </div>
         </div>
@@ -452,6 +468,10 @@
     <strong>What's Next?</strong><br>
     {% if significance_verdict.verdict == 'PASS' %}
     Phase 2 passed. The strategy proceeds to Phase 3 (Walk-Forward Testing) for out-of-sample validation.
+    {% elif significance_verdict.verdict == 'NOT_VALIDATABLE' %}
+    Phase 2 could not be validated. The permutation null distribution was degenerate, so no PASS/FAIL
+    verdict can be drawn. Consider relaxing the min-trades threshold or re-running with more permutations
+    before proceeding.
     {% else %}
     Phase 2 failed. The strategy shows signs of in-sample overfitting. Consider revising the parameter
     space or strategy logic before re-running the full validation pipeline.

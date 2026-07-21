@@ -138,7 +138,12 @@ class TestPermutationLayerThresholdPlumbing:
 
         config = PermutationLayerConfig(n_permutations=5, metric=MetricType.SHARPE_RATIO)
 
-        opt_results = [_make_opt_result(best_metric_value=0.4, n_filtered_by_min_trades=3) for _ in range(5)]
+        # Varied (non-degenerate) metric values across iterations -- a constant value
+        # would make permuted_std == 0 and trigger the degenerate-null guard, which is
+        # not what this test is exercising.
+        opt_results = [
+            _make_opt_result(best_metric_value=v, n_filtered_by_min_trades=3) for v in [0.3, 0.35, 0.4, 0.45, 0.5]
+        ]
         ctx.optimizer.optimize_multiple.return_value = opt_results
 
         layer = PermutationLayer()
@@ -166,10 +171,16 @@ class TestPermutationLayerThresholdPlumbing:
         layer = PermutationLayer()
         with patch("src.core.validation.layers.permutation_layer.MonteCarloEngine") as mock_engine_cls:
             mock_engine_cls.return_value.generate_permutation_batch.return_value = [object() for _ in range(3)]
-            result = layer._execute_layer(ctx, config=config)
+            with pytest.warns(UserWarning, match="[Dd]egenerate"):
+                result = layer._execute_layer(ctx, config=config)
 
+        # All 3 iterations fully filtered -> degenerate null (permuted_std == 0 AND
+        # invalid_fraction == 1.0 > MAX_INVALID_PERMUTATION_FRACTION). This is not a
+        # real statistical FAIL -- it must be flagged NOT_VALIDATABLE, never PASS.
         assert result.iterations_fully_filtered == 3
-        assert result.recommendation == "FAIL"
+        assert result.recommendation == "NOT_VALIDATABLE"
+        assert result.is_significant is False
+        assert np.isnan(result.p_value)
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +305,13 @@ class TestPValueAlphaBoundaryIsStrict:
         ctx, _ = _make_context(df, best_performance=1.0)
         config = PermutationLayerConfig(n_permutations=19, metric=MetricType.SHARPE_RATIO, alpha=0.05)
 
-        opt_results = [_make_opt_result(best_metric_value=0.5, n_filtered_by_min_trades=0) for _ in range(19)]
+        # Varied (non-degenerate) values, all strictly below the 1.0 baseline so
+        # n_better stays 0 -- a constant value would make permuted_std == 0 and
+        # trigger the (unrelated) degenerate-null guard instead of exercising the
+        # alpha boundary this test targets.
+        opt_results = [
+            _make_opt_result(best_metric_value=0.5 + 0.01 * i, n_filtered_by_min_trades=0) for i in range(19)
+        ]
         ctx.optimizer.optimize_multiple.return_value = opt_results
 
         layer = PermutationLayer()

@@ -20,6 +20,11 @@ from ..base.config_classes import PermutationLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
 
+# Maximum fraction of permutation iterations allowed to be invalidated by the
+# min-trades gate (fully filtered, no valid metric value) before the null
+# distribution is considered too degraded to trust.
+MAX_INVALID_PERMUTATION_FRACTION = 0.5
+
 
 class PermutationLayer(BaseValidationLayer):
     """
@@ -183,7 +188,10 @@ class PermutationLayer(BaseValidationLayer):
                 f"{total_filtered_param_sets}/{total_param_sets_evaluated} param sets filtered across all iterations, "
                 f"{iterations_fully_filtered}/{len(optimization_results)} iterations had ALL param sets filtered"
             )
-            if failed_permutations > config.n_permutations * 0.5:
+            if len(optimization_results) == 0:
+                raise RuntimeError("CRITICAL: No optimization results generated for permutation test")
+            invalid_fraction = failed_permutations / len(optimization_results)
+            if invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION:
                 warnings.warn(f"High permutation failure rate: {failed_permutations}/{config.n_permutations} failed")
 
         except Exception as e:
@@ -198,7 +206,22 @@ class PermutationLayer(BaseValidationLayer):
 
         # Effect size (Cohen's d)
         permuted_std = np.std(permuted_results)
-        if permuted_std > 0:
+
+        # Degenerate-null guard: a near-zero-variance null (permuted_std below a
+        # 1e-12 tolerance — exact `== 0` misses floating-point noise like 1e-15,
+        # whether from all-zero-filled failed iterations or a uniform successful
+        # metric value) or a majority of iterations invalidated by the min-trades
+        # gate makes the p-value meaningless — p = (n_better + 1) / (n + 1) can
+        # look arbitrarily "significant" for ANY positive finite observed statistic
+        # even though the null carries no real information. This must never
+        # present as a real PASS.
+        degenerate_null = (permuted_std < 1e-12) or (invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION)
+
+        if degenerate_null:
+            # A garbage ratio divided by a ~zero std is not a real effect size —
+            # it is not computable when the null is degenerate.
+            effect_size = float("nan")
+        elif permuted_std > 0:
             effect_size = float((original_performance - np.mean(permuted_results)) / permuted_std)
         else:
             effect_size = 0.0
@@ -207,16 +230,39 @@ class PermutationLayer(BaseValidationLayer):
         ci_lower = float(np.percentile(permuted_results, 2.5))
         ci_upper = float(np.percentile(permuted_results, 97.5))
 
-        is_significant = p_value < config.alpha
-
-        # Step 3: Interpret results for overfitting detection
-        if is_significant:
-            interpretation = f"✅ LIKELY GENUINE: In-sample performance ({original_performance:.4f}) significantly outperforms random optimization (p={p_value:.4f})"
+        if degenerate_null:
+            warnings.warn(
+                f"Degenerate permutation null distribution (invalid_fraction={invalid_fraction:.1%}, "
+                f"permuted_std={permuted_std:.6f}): Layer 2 recommendation forced to NOT_VALIDATABLE.",
+                UserWarning,
+                stacklevel=2,
+            )
+            is_significant = False
+            p_value = float("nan")
+            interpretation = (
+                f"⚠️ NOT VALIDATABLE: Permutation null distribution is degenerate "
+                f"(permuted_std={permuted_std:.6f}, {failed_permutations}/{len(optimization_results)} iterations "
+                f"invalid = {invalid_fraction:.1%}). Cannot assess overfitting from this null distribution."
+            )
+            validation_logger.log_operation(
+                "Permutation null distribution DEGENERATE",
+                f"invalid_fraction={invalid_fraction:.1%}, permuted_std={permuted_std:.6f} "
+                "— Layer 2 recommendation forced to NOT_VALIDATABLE",
+                show_in_normal=True,
+            )
         else:
-            interpretation = f"⚠️ POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
+            is_significant = p_value < config.alpha
 
-        validation_logger.log_result("p-value", f"{p_value:.4f}, Cohen's d = {effect_size:.4f}")
-        validation_logger.log_result("Interpretation", interpretation, is_significant)
+            # Step 3: Interpret results for overfitting detection
+            if is_significant:
+                interpretation = f"✅ LIKELY GENUINE: In-sample performance ({original_performance:.4f}) significantly outperforms random optimization (p={p_value:.4f})"
+            else:
+                interpretation = f"⚠️ POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
+
+        p_value_display = f"{p_value:.4f}" if np.isfinite(p_value) else "N/A"
+        effect_size_display = f"{effect_size:.4f}" if np.isfinite(effect_size) else "N/A"
+        validation_logger.log_result("p-value", f"{p_value_display}, Cohen's d = {effect_size_display}")
+        validation_logger.log_result("Interpretation", interpretation, is_significant, warning=degenerate_null)
 
         result = PermutationResults(
             test_statistic=original_performance,
@@ -230,7 +276,8 @@ class PermutationLayer(BaseValidationLayer):
             min_trades_threshold=min_trades_threshold,
             n_filtered_param_sets=total_filtered_param_sets,
             iterations_fully_filtered=iterations_fully_filtered,
-            recommendation="PASS" if is_significant else "FAIL",
+            recommendation="NOT_VALIDATABLE" if degenerate_null else ("PASS" if is_significant else "FAIL"),
+            alpha=config.alpha,
         )
 
         # Generate Phase 2 detailed report if enabled and output directory available

@@ -181,8 +181,11 @@ class ValidationCharts:
                 display_name = layer_name.replace("_", " ").replace("layer ", "L").title()
                 layer_names.append(display_name)
 
-                # Extract primary metric for this layer
-                if detail.p_value is not None:
+                # Extract primary metric for this layer.
+                # A NaN p_value (e.g. NOT_VALIDATABLE degenerate permutation null) is
+                # excluded here so the layer falls through to the next available metric
+                # instead of plotting a NaN bar.
+                if detail.p_value is not None and np.isfinite(detail.p_value):
                     metric_values.append(1 - detail.p_value)  # Convert p-value to "significance score"
                 elif detail.mean_oos_performance is not None:
                     metric_values.append(max(0, detail.mean_oos_performance))
@@ -279,7 +282,11 @@ class ValidationCharts:
         colors = []
 
         for layer_name, detail in layer_details.items():
-            if detail.p_value is not None:
+            # A NaN p_value (e.g. NOT_VALIDATABLE degenerate permutation null) is
+            # excluded here rather than plotted — a NaN marker/effect-size estimate
+            # is not a real statistical point and would also corrupt the min/max
+            # bounds used for the alpha threshold line below.
+            if detail.p_value is not None and np.isfinite(detail.p_value):
                 p_values.append(detail.p_value)
                 # Estimate effect size based on p-value (rough approximation)
                 effect_sizes.append(-np.log10(detail.p_value + 1e-10) / 5)  # Rough conversion
@@ -590,8 +597,20 @@ class ValidationCharts:
         # permutation baseline, see Phase 1 min-trades gate). Render an explicit
         # "not computable" annotation for the affected subplot(s) instead of crashing
         # on abs(None)/None*100, matching the Phase 2 report's convention.
-        effect_computable = effect_analysis.effect_size_magnitude != "NOT_COMPUTABLE"
-        power_computable = power_analysis.power_assessment != "NOT_COMPUTABLE"
+        #
+        # A NaN p_value (e.g. NOT_VALIDATABLE degenerate permutation null, see
+        # PermutationLayer) can coexist with a FINITE test_statistic and effect_size —
+        # in that case every panel below must still be gated on p_value_finite, not
+        # just stat_finite/effect_computable. Without this, the P-value Distribution
+        # histogram falls back to get_pvalue_distribution()'s synthetic
+        # np.random.beta(...) draw (max(0.1, nan * 100) silently returns 0.1 because
+        # Python's max() short-circuits on the first argument when compared to NaN),
+        # the Effect Size gauge renders a real-looking Cohen's d, and the Statistical
+        # Power bar renders a fabricated "current power" — none of which are backed
+        # by a real p-value.
+        p_value_finite = bool(np.isfinite(permutation_results.p_value))
+        effect_computable = effect_analysis.effect_size_magnitude != "NOT_COMPUTABLE" and p_value_finite
+        power_computable = power_analysis.power_assessment != "NOT_COMPUTABLE" and p_value_finite
         stat_finite = bool(np.isfinite(permutation_results.test_statistic))
 
         # The Effect Size cell renders a go.Indicator (a "domain"-type subplot) when
@@ -614,37 +633,53 @@ class ValidationCharts:
         )
 
         # 1. P-value Distribution
-        fig.add_trace(
-            go.Histogram(
-                x=pvalue_dist,
-                nbinsx=50,
-                name="P-value Distribution",
-                marker_color=chart_config["neutral_color"],
-                opacity=0.7,
-                hovertemplate="P-value Range: %{x}<br>Count: %{y}<extra></extra>",
-            ),
-            row=1,
-            col=1,
-        )
+        if p_value_finite:
+            fig.add_trace(
+                go.Histogram(
+                    x=pvalue_dist,
+                    nbinsx=50,
+                    name="P-value Distribution",
+                    marker_color=chart_config["neutral_color"],
+                    opacity=0.7,
+                    hovertemplate="P-value Range: %{x}<br>Count: %{y}<extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
 
-        # Significance threshold at α=0.05, drawn as a cell-scoped Scatter line.
-        # add_vline scans every subplot (incl. the indicator cell at (1,2)) and raises
-        # PlotlyKeyError under the installed plotly version; a Scatter avoids that path.
-        counts, _ = np.histogram(pvalue_dist, bins=50)
-        y_hi = float(counts.max()) if counts.size and counts.max() > 0 else 1.0
-        fig.add_trace(
-            go.Scatter(
-                x=[0.05, 0.05],
-                y=[0, y_hi],
-                mode="lines",
-                line=dict(dash="dash", color="red"),
-                name="α = 0.05",
-                showlegend=False,
-                hoverinfo="skip",
-            ),
-            row=1,
-            col=1,
-        )
+            # Significance threshold at α=0.05, drawn as a cell-scoped Scatter line.
+            # add_vline scans every subplot (incl. the indicator cell at (1,2)) and raises
+            # PlotlyKeyError under the installed plotly version; a Scatter avoids that path.
+            counts, _ = np.histogram(pvalue_dist, bins=50)
+            y_hi = float(counts.max()) if counts.size and counts.max() > 0 else 1.0
+            fig.add_trace(
+                go.Scatter(
+                    x=[0.05, 0.05],
+                    y=[0, y_hi],
+                    mode="lines",
+                    line=dict(dash="dash", color="red"),
+                    name="α = 0.05",
+                    showlegend=False,
+                    hoverinfo="skip",
+                ),
+                row=1,
+                col=1,
+            )
+        else:
+            fig.update_xaxes(visible=False, row=1, col=1)
+            fig.update_yaxes(visible=False, row=1, col=1)
+            fig.add_annotation(
+                text="Not computable — p-value is not finite (degenerate permutation null).",
+                xref="x domain",
+                yref="y domain",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+                font=dict(size=13, color="#dc3545"),
+                align="center",
+                row=1,
+                col=1,
+            )
 
         # 2. Effect Size Indicator
         if effect_computable:
@@ -752,45 +787,66 @@ class ValidationCharts:
                     "CI_Upper": effect_analysis.effect_size_ci_upper,
                 }
             )
-        ci_rows.append(
-            {
-                "Metric": "P-value",
-                "Point_Estimate": permutation_results.p_value,
-                "CI_Lower": max(0, permutation_results.p_value - 0.01),  # Rough CI for p-value
-                "CI_Upper": min(1, permutation_results.p_value + 0.01),  # Rough CI for p-value
-            }
-        )
+        # A NaN p_value (e.g. NOT_VALIDATABLE degenerate permutation null) must not
+        # fabricate a CI row via max(0, nan - 0.01) — `nan > 0` is False in Python,
+        # so max() silently returns 0, faking a confidence interval that was never
+        # computed. Skip the row entirely instead.
+        if p_value_finite:
+            ci_rows.append(
+                {
+                    "Metric": "P-value",
+                    "Point_Estimate": permutation_results.p_value,
+                    "CI_Lower": max(0.0, permutation_results.p_value - 0.01),  # Rough CI for p-value
+                    "CI_Upper": min(1.0, permutation_results.p_value + 0.01),  # Rough CI for p-value
+                }
+            )
         ci_data = pd.DataFrame(ci_rows)
 
-        fig.add_trace(
-            go.Scatter(
-                x=ci_data["Point_Estimate"],
-                y=ci_data["Metric"],
-                mode="markers",
-                marker=dict(size=10, color=chart_config["neutral_color"]),
-                name="Point Estimates",
-                hovertemplate="%{y}<br>Estimate: %{x:.3f}<extra></extra>",
-            ),
-            row=2,
-            col=2,
-        )
-
-        # Add confidence interval error bars
-        for i, row_data in ci_data.iterrows():
-            fig.add_shape(
-                type="line",
-                x0=row_data["CI_Lower"],
-                x1=row_data["CI_Upper"],
-                y0=i,
-                y1=i,
-                line=dict(color=chart_config["neutral_color"], width=3),
+        if not ci_data.empty:
+            fig.add_trace(
+                go.Scatter(
+                    x=ci_data["Point_Estimate"],
+                    y=ci_data["Metric"],
+                    mode="markers",
+                    marker=dict(size=10, color=chart_config["neutral_color"]),
+                    name="Point Estimates",
+                    hovertemplate="%{y}<br>Estimate: %{x:.3f}<extra></extra>",
+                ),
                 row=2,
                 col=2,
             )
 
-        if not stat_finite or not effect_computable:
+            # Add confidence interval error bars
+            for i, row_data in ci_data.iterrows():
+                fig.add_shape(
+                    type="line",
+                    x0=row_data["CI_Lower"],
+                    x1=row_data["CI_Upper"],
+                    y0=i,
+                    y1=i,
+                    line=dict(color=chart_config["neutral_color"], width=3),
+                    row=2,
+                    col=2,
+                )
+        else:
+            fig.update_xaxes(visible=False, row=2, col=2)
+            fig.update_yaxes(visible=False, row=2, col=2)
             fig.add_annotation(
-                text="Test Statistic / Effect Size omitted — not computable (see Phase 1).",
+                text="No confidence intervals computable (see Phase 1).",
+                xref="x domain",
+                yref="y domain",
+                x=0.5,
+                y=0.5,
+                showarrow=False,
+                font=dict(size=13, color="#dc3545"),
+                align="center",
+                row=2,
+                col=2,
+            )
+
+        if not stat_finite or not effect_computable or not p_value_finite:
+            fig.add_annotation(
+                text="Test Statistic / Effect Size / P-value omitted — not computable (see Phase 1).",
                 xref="x domain",
                 yref="y domain",
                 x=0.5,

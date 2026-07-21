@@ -48,6 +48,7 @@ from .result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
+from .validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
 
 # =============================================================================
 # ENUMS AND CONFIGURATION DATACLASSES
@@ -1005,7 +1006,8 @@ class TesterCore:
             if not permuted_results:
                 raise RuntimeError("CRITICAL: No valid permutation results generated")
             validation_logger.log_progress(f"Optimization completed: {len(permuted_results)} results generated")
-            if failed_permutations > self.config.n_permutations * 0.5:
+            invalid_fraction = failed_permutations / len(optimization_results)
+            if invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION:
                 warnings.warn(
                     f"High permutation failure rate: {failed_permutations}/{self.config.n_permutations} failed"
                 )
@@ -1022,25 +1024,59 @@ class TesterCore:
 
         # Effect size (Cohen's d)
         permuted_std = np.std(permuted_results)
-        if permuted_std > 0:
+        if permuted_std >= 1e-12:
             effect_size = float((original_performance - np.mean(permuted_results)) / permuted_std)
         else:
-            effect_size = 0.0
+            effect_size = float("nan")
 
         # Confidence interval
         ci_lower = float(np.percentile(permuted_results, 2.5))
         ci_upper = float(np.percentile(permuted_results, 97.5))
 
-        is_significant = p_value < self.config.alpha
+        # Degenerate-null guard: mirrors PermutationLayer._execute_layer. A
+        # near-zero-variance null (permuted_std < 1e-12, whether from all-zero-filled
+        # failed iterations or a uniform successful metric value) or a majority of
+        # iterations invalidated makes the p-value meaningless — it can look
+        # arbitrarily "significant" for ANY positive finite observed statistic even
+        # though the null carries no real information. This must never present as
+        # a real PASS/FAIL.
+        degenerate_null = (permuted_std < 1e-12) or (invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION)
 
-        # Step 3: Interpret results for overfitting detection
-        if is_significant:
-            interpretation = f"✅ LIKELY GENUINE: In-sample performance ({original_performance:.4f}) significantly outperforms random optimization (p={p_value:.4f})"
+        if degenerate_null:
+            warnings.warn(
+                f"Degenerate permutation null distribution (invalid_fraction={invalid_fraction:.1%}, "
+                f"permuted_std={permuted_std:.6f}): recommendation forced to NOT_VALIDATABLE.",
+                UserWarning,
+                stacklevel=2,
+            )
+            is_significant = False
+            p_value = float("nan")
+            recommendation = "NOT_VALIDATABLE"
+            interpretation = (
+                f"⚠️ NOT VALIDATABLE: Permutation null distribution is degenerate "
+                f"(permuted_std={permuted_std:.6f}, {failed_permutations}/{len(optimization_results)} iterations "
+                f"invalid = {invalid_fraction:.1%}). Cannot assess overfitting from this null distribution."
+            )
         else:
-            interpretation = f"⚠️ POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
+            is_significant = p_value < self.config.alpha
+            recommendation = "PASS" if is_significant else "FAIL"
 
-        print(f"   Overfitting test complete: p-value = {p_value:.4f}")
-        print(f"   Effect size (Cohen's d): {effect_size:.4f}")
+            # Step 3: Interpret results for overfitting detection
+            if is_significant:
+                interpretation = f"✅ LIKELY GENUINE: In-sample performance ({original_performance:.4f}) significantly outperforms random optimization (p={p_value:.4f})"
+            else:
+                interpretation = f"⚠️ POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
+
+        print(
+            f"   Overfitting test complete: p-value = {p_value:.4f}"
+            if np.isfinite(p_value)
+            else "   Overfitting test complete: p-value = N/A"
+        )
+        print(
+            f"   Effect size (Cohen's d): {effect_size:.4f}"
+            if np.isfinite(effect_size)
+            else "   Effect size (Cohen's d): N/A"
+        )
         print(f"   {interpretation}")
 
         result = PermutationResults(
@@ -1051,6 +1087,8 @@ class TesterCore:
             is_significant=is_significant,
             n_samples=len(permuted_results),
             method=f"in_sample_overfitting_test_{'trend_preserving' if self.config.preserve_trend else 'full_shuffle'}",
+            recommendation=recommendation,
+            alpha=self.config.alpha,
         )
 
         # Save to persistent cache
@@ -2252,7 +2290,11 @@ class TesterCore:
         if len(layer_passes) >= 1:
             results.layer_1_in_sample_optimization = "PASS" if layer_passes[0] else "FAIL"
         if len(layer_passes) >= 2:
-            results.layer_2_in_sample_permutation = "PASS" if layer_passes[1] else "FAIL"
+            perm_result = results.in_sample_permutation_test
+            perm_recommendation = getattr(perm_result, "recommendation", None) if perm_result is not None else None
+            results.layer_2_in_sample_permutation = (
+                perm_recommendation if perm_recommendation is not None else ("PASS" if layer_passes[1] else "FAIL")
+            )
         if len(layer_passes) >= 3:
             results.layer_3_walk_forward = "PASS" if layer_passes[2] else "FAIL"
         if len(layer_passes) >= 4:

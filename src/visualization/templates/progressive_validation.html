@@ -336,7 +336,7 @@
             <p><strong>Recommendation:</strong> {{ layer.result.recommendation }}</p>
             {% endif %}
             {% if layer.result.p_value is defined and layer.result.p_value is not none %}
-            <p><strong>P-value:</strong> {{ "%.6f"|format(layer.result.p_value) }}</p>
+            <p><strong>P-value:</strong> {{ layer.result.p_value | number(6) }}</p>
             {% endif %}
             {% if layer.result.best_params is defined and layer.result.best_params %}
             <p><strong>Best Parameters:</strong> {{ layer.result.best_params }}</p>

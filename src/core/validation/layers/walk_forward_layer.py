@@ -642,6 +642,7 @@ class WalkForwardLayer(BaseValidationLayer):
             recommendation=recommendation,
             oos_bar_returns_pooled=oos_bar_returns_pooled,
             causality_check_passed=causality_check_passed,
+            alpha=config.alpha,
         )
 
         # Regime breakdown (opt-in, default off). Import inside conditional to avoid

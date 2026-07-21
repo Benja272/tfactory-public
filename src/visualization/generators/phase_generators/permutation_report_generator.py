@@ -120,6 +120,10 @@ class PermutationReportGenerator(BasePhaseGenerator):
                 plural = "s" if result.iterations_fully_filtered != 1 else ""
                 threshold_caption += f" ({result.iterations_fully_filtered} iteration{plural} fully filtered)"
 
+        p_value_finite = bool(np.isfinite(result.p_value))
+        ci_lower_finite = bool(np.isfinite(result.confidence_interval[0]))
+        ci_upper_finite = bool(np.isfinite(result.confidence_interval[1]))
+
         return {
             "test_statistic": result.test_statistic,
             "test_statistic_finite": stat_finite,
@@ -129,7 +133,8 @@ class PermutationReportGenerator(BasePhaseGenerator):
             "statistic_label": statistic_label,
             "observed_metric_name": result.observed_metric_name,
             "p_value": result.p_value,
-            "p_value_display": f"{result.p_value:.4f}",
+            "p_value_finite": p_value_finite,
+            "p_value_display": f"{result.p_value:.4f}" if p_value_finite else "N/A",
             "is_significant": result.is_significant,
             "n_samples": result.n_samples,
             "method": result.method,
@@ -139,8 +144,8 @@ class PermutationReportGenerator(BasePhaseGenerator):
             "effect_size_display": f"{result.effect_size:.4f}" if effect_finite else "N/A",
             "ci_lower": result.confidence_interval[0],
             "ci_upper": result.confidence_interval[1],
-            "ci_lower_display": f"{result.confidence_interval[0]:.4f}",
-            "ci_upper_display": f"{result.confidence_interval[1]:.4f}",
+            "ci_lower_display": f"{result.confidence_interval[0]:.4f}" if ci_lower_finite else "N/A",
+            "ci_upper_display": f"{result.confidence_interval[1]:.4f}" if ci_upper_finite else "N/A",
             "min_trades_threshold": result.min_trades_threshold,
             "n_filtered_param_sets": result.n_filtered_param_sets,
             "iterations_fully_filtered": result.iterations_fully_filtered,
@@ -148,18 +153,37 @@ class PermutationReportGenerator(BasePhaseGenerator):
         }
 
     def _create_significance_verdict(self, result: "PermutationResults") -> Dict[str, Any]:
-        """Create human-readable significance verdict section."""
+        """Create human-readable significance verdict section.
+
+        Branches on `result.recommendation == "NOT_VALIDATABLE"` first (guarded via
+        getattr for legacy pickles predating that field). A degenerate permutation
+        null distribution (most/all iterations filtered by the min-trades gate)
+        means the p-value is not interpretable — this must render as a neutral
+        "not validatable" state, never a red FAIL or green PASS.
+        """
+        alpha = getattr(result, "alpha", 0.05)
+        recommendation = getattr(result, "recommendation", None)
+
         stat_finite = np.isfinite(result.test_statistic)
         stat_display = f"{result.test_statistic:.4f}" if stat_finite else f"not measurable ({result.test_statistic})"
 
-        if result.is_significant:
+        if recommendation == "NOT_VALIDATABLE":
+            verdict = "NOT_VALIDATABLE"
+            verdict_label = "Not Validatable"
+            verdict_class = "neutral"
+            interpretation = (
+                "Not validatable — the permutation null distribution is degenerate "
+                "(most iterations were filtered or failed). The p-value is not interpretable."
+            )
+        elif result.is_significant:
             verdict = "PASS"
             verdict_label = "Likely Genuine Strategy"
             verdict_class = "positive"
+            p_value_display = f"{result.p_value:.4f}" if np.isfinite(result.p_value) else "N/A"
             interpretation = (
                 f"The strategy's in-sample performance (test statistic = "
                 f"{stat_display}) is statistically significant "
-                f"(p = {result.p_value:.4f} < 0.05). "
+                f"(p = {p_value_display} < {alpha:.2f}). "
                 f"This is NOT consistent with random overfitting — the strategy "
                 f"appears to have found genuine patterns in the data."
             )
@@ -167,10 +191,11 @@ class PermutationReportGenerator(BasePhaseGenerator):
             verdict = "FAIL"
             verdict_label = "Possible Overfitting"
             verdict_class = "negative"
+            p_value_display = f"{result.p_value:.4f}" if np.isfinite(result.p_value) else "N/A"
             interpretation = (
                 f"The strategy's in-sample performance (test statistic = "
                 f"{stat_display}) is NOT statistically significant "
-                f"(p = {result.p_value:.4f} >= 0.05). "
+                f"(p = {p_value_display} >= {alpha:.2f}). "
                 f"This is consistent with random overfitting — the performance "
                 f"could be explained by curve-fitting on permuted data."
             )
@@ -180,7 +205,7 @@ class PermutationReportGenerator(BasePhaseGenerator):
             "verdict_label": verdict_label,
             "verdict_class": verdict_class,
             "interpretation": interpretation,
-            "alpha": 0.05,
+            "alpha": alpha,
         }
 
     def _create_null_distribution_chart(self, result: "PermutationResults") -> str:
@@ -223,7 +248,17 @@ class PermutationReportGenerator(BasePhaseGenerator):
         # on the chart — annotate that fact instead of leaking "-inf" into the
         # serialized chart JSON/text.
         if np.isfinite(observed):
-            line_color = "#28a745" if result.is_significant else "#dc3545"
+            recommendation = getattr(result, "recommendation", None)
+            if recommendation == "NOT_VALIDATABLE":
+                # A degenerate permutation null can still have a finite observed
+                # statistic — is_significant is forced False in that case, which
+                # would otherwise paint this red (FAIL) instead of the neutral
+                # "not validatable" banner color used elsewhere in this report.
+                line_color = "#ffc107"  # amber — matches the NOT_VALIDATABLE banner
+            elif result.is_significant:
+                line_color = "#28a745"
+            else:
+                line_color = "#dc3545"
             fig.add_vline(
                 x=observed,
                 line_dash="solid",
@@ -269,8 +304,22 @@ class PermutationReportGenerator(BasePhaseGenerator):
         return self.serialize_chart(fig)
 
     def _format_confidence_interval(self, result: "PermutationResults") -> Dict[str, str]:
-        """Format confidence interval for template display."""
+        """Format confidence interval for template display.
+
+        Guards against a non-finite null-distribution CI (e.g. a degenerate
+        permutation run, NOT_VALIDATABLE) — renders "N/A" instead of leaking "nan".
+        """
         ci_lower, ci_upper = result.confidence_interval
+        both_finite = np.isfinite(ci_lower) and np.isfinite(ci_upper)
+
+        if not both_finite:
+            return {
+                "lower": "N/A",
+                "upper": "N/A",
+                "range": "N/A",
+                "width": "N/A",
+            }
+
         return {
             "lower": f"{ci_lower:.4f}",
             "upper": f"{ci_upper:.4f}",
