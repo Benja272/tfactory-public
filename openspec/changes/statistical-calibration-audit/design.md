@@ -261,12 +261,16 @@ stale. P1 is the only non-revertable-in-isolation phase once wave 3 lands.
 
 ## Open Questions
 
-- [ ] **Pooled statistic for the L4 verdict.** Recommendation: `TOTAL_RETURN`. Log returns are
-      additive, so the pooled sum across windows is exact and path-independent. ROMAD and Sharpe are
-      path-dependent, and pooling them over concatenated windows implies drawdowns and a return
-      scale that never existed operationally (windows are not contiguous in trading terms). Making
-      `TOTAL_RETURN` the pooled default changes the criterion the OOS verdict is decided on, so it
-      needs Benjamin's sign-off rather than a silent default flip.
+- [x] **Pooled statistic for the L4 verdict — DECIDED by Benjamin (2026-08-18): `TOTAL_RETURN`.**
+      Rationale: statistical purity (a sum of log returns is additive-exact with the smoothest,
+      highest-granularity permutation distribution — also mitigating the small-fold granularity
+      concern), and Benjamin explicitly values STATISTIC DIVERSITY across layers as a feature:
+      different layers judging through different lenses catch different failure modes (L2 judges
+      the optimizer's best in the optimization metric; L4 judges the operation's outcome in total
+      return). Sharpe (pooled) and profit factor are reported descriptively alongside. Note kept
+      for the record: pooled Sharpe IS order-independent (the original rejection argument was
+      imprecise); it lost on ratio-statistic granularity and series-convention coupling, not
+      path-dependence. ROMAD remains excluded (genuinely path-dependent over stitched windows).
 - [ ] **Wave-4 split (C1)** — mechanical consequence of implementation condition 1; flagged for
       awareness, not a fork.
 - [ ] 📖 The multiple-testing didactic re-review still gates P7a/P7b; it can happen during waves
