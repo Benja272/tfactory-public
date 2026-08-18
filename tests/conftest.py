@@ -17,6 +17,10 @@ def pytest_collection_modifyitems(config, items):
     """Tag collected tests so they can be selected with ``-m``."""
     for item in items:
         parts = item.path.parts
+        if "calibration" in parts:
+            # calibration_fast / calibration_deep are applied explicitly per test
+            # module (tests/calibration/*.py) — never swept into fast/slow/integration.
+            continue
         if "integration" in parts:
             item.add_marker(pytest.mark.integration)
         elif "unit" in parts:
