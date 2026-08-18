@@ -10,10 +10,25 @@ Covers:
 Strict TDD: written before the generator/template fix.
 """
 
+import re
+
 from src.core.result_types.tester_results import PermutationResults
 from src.visualization.generators.phase_generators.permutation_report_generator import (
     PermutationReportGenerator,
 )
+
+# Plotly >=6 serializes large numeric trace arrays (e.g. the null-distribution
+# histogram's 1000-point x array) as {"dtype": "f8", "bdata": "<base64>"} instead
+# of a plain JSON list. Base64 is opaque, near-random text over [A-Za-z0-9+/=] —
+# for any large enough array it will, by pure chance, sometimes contain the
+# 3-character substring "nan" with no relation to an actual NaN value. Strip
+# those binary payloads before scanning for a leaked "nan"/"NaN" so the
+# assertion checks human-visible report text/JSON, not opaque base64 bytes.
+_BDATA_FIELD = re.compile(r'"bdata":"[^"]*"')
+
+
+def _strip_chart_binary_payloads(html: str) -> str:
+    return _BDATA_FIELD.sub('"bdata":""', html)
 
 
 def _make_not_validatable_results(*, alpha: float = 0.01) -> PermutationResults:
@@ -185,7 +200,10 @@ class TestPermutationReportHtmlNotValidatable:
         path = self.generator.generate_phase_report(results, output_path, _make_strategy_info())
         html = path.read_text(encoding="utf-8")
 
-        assert "nan" not in html.lower()
+        # Strip Plotly's base64 binary array payloads first — see
+        # _strip_chart_binary_payloads for why they can coincidentally contain
+        # "nan" with no relation to an actual leaked NaN value.
+        assert "nan" not in _strip_chart_binary_payloads(html).lower()
 
     def test_html_shows_not_validatable_copy(self, tmp_path):
         results = _make_not_validatable_results()
