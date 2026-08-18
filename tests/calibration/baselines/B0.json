@@ -1,0 +1,103 @@
+{
+  "created_at": "2026-08-18T00:00:00Z",
+  "engine_contract_id": "pre_contract",
+  "gates": [
+    {
+      "alpha": 0.05,
+      "b": 99,
+      "ci_lower": 0.0042646841026343285,
+      "ci_upper": 0.11136243874677852,
+      "gate_name": "layer_2_in_sample_permutation",
+      "measured_level": 0.03333333333333333,
+      "n_attempted": 150,
+      "n_not_validatable": 0,
+      "n_reject": 5,
+      "n_sim": 150,
+      "p_value": null,
+      "seed": 20260818,
+      "tier": "b0_baseline_study",
+      "verdict": "WITHIN_CP_INTERVAL"
+    },
+    {
+      "alpha": 0.05,
+      "b": null,
+      "ci_lower": 0.09639148579844019,
+      "ci_upper": 0.3678765804922394,
+      "gate_name": "layer_3_consistency_ttest",
+      "measured_level": 0.21,
+      "n_attempted": 100,
+      "n_not_validatable": 0,
+      "n_reject": 21,
+      "n_sim": 100,
+      "p_value": null,
+      "seed": 20260819,
+      "tier": "b0_baseline_study",
+      "verdict": "MISCALIBRATED"
+    },
+    {
+      "alpha": 0.05,
+      "b": 39,
+      "ci_lower": 0.05651241650955362,
+      "ci_upper": 0.29714478707183345,
+      "gate_name": "layer_4_wf_permutation_composite",
+      "measured_level": 0.15,
+      "n_attempted": 100,
+      "n_not_validatable": 0,
+      "n_reject": 15,
+      "n_sim": 100,
+      "p_value": null,
+      "seed": 20260819,
+      "tier": "b0_baseline_study",
+      "verdict": "MISCALIBRATED"
+    }
+  ],
+  "git_sha": "6236202c746d7860d46ff67ce9cb0c32e1fb1bf5",
+  "granularity": [
+    {
+      "alpha": 0.05,
+      "b": 99,
+      "distinct_count": 99,
+      "generator_id": "N1",
+      "resolves_alpha": true,
+      "seed": 20260878,
+      "window_bars": 60
+    },
+    {
+      "alpha": 0.05,
+      "b": 99,
+      "distinct_count": 99,
+      "generator_id": "N1",
+      "resolves_alpha": true,
+      "seed": 20260908,
+      "window_bars": 90
+    },
+    {
+      "alpha": 0.05,
+      "b": 99,
+      "distinct_count": 99,
+      "generator_id": "N1",
+      "resolves_alpha": true,
+      "seed": 20260938,
+      "window_bars": 120
+    },
+    {
+      "alpha": 0.05,
+      "b": 99,
+      "distinct_count": 99,
+      "generator_id": "N1",
+      "resolves_alpha": true,
+      "seed": 20260968,
+      "window_bars": 150
+    }
+  ],
+  "unmeasured_gates": [
+    {
+      "gate_name": "layer_1_optimization",
+      "reason": "no formal PASS/FAIL gate exists on OptimizationResult today \u2014 P10 will add PSR/DSR deflation, nothing to measure yet"
+    },
+    {
+      "gate_name": "layer_5_position_sizing",
+      "reason": "PASS/FAIL is a feasibility threshold (max_dd_threshold), not a null-hypothesis test \u2014 PositionSizingLayerConfig has no alpha field, so there is no nominal level to compare a measured level against"
+    }
+  ]
+}

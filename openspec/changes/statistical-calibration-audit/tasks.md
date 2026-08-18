@@ -1,0 +1,506 @@
+# Tasks: Statistical calibration harness + repair of the audited defect registry
+
+> Scope note: the 530-word tasks budget assumes one deliverable. This change is 12 deliverables
+> (P0-P11) across 8 waves, delivered by parallel sub-agents under a hard exclusive-ownership
+> contract. The ownership manifest and the dependency notes ARE the coordination contract — dropping
+> them to hit the word budget would break implementation condition 1. Prose is kept to zero; every
+> line below is either a checkbox, a table row, or a binding constraint.
+
+## Review Workload Forecast
+
+| Field | Value |
+|-------|-------|
+| Estimated changed lines | ~4,200-5,000 authored (12 slices; ~350 median per slice) |
+| 400-line budget risk | High |
+| Chained PRs recommended | Yes |
+| Suggested split | 12 PRs, one per phase, merged in wave order 0 → 1 → 2 → 3 → 4.1 → 4.2 → 5 → 6 |
+| Delivery strategy | auto-chain (PR mechanics) + **mandatory pre-phase validation gate with ask-on-risk** (Benjamin, 2026-08-18 — see below) |
+| Chain strategy | stacked-to-main (ratified 2026-08-18, proposal decision 2) |
+
+Decision needed before apply: Yes
+Chained PRs recommended: Yes
+Chain strategy: stacked-to-main
+400-line budget risk: High
+
+**The only open delivery decision** is whether **P0** and **P4b** ship as single PRs with
+`size:exception` or split in two. Both are estimated at 550-750 authored lines; the other ten slices
+fit the 400-line budget. Recommended: `size:exception` for P0 (new-files-only, deletable rollback,
+splitting it produces a half-harness that cannot assert anything) and a 2-slice split for P4b
+(4b-i pooled verdict, 4b-ii L3 panel + gate removal) if it measures over budget at implementation
+time.
+
+### Suggested Work Units
+
+| Unit | Goal | PR | Focused test command | Runtime harness | Rollback boundary |
+|------|------|-----|----------------------|-----------------|-------------------|
+| P0 | Calibration harness + baseline B0 | PR 1 | `venv/bin/pytest tests/calibration -m calibration_fast` | `venv/bin/pytest tests/calibration/test_p0_baseline_b0.py -m calibration_deep` | New files only; delete `src/simulation/calibration/`, `tests/calibration/`, revert `pytest.ini` |
+| P1 | Execution contract (Contract A) + B1 | PR 2 | `venv/bin/pytest tests/unit/test_execution_contract.py` | `python src/scripts/strategy_validation_analysis.py --strategy movingaveragecross --symbol AAPL` | Revert-in-isolation ONLY while it is the tip (see Risk D2) |
+| P2 | Return series + resampling primitive | PR 3 | `venv/bin/pytest tests/unit/test_return_series.py tests/unit/test_resampling_primitive.py` | `venv/bin/pytest tests/calibration/test_p2_resampling_size.py -m calibration_fast` | `git revert` — primitives are additive, adopters revert with them |
+| P3 | Permutation infrastructure | PR 4 | `venv/bin/pytest tests/unit/test_autocorr_ladder.py` | `venv/bin/pytest tests/calibration/test_p3_permutation_size.py -m calibration_fast` | `git revert` — 3 simulation modules, disjoint from P6/P8 |
+| P6 | Position sizing sampling/estimators | PR 5 | `venv/bin/pytest tests/unit/test_position_sizing_sampling.py` | `venv/bin/pytest tests/calibration/test_p6_stability.py -m calibration_deep` | `git revert` — Layer 5 only |
+| P8 | Regime persistence sojourn null | PR 6 | `venv/bin/pytest tests/unit/test_sojourn_null.py` | `venv/bin/pytest tests/calibration/test_p8_sojourn_size.py -m calibration_fast` | `git revert` — `analysis/statistical_validation.py` only |
+| P4a | L4 replicate mechanics | PR 7 | `venv/bin/pytest tests/unit/test_l4_replicate_mechanics.py` | `venv/bin/pytest tests/calibration/test_p4a_replicate_mechanics.py -m calibration_fast` | `git revert` — must revert BEFORE P4b or with it |
+| P5 | Monkey test redesign | PR 8 | `venv/bin/pytest tests/unit/test_monkey_structure.py` | `venv/bin/pytest tests/calibration/test_p5_monkey_size.py -m calibration_fast` | `git revert` — monkey layer only (optional diagnostic) |
+| P7a | Shared-index null generator | PR 9 | `venv/bin/pytest tests/unit/test_shared_index_null.py` | `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -m calibration_deep` | `git revert` — blocks `portfolio-scanner-validation` if reverted |
+| P4b | L3/L4 re-posing | PR 10 | `venv/bin/pytest tests/unit/test_pooled_oos_verdict.py` | `venv/bin/pytest tests/calibration/test_p4b_pooled_level.py -m calibration_deep` | `git revert` — restores per-window gates; P4a stays valid |
+| P7b | RW/WY procedure fidelity | PR 11 | `venv/bin/pytest tests/unit/test_romano_wolf_fidelity.py` | `venv/bin/pytest tests/calibration/test_p7b_power.py -m calibration_deep` | `git revert` — consumes P7a, does not modify it |
+| P9 | L2 fidelity + M5 decomposition | PR 12 | `venv/bin/pytest tests/unit/test_l2_replicate_fidelity.py` | `venv/bin/pytest tests/calibration/test_p9_l2_size.py -m calibration_fast` | `git revert` — Layer 2 only |
+| P10 | Deflation (PSR/DSR/N_eff) | PR 13 | `venv/bin/pytest tests/unit/test_deflated_sharpe.py` | `venv/bin/pytest tests/calibration/test_p10_neff.py -m calibration_fast` | `git revert` — reporting-side only, no gate depends on it |
+| P11 | Visibility rendering | PR 14 | `venv/bin/pytest tests/unit/test_report_visibility_fields.py` | `python src/scripts/strategy_validation_analysis.py --strategy all` | `git revert` — reverts copy only; typed fields survive |
+
+(14 PRs, not 12, if P0 and P4b split. The ratified count is 12 phases; PR count follows the size
+decision above.)
+
+## Traceability legend
+
+| Tag | Capability spec | Count |
+|---|---|---|
+| `SC1..SC11` | `specs/statistical-calibration/spec.md` | 11 |
+| `EC1..EC7` | `specs/execution-contract/spec.md` | 7 |
+| `RS1..RS6` | `specs/return-series-conventions/spec.md` | 6 |
+| `DG1..DG20` | `specs/validation-decision-gates/spec.md` | 20 |
+| `VT1..VT10` | `specs/validation-transparency/spec.md` | 10 |
+| `R#n` / `M#n` | registry item in `docs/STATISTICAL_AUDIT_REVIEW.md` | 20 + 4 |
+
+Tag order within a capability follows the requirement order in that spec file. Full mapping in
+**Requirement coverage** at the bottom — all 54 requirements are covered.
+
+## Ownership manifest (the parallel-delegation contract)
+
+**Binding rule**: within a wave, no two phases touch the same path. A phase agent that needs to
+change a file outside its manifest STOPS and escalates — it does not edit it.
+
+| Wave | Phase | Exclusive source paths | Exclusive test/artifact paths |
+|---|---|---|---|
+| 0 | **P0** | `src/simulation/calibration/**` (create: `null_generators.py`, `assertions.py`, `granularity.py`, `tiers.py`, `report_types.py`, `baselines.py`, `__init__.py`), `pytest.ini` (markers), `tests/conftest.py` (marker interaction) | `tests/calibration/{__init__,conftest}.py`, `tests/calibration/test_harness_self_validation.py`, `tests/calibration/test_p0_baseline_b0.py`, `tests/calibration/baselines/B0.json` |
+| 1 | **P1** | `src/core/backtest.py`, `src/core/strategies.py`, `src/core/validation/layers/walk_forward_layer.py` (**C2: delete lines ~407-430 only**), `src/core/cache/algo_registry.py` (create), `src/core/cache/fingerprint.py`, `docs/STATISTICAL_FRAMEWORK.md`, `docs/FACTORY_RISKS.md` | `tests/unit/test_execution_contract.py`, `tests/calibration/test_p1_baseline_b1.py`, `tests/calibration/baselines/B1.json`, `test_outputs/**` (curated regeneration/retirement) |
+| 2 | **P2** | `src/simulation/resampling.py` (create), `src/core/return_series.py` (create), `src/preprocessing.py`, `src/core/tester.py`, `src/core/validation/layers/permutation_layer.py` | `tests/unit/test_return_series.py`, `tests/unit/test_resampling_primitive.py`, `tests/calibration/test_p2_resampling_size.py` |
+| 3 | **P3** | `src/simulation/bootstrap_engine.py`, `src/simulation/autocorr_detection.py`, `src/simulation/monte_carlo_engine.py` | `tests/unit/test_autocorr_ladder.py`, `tests/calibration/test_p3_permutation_size.py` |
+| 3 | **P6** | `src/core/position_sizing.py`, `src/core/validation/layers/position_sizing_layer.py`, `src/core/result_types/position_sizing_results.py` | `tests/unit/test_position_sizing_sampling.py`, `tests/calibration/test_p6_stability.py` |
+| 3 | **P8** | `src/analysis/statistical_validation.py` | `tests/unit/test_sojourn_null.py`, `tests/calibration/test_p8_sojourn_size.py` |
+| 4.1 | **P4a** | `src/core/validation/layers/wf_permutation_layer.py`, `src/core/validation/results/wf_permutation_results.py` (create) | `tests/unit/test_l4_replicate_mechanics.py`, `tests/calibration/test_p4a_replicate_mechanics.py` |
+| 4.1 | **P5** | `src/core/validation/layers/monkey_test_layer.py`, `src/core/validation/results/monkey_test_results.py` (create) | `tests/unit/test_monkey_structure.py`, `tests/calibration/test_p5_monkey_size.py` |
+| 4.1 | **P7a** | `src/simulation/hypothesis_families.py`, `src/simulation/multiple_testing.py` | `tests/unit/test_shared_index_null.py`, `tests/calibration/test_p7a_fwer_power.py` |
+| 4.2 | **P4b** | `src/core/validation/layers/wf_permutation_layer.py`, `src/core/validation/layers/walk_forward_layer.py`, `src/core/validation/results/wf_permutation_results.py`, `src/core/validation/results/walk_forward_results.py` (create) | `tests/unit/test_pooled_oos_verdict.py`, `tests/unit/test_consistency_panel.py`, `tests/calibration/test_p4b_pooled_level.py` |
+| 5 | **P7b** | `src/simulation/romano_wolf.py`, `src/simulation/westfall_young.py` | `tests/unit/test_romano_wolf_fidelity.py`, `tests/calibration/test_p7b_power.py` |
+| 5 | **P9** | `src/core/validation/layers/permutation_layer.py`, `src/core/validation/results/permutation_results.py` (create) | `tests/unit/test_l2_replicate_fidelity.py`, `tests/calibration/test_p9_l2_size.py` |
+| 5 | **P10** | `src/core/metrics.py`, `src/core/result_types/metrics_results.py`, `src/core/optimization.py`, `src/core/result_types/optimization_results.py` | `tests/unit/test_deflated_sharpe.py`, `tests/calibration/test_p10_neff.py` |
+| 6 | **P11** | `src/visualization/**`, `docs/STATISTICAL_FRAMEWORK.md`, `docs/OPEN_QUESTIONS.md`, `docs/FACTORY_RISKS.md` | `tests/unit/test_report_visibility_fields.py` |
+
+**Manifest notes**
+
+- `src/core/cache/algo_registry.py` is written ONCE (P1). Every later phase bumps its cache token by
+  **calling** `register_algo_token(...)` from a module it already owns — never by editing the
+  registry or `fingerprint.py` (D3). Two phases in wave 3 and wave 5 both invalidate cached
+  statistics; this is what keeps them collision-free.
+- Shared docs (`docs/STATISTICAL_FRAMEWORK.md`, `FACTORY_RISKS.md`, `OPEN_QUESTIONS.md`) are edited
+  only in the two single-phase waves: **P1** and **P11**. Phases in multi-phase waves record their
+  measured levels in their own calibration artifact; P11 syncs them into the docs.
+- `src/core/validation/results/` is a new package; each phase creates only its own module in it.
+  P4a creates `wf_permutation_results.py`; P4b extends the same file in a **later wave** (legal).
+- Proposal's wave table listed `wf_permutation_layer.py` and `bootstrap_engine.py` under P2's owner
+  files. **The design supersedes it** ("primitive here, adoption there"): P2 creates the primitive
+  and converts only `tester.py` + `permutation_layer.py`; P3 converts `bootstrap_engine.py`,
+  P4a/P4b convert the L4 sites, P7b converts `romano_wolf.py`. Follow the manifest above.
+
+## Cross-phase dependency notes
+
+| Phase | Consumes from earlier phases | Hard constraint |
+|---|---|---|
+| P1 | P0 harness (`BaselineArtifact`, tiers, assertions) to produce B1 | B1 config must be byte-identical to B0's except the engine contract id |
+| P2 | P1 causal engine; `Backtester.net_bar_returns()` (D2) as the `ALL_BARS` producer | `ReturnSeriesProducer.from_backtest` MUST call the D2 accessor, not recompute |
+| P3 | P2 `resampling_p_value` + `IN_MARKET_BARS`; adopts both inside its own 3 modules | Autocorr/block-length/method-selection consume `IN_MARKET_BARS` (RS6) |
+| P6 | P2 `PER_TRADE`; P0 `assert_stable_n_vs_4n` | Vince HPRs consume `PER_TRADE`, never `ALL_BARS` |
+| P8 | P0 assertions only | Independent of P2/P3 — no return-series coupling |
+| P4a | P1 causal shift (inherited via `resolve_positions`); P2 primitives | **C2: `walk_forward_layer.py` no longer contains the net-bar-return block (P1 deleted it). P4a/P4b MUST consume `Backtester.net_bar_returns()` and MUST NOT restore or assume that block.** |
+| P5 | P1 causal engine; P2 `IN_MARKET_BARS` + single scoring path | Observed and monkey statistics come from one `run_backtest` call (D4/P5 design) |
+| P7a | P0 N6 generator; P2 primitive | Blocks `portfolio-scanner-validation`; 📖 didactic gate must be closed first |
+| P4b | **P4a replicate mechanics** (`OOSWindowArtifact`, per-window seeds, boundary scoring); P0 granularity measurement (SC9); pooled statistic = `TOTAL_RETURN` (decided 2026-08-18) | Sequential after P4a by dependency, not only by file collision |
+| P7b | **P7a shared-index null + Eq-5 null statistics `(θ̂*−θ̂)/σ̂*`** | P7b consumes P7a's generator; it must not fork its own null |
+| P9 | P2 primitive; existing optimizer API | P9 MUST NOT edit `optimization.py` — P10 owns it in the same wave |
+| P10 | P2 series labels; skew/kurtosis added to `metrics.py`; grid returns matrix via D2 accessor | `N_eff` measured (D5), SR non-annualized; M3 conditional |
+| P11 | **Typed visibility fields emitted by P2-P10** on their own result objects | Renderer consumes, never derives (VT1). Requires the P11.0 coordination check first |
+
+## Pre-phase validation gate (Benjamin, 2026-08-18) — applies to EVERY phase
+
+Before ANY implementation task of a phase starts, the orchestrator presents Benjamin a **phase
+briefing** and obtains explicit approval:
+1. What the phase will do: its task list, the registry items and spec requirements it delivers.
+2. The RED assertions it will write first (what promise each one tests, against what ground truth).
+3. Its exclusive file manifest (source + tests) and what it consumes from earlier phases.
+4. **Assumptions and deviations**: anything discovered since planning that was NOT explicitly
+   agreed — surfaced here, never silently assumed.
+5. Size estimate vs the 400-line budget — **ask-on-risk happens HERE**: size exceptions, splits,
+   or any risk decision for this phase is asked at this gate (e.g., P0's `size:exception` is
+   confirmed at P0's briefing, P4b's conditional split at P4b's).
+6. Known risks specific to the phase (from the risk notes) and how the phase mitigates them.
+
+No approval → no implementation. The briefing is short (one message, not a document) — its job is
+to catch unagreed assumptions and planning errors BEFORE code, not to re-litigate the registry.
+
+## Definition of Done — applies to EVERY phase
+
+Every phase's final two tasks expand to this checklist. A phase is not mergeable without all four.
+
+1. `venv/bin/pytest -m fast -n auto` green (baseline: 171 tests, ~6s) and the phase's own unit tests green.
+2. `venv/bin/ruff check . && venv/bin/ruff format --check .` clean.
+3. **Calibration gate evidence**: the phase's before/after pair attached to the PR, "before" side =
+   **B1** or a later post-B1 measurement, **never B0** (SC10). If measured size does not move toward
+   α, the gate FAILS regardless of supporting literature (SC11).
+4. **Adversarial dual-judge review** (judgment-day style, two blind judges) passed on the PR.
+
+---
+
+## Wave 0 — P0: Calibration harness core + baseline B0
+
+Registry: methodology / global RED. Budget: ~700 lines (size:exception candidate).
+
+- [x] 0.1 RED: `tests/calibration/test_harness_self_validation.py` — Clopper-Pearson coverage against a simulated binomial with known coverage; assertion must fail while `assertions.py` is a stub. `SC11` scenario "Primitive verified before use"
+- [x] 0.2 RED: same file — N1 reproducibility (same seed ⇒ element-wise identical draw) and N6 at M=10, ρ=0.9 recovering ρ̄ within MC error with all columns sharing one row-index vector. `SC1` both scenarios
+- [x] 0.3 RED: same file — a synthetic test with true level 2α fails the size assertion AND the failure message reports measured size, its interval and `n_sim`. `SC2` scenario "Inflated test fails with a measured number"
+- [x] 0.4 RED: same file — uniformity assessed against the DISCRETE uniform on {1/100,…,1} at B=99 does not fail on discretization alone. `SC3`
+- [x] 0.5 RED: same file — an estimator defined as `max` over simulated paths is flagged n-dependent by the n-vs-4n check. `SC6` scenario "Non-convergent estimator is caught"
+- [x] 0.6 Create `src/simulation/calibration/null_generators.py`: `NullGenerator` ABC + N1 IID Gaussian, N2 Student-t(df=4), N3 GARCH(1,1)-t, N4 AR(1) small ρ, N5 stationary-block resampled mean-centered real returns, N6 equicorrelated M-panel at ρ∈{0,0.5,0.9}; `generate(n_obs, n_series, seed) -> NullSample`. `SC1` `R#5` `R#9`
+- [x] 0.7 Create `src/simulation/calibration/assertions.py`: `clopper_pearson_interval`, `assert_size_contains_alpha(..., level=0.001)`, `anderson_darling_uniformity` (discrete-uniform reference + point binomial check at α), `assert_stable_n_vs_4n`. `SC2` `SC3` `SC6`
+- [x] 0.8 Create `src/simulation/calibration/tiers.py`: `CalibrationTier` enum + frozen configs — `calibration_fast` (B=99, n_sim≈200, <60s CI, detects ~2×), `calibration_deep` (B=999, n_sim≥1420, detects ~1.3×). Reject B=1000; require α(B+1) integer. `SC4` `SC5`
+- [x] 0.9 Create `src/simulation/calibration/granularity.py`: count distinct criterion values across B replicates at 60-150-bar windows; `GranularityResult` carries the count and whether it resolves α. `SC9` `R#2` `R#17`
+- [x] 0.10 Create `src/simulation/calibration/report_types.py`: frozen dataclasses `SizeStudyResult`, `PowerStudyResult`, `UniformityResult`, `GranularityResult`, `StabilityResult`, `CalibrationReport`; each carries method, generator id, seed, n_sim, B, α, measured size, CP interval, MC standard error, uniformity statistic, verdict, and an **asserted-vs-characterized** flag. No dicts, no `typing.Any`. `SC7` `SC8`
+- [x] 0.11 Implement the honest-null rule in `report_types`/`assertions`: size assertions are raised ONLY for N1/N2/N6; N3/N4/N5 produce a characterized distortion (direction + magnitude) that is neither pass nor failure. `SC8`
+- [x] 0.12 Create `src/simulation/calibration/baselines.py`: `BaselineArtifact` (per gate: verdict, p-value, measured level, seed, tier, git SHA, engine contract id `pre_contract`/`contract_a_v1`), JSON save/load, `compare_baselines(B0, B1) -> BaselineDelta`. `SC10`
+- [x] 0.13 Register `calibration_fast` / `calibration_deep` markers in `pytest.ini` (deselect `calibration_deep` by default) and reconcile with the auto-categorization in `tests/conftest.py` so calibration tests are not silently swept into the `fast` set. `SC5`
+- [x] 0.14 **Global RED / baseline B0**: `tests/calibration/test_p0_baseline_b0.py` measures the empirical level of EVERY existing gate on the as-shipped engine and persists `tests/calibration/baselines/B0.json` with `engine_contract_id = pre_contract`. At least one gate's CP interval must EXCLUDE α — that failure is the change's premise. `SC10` `SC11` `R#10` — **PREMISE CONFIRMED (extended 2026-08-18 per Benjamin's decision).** Measured end-to-end: Layer 2 (in-sample permutation, n_sim=150, B=99) level=0.0333 (5/150), CP[0.999]=(0.0043, 0.1114) — CONTAINS α=0.05, WITHIN_CP_INTERVAL. Layer 3 (walk-forward consistency ttest, n_sim=100) level=0.19 (19/100), CP[0.999]=(0.0826, 0.3448) — **EXCLUDES α=0.05, MISCALIBRATED** (≈3.8× nominal). Layer 4 (wf_permutation composite `significance_rate>0.5 AND mean_p<α` gate, n_sim=100, B=39) level=0.19 (19/100), CP[0.999]=(0.0826, 0.3448) — **EXCLUDES α=0.05, MISCALIBRATED** (≈3.8× nominal), confirming registry item 10's lookahead defect most directly implicates exactly the gate that shows it. Layer 1 and Layer 5 recorded as explicit `UnmeasuredGateNote` entries in B0.json (not silent): L1 has no formal PASS/FAIL gate today; L5's PASS/FAIL is a feasibility threshold with no nominal α, so the CP-vs-α framework does not apply. The walk-forward-config fix that unblocked L3/L4 measurement: `n_obs=900`, `insample_ratio=oos_start_ratio=0.40` (OOS segment 540 bars) instead of the original `n_obs=500`/`0.60` (OOS segment 200 bars, 10 bars short of the 210-bar minimum for even one fold) — yields 5 valid walk-forward folds with the project's default `train_size=150`/`step_size=80`/`min_oos_size=60`.
+- [x] 0.15 **Null-granularity measurement** (item 2 open sub-question): record distinct criterion values in B replicates at 60, 90, 120 and 150-bar windows; persist into B0. This is P4b's gate input and D4's escalation trigger for P5. `SC9` `R#2` — measured via single-strategy `total_return` criterion at all 4 window sizes: 99/99 distinct values, `resolves_alpha=True` at every window size.
+- [x] 0.16 Phase gate: attach B0 + the granularity measurement as the change's "before" record; confirm `calibration_fast` wall-clock < 60s. DoD 1-3 — `calibration_fast` wall-clock measured at 1.72s.
+- [x] 0.17 Adversarial dual-judge review of PR 1. DoD 4 — run 2026-08-18 on the pre-PR candidate: two blind judges, both APPROVE_WITH_FIXES round 1 (zero blockers; statistical core verified twice; L3/L4-aliasing suspicion refuted empirically), round-1 fixes + round-2 metadata corrections applied and re-verified CLEARED by both judges.
+
+---
+
+## Wave 1 — P1: Execution contract (Contract A) + baseline B1
+
+Registry item 10 (CRITICAL) + C2. Budget: ~300 lines + regeneration.
+
+- [ ] 1.0 **START GATE — curated keep/retire inventory**: enumerate every artifact under `test_outputs/**` and `strategies/*/reports/**`, classify each as KEEP (canonical showcase, regenerate on the causal engine) or RETIRE (obsolete/temporary validation artifact, delete), and submit the inventory to Benjamin for approval. **No regeneration or deletion happens before approval.** `EC5` scenario "Inventory precedes regeneration"
+- [ ] 1.1 RED: `tests/unit/test_execution_contract.py` — synthetic series with a single +9.53% log jump at bar 5 and an entry signal ON bar 5 asserts `total_return == 0.0` through the public `run_backtest` API, for **both** `signals_are_events=True` and `signals_are_events=False`. Today yields `0.09531`. `EC3` scenario "Jump bar is not credited"
+- [ ] 1.2 RED: same file — same series with the jump at bar 6 and the entry signal at bar 5 asserts the jump IS credited (the guard suppresses lookahead, not P&L). `EC3` scenario "Next-bar move is credited"
+- [ ] 1.3 RED: same file — the shift is applied exactly once: a double-shift regression asserts the position held during bar `t` was decided with information up to `t-1`. `EC2` scenario "Shift is applied once"
+- [ ] 1.4 RED: same file — a cached result produced under the pre-contract token MISSES after the bump. `EC4`
+- [ ] 1.5 Implement D1 in `src/core/backtest.py` `_matrix_backtest_core` (~`backtest.py:181`): shift positions immediately after the optional `events_to_positions` call and **before** the transition/cost computation, so costs are charged on the bar the position actually changes and both `signals_are_events` paths are covered. `EC2` `R#10`
+- [ ] 1.6 Implement D2 in `src/core/backtest.py`: public `Backtester.net_bar_returns(strategy_idx) -> np.ndarray` reading `_matrix_cache` (T×N matrix at `backtest.py:200`). This is the future `ALL_BARS` producer. `EC2` `R#20`
+- [ ] 1.7 **C2**: delete the hand-rolled `pos_arr * lr_arr - _cost_arr` block in `src/core/validation/layers/walk_forward_layer.py` (~lines 407-430, audit anchor `walk_forward_layer.py:429`) and call `Backtester.net_bar_returns()` instead. Nothing else in that file changes in P1. `EC2` `R#10` `R#20`
+- [ ] 1.8 Document Contract A on the `Strategy` interface in `src/core/strategies.py` (~`strategies.py:300`): a signal for bar `t` may read up to and including `t`, executes from `t+1`; strategies MUST NOT shift their own signals. `EC1`
+- [ ] 1.9 Document the real scope of `enable_causality_check` in `src/core/strategies.py` / `walk_forward_layer.py` docstrings: state explicitly that it does NOT detect the Contract A/B mismatch, and name `tests/unit/test_execution_contract.py` as the guard that does. `EC6`
+- [ ] 1.10 Create `src/core/cache/algo_registry.py` with `register_algo_token(name: str, version: str)` and a frozen accessor for the registered token set; modify `src/core/cache/fingerprint.py` to hash that set into `config_hash`. A missing registration can only cause an extra MISS, never a stale HIT (D3). `EC4`
+- [ ] 1.11 Register the P1 token (`execution_contract=contract_a_v1`) from `backtest.py`. `EC4`
+- [ ] 1.12 Verify no strategy in `strategies/` or `src/core/strategies.py` applies its own shift; remove any found. `EC2` scenario "No per-strategy shifting"
+- [ ] 1.13 **Baseline B1**: `tests/calibration/test_p1_baseline_b1.py` re-runs the B0 study on the causal engine with an otherwise identical config; persist `tests/calibration/baselines/B1.json` with `engine_contract_id = contract_a_v1`; emit `compare_baselines(B0, B1)` as the isolated, attributable cost of the lookahead. `SC10` both scenarios
+- [ ] 1.14 Execute the approved inventory: regenerate every KEEP artifact on the causal engine; DELETE every RETIRE artifact. No stale artifact survives. `EC5` scenario "No stale artifact survives"
+- [ ] 1.15 Record the reproducibility break in `docs/FACTORY_RISKS.md` (R4) and `docs/STATISTICAL_FRAMEWORK.md`: prior conclusions resting on magnitudes must be re-evaluated; momentum strategies are expected to show LOWER metrics. `EC7`
+- [ ] 1.16 Phase gate: attach the B0→B1 delta as P1's calibration evidence; confirm B1 is registered as the reference "before" for all later phases. DoD 1-3
+- [ ] 1.17 Adversarial dual-judge review of PR 2. DoD 4
+
+---
+
+## Wave 2 — P2: Return-series conventions + resampling primitive
+
+Registry items 20, 1, 16. Budget: ~380 lines.
+
+- [ ] 2.1 RED: `tests/unit/test_resampling_primitive.py` — with m valid resamples and none more extreme, `p == 1/(m+1)`, never `0.0`. `DG1` scenario "Floor is respected"
+- [ ] 2.2 RED: same file — 15 valid of 30 attempted replicates ⇒ smallest attainable p is `0.0625`, which cannot clear α=0.05; and >50% attempted failures ⇒ `NOT_VALIDATABLE` with attempted/valid counts reported. `DG2` both scenarios `R#16`
+- [ ] 2.3 RED: `tests/unit/test_return_series.py` — one backtest of 10 bars, 5 in market, 2 trades yields lengths 10 / 5 / 2 for `ALL_BARS` / `IN_MARKET_BARS` / `PER_TRADE`. `RS1`
+- [ ] 2.4 RED: same file — a return history padded with out-of-market zeros produces UNCHANGED block length and `recommend_method` selection, because selection consumes `IN_MARKET_BARS` (today: ACF(1) −0.016→+0.031, block 2→7, 'simple'→'block'). `RS6`
+- [ ] 2.5 RED: same file — time-under-water counts flat bars (`ALL_BARS`); a Layer 5 input series is `PER_TRADE`. `RS4` both scenarios
+- [ ] 2.6 RED: `tests/calibration/test_p2_resampling_size.py` — under N1 and N2, p-values are Anderson-Darling uniform and empirical size ⊂ CP interval. `DG1` `SC3`
+- [ ] 2.7 Create `src/simulation/resampling.py`: `Alternative` enum (GREATER/LESS/TWO_SIDED), frozen `ResamplingPValue(p_value, n_better, n_valid, n_attempted, p_min, alternative)`, and `resampling_p_value(...)` implementing `(n_better+1)/(n_valid+1)`. Non-finite entries in `null_stats` are FAILED replicates: excluded, denominator reduced, never replaced by `0.0`. `DG1` `DG2` `R#1` `R#16`
+- [ ] 2.8 Create `src/core/return_series.py`: `ReturnSeriesKind` enum, frozen `ReturnSeries(kind, values, index, time_in_market)`, and `ReturnSeriesProducer.from_backtest(backtester, strategy_idx, kind)` as the SINGLE producer — `ALL_BARS` delegates to `Backtester.net_bar_returns()` (D2). `RS1` `RS2` `R#20`
+- [ ] 2.9 Convert the p-value call sites P2 owns to the primitive: `src/core/tester.py:417` and `src/core/validation/layers/permutation_layer.py:205` (also `:138`, `:170`, `:204`). Remove the inline `b/m` formulas. `DG1`
+- [ ] 2.10 Adopt the producer in `src/preprocessing.py` (`:132`, `:150`, `:179`) and remove ad-hoc series construction; wire the default assignment by family — equity/drawdown/time-under-water → `ALL_BARS`; mean tests, autocorrelation, resampling and method selection → `IN_MARKET_BARS`; win rate, expectancy, Vince HPRs → `PER_TRADE`. `RS4` `RS6`
+- [ ] 2.11 Add the typed `series_kind: ReturnSeriesKind` declaration to the result objects of every test/metric P2 touches, inspectable from the result object; add the scale-sensitive label field so a Sharpe can render as "in-market Sharpe" (P11 renders it). `RS3` `RS5` `VT1`
+- [ ] 2.12 Register the P2 token (`resampling_pvalue`, `return_series`) from `resampling.py` / `return_series.py`. `EC4`
+- [ ] 2.13 Phase gate: uniformity + size under N1/N2 vs B1; demonstrate `p_min = 1/(n_valid+1)` rising as replicates fail. DoD 1-3
+- [ ] 2.14 Adversarial dual-judge review of PR 3. DoD 4
+
+---
+
+## Waves 2-3 side task — 📖 Didactic multiple-testing walkthrough
+
+Runs in parallel with waves 2-3; blocks P7a's start, stalls nothing else.
+
+- [ ] D.1 Schedule and hold the in-depth multiple-testing walkthrough with Benjamin covering registry items 5, 6, 7 and 15.1-15.4 (shared-index nulls, studentization, maxT vs copula, power vs size). Record the confirmed decisions in the change folder before P7a begins. (Proposal: open didactic gate)
+
+---
+
+## Wave 3 — P3: Permutation infrastructure
+
+Registry items 8, 13, 18. Budget: ~350 lines. Parallel with P6 and P8.
+
+- [ ] 3.1 RED: `tests/unit/test_autocorr_ladder.py` — ladder tier 1: a clean series proceeds AND the Ljung-Box result is recorded on the layer result as positive evidence. `DG8` scenario "Clean series proceeds with evidence"
+- [ ] 3.2 RED: same file — tier 2: a significantly autocorrelated series escalates to `preserve_trend` block permutation with a Politis-White length plus an attached warning. `DG8` scenario "Serial correlation escalates"
+- [ ] 3.3 RED: same file — tier 3: significant autocorrelation on a series too short for usable blocks ⇒ `NOT_VALIDATABLE`, no p-value reported. `DG8` scenario "Short series cannot be blocked"
+- [ ] 3.4 RED: same file — the gap ordering and the intrabar ordering of a permuted OHLC batch are drawn from independent passes; close-only strategies still see a valid single-price permutation null. `DG10` both scenarios `R#18`
+- [ ] 3.5 RED: same file — at n=2000 the stationary bootstrap block length comes from the Politis-White provider, not from `max(3, 0.1n)` (`bootstrap_engine.py:172`). `DG9`
+- [ ] 3.6 RED: `tests/calibration/test_p3_permutation_size.py` — empirical size under N3/N4 before and after; under N3 the result is CHARACTERIZED, not asserted (honest-null rule). `SC8` `DG8`
+- [ ] 3.7 Implement `AutocorrelationGate.evaluate(series: ReturnSeries) -> AutocorrLadderDecision` in `src/simulation/autocorr_detection.py`, consuming `IN_MARKET_BARS`; define and document the tier-2/tier-3 applicability criterion (minimum usable block count for a given series length) that the spec deferred to design. `DG8` `RS6`
+- [ ] 3.8 Make `autocorr_detection.py` the single block-length provider and wire the stationary path in `bootstrap_engine.py:172` to it; **verify** the Patton, Politis & White (2009) correction is present at `autocorr_detection.py:513` and fix it if it is not. `DG9` `R#8`
+- [ ] 3.9 Adopt `resampling_p_value` in `src/simulation/bootstrap_engine.py:592` (and `:392`), removing the inline formula. `DG1`
+- [ ] 3.10 Add an independent Fisher-Yates pass for gaps in `monte_carlo_engine._apply_permutation_batch` (`monte_carlo_engine.py:265`), separate from the intrabar draw. `DG10` `R#18`
+- [ ] 3.11 Populate `MonteCarloResult.autocorrelation` (`monte_carlo_engine.py:101`) with the ladder decision as a typed field. `DG8` `VT1`
+- [ ] 3.12 Register the P3 token (`autocorr_ladder`, `block_length_provider`, `gap_permutation`). `EC4`
+- [ ] 3.13 Phase gate: size under N3/N4 before/after vs B1; the ladder exercised at all three tiers. DoD 1-3
+- [ ] 3.14 Adversarial dual-judge review of PR 4. DoD 4
+
+---
+
+## Wave 3 — P6: Position sizing sampling and estimators
+
+Registry item 4 (a/b/c). Budget: ~250 lines. Parallel with P3 and P8.
+
+- [ ] 6.1 RED: `tests/unit/test_position_sizing_sampling.py` — sequences sampled WITH replacement generate paths that repeat the same losing outcome and terminal equity varies across paths (today: permutation without replacement, `position_sizing.py:408`/`:427`). `DG12` scenario "Repeated losses are reachable"
+- [ ] 6.2 RED: `tests/calibration/test_p6_stability.py` — every reported Layer 5 number is stable within MC error between n and 4n simulations; the current `max(paths)` estimator (`position_sizing.py:445`) FAILS this before the fix. `DG12` scenario "Stability under 4n" `SC6`
+- [ ] 6.3 RED: `tests/unit/test_position_sizing_sampling.py` — Layer 5 consumes `PER_TRADE` (Vince HPRs), asserted from the typed declaration on the result object. `RS4` `RS3`
+- [ ] 6.4 Implement with-replacement `n^q` sampling in `src/core/position_sizing.py` per Vince eq. 5.04/5.05. `DG12` `R#4a`
+- [ ] 6.5 Replace `max(paths)` with the `p99` quantile of the per-path max-drawdown distribution and report the quantile level explicitly. `DG12` `R#4b`
+- [ ] 6.6 Size `n_sims` per target estimator: proportion formula for `ruin_risk`, quantile-precision criterion for CAR; record the chosen `n_sims` and its rationale as typed fields. `DG12` `R#4c` `VT1`
+- [ ] 6.7 Wire `src/core/validation/layers/position_sizing_layer.py` to obtain `PER_TRADE` from the P2 producer instead of building its own series. `RS2` `RS4`
+- [ ] 6.8 Register the P6 token (`position_sizing_sampling`). `EC4`
+- [ ] 6.9 Phase gate: n-vs-4n stability report vs B1 — nothing reported moves materially. DoD 1-3
+- [ ] 6.10 Adversarial dual-judge review of PR 5. DoD 4
+
+---
+
+## Wave 3 — P8: Regime persistence sojourn null
+
+Registry item 14. Budget: ~200 lines. Parallel with P3 and P6.
+
+- [ ] 8.1 RED: `tests/unit/test_sojourn_null.py` — an observed regime duration longer than any historical duration returns a finite, graded probability, not the mechanical `p = 0.0` the bootstrap-of-max produces today (`statistical_validation.py:185`). `DG13` scenario "Unprecedented duration is graded, not zeroed"
+- [ ] 8.2 RED: same file — the persistence result reports BOTH the single-regime survival and the max-of-n probability. `DG13` scenario "Selection context accompanies the number"
+- [ ] 8.3 RED: `tests/calibration/test_p8_sojourn_size.py` — empirical size of the max-of-n test on a simulated geometric chain with KNOWN `p_ii` ⊂ CP interval. `SC2` `DG13`
+- [ ] 8.4 Implement closed-form `geometric_survival(d, p_ii) = p_ii ** (d - 1)` and `max_of_n_survival(d, p_ii, n) = 1 - (1 - S(d)) ** n` in `src/analysis/statistical_validation.py`. `DG13` `R#14`
+- [ ] 8.5 Source `p_ii` from the HMM transition-matrix diagonal (D7); record `PIISource` as a typed field, with MLE-from-observed-durations allowed only as an explicitly recorded, anti-conservative fallback. `DG13` `VT1`
+- [ ] 8.6 Delete the bootstrap-of-max path and `PersistenceTestResult.bootstrap_distribution`; the missing `+1` at `statistical_validation.py:188` disappears with it. Keep the descriptive percentile rank; add `SojournNullResult`. `DG13` `R#14`
+- [ ] 8.7 Register the P8 token (`sojourn_null`). `EC4`
+- [ ] 8.8 Phase gate: closed-form survival vs simulated geometric chain, before/after vs B1. DoD 1-3
+- [ ] 8.9 Adversarial dual-judge review of PR 6. DoD 4
+
+---
+
+## Wave 4.1 — P4a: Layer 4 replicate mechanics
+
+Registry items 11, 17, 19. Budget: ~320 lines. Parallel with P5 and P7a. **C1 split.**
+
+- [ ] 4a.1 RED: `tests/unit/test_l4_replicate_mechanics.py` — with a 60-bar OOS window and a 20-bar indicator lookback, a null replicate trades the SAME 60 bars as the observed run, with no NaN-dead prefix. `DG4` scenario "Warm-up symmetry" `R#11`
+- [ ] 4a.2 RED: same file — no warm-up bar contributes to the score and no warm-up bar is permuted. `DG4` scenario "Warm-up is context, not evidence"
+- [ ] 4a.3 RED: same file — for replicate `b` and two equal-length windows, the permutation index arrays DIFFER (today `wf_permutation_layer.py:188` makes them identical); and the same `(random_state, period_idx, perm_idx)` reproduces the array exactly. `DG6` both scenarios `R#17`
+- [ ] 4a.4 RED: same file — across 10 folds of 60 OOS bars, the training→OOS transition change is scored in EVERY fold on both the observed and null sides (basis at the last TRAINING bar, not the first OOS bar — `wf_permutation_layer.py:172`). `DG5` `R#19`
+- [ ] 4a.5 Create `src/core/validation/results/wf_permutation_results.py` with frozen `OOSWindowArtifact(period, train_start, train_end, oos_start, oos_end, warmup_bars, best_params, allow_long, allow_short, observed_bar_returns)` — `observed_bar_returns` is `ALL_BARS` and includes the boundary bar. `DG5` `RS1`
+- [ ] 4a.6 Implement per-window independent seeding `derive(random_state, period_idx, perm_idx)` in `src/core/validation/layers/wf_permutation_layer.py`; delete the dead per-period seeding that is later overwritten (`:188`). `DG6` `R#17`
+- [ ] 4a.7 Move the permutation basis to the last training bar and permute `[oos_start-1, oos_end)` with the window's parameters fixed and no re-optimization (`:172`). `DG5` `R#19`
+- [ ] 4a.8 Prepend REAL, unpermuted, unscored warm-up bars to each replicate as indicator context; score `[oos_start, oos_end)` including the boundary, symmetrically with the observed run. Position continuity across folds comes from the warm-up slice, not a separate inheritance mechanism. `DG4` `R#11`
+- [ ] 4a.9 Adopt `resampling_p_value` at the L4 sites P4a owns (`wf_permutation_layer.py:242`, `:264`) — inline formulas removed. `DG1` `DG2`
+- [ ] 4a.10 **C2 compliance check**: consume `Backtester.net_bar_returns()` for OOS bar returns. Do NOT reference or restore the block P1 deleted from `walk_forward_layer.py`. (Cross-phase note)
+- [ ] 4a.11 Register the P4a token (`l4_replicate_mechanics`). `EC4`
+- [ ] 4a.12 Phase gate: null replicate bar counts, distinct per-window index arrays, boundary scored on both sides — before/after vs B1. DoD 1-3
+- [ ] 4a.13 Adversarial dual-judge review of PR 7. DoD 4
+
+---
+
+## Wave 4.1 — P5: Monkey test redesign
+
+Registry item 12 (measured 2.89× scale mismatch). Budget: ~300 lines. Parallel with P4a and P7a.
+
+- [ ] 5.1 RED: `tests/unit/test_monkey_structure.py` — an observed run with 12 trades, a given duration profile and 40% time in market produces monkeys with 12 trades, the SAME duration multiset, the same long/short mix and 40% time in market. `DG11` scenario "Structure is matched"
+- [ ] 5.2 RED: same file — observed and monkey statistics were produced by the SAME scoring function on the same declared return series (today: `monkey_test_layer.py:157`/`:159` vs `:479` use different return definitions). `DG11` scenario "One scoring path" `R#12`
+- [ ] 5.3 RED: `tests/calibration/test_p5_monkey_size.py` — empirical size of the monkey test under N1 ⊂ CP interval; measured rotation granularity recorded, and the escalation to block re-placement triggers when distinct rotations < required B (D4). `SC2` `SC9`
+- [ ] 5.4 Extract `PositionBlock(direction, start, duration)` from the REAL position series in `src/core/validation/layers/monkey_test_layer.py`; randomize PLACEMENT only. `DG11` `R#12`
+- [ ] 5.5 Implement D4 placement: random circular rotation by default (exact under circular exchangeability, preserves n_trades, durations, long/short mix, time-in-market and inter-trade spacing); escalate to block re-placement when distinct rotations < required B; `NOT_VALIDATABLE` when neither supports the requested level. `DG11`
+- [ ] 5.6 Build the B monkeys as COLUMNS of one DataFrame and score them with a SINGLE `run_backtest` call plus `extract_trades(range(B))`, with the same costs, alignment and return definition as the observed statistic. Delete the separate monkey scoring path. `DG11` `R#12`
+- [ ] 5.7 Adopt `resampling_p_value` at `monkey_test_layer.py:279` and consume `IN_MARKET_BARS` from the P2 producer; create `src/core/validation/results/monkey_test_results.py` carrying `series_kind`, the placement algorithm used, the granularity result and the compound-null declaration string (P11 renders it). `DG1` `RS3` `VT1` `VT3`
+- [ ] 5.8 Register the P5 token (`monkey_placement`). `EC4`
+- [ ] 5.9 Phase gate: one scoring path proven by provenance; structure-match assertions green; before/after vs B1. DoD 1-3
+- [ ] 5.10 Adversarial dual-judge review of PR 8. DoD 4
+
+---
+
+## Wave 4.1 — P7a: Shared-index null generator
+
+Registry items 5, 15.1. Budget: ~280 lines. Parallel with P4a and P5. **Blocked on task D.1.**
+
+- [ ] 7a.1 RED: `tests/unit/test_shared_index_null.py` — for M correlated strategies, each of the three variants (permute, residual bootstrap, block bootstrap) produces a null panel whose columns share ONE resampled row-index vector. `DG14` scenario "Cross-strategy dependence survives" `R#5`
+- [ ] 7a.2 RED: same file — the same strategies analyzed below and above the former 5000-element threshold (`multiple_testing.py:146`) produce statistically indistinguishable results from ONE code path; identical results at 4 and 400 strategies. `DG14` scenario "Same analysis, any problem size" `R#15.1`
+- [ ] 7a.3 RED: `tests/calibration/test_p7a_fwer_power.py` — under N6 at ρ ∈ {0, 0.5, 0.9}: empirical FWER ≤ α AND power strictly exceeds Bonferroni at ρ ≥ 0.5. `DG14` scenario "Power recovered under correlation" `SC1`
+- [ ] 7a.4 Draw row indices ONCE per replicate and apply them to every column, in all three generators in `src/simulation/hypothesis_families.py`. `DG14` `R#5`
+- [ ] 7a.5 Implement D6 in `src/simulation/multiple_testing.py`: chunked-vectorized generation (~256 replicates per chunk), one code path for all problem sizes; DELETE the `n_strategies × n_bootstrap > 5000` branch at `:146`. Memory stays bounded and the per-replicate scipy loop disappears. `DG14` `R#15.1`
+- [ ] 7a.6 Produce the Eq-5 null statistics `(θ̂* − θ̂)/σ̂*` here as a typed output so P7b consumes them without forking its own null. (Cross-phase contract for P7b)
+- [ ] 7a.7 Register the P7a token (`shared_index_null`). `EC4`
+- [ ] 7a.8 Phase gate: N6 FWER/power table before/after vs B1; dual path confirmed gone. DoD 1-3
+- [ ] 7a.9 Adversarial dual-judge review of PR 9. DoD 4
+
+---
+
+## Wave 4.2 — P4b: Layer 3/4 re-posing
+
+Registry items 2, 3. Budget: ~450 lines (split candidate). **Sequential after P4a.**
+
+- [ ] 4b.1 RED: `tests/unit/test_pooled_oos_verdict.py` — a walk-forward run with K windows emits EXACTLY ONE p-value and one verdict for the pooled OOS stream, and NO per-window gate is evaluated. `DG3` scenario "One verdict, measured level" `R#2`
+- [ ] 4b.2 RED: same file — the pooled statistic is `TOTAL_RETURN` (decided 2026-08-18); pooled Sharpe and profit factor are present as DESCRIPTIVE fields that drive no verdict. `DG3`
+- [ ] 4b.3 RED: `tests/unit/test_consistency_panel.py` — the Layer 3 result carries NO PASS/FAIL verdict and contributes no gate to the overall outcome; `ttest_1samp` and `levene` are gone as gates (`walk_forward_layer.py:503`). `DG7` scenario "No formal verdict from Layer 3" `R#3`
+- [ ] 4b.4 RED: same file — the validation summary reports "4 formal gates + 1 descriptive consistency panel". `DG7` scenario "Summary wording" `VT7`
+- [ ] 4b.5 RED: `tests/calibration/test_p4b_pooled_level.py` — the pooled verdict's empirical size under N1 ⊂ CP interval at the DEEP tier; measured granularity recorded at 60-150-bar windows; insufficient granularity degrades the verdict to `NOT_VALIDATABLE` instead of reporting a p-value. `DG3` scenario "Level is measured, not assumed" `SC9`
+- [ ] 4b.6 Implement the pooled path in `src/core/validation/layers/wf_permutation_layer.py`: for each replicate, permute each window (P4a mechanics), concatenate windows in period order into `T_pool*_b`, compute `T_pool_obs` from the observed artifacts, and derive ONE p-value via `resampling_p_value(..., GREATER)`. `DG3` `R#2`
+- [ ] 4b.7 Add frozen `PooledOOSVerdict(observed_statistic, p_value, p_min, n_valid_replicates, n_attempted_replicates, alpha, verdict, series_kind, granularity, autocorr_decision, composite_null_declaration)` to `src/core/validation/results/wf_permutation_results.py`. `DG3` `VT1` `VT3`
+- [ ] 4b.8 DELETE from `wf_permutation_layer.py`: per-window p-values, the `significance_rate > 0.5 AND mean_p < alpha` composite gate, p-value combination functions, and the now-dead FDR-BH `multipletests` branch. `DG3` `R#2` `R#3`
+- [ ] 4b.9 Replace the L3 gates in `src/core/validation/layers/walk_forward_layer.py` with `ConsistencyPanel` — fraction of positive windows, worst window, dispersion, sign test — every indicator flagged informational, no PASS/FAIL badge; define the panel's exact indicator set and thresholds (the spec deferred this to design). Create `src/core/validation/results/walk_forward_results.py`. `DG7` `R#3`
+- [ ] 4b.10 Emit the typed narrow-null scope field on the L4 result ("these parameters, chosen this way, have no edge"; Layer 2 covers optimizer bias) and the compound-null declaration string, for P11 to render. `VT4` `VT3` `VT1`
+- [ ] 4b.11 **C2 compliance**: `walk_forward_layer.py` edits are confined to the gate removal and the panel. Do NOT reintroduce the net-bar-return block P1 deleted. (Cross-phase note)
+- [ ] 4b.12 Register the P4b token (`pooled_oos_verdict`, `l3_panel`). `EC4`
+- [ ] 4b.13 Phase gate: pooled verdict empirical level + granularity measurement, before/after vs B1. DoD 1-3
+- [ ] 4b.14 Adversarial dual-judge review of PR 10. DoD 4
+
+---
+
+## Wave 5 — P7b: Romano-Wolf / Westfall-Young fidelity
+
+Registry items 6, 7, 15.2-15.4. Budget: ~330 lines. Parallel with P9 and P10.
+
+- [ ] 7b.1 RED: `tests/unit/test_romano_wolf_fidelity.py` — adjusted p-values from an S-hypothesis step-down are non-decreasing in step order (`romano_wolf.py:415`). `DG15` scenario "Adjusted p-values are monotone" `R#15.3`
+- [ ] 7b.2 RED: same file — a step-down that terminates early leaves untested hypotheses' `critical_values` as explicit `NaN`, never a silent `0.0` (`romano_wolf.py:456`). `DG15` scenario "No silent zeros" `R#15.4`
+- [ ] 7b.3 RED: same file — the Westfall-Young null comes from resampled data with shared row indices; NO correlation value is assumed anywhere (`westfall_young.py` copula + `_rank_correlation_estimate` gone). `DG16` `R#7`
+- [ ] 7b.4 RED: `tests/calibration/test_p7b_power.py` — `_estimate_power` reports the rejection rate under INJECTED alternatives of known effect size, reported separately from size; power > size. `DG15` scenario "Power means power" `R#6`
+- [ ] 7b.5 Studentize in `src/simulation/romano_wolf.py`: `t_s = θ̂_s / σ̂_s` with null statistics centered on the ORIGINAL estimate (Clarke-Romano-Wolf Eq. 4-5), consuming P7a's Eq-5 null (`romano_wolf.py:128`, `:144`). `DG15` `R#6`
+- [ ] 7b.6 Compute adjusted p-values as `(#{max*} + 1)/(B+1)` via `resampling_p_value`, then enforce monotonicity with `cummax` (Algorithm 4.2). `DG15` `DG1` `R#15.3`
+- [ ] 7b.7 Pre-fill `critical_values` with `np.nan` and write entries only when actually computed. `DG15` `R#15.4`
+- [ ] 7b.8 Replace the Gaussian copula in `src/simulation/westfall_young.py` with true maxT over the P7a shared-index null; delete `_rank_correlation_estimate`. `DG16` `R#7`
+- [ ] 7b.9 Implement D8: `power_estimate` becomes `Optional[float] = None` in the library; power is produced by the calibration study against injected alternatives (Clarke-Romano-Wolf §4.1), not from null draws. `DG15` `R#6`
+- [ ] 7b.10 Register the P7b token (`rw_studentized`, `wy_maxt`). `EC4`
+- [ ] 7b.11 Phase gate: FWER + power vs injected alternatives, monotonicity and NaN-completeness, before/after vs B1. Note that `tests/unit/test_romano_wolf_fwer_control.py` (n_sim=100, tol α+0.05) is superseded by this study. DoD 1-3
+- [ ] 7b.12 Adversarial dual-judge review of PR 11. DoD 4
+
+---
+
+## Wave 5 — P9: Layer 2 fidelity + M5 decomposition
+
+Registry: item 2 reporting requirement + M5. Budget: ~280 lines. Parallel with P7b and P10.
+
+- [ ] 9.1 RED: `tests/unit/test_l2_replicate_fidelity.py` — an original run optimized with the hybrid Bayesian optimizer at a given budget produces null replicates that use the SAME optimizer and the SAME budget; a replicate substituting a cheaper search FAILS. `DG17` scenario "Bayesian search is mirrored"
+- [ ] 9.2 RED: same file — the L2 result carries drift, optimization-bias and skill components that SUM to the total. `DG18` scenario "Decomposition is reported"
+- [ ] 9.3 RED: `tests/calibration/test_p9_l2_size.py` — L2 empirical size under N1 ⊂ CP interval with the mirrored search procedure. `SC2`
+- [ ] 9.4 Make replicates in `src/core/validation/layers/permutation_layer.py` run the original search procedure and budget (grid, Bayesian, hybrid), reading the configuration from the original run rather than hardcoding a grid search. **Do NOT edit `optimization.py` — P10 owns it this wave.** `DG17`
+- [ ] 9.5 Implement the M5 decomposition `total = trend + training_bias + skill` in `src/core/validation/results/permutation_results.py`, with `trend` and `training_bias` derived from statistics L2's existing replicates already compute (empirical `E[max]`). `DG18` `M5`
+- [ ] 9.6 Verify the exact benchmark defining `trend` against `MCPT_TRN.CPP:357,371,385-394` (local copy in the session scratchpad) at implementation time; record the verified definition on the result object rather than assuming it. `DG18` `M5`
+- [ ] 9.7 Emit the typed L2 explanation fields: search procedure and budget used by replicates, compound-null declaration, `series_kind`. `VT1` `VT3`
+- [ ] 9.8 Register the P9 token (`l2_replicate_search`, `m5_decomposition`). `EC4`
+- [ ] 9.9 Phase gate: L2 size before/after vs B1 with the mirrored search; decomposition sums to total. DoD 1-3
+- [ ] 9.10 Adversarial dual-judge review of PR 12. DoD 4
+
+---
+
+## Wave 5 — P10: Deflation (PSR / DSR / measured N_eff)
+
+Improvements M1, M4, M3*. Budget: ~300 lines. Parallel with P7b and P9.
+
+- [ ] 10.1 RED: `tests/unit/test_deflated_sharpe.py` — PSR and DSR match closed-form analytical fixtures; SR is NON-annualized throughout. `DG19` `M1` `M4`
+- [ ] 10.2 RED: same file — `N_eff` on a synthetic BANDED grid recovers the known effective rank; it is derived from measured grid correlation and reported alongside the raw trial count. `DG19` scenario "N_eff is measured"
+- [ ] 10.3 RED: same file — for a grid whose neighbours are highly correlated, deflation with measured `N_eff` is strictly WEAKER than deflation by raw N. `DG19` scenario "Correlated grid is not over-deflated"
+- [ ] 10.4 RED: `tests/calibration/test_p10_neff.py` — `N_eff` estimate stability and the DSR fixture study recorded as a calibration report.
+- [ ] 10.5 Add skew and kurtosis to `src/core/metrics.py` beside `sharpe_ratio`, with typed fields on `src/core/result_types/metrics_results.py`. `DG19` `M1`
+- [ ] 10.6 Compute PSR/DSR at the L1 reporting point where `OptimizationResult` already holds N and the trial metrics (`src/core/optimization.py` + `src/core/result_types/optimization_results.py:80`). `DG19` `M1`
+- [ ] 10.7 Implement D5 `N_eff` = participation ratio `(Σλ)² / Σλ²` of the grid correlation matrix, capped at `min(N, T)`, from the grid returns matrix exposed by the D2 accessor; report average pairwise correlation alongside as a diagnostic. `N_eff` is NEVER assumed. `DG19` `M1`
+- [ ] 10.8 **CONDITIONAL — M3 MinBTL**: FIRST verify the MinBTL formula against the primary source (AMS Notices PDF previously returned 403). If the primary source is NOT obtained, SKIP this task, ship no MinBTL computation, and record the omission in the phase report. If obtained, implement it as a WARNING only — never a gate — using raw N as a conservative bound. `DG20` scenario "No primary source, no code" `M3` `R9`
+- [ ] 10.9 Register the P10 token (`deflated_sharpe`). `EC4`
+- [ ] 10.10 Phase gate: analytical fixtures green; `N_eff` measured from grid correlation on a real run, before/after vs B1. DoD 1-3
+- [ ] 10.11 Adversarial dual-judge review of PR 13. DoD 4
+
+---
+
+## Wave 6 — P11: Visibility rendering
+
+Cross-cutting. Budget: ~380 lines. **No statistics live here — the renderer consumes typed fields only.**
+
+- [ ] 11.0 **START GATE — coordination check**: reconcile the affected report generators and templates in `src/visualization/**` with Benjamin's in-flight visualization WIP (`src/visualization/generators/phase_generators/`, `src/visualization/templates/phase_reports/`, and the associated `tests/unit/test_phase{2,3,4,5}_*.py` currently excluded from lint and the pytest hook) BEFORE any rendering work starts. P11 is the single writer of the shared generators. `VT10` scenario "Coordination precedes rendering"
+- [ ] 11.1 RED: `tests/unit/test_report_visibility_fields.py` — every statistical fact printed by a report generator comes from a typed field on the result object; a renderer that recomputes or infers a statistic FAILS. `VT1` scenario "Renderer consumes, never derives"
+- [ ] 11.2 RED: same file — each layer report states the test run, its assumptions, the return series consumed, and the MEASURED level of the gate (no nominal-only claim). `VT2`
+- [ ] 11.3 RED: same file — the compound-null declaration is present for Layer 2, Layer 4 and the monkey test; the Layer 4 report states its narrow-null scope and names Layer 2 as the complement. `VT3` `VT4`
+- [ ] 11.4 RED: same file — the autocorrelation pre-flight result renders in ALL three ladder tiers including the clean case, and an escalation renders prominently rather than in a log. `VT5` both scenarios
+- [ ] 11.5 RED: same file — scale-sensitive metrics render with their series label ("in-market Sharpe", never a bare "Sharpe"); DSR and its measured `N_eff` render next to raw Sharpe. `VT6` `RS5`
+- [ ] 11.6 RED: same file — the summary reads "4 formal gates + 1 descriptive consistency panel", Layer 3 renders with NO PASS/FAIL badge, and the overall verdict excludes Layer 3. `VT7`
+- [ ] 11.7 RED: same file — a run where 40% of replicates failed renders the attempted/valid counts and the risen attainable p-value floor; a `NOT_VALIDATABLE` verdict renders its reason. `VT8`
+- [ ] 11.8 Render the layer explanation blocks in `src/visualization/generators/**` + templates, wired to the typed fields P2-P10 emitted. `VT1` `VT2` `VT3` `VT4` `VT5`
+- [ ] 11.9 Render the summary as 4 gates + 1 panel; strip the Layer 3 badge from generators and templates. `VT7`
+- [ ] 11.10 Render series labels and the DSR/`N_eff`/raw-Sharpe triplet. `VT6` `RS5`
+- [ ] 11.11 Render the reduced-evidence and `NOT_VALIDATABLE` explanations with counts and the p-value floor. `VT8`
+- [ ] 11.12 Render the standing limitations: calibration coverage caveat (promises verified only under N1-N6), the reproducibility break from the execution-contract fix, and the characterized distortion under non-exchangeable dynamics where applicable. `VT9` `EC7`
+- [ ] 11.13 Update `docs/STATISTICAL_FRAMEWORK.md` §5 with the MEASURED level of every gate (replacing assumed levels); update `docs/FACTORY_RISKS.md` R4/R6/R8 with post-fix reality; close B8 and the relevant part of B2 in `docs/OPEN_QUESTIONS.md`. `VT2` `VT9`
+- [ ] 11.14 Phase gate: regenerate the curated report set end-to-end (`python src/scripts/strategy_validation_analysis.py --strategy all`); every verdict matches the recorded calibration of its phase. DoD 1-3
+- [ ] 11.15 Adversarial dual-judge review of PR 14. DoD 4
+
+---
+
+## Requirement coverage (all 54)
+
+| Tag | Requirement | Delivered by |
+|---|---|---|
+| SC1 | Null generators N1-N6 | 0.2, 0.6 |
+| SC2 | Clopper-Pearson assertions at level 0.001 | 0.3, 0.7 |
+| SC3 | P-value uniformity via Anderson-Darling | 0.4, 0.7, 2.6 |
+| SC4 | Exact-level resample counts | 0.8 |
+| SC5 | Two calibration tiers | 0.8, 0.13, 0.16 |
+| SC6 | Estimator stability n vs 4n | 0.5, 0.7, 6.2 |
+| SC7 | Typed calibration reports | 0.10 |
+| SC8 | Honest-null rule | 0.11, 3.6 |
+| SC9 | Null granularity measurement | 0.9, 0.15, 4b.5, 5.3 |
+| SC10 | Baselines B0 and B1 | 0.12, 0.14, 1.13 |
+| SC11 | Harness self-validation | 0.1, 0.14, DoD 3 |
+| EC1 | Contract A declared on the interface | 1.8 |
+| EC2 | Single engine-side execution shift | 1.3, 1.5, 1.6, 1.7, 1.12 |
+| EC3 | Contract-level guard test | 1.1, 1.2 |
+| EC4 | Cache invalidation via algorithm token | 1.4, 1.10, 1.11 + per-phase registration |
+| EC5 | Curated regeneration | 1.0, 1.14 |
+| EC6 | Documented scope of `enable_causality_check` | 1.9 |
+| EC7 | Reproducibility break declared | 1.15, 11.12 |
+| RS1 | Three named series as a typed enum | 2.3, 2.8, 4a.5 |
+| RS2 | Single producer | 2.8, 2.10, 6.7 |
+| RS3 | Every test declares its series | 2.11, 5.7, 6.3 |
+| RS4 | Default series assignment by family | 2.5, 2.10, 6.3, 6.7 |
+| RS5 | Scale-sensitive metrics labelled | 2.11, 11.5, 11.10 |
+| RS6 | Zeros never drive autocorr/method selection | 2.4, 2.10, 3.7 |
+| DG1 | Single resampling p-value primitive | 2.1, 2.7, 2.9, 3.9, 4a.9, 5.7, 7b.6 |
+| DG2 | Failed replicates excluded, never filled | 2.2, 2.7, 4a.9 |
+| DG3 | Layer 4 emits one pooled OOS verdict | 4b.1, 4b.2, 4b.5, 4b.6, 4b.7, 4b.8 |
+| DG4 | Real unpermuted warm-up | 4a.1, 4a.2, 4a.8 |
+| DG5 | Permutation basis at last training bar | 4a.4, 4a.5, 4a.7 |
+| DG6 | Independent permutation draws per window | 4a.3, 4a.6 |
+| DG7 | Layer 3 is a descriptive panel | 4b.3, 4b.4, 4b.9 |
+| DG8 | Autocorrelation pre-flight ladder | 3.1, 3.2, 3.3, 3.6, 3.7, 3.11 |
+| DG9 | Single block-length provider | 3.5, 3.8 |
+| DG10 | Independent gap permutation pass | 3.4, 3.10 |
+| DG11 | Structure-preserving monkey test, one scoring path | 5.1, 5.2, 5.4, 5.5, 5.6 |
+| DG12 | Position sizing sampling and estimators | 6.1, 6.2, 6.4, 6.5, 6.6 |
+| DG13 | Closed-form geometric sojourn null | 8.1, 8.2, 8.3, 8.4, 8.5, 8.6 |
+| DG14 | Shared row indices in every null generator | 7a.1, 7a.2, 7a.3, 7a.4, 7a.5 |
+| DG15 | Romano-Wolf procedure fidelity | 7b.1, 7b.2, 7b.4, 7b.5, 7b.6, 7b.7, 7b.9 |
+| DG16 | Westfall-Young is a true maxT | 7b.3, 7b.8 |
+| DG17 | Layer 2 replicates use the original search | 9.1, 9.4 |
+| DG18 | Trend/bias/skill decomposition | 9.2, 9.5, 9.6 |
+| DG19 | Deflated performance reporting | 10.1, 10.2, 10.3, 10.5, 10.6, 10.7 |
+| DG20 | MinBTL conditional on primary source | 10.8 |
+| VT1 | Typed explanation fields on result objects | 2.11, 3.11, 5.7, 6.6, 8.5, 4b.7, 4b.10, 9.7, 11.1 |
+| VT2 | Reports state the test and its assumptions | 11.2, 11.8, 11.13 |
+| VT3 | Compound-null declaration | 5.7, 4b.7, 9.7, 11.3 |
+| VT4 | Narrow-null scope statement for Layer 4 | 4b.10, 11.3 |
+| VT5 | Autocorrelation check result reported | 3.11, 11.4, 11.8 |
+| VT6 | Series-labelled and deflated metrics | 11.5, 11.10 |
+| VT7 | Summary reads 4 gates + 1 panel | 4b.4, 11.6, 11.9 |
+| VT8 | NOT_VALIDATABLE / reduced evidence explained | 11.7, 11.11 |
+| VT9 | Standing limitations surfaced | 11.12, 11.13 |
+| VT10 | P11 coordinated with in-flight visualization | 11.0 |
+
+## Risks carried into apply
+
+| # | Risk | Mitigation |
+|---|---|---|
+| D1 | `delivery_strategy` was not supplied by the orchestrator; `ask-on-risk` assumed | Confirm before apply; the P0/P4b size decision is the only blocking fork |
+| D2 | P1 is not revertable in isolation once wave 3 lands | Revert P1 alone only while it is the tip; otherwise revert P4a/P4b/P5 with it |
+| D3 | P4b is the bottleneck — wave 4.2 is a single-phase wave gating wave 5 | Accepted cost of C1; P4a must land clean or P4b idles |
+| D4 | P7a blocks both P7b and the separate `portfolio-scanner-validation` change | Close the 📖 didactic gate (task D.1) during waves 2-3, not at P7a's start |
+| D5 | P11 is the single writer of shared generators and collides with in-flight WIP | Task 11.0 is a hard start gate |
+| D6 | A phase agent needing a file outside its manifest silently edits it | Manifest is the contract: escalate, never edit outside it |
+| D7 | Verdicts flip downward across the whole change | Expected and is the deliverable; the corrected level is the product (proposal risk table) |
