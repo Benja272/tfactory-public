@@ -265,3 +265,21 @@ Per-phase PRs, each independently revertable, with one exception.
       seed.
 - [ ] `docs/STATISTICAL_FRAMEWORK.md` §5 states the **measured** level of every gate, replacing
       assumed levels; `docs/FACTORY_RISKS.md` R4/R6/R8 updated with post-fix reality.
+
+
+## Ratification (2026-08-18)
+
+The five product assumptions from the update round were reviewed by Benjamin:
+1. **Two baselines (B0 as-shipped + B1 causal) — CONFIRMED.** The B0→B1 delta is the isolated,
+   attributable cost of the lookahead; B1 is the reference for all later before/after evidence.
+2. **12 PRs, one per phase — CONFIRMED.** Each within the ~400-line budget, independently
+   revertable, with its own calibration gate and dual-judge review.
+3. Interim visibility gap (P2-P10 corrected stats vs old HTML copy) — accepted by construction;
+   the change is not complete until P11 closes it. P11 requires coordination with Benjamin's
+   in-flight visualization WIP before it starts.
+4. **Report summary becomes "4 formal gates + 1 descriptive consistency panel" — CONFIRMED.**
+   Layer 3 shows no PASS/FAIL badge (it no longer decides).
+5. **P1 regeneration is CURATED (Benjamin's own criterion)**: regenerate a curated set of canonical
+   showcase reports; obsolete/temporary-validation artifacts are RETIRED from the repo (removed,
+   not regenerated, never left stale). The concrete keep/retire inventory is proposed for
+   Benjamin's approval at the start of P1.
