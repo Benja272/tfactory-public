@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from ..return_series import ReturnSeriesKind
 from .optimization_results import OptimizationLayerResult
 
 # =============================================================================
@@ -614,6 +615,9 @@ class PermutationResults:
     confidence_interval: Tuple[float, float]
     effect_size: float
     is_significant: bool
+    # VALID replicate count (matches the nan-aware effect_size/CI basis above,
+    # DG2/item 16 — failed replicates excluded, never counted). See
+    # n_permutations_attempted below for the separate, explicitly-named total.
     n_samples: int
     method: str
 
@@ -632,6 +636,22 @@ class PermutationResults:
     # Significance threshold used for is_significant (config.alpha). Default 0.05 is only
     # for legacy pickles created before this field existed; the layer always populates it.
     alpha: float = 0.05
+    # RS3/VT1 (P2): the named return-series convention this test's statistic ACTUALLY
+    # consumes today, inspectable from the result object. Populated by
+    # permutation_layer.py's Layer 2 gate and tester.py's run_bar_permutation_test —
+    # both score `best_metric_value`, which optimization.py computes from
+    # `trade_returns_array` (optimization.py:404-447): PER_TRADE, not IN_MARKET_BARS.
+    # Migrating Layer 2's statistic basis to IN_MARKET_BARS (RS4's resampling-family
+    # default) is FUTURE scope, not P2's — this field states today's truth so it is
+    # never a promise the code doesn't keep. None only for legacy pickles predating it.
+    series_kind: Optional[ReturnSeriesKind] = None
+    # RS5 (P2): scale-sensitive label for reporting (e.g. "per-trade sharpe_ratio").
+    # P11 renders it; P2 only populates the field.
+    series_label: Optional[str] = None
+    # DG2/item 16 (P2): total replicates ATTEMPTED, including failures excluded from
+    # n_samples above. Kept as a separate, explicitly-named field rather than folded
+    # into n_samples so the two counts are never ambiguous.
+    n_permutations_attempted: Optional[int] = None
 
     def get_pvalue_distribution(self) -> np.ndarray:
         """Get p-value distribution for visualization."""
@@ -872,6 +892,15 @@ class WalkForwardPermutationResults:
     pooled_analysis: Optional[PooledPermutationResult] = None
     """Pooled permutation result across all OOS windows (None when aggregation_method != 'pooled')."""
 
+    # RS3/VT1 (P2): populated by tester.py's run_walk_forward_permutation, whose
+    # original_oos_performance (tester.py:796/1160) and permuted_performance
+    # (tester.py, per-permutation loop) are BOTH `calculate_performance_metrics`
+    # applied to per-trade log returns (`trade_returns` / `_oos_trade_returns_cache`)
+    # — PER_TRADE, verified by tracing both call sites, not assumed.
+    series_kind: Optional[ReturnSeriesKind] = None
+    # RS5 (P2): scale-sensitive label for reporting. P11 renders it.
+    series_label: Optional[str] = None
+
 
 @dataclass
 class PositionSizingEvolution:
@@ -1057,6 +1086,15 @@ class MonkeyTestResults:
     """True when the monkey test was run on OOS bars only (recommended default)."""
     empirical_hold_prob: float = 0.6
     """Empirical hold probability of the real strategy, used for activity-matching random signals."""
+
+    # RS3/VT1 (P2): populated by TesterCore.run_monkey_test (tester.py), whose
+    # monkey_strategy_func scores backtest_result.trade_returns — PER_TRADE, per
+    # RS4's win-rate/expectancy family default. Any FUTURE producer of this
+    # dataclass (e.g. a redesigned monkey_test_layer.py, P5's scope) owns its own
+    # population and may leave this None until it declares its own series.
+    series_kind: Optional[ReturnSeriesKind] = None
+    # RS5 (P2): scale-sensitive label for reporting. P11 renders it.
+    series_label: Optional[str] = None
 
 
 @dataclass

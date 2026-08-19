@@ -1,0 +1,118 @@
+"""Three named, typed return series with a single producer (P2, registry item 20).
+
+``ALL_BARS`` (calendar time, flat bars included as 0.0), ``IN_MARKET_BARS``
+(exposure time, flat bars excluded) and ``PER_TRADE`` (decision time, one
+summed log return per closed trade) are the ONLY three return-series
+conventions in the codebase. Untyped or ad-hoc series construction MUST NOT
+be introduced (RS1, RS2) — every consumer obtains a series from
+``ReturnSeriesProducer.from_backtest``.
+
+Default assignment by test family (RS4): equity curve, drawdown and
+time-under-water consume ``ALL_BARS``; mean tests, autocorrelation,
+resampling and resampling-method selection consume ``IN_MARKET_BARS``; win
+rate, expectancy and position sizing (Vince HPRs) consume ``PER_TRADE``.
+"""
+
+from dataclasses import dataclass
+from enum import Enum
+
+import numpy as np
+import pandas as pd
+from numpy.typing import NDArray
+
+from .backtest import Backtester
+from .cache.algo_registry import register_algo_token
+
+# D3: registers this primitive's cache token.
+register_algo_token("return_series", "v1")
+
+
+class ReturnSeriesKind(Enum):
+    """The three named return series. No other convention is registered."""
+
+    ALL_BARS = "all_bars"
+    IN_MARKET_BARS = "in_market_bars"
+    PER_TRADE = "per_trade"
+
+
+@dataclass(frozen=True)
+class ReturnSeries:
+    """One produced return series.
+
+    ``index`` carries bar timestamps for ``ALL_BARS``/``IN_MARKET_BARS`` and
+    trade exit dates for ``PER_TRADE``. ``time_in_market`` is always the
+    fraction of ``ALL_BARS`` with a non-zero position, regardless of which
+    ``kind`` was requested, so a caller can label a scale-sensitive metric
+    (e.g. "in-market Sharpe") without re-deriving it (RS5).
+    """
+
+    kind: ReturnSeriesKind
+    values: NDArray[np.float64]
+    index: pd.Index
+    time_in_market: float
+
+
+class ReturnSeriesProducer:
+    """The single producer of all three named return series (RS2).
+
+    Layers, metrics and simulation code MUST obtain series from this
+    producer and MUST NOT construct their own return series inline.
+    """
+
+    @staticmethod
+    def from_backtest(backtester: Backtester, strategy_idx: int, kind: ReturnSeriesKind) -> ReturnSeries:
+        """Produce one named return series from the last ``run_backtest()`` call.
+
+        ``ALL_BARS`` delegates to ``Backtester.net_bar_returns()`` (D2) —
+        it is NEVER recomputed here (C2). The other two kinds are derived
+        from the same cached matrix-backtest state so all three series stay
+        mutually consistent with the engine's Contract A execution.
+        """
+        all_bar_returns = backtester.net_bar_returns(strategy_idx)  # D2 accessor — raises if not run yet
+        # Positions and the aligned index are not exposed by any public Backtester
+        # accessor (only net_bar_returns() is, per D2) and backtest.py is P1's
+        # exclusive file, out of this module's manifest — so IN_MARKET_BARS reads
+        # the SAME cached state net_bar_returns() itself reads internally, rather
+        # than recomputing the position mask independently (which would violate
+        # RS2's "single producer" contract by giving IN_MARKET_BARS its own,
+        # potentially-diverging notion of "in market").
+        cache = backtester._matrix_cache
+        aligned_index = cache.aligned_index
+        positions = cache.signals_matrix[:, strategy_idx]
+        in_market_mask = positions != 0
+        time_in_market = float(np.mean(in_market_mask)) if len(in_market_mask) > 0 else 0.0
+
+        if kind is ReturnSeriesKind.ALL_BARS:
+            return ReturnSeries(
+                kind=kind,
+                values=all_bar_returns,
+                index=aligned_index,
+                time_in_market=time_in_market,
+            )
+        if kind is ReturnSeriesKind.IN_MARKET_BARS:
+            return ReturnSeries(
+                kind=kind,
+                values=all_bar_returns[in_market_mask],
+                index=aligned_index[in_market_mask],
+                time_in_market=time_in_market,
+            )
+        if kind is ReturnSeriesKind.PER_TRADE:
+            detailed = backtester.extract_trades([strategy_idx])[strategy_idx]
+            if detailed.trade_returns is None:
+                # extract_trades()'s own contract never returns None (always at
+                # least an empty array) — a None here means some caller violated
+                # that contract. Fail loudly rather than silently treating it as
+                # "zero trades", which would misrepresent invalid data as a real,
+                # if uneventful, PER_TRADE series.
+                raise ValueError(
+                    f"DetailedTradeAnalysis.trade_returns is None for strategy_idx={strategy_idx}; "
+                    "extract_trades() should never return None here"
+                )
+            trade_exit_dates = pd.Index([trade.exit_date for trade in detailed.trades])
+            return ReturnSeries(
+                kind=kind,
+                values=detailed.trade_returns,
+                index=trade_exit_dates,
+                time_in_market=time_in_market,
+            )
+        raise ValueError(f"Unknown ReturnSeriesKind: {kind}")

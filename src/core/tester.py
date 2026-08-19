@@ -25,6 +25,7 @@ from scipy import stats
 from ..logger_instance import validation_logger
 from ..preprocessing import MetricType, OHLCData
 from ..simulation import MonteCarloEngine
+from ..simulation.resampling import Alternative, resampling_p_value
 
 # Import from existing modules
 from .backtest import Backtester
@@ -48,6 +49,7 @@ from .result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
+from .return_series import ReturnSeriesKind
 from .validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
 
 # =============================================================================
@@ -412,9 +414,13 @@ def monkey_test(
     # Enhanced statistical analysis using simulation module
     percentile_rank = stats.percentileofscore(random_results, original_performance)
 
-    # Statistical test with enhanced p-value calculation
-    n_better = np.sum(random_results >= original_performance)
-    p_value = (n_better + 1) / (len(random_results) + 1)  # Conservative p-value
+    # Single resampling p-value primitive (DG1). Failed strategies were already
+    # skipped above (never filled with 0.0); n_attempted is the full loop count
+    # so the failure fraction is measured over ATTEMPTED replicates (DG2).
+    resampling_result = resampling_p_value(
+        original_performance, random_results, Alternative.GREATER, n_attempted=n_random_strategies
+    )
+    p_value = resampling_result.p_value
 
     # Enhanced effect size calculation
     effect_size = stat_tests.cohens_d(np.array([original_performance]), null_mean=float(np.mean(random_results)))
@@ -1000,7 +1006,9 @@ class TesterCore:
                 if result.optimization_success and np.isfinite(result.best_metric_value):
                     permuted_results.append(result.best_metric_value)
                 else:
-                    permuted_results.append(0.0)
+                    # Failed replicate: excluded from the null distribution, never
+                    # filled with 0.0 (DG2, registry item 16).
+                    permuted_results.append(np.nan)
                     failed_permutations += 1
 
             if not permuted_results:
@@ -1018,23 +1026,26 @@ class TesterCore:
 
         permuted_results = np.array(permuted_results)
 
-        # Calculate statistics
-        n_better = np.sum(permuted_results >= original_performance)
-        p_value = float((n_better + 1) / (len(permuted_results) + 1))  # Conservative p-value
+        # Single resampling p-value primitive (DG1); failed replicates (nan above)
+        # are excluded from n_valid, never counted as "better" (DG2).
+        resampling_result = resampling_p_value(
+            original_performance, permuted_results, Alternative.GREATER, n_attempted=len(permuted_results)
+        )
+        p_value = resampling_result.p_value
 
-        # Effect size (Cohen's d)
-        permuted_std = np.std(permuted_results)
+        # Effect size (Cohen's d) — nan-aware: failed replicates are excluded.
+        permuted_std = np.nanstd(permuted_results)
         if permuted_std >= 1e-12:
-            effect_size = float((original_performance - np.mean(permuted_results)) / permuted_std)
+            effect_size = float((original_performance - np.nanmean(permuted_results)) / permuted_std)
         else:
             effect_size = float("nan")
 
-        # Confidence interval
-        ci_lower = float(np.percentile(permuted_results, 2.5))
-        ci_upper = float(np.percentile(permuted_results, 97.5))
+        # Confidence interval (nan-aware: failed replicates excluded)
+        ci_lower = float(np.nanpercentile(permuted_results, 2.5))
+        ci_upper = float(np.nanpercentile(permuted_results, 97.5))
 
         # Degenerate-null guard: mirrors PermutationLayer._execute_layer. A
-        # near-zero-variance null (permuted_std < 1e-12, whether from all-zero-filled
+        # near-zero-variance null (permuted_std < 1e-12, whether from all-nan-excluded
         # failed iterations or a uniform successful metric value) or a majority of
         # iterations invalidated makes the p-value meaningless — it can look
         # arbitrarily "significant" for ANY positive finite observed statistic even
@@ -1085,10 +1096,18 @@ class TesterCore:
             confidence_interval=(ci_lower, ci_upper),
             effect_size=effect_size,
             is_significant=is_significant,
-            n_samples=len(permuted_results),
+            # VALID replicate count (nan-aware effect_size/CI basis); see
+            # n_permutations_attempted below for the separate attempted total.
+            n_samples=resampling_result.n_valid,
             method=f"in_sample_overfitting_test_{'trend_preserving' if self.config.preserve_trend else 'full_shuffle'}",
             recommendation=recommendation,
             alpha=self.config.alpha,
+            # RS3/RS4/RS5: best_metric_value is computed by optimization.py from
+            # trade_returns_array (optimization.py:404-447) — PER_TRADE today, not
+            # IN_MARKET_BARS. Migrating the statistic basis is future scope.
+            series_kind=ReturnSeriesKind.PER_TRADE,
+            series_label=f"per-trade {getattr(permutation_metric, 'value', permutation_metric)}",
+            n_permutations_attempted=resampling_result.n_attempted,
         )
 
         # Save to persistent cache
@@ -1248,11 +1267,12 @@ class TesterCore:
                     if np.isfinite(permuted_performance):
                         permuted_performances.append(permuted_performance)
                     else:
-                        permuted_performances.append(0.0)
+                        # Failed replicate: excluded, never filled with 0.0 (DG2).
+                        permuted_performances.append(np.nan)
                         failed_permutations += 1
 
                 except Exception as e:
-                    permuted_performances.append(0.0)
+                    permuted_performances.append(np.nan)
                     failed_permutations += 1
                     if perm_idx < 5:  # Only warn for first few failures
                         warnings.warn(f"Permutation {perm_idx} failed for period {period_idx + 1}: {e}")
@@ -1261,13 +1281,18 @@ class TesterCore:
             # Calculate statistics for this period
             if permuted_performances:
                 permuted_array = np.array(permuted_performances)
-                n_better = np.sum(permuted_array >= original_oos_performance)
-                p_value = float((n_better + 1) / (len(permuted_array) + 1))  # Conservative p-value
+                resampling_result = resampling_p_value(
+                    original_oos_performance,
+                    permuted_array,
+                    Alternative.GREATER,
+                    n_attempted=len(permuted_array),
+                )
+                p_value = resampling_result.p_value
 
-                # Effect size (Cohen's d)
-                permuted_std = np.std(permuted_array)
+                # Effect size (Cohen's d) — nan-aware: failed replicates excluded.
+                permuted_std = np.nanstd(permuted_array)
                 if permuted_std > 0:
-                    effect_size = float((original_oos_performance - np.mean(permuted_array)) / permuted_std)
+                    effect_size = float((original_oos_performance - np.nanmean(permuted_array)) / permuted_std)
                 else:
                     effect_size = 0.0
 
@@ -1275,12 +1300,17 @@ class TesterCore:
                     "period": oos_result.period,
                     "original_oos_performance": original_oos_performance,
                     "permuted_performances": permuted_performances,
-                    "permuted_mean": float(np.mean(permuted_array)),
-                    "permuted_std": float(np.std(permuted_array)),
+                    "permuted_mean": float(np.nanmean(permuted_array)),
+                    "permuted_std": float(np.nanstd(permuted_array)),
                     "p_value": p_value,
                     "effect_size": effect_size,
                     "is_significant": p_value < alpha,
-                    "n_permutations": len(permuted_performances),
+                    # n_permutations stores the VALID count (matches the nan-aware
+                    # mean/std/effect-size basis above); n_permutations_attempted
+                    # is the separate, explicitly-named total-attempted count
+                    # (never ambiguous — DG2/item 16).
+                    "n_permutations": resampling_result.n_valid,
+                    "n_permutations_attempted": len(permuted_performances),
                     "failed_permutations": failed_permutations,
                 }
 
@@ -1350,6 +1380,11 @@ class TesterCore:
             permutation_results=permutation_results,
             aggregate_analysis=aggregate_analysis,
             interpretation=interpretation,
+            # RS3/RS4/RS5: verified by tracing both original_oos_performance
+            # (tester.py:796/1160) and permuted_performance above — both score
+            # per-trade log returns via calculate_performance_metrics.
+            series_kind=ReturnSeriesKind.PER_TRADE,
+            series_label=f"per-trade {getattr(metric, 'value', metric)}",
         )
 
         # Save to persistent cache
@@ -1720,13 +1755,22 @@ class TesterCore:
                 # Create OHLCData object to properly compute log returns
                 ohlc_data = OHLCData(df, self.data.symbol, self.data.timeframe, is_log_space=False)
                 log_returns = ohlc_data.compute_log_returns()
-                backtest_result = self._backtester_insample.run_backtest(signals, log_returns)
+                # run_backtest() returns List[BacktestResult], which has NO
+                # .trade_returns attribute — that lives on DetailedTradeAnalysis,
+                # obtained via extract_trades() (same fix pattern as 1.16a).
+                self._backtester_insample.run_backtest(signals, log_returns)
+                detailed = self._backtester_insample.extract_trades([0])[0]
 
-                if backtest_result.trade_returns is not None and len(backtest_result.trade_returns) > 0:
-                    return calculate_performance_metrics(backtest_result.trade_returns, self.config.metric, "log")
+                if detailed.trade_returns is not None and len(detailed.trade_returns) > 0:
+                    return calculate_performance_metrics(detailed.trade_returns, self.config.metric, "log")
                 else:
                     return np.nan
-            except Exception:
+            except ValueError as e:
+                # Malformed/degenerate synthetic signals or data for this monkey
+                # iteration (e.g. no common dates, invalid strategy params) — one
+                # failed monkey must not crash the whole batch, but the failure is
+                # never silent (project rule: no swallowing without a warning).
+                warnings.warn(f"Monkey strategy scoring failed: {e}")
                 return np.nan
 
         # Run monkey test using existing implementation
@@ -1747,6 +1791,9 @@ class TesterCore:
             random_distribution=monkey_results["random_distribution"],
             n_random_strategies=monkey_results["n_random_strategies"],
             recommendation=monkey_results["recommendation"],
+            # RS3/RS4/RS5: monkey_strategy_func scores trade_returns — PER_TRADE.
+            series_kind=ReturnSeriesKind.PER_TRADE,
+            series_label=f"per-trade {getattr(self.config.metric, 'value', self.config.metric)}",
         )
 
         # Save to persistent cache
