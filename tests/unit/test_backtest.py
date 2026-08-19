@@ -324,74 +324,91 @@ class TestBacktester:
                     f"  Trade {i}: entry={trade.entry_date.strftime('%Y-%m-%d')}, exit={trade.exit_date.strftime('%Y-%m-%d')}"
                 )
 
-        # Should create exactly one trade that spans the full period
+        # Should create exactly one trade that spans the full period, minus the
+        # Contract A execution delay: a signal decided at bar 0 executes from bar 1.
         assert trades[0].num_trades == 1, f"Expected 1 trade for continuous 1s, got {trades[0].num_trades}"
         trade = trades[0].trades[0]
-        assert trade.entry_date == self.log_returns.index[0], "Entry should be at first date"
+        assert trade.entry_date == self.log_returns.index[1], (
+            "Entry should be one bar after the decision bar (Contract A)"
+        )
         assert trade.exit_date == self.log_returns.index[3], "Exit should be at last date"
 
     def test_position_with_explicit_exit(self):
         """Test position that opens with GO_LONG and is closed by a GO_SHORT event.
 
-        SEMANTICS (Stage 2, signals_are_events=True, allow_short=False default):
-          [1, 1, 1, -1] are treated as SignalCode events:
-            bar0: GO_LONG  → position 1
+        SEMANTICS (Contract A, signals_are_events=True, allow_short=False default):
+          [1, 1, 1, -1] are treated as SignalCode events, interpreted (decided) as:
+            bar0: GO_LONG  → decided position 1
             bar1: GO_LONG  → already long, no-op (stay 1)
             bar2: GO_LONG  → already long, no-op (stay 1)
-            bar3: GO_SHORT → long + allow_short=False → close to flat (position 0)
-          Converted positions: [1, 1, 1, 0]
-          Result: 1 trade, long bar0-bar2, closes when position goes flat at bar3.
-          exit_date = bar2 (last held bar before the flat at bar3).
+            bar3: GO_SHORT → long + allow_short=False → decided position 0 (close)
+          Decided positions: [1, 1, 1, 0]
+          Contract A execution shift (D1): a signal decided at bar t executes from
+          bar t+1, so the HELD position is decided[t-1] (bar 0 held-flat):
+          Held positions: [0, 1, 1, 1]
+          Result: 1 trade, entry bar1, still open at the last bar (bar3) — the
+          close decided at bar3 would only take effect at bar4, which is outside
+          this 4-bar window.
 
-        OLD behavior (pre-Stage-2) was incorrect: treated -1 as a direct SHORT
-        position, producing 2 trades. That was a bug — -1 is GO_SHORT intent, not
-        a held position. With allow_short=False the GO_SHORT just closes the long.
+        OLD (pre-Stage-2) behavior treated -1 as a direct SHORT position, producing
+        2 trades — that was a bug: -1 is GO_SHORT intent, not a held position.
         """
         explicit_exit_signals = pd.DataFrame({"strategy_0": [1, 1, 1, -1]}, index=self.log_returns.index[:4])
 
         [result] = self.backtester.run_backtest(explicit_exit_signals, self.log_returns.iloc[:4])
         trades = self.backtester.extract_trades([0])
 
-        # Exactly 1 trade: long position opened at bar0, closed at bar3 (exit)
+        # Exactly 1 trade: long position held bar1-bar3 (decided-close at bar3 has no
+        # bar4 to execute on within this window)
         assert trades[0].num_trades == 1, (
             f"Expected 1 trade for [1,1,1,-1] events (GO_LONG x3 + GO_SHORT-as-close), got {trades[0].num_trades}"
         )
 
         long_trade = trades[0].trades[0]
-        # Entry at bar0 (first GO_LONG), exit at bar2 (last held bar before flat at bar3)
-        assert long_trade.entry_date == self.log_returns.index[0], "Long trade entry should be at first date"
-        assert long_trade.exit_date == self.log_returns.index[2], (
-            "Long trade exit should be bar2 (last held bar; position goes flat on bar3)"
+        # Entry one bar after the first GO_LONG decision (Contract A); the decided
+        # close at bar3 never gets a bar4 to execute on, so the trade stays open.
+        assert long_trade.entry_date == self.log_returns.index[1], (
+            "Long trade entry should be one bar after the decision"
+        )
+        assert long_trade.exit_date == self.log_returns.index[3], (
+            "Long trade exit should be the last bar — the decided close has no bar to execute on"
         )
 
     def test_position_left_open_at_end(self):
         """Test that a GO_LONG with subsequent NO_ACTION creates a held position through end.
 
-        SEMANTICS (Stage 2, signals_are_events=True, allow_long=True default):
-          [1, 0, 0, 0] are SignalCode events:
-            bar0: GO_LONG   → position 1
+        SEMANTICS (Contract A, signals_are_events=True, allow_long=True default):
+          [1, 0, 0, 0] are SignalCode events, decided as:
+            bar0: GO_LONG   → decided position 1
             bar1: NO_ACTION → hold 1
             bar2: NO_ACTION → hold 1
             bar3: NO_ACTION → hold 1
-          Converted positions: [1, 1, 1, 1]
-          Result: 1 trade open at bar0, still open at end → exit_date = bar3 (last bar).
+          Decided positions: [1, 1, 1, 1]
+          Contract A execution shift (D1): held[t] = decided[t-1], held[0] = flat:
+          Held positions: [0, 1, 1, 1]
+          Result: 1 trade, entry bar1 (one bar after the GO_LONG decision), still
+          open at end → exit_date = bar3 (last bar).
 
         OLD behavior (pre-Stage-2) was wrong: treated 0 as a position change (exit),
         so a 0 after a 1 immediately closed the position → 1-bar trades. That was the
         root cause of the degenerate P&L bug. Now 0 = NO_ACTION = hold.
 
         This is the core P&L fix: a strategy that fires GO_LONG at bar0 and then
-        emits NO_ACTION holds the position for the entire remaining window.
+        emits NO_ACTION holds the position for the entire remaining window — credited
+        from bar1 onward per Contract A.
         """
         open_signals = pd.DataFrame({"strategy_0": [1, 0, 0, 0]}, index=self.log_returns.index[:4])
 
         [result] = self.backtester.run_backtest(open_signals, self.log_returns.iloc[:4])
         trades = self.backtester.extract_trades([0])
 
-        # 1 trade: entered at bar0, held through all NO_ACTION bars, open at end → exit bar3
+        # 1 trade: entered bar1 (one bar after decision), held through all NO_ACTION
+        # bars, open at end → exit bar3
         assert trades[0].num_trades == 1, f"Expected 1 trade (held position to end of data), got {trades[0].num_trades}"
         trade = trades[0].trades[0]
-        assert trade.entry_date == self.log_returns.index[0], "Entry should be at first date"
+        assert trade.entry_date == self.log_returns.index[1], (
+            "Entry should be one bar after the decision bar (Contract A)"
+        )
         assert trade.exit_date == self.log_returns.index[3], "Position open at end: exit_date should be last bar (bar3)"
 
     def test_parameter_override_functionality(self):

@@ -373,9 +373,41 @@ class WalkForwardLayer(BaseValidationLayer):
                         f"indicating the strategy uses bar oos_end as lookahead."
                     )
 
-            oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
-            oos_log_returns = oos_ohlc.compute_log_returns()
-            oos_backtest = context.backtester_oos.run_backtest(oos_pos, oos_log_returns, signals_are_events=False)[0]
+            # ---------------------------------------------------------------
+            # CONTRACT-A BOUNDARY CARRY (Judgment-Day CRITICAL fix, R#10/EC2)
+            # D1 forces bar 0 of whatever array reaches the engine to be flat,
+            # discarding the position decided at the last warm-up bar
+            # (oos_start-1) — exactly the position Contract A says executes
+            # starting bar oos_start. Compounded by compute_log_returns()
+            # dropping the SLICE's own first bar, the un-fixed [oos_start,
+            # oos_end) slice loses bar oos_start's position AND return
+            # entirely before D1 even runs, and the entry transition shows up
+            # one bar late. Fix (P4a mechanic): extend the scored window back
+            # by exactly one decided-position bar (oos_start-1), run the
+            # backtest over [oos_start-1, oos_end), then drop that one
+            # leading (always-flat, unscored) bar from everything cached.
+            # Falls back to the un-extended behavior when there isn't a full
+            # extra bar of history available (true series origin, or warm-up
+            # disabled) — that case legitimately has no prior information.
+            # ---------------------------------------------------------------
+            carry_boundary = warmup >= 1 and (oos_start - warmup - 1) >= 0
+            if carry_boundary:
+                oos_pos_scored = warm_pos.iloc[warmup - 1 :]
+                ext_ohlc = oos_data_full.slice_by_index(oos_start - warmup - 1, oos_end)
+                ext_log_returns = ext_ohlc.compute_log_returns()
+                oos_log_returns_scored = ext_log_returns.iloc[-len(oos_pos_scored) :]
+                assert len(oos_pos_scored) == len(oos_log_returns_scored) == oos_end - oos_start + 1, (
+                    f"Boundary-carry alignment guardrail failed: positions={len(oos_pos_scored)}, "
+                    f"returns={len(oos_log_returns_scored)}, expected {oos_end - oos_start + 1}"
+                )
+            else:
+                oos_pos_scored = oos_pos
+                oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
+                oos_log_returns_scored = oos_ohlc.compute_log_returns()
+
+            oos_backtest = context.backtester_oos.run_backtest(
+                oos_pos_scored, oos_log_returns_scored, signals_are_events=False
+            )[0]
             oos_detailed = context.backtester_oos.extract_trades([0])[0]
 
             # Min-trades filter: mark period as not validatable if insufficient trades
@@ -406,27 +438,18 @@ class WalkForwardLayer(BaseValidationLayer):
 
             # CACHE: Store OOS bar-by-bar strategy log returns (positions * log_returns, net
             # of costs, warm-up excluded) for block-bootstrap (B8) and pooled permutation (B2).
-            # Formula replicates backtester._matrix_backtest_core exactly:
-            #   net_bar[i] = pos[i] * lr[i] - |pos[i] - pos[i-1]| * (slippage + commission)
             # gated by WalkForwardLayerConfig.cache_oos_bar_returns (default True).
+            # D2/C2: single producer — Backtester.net_bar_returns() reads the _matrix_cache
+            # populated by the run_backtest() call above (already Contract-A shift-corrected,
+            # D1). No hand-rolled recomputation of the position/return/cost formula here: a
+            # second, independently maintained copy is a second place it can drift out of
+            # sync with the engine.
             if config.cache_oos_bar_returns:
-                # oos_pos is a pd.Series from resolve_positions(); oos_log_returns is a pd.Series.
-                # compute_log_returns() uses diff().dropna() producing n-1 values (first bar lost).
-                # Align on common index — mirrors backtester._matrix_backtest_core alignment so
-                # that sum(bar_returns) == sum(trade_returns) exactly (additive log-return invariant).
-                _common_idx = oos_pos.index.intersection(oos_log_returns.index)
-                _aligned_pos = oos_pos.loc[_common_idx].sort_index()
-                _aligned_lr = oos_log_returns.loc[_common_idx].sort_index()
-                pos_arr = _aligned_pos.values.astype(np.float64)
-                lr_arr = _aligned_lr.values.astype(np.float64)
-                # Commission cost per unit (same as backtester._calculate_commission_cost_percentage)
-                _commission_cost_pct = context.backtester_oos._calculate_commission_cost_percentage()
-                _slippage_cost = context.backtester_oos.slippage
-                _cost_per_unit = _commission_cost_pct + _slippage_cost
-                # Position transitions: prev starts at 0 (flat before aligned window)
-                _prev_pos = np.concatenate([[0.0], pos_arr[:-1]])
-                _cost_arr = np.abs(pos_arr - _prev_pos) * _cost_per_unit
-                bar_returns = pos_arr * lr_arr - _cost_arr
+                full_bar_returns = context.backtester_oos.net_bar_returns(0)
+                # Drop the unscored leading boundary bar (oos_start-1, always flat/zero by
+                # construction — see CONTRACT-A BOUNDARY CARRY above) so the cached series
+                # still covers exactly [oos_start, oos_end).
+                bar_returns = full_bar_returns[1:] if carry_boundary else full_bar_returns
                 memory_cache["_oos_bar_returns_cache"][period_idx] = bar_returns
 
             signals_key = (period_idx, "oos", str(best_params))

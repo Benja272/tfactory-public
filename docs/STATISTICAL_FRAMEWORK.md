@@ -69,6 +69,30 @@ Casi todas las capas se apoyan en esto.
 - Trades → mantiene el set de retornos, baraja el **orden**. H0: "la performance es independiente de la
   secuencia realizada" → testea *path-dependency*.
 
+### 1.1 Contrato de ejecución (Contract A) — precondición de TODO lo anterior (P1, 2026-08-18)
+
+Todo el marco de arriba asume implícitamente que "lo observado" (`T_obs`) se computó con una regla
+de ejecución CAUSAL: una señal decidida con información hasta la barra `t` recién se ejecuta —y
+paga costos— desde `t+1`. Hasta este fix el motor (`Backtester._matrix_backtest_core`) multiplicaba
+la posición decidida en la barra `t` por el retorno de esa MISMA barra `t` — es decir, acreditaba el
+retorno de la barra que motivó la señal (lookahead de 1 barra, registro ítem 10). Esto no es un
+problema de una capa: como TODAS las capas construyen su nula recomputando `T` sobre datos
+permutados/reoptimizados con el mismo motor, la distorsión se propagaba de manera transversal e
+INVISIBLE en el propio test de permutación (real y nula compartían el mismo sesgo, así que el
+p-value no lo detectaba — de ahí que el guard sea un test de CONTRATO, no de calibración).
+
+**Fix aplicado (D1):** el shift se aplica UNA sola vez, en el motor
+(`_matrix_backtest_core`, después de `events_to_positions` y antes del cómputo de costos),
+cubriendo ambos modos de `signals_are_events`. Guard: `tests/unit/test_execution_contract.py`
+(EC3) — assert sobre el CONTRATO observable (`total_return` vía la API pública), no sobre el
+mecanismo interno.
+
+**Consecuencia práctica — ruptura de reproducibilidad (ver R4 en `FACTORY_RISKS.md`):** cualquier
+magnitud (no mecanismo) concluida antes de este fix debe re-evaluarse. Las estrategias momentum
+—que por diseño entran en la barra de ruptura— pierden más: antes cobraban parte del movimiento que
+las motivó a entrar. `tests/calibration/baselines/{B0,B1}.json` (`compare_baselines`) documenta el
+costo aislado y atribuible de esta corrección, medido sobre las Capas 2-4.
+
 ---
 
 ## 2. Las capas del pipeline

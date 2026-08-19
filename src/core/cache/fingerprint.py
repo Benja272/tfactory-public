@@ -8,6 +8,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, Union
 
+from src.core.cache.algo_registry import registered_tokens
 from src.preprocessing import OHLCData
 
 if TYPE_CHECKING:
@@ -66,6 +67,11 @@ def generate_config_hash(wf_config: "WalkForwardLayerConfig", sizing_config: "Po
         # Bump when a cached statistic's algorithm changes so stale fingerprints
         # miss cleanly. v2: per-path max drawdown (was concatenated-path cummax).
         "drawdown_algo_version": 2,
+        # D3: every registered algo token (name -> version), e.g. execution_contract
+        # -> contract_a_v1 (P1). A phase bumps its own token's version by calling
+        # register_algo_token(...) from a module it owns — never by editing this
+        # file. A missing/older registration only causes an extra cache MISS.
+        "algo_tokens": tuple((token.name, token.version) for token in registered_tokens()),
         "wf_config": {
             "train_size": wf_config.train_size,
             "step_size": wf_config.step_size,

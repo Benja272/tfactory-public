@@ -35,6 +35,26 @@ class Strategy(ABC):
                           events_to_positions().  Set False only when
                           generate_signals() already returns dense held
                           positions {-1, 0, 1}.
+
+    Contract A — signal/execution semantics (registry item 10, P1, EC1/EC2):
+      A signal (or held position) decided for bar t MAY read information up
+      to and including bar t. Its EXECUTION — the P&L it is credited for and
+      the transaction cost it incurs — starts from bar t+1 onward. Strategies
+      MUST NOT shift their own signals to achieve this: the shift is applied
+      in EXACTLY ONE place in the engine, ``Backtester._matrix_backtest_core``
+      (D1), immediately after the optional event-to-position conversion and
+      before any transaction-cost computation, covering both
+      ``signals_are_events=True`` and ``signals_are_events=False`` call paths.
+      A strategy that pre-shifts its own signals (e.g. via ``.shift(1)`` on
+      the final position array) would be shifted TWICE by the engine.
+
+      ``WalkForwardLayerConfig.enable_causality_check`` (see
+      ``walk_forward_layer.py``) does NOT detect a Contract A/B mismatch of
+      this kind — it only catches a strategy reading bars beyond its OOS
+      window (indicator lookahead), not the engine crediting a decision bar's
+      own return. The guard for THIS class of bug is
+      ``tests/unit/test_execution_contract.py``, which asserts the contract
+      end-to-end through the public ``run_backtest`` API (EC6).
     """
 
     ALLOW_LONG: bool = True

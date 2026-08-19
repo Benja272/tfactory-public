@@ -207,3 +207,11 @@ strategies/*/temp/
 # Keep strategy configuration and implementation files
 !strategies/*/strategy/
 !strategies/*/config/
+
+# test_outputs/comprehensive_reports/ is produced on demand by
+# tests/integration/test_comprehensive_visualization_with_real_data.py — retired
+# from git (P1 inventory group D, statistical-calibration-audit task 1.14/1.0):
+# it carries the same pre-Contract-A engine staleness as the rest of
+# test_outputs/** and the test keeps writing to this path, so it must stay
+# untracked rather than regenerated-and-committed.
+test_outputs/comprehensive_reports/

@@ -278,10 +278,14 @@ class TestBootstrapSkippedBelowMinBars:
     When OOS bar series has < 20 bars, bootstrap must be skipped (bootstrap_test=None),
     a warning must be emitted, and no exception must be raised.
 
-    Data analysis: n_data=150, oos_start=75 (50% split), train_size=60, step_size=5.
+    Data analysis: n_data=150, oos_start=75 (50% split), train_size=60, step_size=5,
+    warmup_bars=10 (config default in _run_walk_forward).
     WF loop: n_data_oos=75, starts at current_pos=60, advances by 5.
-      Period 1: oos=[60:65] -> 4 bars; Period 2: oos=[65:70] -> 4 bars;
-      Period 3: oos=[70:75] -> 4 bars. Total: 3 periods × 4 bars = 12 bars < 20.
+      Period 1: oos=[60:65]; Period 2: oos=[65:70]; Period 3: oos=[70:75] -> oos_size=5 each.
+    Each period's warmup = min(oos_start, 10) = 10, and oos_start-warmup-1 >= 0 for all
+    three (49, 54, 59) — the Contract-A boundary-carry fix (judgment-day CRITICAL fix)
+    applies to every period, recovering the previously-dropped bar oos_start return, so
+    each period contributes oos_size (5) bars, not oos_size-1 (4): 3 * 5 = 15 bars < 20.
     This is deterministic from the config — no runtime branching needed.
     """
 
@@ -290,8 +294,9 @@ class TestBootstrapSkippedBelowMinBars:
     _TRAIN_SIZE = 60
     _STEP_SIZE = 5
     _MIN_OOS_SIZE = 3
-    # n_data_oos = N_DATA // 2 = 75; periods = floor((75 - 60) / 5) = 3; bars = 3 * (5-1) = 12
-    _EXPECTED_BARS = 12
+    # n_data_oos = N_DATA // 2 = 75; periods = floor((75 - 60) / 5) = 3; bars = 3 * 5 = 15
+    # (boundary-carry applies to every period here, so oos_size per period, not oos_size-1)
+    _EXPECTED_BARS = 15
 
     def test_bootstrap_skipped_below_min_bars(self):
         assert self._EXPECTED_BARS < 20, (
@@ -339,9 +344,12 @@ class TestBootstrapSkippedBelowMinBars:
 class TestSeriesIsBarByBar:
     """
     The series passed to bootstrap must equal total OOS bars across periods
-    (sum of oos_size - 1 per period, because compute_log_returns drops the first bar),
-    NOT the number of WF periods (K).
+    (oos_size per period when the Contract-A boundary-carry fix applies — recovering
+    the bar oos_start return that compute_log_returns() used to drop — else oos_size-1
+    when there isn't a full extra bar of warm-up history), NOT the number of WF periods (K).
     """
+
+    _WARMUP_BARS = 10  # matches WalkForwardLayerConfig(warmup_bars=10) in _run_walk_forward
 
     def test_series_is_bar_by_bar_not_period_means(self, wf_bootstrap_enabled):
         result, memory_cache = wf_bootstrap_enabled
@@ -350,9 +358,13 @@ class TestSeriesIsBarByBar:
         if bt is None:
             pytest.skip("bootstrap_test is None — not enough bars or disabled")
 
-        # Total bar count = sum of (oos_size - 1) for each period
-        # (compute_log_returns drops first bar per period, so each period contributes oos_size-1 bars)
-        expected_total_bars = sum(p.oos_size - 1 for p in result.oos_results)
+        # Total bar count = sum, per period, of oos_size (boundary-carry applies) or
+        # oos_size - 1 (it doesn't — insufficient warm-up history for that period).
+        expected_total_bars = 0
+        for p in result.oos_results:
+            warmup = min(p.oos_start, self._WARMUP_BARS)
+            carry_boundary = warmup >= 1 and (p.oos_start - warmup - 1) >= 0
+            expected_total_bars += p.oos_size if carry_boundary else p.oos_size - 1
         n_periods = len(result.oos_results)
 
         # bootstrap_test.n_bars must equal total bar count, NOT n_periods

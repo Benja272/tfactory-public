@@ -35,13 +35,32 @@ variables por régimen de volatilidad, sin costos de shorting (borrow). Preceden
 técnicas. **Mitigación**: los veredictos deben reportarse con sensibilidad a costos (parte del
 requisito de visibilidad); estrategias de alta rotación son las más expuestas.
 
-## R4 — Ruptura de reproducibilidad al corregir el lookahead (ítem 10)
+## R4 — Ruptura de reproducibilidad al corregir el lookahead (ítem 10) — APLICADO (P1, 2026-08-18)
 
-El fix del lookahead de 1 barra INVALIDA todos los números históricos generados (test_outputs,
-caches, cualquier decisión tomada sobre reportes previos). Las métricas de estrategias momentum
-CAERÁN al regenerar — eso es honestidad, no regresión. **Mitigación**: bump del token de cache,
-regeneración completa, test de guardia del contrato. **Residual**: cualquier conclusión de
-sesiones previas basada en magnitudes (no en mecanismos) debe re-evaluarse post-fix.
+El fix del lookahead de 1 barra (Contract A, D1 en `backtest.py._matrix_backtest_core`) YA SE
+APLICÓ e INVALIDÓ todos los números generados con el motor previo (`pre_contract`): salidas bajo
+`test_outputs/**`, `strategies/*/reports/**`, `comparison_analysis_output/` y cualquier caché
+persistente calculada antes del bump de token. Las métricas de estrategias momentum CAYERON al
+regenerar (esperado — es honestidad, no regresión); ver el detalle B0→B1 en
+`tests/calibration/baselines/{B0,B1}.json` (`compare_baselines`).
+
+**Tabla de invalidación** (todo lo generado antes de este fix, sin excepción):
+- `test_outputs/**` — regenerado sobre el motor causal en la curación aprobada (task 1.14).
+- `strategies/*/reports/**` — ídem.
+- `comparison_analysis_output/` — regenerable a demanda por `strategy_comparison_analysis.py`;
+  se retiró del repo (no versionado) porque cargaba la misma obsolescencia de motor que
+  `test_outputs/**` y faltaba en la lista de invalidación original.
+- Cualquier entrada de la caché persistente (`.pkl`/`.json`) calculada bajo el token
+  `pre_contract` — invalidada automáticamente por el bump de `algo_registry` (D3): el fingerprint
+  cambia y la entrada vieja produce un MISS limpio, nunca un HIT obsoleto.
+
+**Mitigación aplicada**: bump del token de caché (`execution_contract=contract_a_v1`),
+regeneración curada completa, test de guardia del contrato
+(`tests/unit/test_execution_contract.py`, EC3) que verifica el CONTRATO —no el mecanismo interno—
+así que cualquier reimplementación futura que reintroduzca el lookahead lo vuelve a atrapar.
+**Residual**: cualquier conclusión de sesiones previas basada en MAGNITUDES (no en mecanismos)
+debe re-evaluarse post-fix; las conclusiones basadas en mecanismos (p.ej. "el motor usa matrices")
+siguen válidas.
 
 ## R5 — Estrategias de baja frecuencia estructuralmente no validables por activo
 
