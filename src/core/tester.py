@@ -1234,12 +1234,13 @@ class TesterCore:
                     # Create OHLCData object from permuted data to properly compute log returns
                     permuted_ohlc = OHLCData(permuted_df, self.data.symbol, self.data.timeframe, is_log_space=False)
                     permuted_log_returns = permuted_ohlc.compute_log_returns()
-                    permuted_backtest = self._backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
+                    self._backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
+                    permuted_detailed = self._backtester_oos.extract_trades([0])[0]
 
                     # Calculate permuted performance
-                    if permuted_backtest.trade_returns is not None and len(permuted_backtest.trade_returns) > 0:
+                    if permuted_detailed.trade_returns is not None and len(permuted_detailed.trade_returns) > 0:
                         permuted_performance = calculate_performance_metrics(
-                            permuted_backtest.trade_returns, metric, "log"
+                            permuted_detailed.trade_returns, metric, "log"
                         )
                     else:
                         permuted_performance = np.nan

@@ -17,6 +17,8 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from .cache.algo_registry import register_algo_token
+
 # Removed align_signals_and_prices import - no longer needed
 from .result_types.backtest_results import BacktestResult, DetailedTradeAnalysis, Trade
 from .result_types.matrix_backtest_cache import MatrixBacktestCache
@@ -24,6 +26,11 @@ from .signal_conversion import events_to_positions
 
 # Note: vectorbt import will be added when the package is installed
 # import vectorbt as vbt
+
+# D3: registers the engine's execution-contract token so the persistent cache
+# invalidates cleanly (fingerprint.py hashes this into config_hash). Bump the
+# version string whenever the engine's position/return semantics change.
+register_algo_token("execution_contract", "contract_a_v1")
 
 
 class Backtester:
@@ -190,8 +197,18 @@ class Backtester:
             aligned_signals = events_to_positions(aligned_signals, allow_long, allow_short)
 
         # Convert to numpy arrays for matrix operations
-        signals_matrix = aligned_signals.values.astype(np.float64)  # (n_periods, n_strategies)
+        decided_positions = aligned_signals.values.astype(np.float64)  # (n_periods, n_strategies)
         returns_vector = aligned_returns.values.astype(np.float64)  # (n_periods,)
+
+        # --- Contract A execution shift (D1) ---------------------------------------------
+        # A signal/position decided using information up to bar t executes from bar t+1.
+        # This is the SINGLE place in the engine the shift is applied — it lands here,
+        # after the optional events_to_positions() conversion above and BEFORE the
+        # transition/cost computation below, so both signals_are_events paths (True and
+        # False) are covered by the same shift. Bar 0 starts flat (no prior information).
+        signals_matrix = np.vstack(
+            [np.zeros((1, decided_positions.shape[1])), decided_positions[:-1, :]]
+        )  # (n_periods, n_strategies) — the position actually HELD during each bar
 
         # Calculate commission cost percentage
         commission_cost_pct = self._calculate_commission_cost_percentage()
@@ -200,7 +217,8 @@ class Backtester:
         returns_matrix = returns_vector.reshape(-1, 1) * signals_matrix  # (n_periods, n_strategies)
 
         # Apply costs at position transitions only (entry/exit/reversal) - vectorized
-        # prev[0] is 0 (start flat), prev[i] = signals_matrix[i-1] for i > 0
+        # prev[0] is 0 (start flat), prev[i] = signals_matrix[i-1] for i > 0.
+        # Costs are charged on the bar the (already-shifted) position actually changes.
         prev = np.vstack([np.zeros((1, signals_matrix.shape[1])), signals_matrix[:-1, :]])
         transition_mask = signals_matrix != prev  # True where position changed (used for reporting)
         # Cost magnitude: 1× for entry/exit (0→±1 or ±1→0), 2× for direct reversal (±1→∓1).
@@ -243,6 +261,31 @@ class Backtester:
             )
 
         return results
+
+    def net_bar_returns(self, strategy_idx: int) -> np.ndarray:
+        """
+        Public D2 accessor: per-bar net returns (already shift-corrected per
+        Contract A / D1, net of transition costs) for one strategy from the
+        most recent run_backtest() call.
+
+        This is the SINGLE producer of bar-level net returns — callers that
+        need a bar-by-bar strategy return series (e.g. the walk-forward
+        pooled OOS bar cache, and later the ReturnSeriesProducer's ALL_BARS
+        kind) MUST read this accessor instead of recomputing
+        ``position * log_return - cost`` by hand. A second, independently
+        maintained copy of this formula is a second place it can drift out
+        of sync with the engine (C2).
+
+        Args:
+            strategy_idx: Column index into the last backtest's strategies.
+
+        Returns:
+            1-D array of length n_periods with the net (cost-adjusted) return
+            per bar, aligned to the last backtest's ``_matrix_cache.aligned_index``.
+        """
+        if not hasattr(self, "_matrix_cache") or not self._matrix_cache.is_valid_for_extraction():
+            raise ValueError("Must run run_backtest() first to cache matrix results")
+        return self._matrix_cache.net_returns_matrix[:, strategy_idx]
 
     def extract_trades(
         self,

@@ -60,6 +60,15 @@ def _count_transitions(positions: list) -> int:
     return sum(1 for p, c in zip(prev, positions) if p != c)
 
 
+def _count_held_transitions(decided_positions: list) -> int:
+    """Count transitions on the Contract A HELD position sequence (D1): the
+    decided position at bar t executes from bar t+1, so held[0] is flat and
+    held[i] = decided[i-1] for i >= 1. Any transition decided at the LAST bar
+    of the window has no bar to execute on and is dropped."""
+    held = [0] + list(decided_positions[:-1])
+    return _count_transitions(held)
+
+
 # ---------------------------------------------------------------------------
 # Tests: explicit held positions (signals_are_events=False)
 # ---------------------------------------------------------------------------
@@ -130,32 +139,34 @@ class TestTransitionCostHeldPositions:
     def test_reversal_charges_double_with_nonzero_returns(self):
         """A direct reversal (+1→-1) costs exactly 2× (slippage + commission) at that bar.
 
-        Setup: positions [1, -1], log_returns [r0, r1].
-          bar-0: 0→+1  cost = 1 × (s+c)  P&L = r0 - (s+c)
-          bar-1: +1→-1 cost = 2 × (s+c)  P&L = -r1 - 2×(s+c)
+        Contract A (D1) delays execution by one bar, so a 3-bar decided window is
+        needed for BOTH the entry and the reversal to actually execute within it:
+        decided [1, -1, -1] -> held [0, 1, -1] (bar-0 stays flat).
+          bar-1: 0→+1  (entry)     cost = 1 × (s+c)  P&L = +r1 - (s+c)
+          bar-2: +1→-1 (reversal)  cost = 2 × (s+c)  P&L = -r2 - 2×(s+c)
 
-        total_return = r0 - r1 - 3×(s+c)
+        total_return = r1 - r2 - 3×(s+c)
         total_commission_costs = 3×(s+c)
-        total_slippage_costs = 2×s  (2 transition events: bar-0, bar-1)
+        total_slippage_costs = 2×s  (2 transition events: bar-1, bar-2)
 
-        Long-only equivalent [1, 0] (exit, no reversal) costs 2×(s+c) — verify
-        the reversal adds exactly one extra leg's worth.
+        Long-only equivalent [1, 0, 0] (exit, no reversal) also has 2 transitions
+        within this window (entry at bar-1, exit at bar-2) and costs 2×(s+c).
         """
         s_plus_c = SLIPPAGE + COMMISSION  # 0.002
-        r0, r1 = 0.01, 0.005
-        dates = pd.date_range("2024-01-01", periods=2, freq="D")
+        r0, r1, r2 = 0.01, 0.005, 0.002
+        dates = pd.date_range("2024-01-01", periods=3, freq="D")
 
         # --- reversal case ---
-        sig_rev = pd.DataFrame({"strategy_0": [1, -1]}, index=dates)
-        ret_rev = pd.Series([r0, r1], index=dates)
+        sig_rev = pd.DataFrame({"strategy_0": [1, -1, -1]}, index=dates)
+        ret_rev = pd.Series([r0, r1, r2], index=dates)
         [result_rev] = self.bt.run_backtest(sig_rev, ret_rev, signals_are_events=False)
 
-        expected_return_rev = r0 * 1 + r1 * (-1) - 3 * s_plus_c
+        expected_return_rev = r1 * 1 + r2 * (-1) - 3 * s_plus_c
         np.testing.assert_allclose(
             result_rev.total_return,
             expected_return_rev,
             atol=1e-12,
-            err_msg="Reversal total_return: r0 - r1 - 3×(s+c)",
+            err_msg="Reversal total_return: r1 - r2 - 3×(s+c)",
         )
         np.testing.assert_allclose(
             result_rev.total_commission_costs,
@@ -170,33 +181,35 @@ class TestTransitionCostHeldPositions:
             err_msg="Reversal total_slippage_costs reports 2 transition events, not legs",
         )
 
-        # --- exit (no reversal) case: [1, 0] costs 2× ---
-        sig_exit = pd.DataFrame({"strategy_0": [1, 0]}, index=dates)
-        ret_exit = pd.Series([r0, r1], index=dates)
+        # --- exit (no reversal) case: [1, 0, 0] costs 2× within the same window ---
+        sig_exit = pd.DataFrame({"strategy_0": [1, 0, 0]}, index=dates)
+        ret_exit = pd.Series([r0, r1, r2], index=dates)
         [result_exit] = self.bt.run_backtest(sig_exit, ret_exit, signals_are_events=False)
 
         np.testing.assert_allclose(
             result_exit.total_commission_costs,
             2 * s_plus_c,
             atol=1e-12,
-            err_msg="Exit [1,0] costs 2×(s+c) — one extra leg vs reversal confirms delta",
+            err_msg="Exit [1,0,0]: entry bar-1 + exit bar-2, costs 2×(s+c)",
         )
 
     # --- 3. Enter then exit: [0,1,1,0] ---
 
     def test_enter_and_exit_two_transitions(self):
-        """[0,1,1,0] → 2 transitions (enter bar-1, exit bar-3)."""
+        """Decided [0,1,1,0] executes (Contract A / D1, one bar later) as held
+        [0,0,1,1]: entry at bar-2, and the exit decided at bar-3 has no bar-4 to
+        execute on within this window, so only 1 transition is actually charged."""
         signals, log_returns = _make_signals([0, 1, 1, 0])
         [result] = self.bt.run_backtest(signals, log_returns, signals_are_events=False)
 
-        n_transitions = _count_transitions([0, 1, 1, 0])  # 2
+        n_transitions = _count_held_transitions([0, 1, 1, 0])  # 1 (entry only)
         expected_slippage = n_transitions * SLIPPAGE
 
         np.testing.assert_allclose(
             result.total_slippage_costs,
             expected_slippage,
             atol=1e-12,
-            err_msg="[0,1,1,0]: expected 2 transition costs (enter + exit)",
+            err_msg="[0,1,1,0] decided -> [0,0,1,1] held: expected 1 transition cost (entry only)",
         )
 
     # --- 4. Generic: count matches helper for various patterns ---
@@ -204,19 +217,27 @@ class TestTransitionCostHeldPositions:
     @pytest.mark.parametrize(
         "positions,n_expected",
         [
-            ([1], 1),  # single bar long
+            # n_expected is the HELD-position transition count (Contract A / D1):
+            # decided[t] executes from bar t+1, so a transition decided at the LAST
+            # bar of the window has no bar to execute on and is dropped.
+            ([1], 0),  # single bar long: decided at the only bar, never executes
             ([0, 0, 0], 0),  # always flat
-            ([1, 0], 2),  # enter then exit
-            ([1, -1], 2),  # enter long, reverse to short
-            ([-1, 0, 1], 3),  # short, exit, long
-            ([1, 1, 1, 0, 0, 1, 1], 3),  # enter, hold, exit, re-enter
+            ([1, 0], 1),  # enter executes at bar-1; decided exit at bar-1 never executes
+            ([1, -1], 1),  # enter executes at bar-1; decided reversal never executes
+            ([-1, 0, 1], 2),  # short executes bar-1, exit executes bar-2; decided long never executes
+            ([1, 1, 1, 0, 0, 1, 1], 3),  # enter, hold, exit, re-enter — all execute within the window
         ],
     )
     def test_parametric_transition_count(self, positions, n_expected):
-        """Total slippage == n_transitions * SLIPPAGE for various position patterns."""
+        """Total slippage == n_transitions * SLIPPAGE for various position patterns
+        (n_transitions counted on the Contract A HELD sequence, not the decided one)."""
         signals, log_returns = _make_signals(positions)
         [result] = self.bt.run_backtest(signals, log_returns, signals_are_events=False)
 
+        assert _count_held_transitions(positions) == n_expected, (
+            f"Test setup drift: held-transition ground truth for {positions} is "
+            f"{_count_held_transitions(positions)}, not {n_expected}"
+        )
         expected_slippage = n_expected * SLIPPAGE
         np.testing.assert_allclose(
             result.total_slippage_costs,
@@ -240,15 +261,15 @@ class TestTransitionCostEventSignals:
     def test_go_long_hold_close_event_sequence(self):
         """
         Raw events [1, 0, 0, 2] with default allow_long=True, allow_short=False:
-          bar-0: GO_LONG  → position 1
+          bar-0: GO_LONG  → decided position 1
           bar-1: NO_ACTION→ hold 1
           bar-2: NO_ACTION→ hold 1
-          bar-3: CLOSE    → position 0
+          bar-3: CLOSE    → decided position 0
 
-        Resulting positions: [1, 1, 1, 0]
-        Transitions: bar-0 (0→1) and bar-3 (1→0) → 2 transitions.
-
-        The held return should span bars 0-2 (3 bars), single cost at entry and exit.
+        Decided positions: [1, 1, 1, 0]
+        Contract A (D1): held = [0, 1, 1, 1] — the CLOSE decided at bar-3 would
+        execute at bar-4, outside this 4-bar window, so only 1 transition (the
+        entry at bar-1) is actually charged; the position stays open at the end.
         """
         from src.core.signal_conversion import SignalCode
 
@@ -259,23 +280,23 @@ class TestTransitionCostEventSignals:
         # Default: signals_are_events=True, allow_long=True, allow_short=False
         [result] = self.bt.run_backtest(signals, log_returns)
 
-        # 2 transitions: entry at bar-0, exit at bar-3
-        expected_slippage = 2 * SLIPPAGE
+        # 1 transition: entry at bar-1 (the decided CLOSE never gets a bar to execute on)
+        expected_slippage = 1 * SLIPPAGE
         np.testing.assert_allclose(
             result.total_slippage_costs,
             expected_slippage,
             atol=1e-12,
-            err_msg="GO_LONG/CLOSE event sequence should produce exactly 2 transition costs",
+            err_msg="GO_LONG/CLOSE event sequence should produce exactly 1 transition cost (entry only)",
         )
 
-        # Extract trades: 1 trade from bar-0 to bar-2 (open at end handled as
-        # open-at-end trade closing at bar-2 when position turns 0 at bar-3)
+        # Extract trades: 1 trade, entry bar-1 (one bar after the decision), still
+        # open at the last bar (the decided CLOSE never executes within this window)
         trades = self.bt.extract_trades([0])
         assert trades[0].num_trades == 1, f"Expected 1 trade from GO_LONG..CLOSE sequence, got {trades[0].num_trades}"
         trade = trades[0].trades[0]
-        assert trade.entry_date == log_returns.index[0], "Trade should open at bar-0"
-        assert trade.exit_date == log_returns.index[2], (
-            "Trade should close at bar-2 (last held bar before CLOSE at bar-3)"
+        assert trade.entry_date == log_returns.index[1], "Trade should open one bar after the GO_LONG decision"
+        assert trade.exit_date == log_returns.index[3], (
+            "Trade should stay open through the last bar — the decided CLOSE has no bar to execute on"
         )
 
     def test_go_long_no_action_hold_sequence_single_entry_cost(self):

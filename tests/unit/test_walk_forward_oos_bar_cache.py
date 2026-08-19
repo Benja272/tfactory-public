@@ -161,17 +161,21 @@ class TestOOSBarReturnLengthsMatchOosSizes:
         return _run_walk_forward(cache_oos_bar_returns=True)
 
     def test_lengths_match_oos_periods(self, wf_artifacts):
-        """Bar array length == oos_size - 1 because compute_log_returns drops the first bar.
-        Warm-up is excluded (guardrail: oos_pos = warm_pos.iloc[warmup:]).
-        The backtester handles this via index intersection, so our computation matches."""
+        """Bar array length == oos_size when the Contract-A boundary-carry fix applies
+        (there's a full extra bar of history to seed the warm-up->OOS position carry:
+        warmup >= 1 and oos_start-warmup-1 >= 0 — recovers the bar oos_start return that
+        compute_log_returns() used to drop), else oos_size - 1 (no extra history
+        available — true series origin / warm-up disabled, legitimately flat)."""
         result, cache = wf_artifacts
         bar_cache = cache["_oos_bar_returns_cache"]
+        _warmup_bars = 10  # matches WalkForwardLayerConfig(warmup_bars=10) in _run_walk_forward
         for oos_period in result.oos_results:
             period_idx = oos_period.period - 1  # period is 1-based
             if period_idx in bar_cache:
                 arr = bar_cache[period_idx]
-                # compute_log_returns().dropna() drops the first bar — so length is oos_size-1
-                expected_len = oos_period.oos_size - 1
+                warmup = min(oos_period.oos_start, _warmup_bars)
+                carry_boundary = warmup >= 1 and (oos_period.oos_start - warmup - 1) >= 0
+                expected_len = oos_period.oos_size if carry_boundary else oos_period.oos_size - 1
                 assert len(arr) == expected_len, (
                     f"Period {period_idx}: bar cache length {len(arr)} != oos_size-1 {expected_len}"
                 )
