@@ -14,8 +14,10 @@ import numpy as np
 
 from ....logger_instance import validation_logger
 from ....simulation import MonteCarloEngine
+from ....simulation.resampling import Alternative, resampling_p_value
 from ...optimization import compute_adaptive_min_trades
 from ...result_types.tester_results import PermutationResults
+from ...return_series import ReturnSeriesKind
 from ..base.config_classes import PermutationLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
@@ -170,7 +172,11 @@ class PermutationLayer(BaseValidationLayer):
                 if result.optimization_success and np.isfinite(result.best_metric_value):
                     permuted_results.append(result.best_metric_value)
                 else:
-                    permuted_results.append(0.0)
+                    # Failed replicate: excluded from the null distribution, never
+                    # filled with 0.0 (DG2, registry item 16). NaN is dropped by
+                    # resampling_p_value's finite mask and by the nan-aware stats
+                    # below; the ATTEMPTED count still includes it via array length.
+                    permuted_results.append(np.nan)
                     failed_permutations += 1
 
             if not permuted_results:
@@ -200,12 +206,21 @@ class PermutationLayer(BaseValidationLayer):
 
         permuted_results = np.array(permuted_results)
 
-        # Calculate statistics
-        n_better = np.sum(permuted_results >= original_performance)
-        p_value = float((n_better + 1) / (len(permuted_results) + 1))  # Conservative p-value
+        # Calculate statistics via the single resampling p-value primitive (DG1).
+        # Failed replicates (np.nan above) are excluded from n_valid and the
+        # denominator, never counted as "better" — p_value can never be 0.0.
+        resampling_result = resampling_p_value(
+            original_performance, permuted_results, Alternative.GREATER, n_attempted=len(permuted_results)
+        )
+        p_value = resampling_result.p_value
+        validation_logger.log_operation(
+            "Resampling p-value",
+            f"n_valid={resampling_result.n_valid}, n_attempted={resampling_result.n_attempted}, "
+            f"p_min={resampling_result.p_min:.4f}",
+        )
 
-        # Effect size (Cohen's d)
-        permuted_std = np.std(permuted_results)
+        # Effect size (Cohen's d) — nan-aware: failed replicates are excluded.
+        permuted_std = np.nanstd(permuted_results)
 
         # Degenerate-null guard: a near-zero-variance null (permuted_std below a
         # 1e-12 tolerance — exact `== 0` misses floating-point noise like 1e-15,
@@ -222,13 +237,13 @@ class PermutationLayer(BaseValidationLayer):
             # it is not computable when the null is degenerate.
             effect_size = float("nan")
         elif permuted_std > 0:
-            effect_size = float((original_performance - np.mean(permuted_results)) / permuted_std)
+            effect_size = float((original_performance - np.nanmean(permuted_results)) / permuted_std)
         else:
             effect_size = 0.0
 
-        # Confidence interval
-        ci_lower = float(np.percentile(permuted_results, 2.5))
-        ci_upper = float(np.percentile(permuted_results, 97.5))
+        # Confidence interval (nan-aware: failed replicates excluded)
+        ci_lower = float(np.nanpercentile(permuted_results, 2.5))
+        ci_upper = float(np.nanpercentile(permuted_results, 97.5))
 
         if degenerate_null:
             warnings.warn(
@@ -270,7 +285,9 @@ class PermutationLayer(BaseValidationLayer):
             confidence_interval=(ci_lower, ci_upper),
             effect_size=effect_size,
             is_significant=is_significant,
-            n_samples=len(permuted_results),
+            # VALID replicate count (nan-aware effect_size/CI basis); see
+            # n_permutations_attempted below for the separate attempted total.
+            n_samples=resampling_result.n_valid,
             method=f"in_sample_overfitting_test_{'trend_preserving' if config.preserve_trend else 'full_shuffle'}",
             observed_metric_name=config.metric.value,
             min_trades_threshold=min_trades_threshold,
@@ -278,6 +295,12 @@ class PermutationLayer(BaseValidationLayer):
             iterations_fully_filtered=iterations_fully_filtered,
             recommendation="NOT_VALIDATABLE" if degenerate_null else ("PASS" if is_significant else "FAIL"),
             alpha=config.alpha,
+            # RS3/RS4/RS5: best_metric_value is computed by optimization.py from
+            # trade_returns_array (optimization.py:404-447) — PER_TRADE today, not
+            # IN_MARKET_BARS. Migrating the statistic basis is future scope.
+            series_kind=ReturnSeriesKind.PER_TRADE,
+            series_label=f"per-trade {config.metric.value}",
+            n_permutations_attempted=resampling_result.n_attempted,
         )
 
         # Generate Phase 2 detailed report if enabled and output directory available
