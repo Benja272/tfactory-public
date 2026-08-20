@@ -476,13 +476,9 @@ class TestHMMRegimeStatisticalIntegration:
 
         # Test validation exists and works
         assert hasattr(validator, "bootstrap_engine"), "Validator should have bootstrap engine"
-        assert hasattr(validator, "autocorr_detector"), "Validator should have autocorr detector"
-        assert hasattr(validator, "statistical_tests"), "Validator should have statistical tests"
 
         # Test basic validation functionality
         assert validator.bootstrap_engine is not None, "Bootstrap engine should be initialized"
-        assert validator.autocorr_detector is not None, "Autocorr detector should be initialized"
-        assert validator.statistical_tests is not None, "Statistical tests should be initialized"
 
         print("✅ Statistical validation integration completed")
 

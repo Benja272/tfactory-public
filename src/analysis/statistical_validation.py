@@ -2,24 +2,105 @@
 Statistical Validation Module - Phase 7.2
 
 Statistical validation for regime persistence analysis using Phase 6 simulation framework.
-Leverages existing BootstrapEngine, AutocorrelationDetector, and MultipleTestingController.
+Leverages existing BootstrapEngine and MultipleTestingController.
 """
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
+from src.core.cache.algo_registry import register_algo_token
+
 # Import OHLCData from src.preprocessing
 from src.preprocessing import OHLCData
 
 # Use Phase 6 simulation module components instead of reimplementing
-from src.simulation import AutocorrelationDetector, BootstrapEngine, MultipleTestingController
-from src.simulation.statistical_tests import StatisticalTests
+from src.simulation import BootstrapEngine, MultipleTestingController
 
 # Import RegimeAnalysisResult for direct integration
 from .regime_detection import RegimeAnalysisResult
+
+# P8 token: bumped whenever the closed-form sojourn null's algorithm changes
+# in a way that would change a cached statistic computed from it (D3, EC4).
+register_algo_token("sojourn_null", "geometric_v1")
+
+
+class PIISource(Enum):
+    """Provenance of the p_ii parameter used by the sojourn null (D7).
+
+    HMM_TRANSITION_MATRIX is preferred: p_ii comes from the fitted HMM's own
+    transition-matrix diagonal, estimated from the full state path. MLE_FALLBACK
+    fits p_ii to the SAME historical durations that produced the observed
+    duration under test -- circular and anti-conservative, licensed only as an
+    explicitly recorded fallback when no fitted model is available.
+    """
+
+    HMM_TRANSITION_MATRIX = "hmm_transition_matrix"
+    MLE_FALLBACK = "mle_fallback"
+
+
+class SojournVerdict(Enum):
+    """Outcome of the sojourn-null significance test."""
+
+    SIGNIFICANT = "significant"
+    NOT_SIGNIFICANT = "not_significant"
+
+
+def geometric_survival(d: int, p_ii: float) -> float:
+    """Closed-form survival of a geometric sojourn: P(duration >= d).
+
+    Convention: a Markov chain's sojourn in a state with self-transition
+    probability ``p_ii`` has duration D on support {1, 2, 3, ...} with
+    P(D = d) = (1 - p_ii) * p_ii ** (d - 1) (the chain leaves the state on
+    each step independently with probability 1 - p_ii). Its survival function
+    is therefore P(D >= d) = p_ii ** (d - 1): exactly 1.0 at d=1 (a spell
+    always lasts at least one bar) and strictly positive for every finite d,
+    so an unprecedented duration is always graded, never mechanically zeroed
+    (DG13).
+    """
+    if d < 1:
+        raise ValueError(f"d must be >= 1 (a spell lasts at least one bar), got {d}")
+    if not (0.0 <= p_ii < 1.0):
+        raise ValueError(f"p_ii must be in [0, 1) for a proper (non-degenerate) geometric sojourn, got {p_ii}")
+    return float(p_ii ** (d - 1))
+
+
+def max_of_n_survival(d: int, p_ii: float, n: int) -> float:
+    """Closed-form survival of the max of n iid geometric sojourns: P(max(D_1..D_n) >= d).
+
+    P(max >= d) = 1 - P(all n < d) = 1 - (1 - S(d)) ** n, where S is
+    ``geometric_survival``. This is the selection-adjusted context number: if
+    n regimes were available to look at, seeing one at least as long as d is
+    far less surprising than seeing a SINGLE regime that long (DG13
+    "Selection context accompanies the number").
+    """
+    if n < 1:
+        raise ValueError(f"n must be >= 1, got {n}")
+    survival = geometric_survival(d, p_ii)
+    return float(1.0 - (1.0 - survival) ** n)
+
+
+@dataclass(frozen=True)
+class SojournNullResult:
+    """Closed-form geometric sojourn null result (DG13).
+
+    Replaces the bootstrap-of-max path: ``single_survival`` is the primary,
+    always-graded number (P(D >= current_duration) under the geometric null);
+    ``max_of_n_survival`` is the selection-adjusted context number reported
+    alongside it (P(max of ``n_spells`` draws >= current_duration)).
+    """
+
+    current_duration: int
+    p_ii: float
+    pii_source: PIISource
+    n_spells: int
+    single_survival: float
+    max_of_n_survival: float
+    alpha: float
+    verdict: SojournVerdict
 
 
 @dataclass
@@ -30,11 +111,10 @@ class PersistenceTestResult:
     historical_durations: List[int]
     p_value: float
     is_significant: bool
-    confidence_interval: Tuple[float, float]
     effect_size: float
     statistical_power: float
     method_used: str
-    bootstrap_distribution: np.ndarray
+    sojourn_null: SojournNullResult
     percentile_rank: float
 
 
@@ -67,13 +147,23 @@ class RegimeValidationResult:
     significant_indicators: List[str]
     risk_factors: List[str]
 
+    # Multiple-testing correction actually applied (traceability). "fdr_bh"
+    # when >1 indicator/state was tested: Romano-Wolf hard-requires bootstrap
+    # null distributions, and the bootstrap-of-max deleted in 8.6 (DG13,
+    # registry item 14) was their sole producer in this module — no
+    # closed-form FWER method exists elsewhere in the codebase, so
+    # Benjamini-Hochberg FDR over the valid closed-form sojourn p-values
+    # supersedes Romano-Wolf FWER over the item-14-invalid null.
+    # "none_single_test" when 0 or 1 tests ran (multiple testing not applicable).
+    correction_method: str
+
 
 class RegimeValidator:
     """
     Statistical validation for regime persistence using Phase 6 simulation framework.
 
-    Leverages existing BootstrapEngine for resampling, AutocorrelationDetector for method selection,
-    and MultipleTestingController for multiple testing correction.
+    Leverages existing BootstrapEngine for resampling and MultipleTestingController
+    for multiple testing correction.
     """
 
     def __init__(
@@ -94,58 +184,50 @@ class RegimeValidator:
         """
         # Use existing Phase 6 components
         self.bootstrap_engine = bootstrap_engine or BootstrapEngine(use_gpu=True, autocorr_threshold=0.1)
-        self.autocorr_detector = AutocorrelationDetector()
-        self.statistical_tests = StatisticalTests()
 
         self.n_bootstrap = n_bootstrap
         self.alpha = alpha
         self.confidence_levels = confidence_levels or [0.90, 0.95, 0.99]
 
-        # Initialize multiple testing controller for cross-indicator validation
-        self.multiple_testing = MultipleTestingController(alpha=alpha, method="auto")
+        # Initialize multiple testing controller for cross-indicator validation.
+        # fdr_bh (not "auto"/romano_wolf): the closed-form sojourn null (DG13)
+        # produces p-values directly and no longer produces a bootstrap null
+        # distribution for Romano-Wolf to consume.
+        self.multiple_testing = MultipleTestingController(alpha=alpha, method="fdr_bh")
 
-    def _detect_autocorrelation(self, data: np.ndarray, max_lag: int = 5) -> Tuple[bool, float]:
+    @staticmethod
+    def _mle_p_ii_from_durations(historical_array: np.ndarray) -> float:
+        """MLE of the geometric continuation probability from observed durations.
+
+        For D ~ Geometric(1 - p_ii) on support {1, 2, ...}, E[D] = 1 / (1 - p_ii),
+        so p_ii_hat = (mean(D) - 1) / mean(D). Anti-conservative fallback only
+        (PIISource.MLE_FALLBACK, D7): fitting p_ii to the same durations that
+        produced the observed maximum is circular.
         """
-        Detect autocorrelation in data series.
-
-        Args:
-            data: Time series data
-            max_lag: Maximum lag to test
-
-        Returns:
-            Tuple of (has_autocorr, max_autocorr_value)
-        """
-        if len(data) < max_lag + 3:
-            return False, 0.0
-
-        # Calculate autocorrelation at different lags
-        autocorrs = []
-        for lag in range(1, min(max_lag + 1, len(data) // 3)):
-            if lag >= len(data):
-                break
-            corr = np.corrcoef(data[:-lag], data[lag:])[0, 1]
-            if not np.isnan(corr):
-                autocorrs.append(abs(corr))
-
-        if not autocorrs:
-            return False, 0.0
-
-        max_autocorr = max(autocorrs)
-        # Consider significant if any autocorr > 0.2 (rule of thumb)
-        has_autocorr = max_autocorr > 0.2
-
-        return has_autocorr, max_autocorr
+        mean_duration = float(np.mean(historical_array))
+        if mean_duration <= 0.0:
+            return 0.0
+        return max(0.0, (mean_duration - 1.0) / mean_duration)
 
     def test_current_persistence(
-        self, current_duration: int, historical_durations: List[int], regime_type: str = "regime"
+        self,
+        current_duration: int,
+        historical_durations: List[int],
+        regime_type: str = "regime",
+        p_ii: Optional[float] = None,
     ) -> PersistenceTestResult:
         """
-        Test if current regime persistence is statistically unusual.
+        Test if current regime persistence is statistically unusual, against a
+        closed-form geometric sojourn null (DG13, registry item 14).
 
         Args:
             current_duration: Current regime duration in bars
             historical_durations: Historical regime durations for comparison
             regime_type: Type of regime for context
+            p_ii: Self-transition probability, ideally sourced from the fitted
+                HMM's transition-matrix diagonal (D7, PIISource.HMM_TRANSITION_MATRIX).
+                If omitted, falls back to an MLE fit on `historical_durations`
+                (PIISource.MLE_FALLBACK), recorded explicitly as anti-conservative.
 
         Returns:
             PersistenceTestResult with statistical test results
@@ -155,39 +237,29 @@ class RegimeValidator:
 
         historical_array = np.array(historical_durations, dtype=float)
 
-        # Detect autocorrelation in historical durations
-        has_autocorr, max_autocorr = self._detect_autocorrelation(historical_array)
-
-        # Test if current duration comes from same distribution as historical
-        # H0: Current duration is from same distribution as historical
-        # H1: Current duration is unusually long (one-tailed test)
-
-        # Use bootstrap to test if current duration is unusually high
-        test_statistic = (current_duration - np.mean(historical_array)) / np.std(historical_array)  # noqa: F841 — latent bug: z-score computed but never compared or returned
-
-        # Choose bootstrap method based on autocorrelation
-        if has_autocorr:
-            # Use block bootstrap to preserve temporal structure
-            # Block size = roughly sqrt(n) or based on autocorr structure
-            block_size = max(3, int(np.sqrt(len(historical_array))))
-            bootstrap_method = "block"
-            method_used = f"block_bootstrap(autocorr={max_autocorr:.3f},block_size={block_size})"
+        if p_ii is not None:
+            if not (0.0 <= p_ii < 1.0):
+                raise ValueError(f"p_ii must be in [0, 1), got {p_ii}")
+            pii_source = PIISource.HMM_TRANSITION_MATRIX
         else:
-            # Use standard i.i.d. bootstrap
-            bootstrap_method = "auto"
-            method_used = f"iid_bootstrap(autocorr={max_autocorr:.3f})"
+            p_ii = self._mle_p_ii_from_durations(historical_array)
+            pii_source = PIISource.MLE_FALLBACK
 
-        # Bootstrap test: sample from historical distribution and compare
-        bootstrap_samples = self.bootstrap_engine.resample(historical_array, self.n_bootstrap, method=bootstrap_method)
+        n_spells = len(historical_durations)
+        single_survival = geometric_survival(current_duration, p_ii)
+        max_of_n = max_of_n_survival(current_duration, p_ii, n_spells)
+        verdict = SojournVerdict.SIGNIFICANT if single_survival < self.alpha else SojournVerdict.NOT_SIGNIFICANT
 
-        # Calculate maximum duration in each bootstrap sample
-        bootstrap_max_durations = np.max(bootstrap_samples, axis=1)
-
-        # P-value: fraction of bootstrap maxes >= current duration
-        p_value = np.mean(bootstrap_max_durations >= current_duration)
-
-        # Confidence interval for maximum expected duration
-        ci_lower, ci_upper = np.percentile(bootstrap_max_durations, [100 * self.alpha / 2, 100 * (1 - self.alpha / 2)])
+        sojourn_null = SojournNullResult(
+            current_duration=current_duration,
+            p_ii=p_ii,
+            pii_source=pii_source,
+            n_spells=n_spells,
+            single_survival=single_survival,
+            max_of_n_survival=max_of_n,
+            alpha=self.alpha,
+            verdict=verdict,
+        )
 
         # Effect size: how many standard deviations above mean
         effect_size = (current_duration - np.mean(historical_array)) / np.std(historical_array)
@@ -201,13 +273,12 @@ class RegimeValidator:
         return PersistenceTestResult(
             current_duration=current_duration,
             historical_durations=historical_durations,
-            p_value=p_value,
-            is_significant=(p_value < self.alpha),
-            confidence_interval=(ci_lower, ci_upper),
+            p_value=single_survival,
+            is_significant=(verdict is SojournVerdict.SIGNIFICANT),
             effect_size=float(effect_size),
             statistical_power=float(power_result["power"]),
-            method_used=str(method_used),
-            bootstrap_distribution=bootstrap_max_durations,
+            method_used=f"geometric_sojourn_null(p_ii={p_ii:.4f},source={pii_source.value})",
+            sojourn_null=sojourn_null,
             percentile_rank=percentile_rank,
         )
 
@@ -312,30 +383,15 @@ class RegimeValidator:
                     ci.indicator = indicator  # Set correct indicator
                     confidence_intervals[indicator][state] = ci
 
-        # Apply multiple testing correction if we have multiple tests
+        # Apply multiple testing correction if we have multiple tests. The
+        # closed-form sojourn null (DG13) produces valid p-values directly
+        # (`test_result.p_value`, the single-regime geometric survival), so
+        # this now runs Benjamini-Hochberg FDR on those p-values instead of
+        # Romano-Wolf over the deleted bootstrap-of-max null distributions.
         if len(p_values) > 1:
-            # Collect test statistics and bootstrap distributions for Romano-Wolf
-            test_statistics = []
-            bootstrap_distributions = []
-
-            for indicator, states in persistence_tests.items():
-                for state, test_result in states.items():
-                    # Test statistic: standardized difference from historical mean
-                    historical_array = np.array(test_result.historical_durations)
-                    test_stat = (test_result.current_duration - np.mean(historical_array)) / np.std(historical_array)
-                    test_statistics.append(test_stat)
-
-                    # Bootstrap distribution: we already have this!
-                    bootstrap_distributions.append(test_result.bootstrap_distribution)
-
-            # Convert to proper format for Romano-Wolf
-            test_statistics = np.array(test_statistics)
-            bootstrap_distributions = np.array(bootstrap_distributions).T  # Shape: (n_bootstrap, n_tests)
-
-            # Use Romano-Wolf with proper data
+            correction_method = "fdr_bh"
             mt_result = self.multiple_testing.control_error_rate(
-                test_statistics=test_statistics,
-                bootstrap_null_distributions=bootstrap_distributions,
+                p_values=np.array(p_values),
                 hypothesis_descriptions=test_descriptions,
                 alternative="greater",  # Testing for unusually long durations
             )
@@ -346,6 +402,7 @@ class RegimeValidator:
                 if rejected
             ]
         else:
+            correction_method = "none_single_test"
             significant_indicators = [
                 desc.split("_")[0] for desc, p_val in zip(test_descriptions, p_values) if p_val < self.alpha
             ]
@@ -361,6 +418,7 @@ class RegimeValidator:
             risk_level=risk_level,
             significant_indicators=list(set(significant_indicators)),
             risk_factors=risk_factors,
+            correction_method=correction_method,
         )
 
     def _estimate_persistence_power(
@@ -475,9 +533,13 @@ class RegimeValidator:
                 f"need at least 10 durations, got {len(historical_durations)}"
             )
 
-        # Run persistence test
+        # Run persistence test, sourcing p_ii from the fitted HMM's own
+        # transition-matrix diagonal (D7, PIISource.HMM_TRANSITION_MATRIX) —
+        # the model's own statement about persistence, estimated from the
+        # full state path, rather than the MLE-on-observed-durations fallback.
         state_label = regime_result.state_labels.get(test_state, f"state_{test_state}")
-        return self.test_current_persistence(current_duration, historical_durations, f"regime_{state_label}")
+        p_ii = float(regime_result.fitted_model.transmat_[test_state, test_state])
+        return self.test_current_persistence(current_duration, historical_durations, f"regime_{state_label}", p_ii=p_ii)
 
     def _convert_regime_result_for_validation(
         self, regime_result: RegimeAnalysisResult, ohlc_data: OHLCData
