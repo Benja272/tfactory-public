@@ -25,7 +25,10 @@ from .regime_detection import RegimeAnalysisResult
 
 # P8 token: bumped whenever the closed-form sojourn null's algorithm changes
 # in a way that would change a cached statistic computed from it (D3, EC4).
-register_algo_token("sojourn_null", "geometric_v1")
+# geometric_v1 -> geometric_v2 (2026-08-22): the MLE fallback is now
+# Laplace-smoothed and p_ii is clamped off the degenerate boundaries, so the
+# same inputs produce different p-values than v1 did.
+register_algo_token("sojourn_null", "geometric_v2")
 
 
 class PIISource(Enum):
@@ -35,7 +38,9 @@ class PIISource(Enum):
     transition-matrix diagonal, estimated from the full state path. MLE_FALLBACK
     fits p_ii to the SAME historical durations that produced the observed
     duration under test -- circular and anti-conservative, licensed only as an
-    explicitly recorded fallback when no fitted model is available.
+    explicitly recorded fallback when no fitted model is available. The fallback
+    estimator is Laplace-smoothed (see ``_mle_p_ii_from_durations``) so it can
+    never return a degenerate 0.0.
     """
 
     HMM_TRANSITION_MATRIX = "hmm_transition_matrix"
@@ -49,6 +54,77 @@ class SojournVerdict(Enum):
     NOT_SIGNIFICANT = "not_significant"
 
 
+class PIIClamp(Enum):
+    """Whether the p_ii handed to the null had to be pulled off a degenerate boundary.
+
+    A fitted HMM can produce a transition-matrix diagonal of exactly 1.0 (a
+    near-absorbing state) or exactly 0.0 (a state that never repeats). Both
+    break the closed-form null: p_ii=1.0 is not a proper geometric sojourn at
+    all, and p_ii=0.0 makes S(d) == 0.0 EXACTLY for every d > 1 -- the
+    mechanical-zero defect DG13/registry item 14 exists to remove. The null
+    therefore clamps into [eps, 1-eps] and records which boundary was hit, so a
+    degraded number is never mistaken for a measured one.
+    """
+
+    NONE = "none"
+    CLAMPED_TO_FLOOR = "clamped_to_floor"
+    CLAMPED_TO_CEILING = "clamped_to_ceiling"
+
+
+class GatingStatistic(Enum):
+    """Which survival number drives the significance verdict.
+
+    ``SojournNullResult`` reports two numbers: the single-regime survival and
+    the selection-adjusted max-of-n context number. Exactly ONE of them is the
+    gate (``PersistenceTestResult.p_value`` / ``.is_significant``, and the
+    Benjamini-Hochberg input in ``validate_multiple_indicators``); the other is
+    reported context. Stating the gate on the result keeps calibration studies
+    honest -- a size study that measures the non-gating statistic proves nothing
+    about the decision the library actually makes.
+    """
+
+    SINGLE_SURVIVAL = "single_survival"
+    MAX_OF_N_SURVIVAL = "max_of_n_survival"
+
+
+# The gate is the single-regime survival: the question the caller asks is "is
+# THIS regime unusually long", and the max-of-n number answers a different,
+# multiplicity-adjusted question that is reported alongside it as context.
+_GATING_STATISTIC = GatingStatistic.SINGLE_SURVIVAL
+
+# Distance from the degenerate boundaries {0, 1} that p_ii is clamped into. At
+# the ceiling this makes a near-absorbing state degrade to S(d) -> 1 (persisting
+# is unsurprising when the state barely ever leaves) instead of raising; at the
+# floor it keeps S(d) strictly positive so no p-value is ever mechanically 0.
+_P_II_EPSILON = 1e-9
+
+
+def clamp_p_ii(p_ii: float) -> Tuple[float, PIIClamp]:
+    """Pull a probability off the degenerate boundaries, reporting whether it moved.
+
+    Accepts the closed interval [0, 1] -- both endpoints are legitimate outputs
+    of a fitted transition matrix -- and returns a value in
+    [eps, 1-eps] together with the ``PIIClamp`` that records the move. Values
+    outside [0, 1] and non-finite values are contract violations, not degenerate
+    estimates, and still raise.
+    """
+    value = float(p_ii)
+    if not np.isfinite(value) or not (0.0 <= value <= 1.0):
+        raise ValueError(f"p_ii must be a finite probability in [0, 1], got {p_ii}")
+    if value <= _P_II_EPSILON:
+        return _P_II_EPSILON, PIIClamp.CLAMPED_TO_FLOOR
+    if value >= 1.0 - _P_II_EPSILON:
+        return 1.0 - _P_II_EPSILON, PIIClamp.CLAMPED_TO_CEILING
+    return value, PIIClamp.NONE
+
+
+def select_gating_value(statistic: GatingStatistic, single_survival: float, max_of_n: float) -> float:
+    """Return the survival number that ``statistic`` designates as the gate."""
+    if statistic is GatingStatistic.SINGLE_SURVIVAL:
+        return single_survival
+    return max_of_n
+
+
 def geometric_survival(d: int, p_ii: float) -> float:
     """Closed-form survival of a geometric sojourn: P(duration >= d).
 
@@ -57,9 +133,17 @@ def geometric_survival(d: int, p_ii: float) -> float:
     P(D = d) = (1 - p_ii) * p_ii ** (d - 1) (the chain leaves the state on
     each step independently with probability 1 - p_ii). Its survival function
     is therefore P(D >= d) = p_ii ** (d - 1): exactly 1.0 at d=1 (a spell
-    always lasts at least one bar) and strictly positive for every finite d,
-    so an unprecedented duration is always graded, never mechanically zeroed
-    (DG13).
+    always lasts at least one bar) and, for any p_ii > 0, strictly positive for
+    every finite d -- so an unprecedented duration is always graded, never
+    mechanically zeroed (DG13).
+
+    The p_ii > 0 condition is guaranteed BY CONSTRUCTION on every path that
+    reaches this function through ``RegimeValidator.test_current_persistence``:
+    ``clamp_p_ii`` floors p_ii at ``_P_II_EPSILON``, and the MLE fallback is
+    Laplace-smoothed. The degenerate p_ii == 0.0 case is still accepted here
+    because it is mathematically correct in isolation -- a state with zero
+    continuation probability genuinely cannot last two bars, so S(d > 1) = 0 is
+    a true statement about that chain rather than an artefact of the estimator.
     """
     if d < 1:
         raise ValueError(f"d must be >= 1 (a spell lasts at least one bar), got {d}")
@@ -91,16 +175,28 @@ class SojournNullResult:
     always-graded number (P(D >= current_duration) under the geometric null);
     ``max_of_n_survival`` is the selection-adjusted context number reported
     alongside it (P(max of ``n_spells`` draws >= current_duration)).
+
+    ``gating_statistic`` names which of the two actually drove ``verdict``, and
+    ``p_ii_raw`` / ``pii_clamp`` preserve the estimate as it arrived plus any
+    move off a degenerate boundary, so a degraded input is always visible.
     """
 
     current_duration: int
     p_ii: float
+    p_ii_raw: float
     pii_source: PIISource
+    pii_clamp: PIIClamp
     n_spells: int
     single_survival: float
     max_of_n_survival: float
     alpha: float
+    gating_statistic: GatingStatistic
     verdict: SojournVerdict
+
+    @property
+    def gating_value(self) -> float:
+        """The survival number that ``gating_statistic`` says produced ``verdict``."""
+        return select_gating_value(self.gating_statistic, self.single_survival, self.max_of_n_survival)
 
 
 @dataclass
@@ -197,17 +293,28 @@ class RegimeValidator:
 
     @staticmethod
     def _mle_p_ii_from_durations(historical_array: np.ndarray) -> float:
-        """MLE of the geometric continuation probability from observed durations.
+        """Laplace-smoothed MLE of the geometric continuation probability.
 
-        For D ~ Geometric(1 - p_ii) on support {1, 2, ...}, E[D] = 1 / (1 - p_ii),
-        so p_ii_hat = (mean(D) - 1) / mean(D). Anti-conservative fallback only
-        (PIISource.MLE_FALLBACK, D7): fitting p_ii to the same durations that
-        produced the observed maximum is circular.
+        For D ~ Geometric(1 - p_ii) on support {1, 2, ...} the MLE in
+        sufficient-statistic form counts continuation steps against total steps:
+        p_ii_hat = sum(d - 1) / sum(d), algebraically identical to the
+        mean form (mean(D) - 1) / mean(D).
+
+        That raw estimator is EXACTLY 0.0 whenever every observed duration is 1
+        (sum(d - 1) = 0), and ``geometric_survival(d > 1, 0.0)`` is exactly 0.0 --
+        which resurrects the mechanical p=0 defect this null exists to remove,
+        and does so in its worst form: a spuriously SIGNIFICANT verdict. Add-one
+        (Laplace) smoothing, (sum(d - 1) + 1) / (sum(d) + 2), is the standard
+        Bayesian correction for that boundary: it is strictly interior to (0, 1)
+        by construction for any set of durations >= 1, and its pull on a
+        well-populated sample is O(1 / sum(d)).
+
+        Anti-conservative fallback only (PIISource.MLE_FALLBACK, D7): fitting
+        p_ii to the same durations that produced the observed maximum is circular.
         """
-        mean_duration = float(np.mean(historical_array))
-        if mean_duration <= 0.0:
-            return 0.0
-        return max(0.0, (mean_duration - 1.0) / mean_duration)
+        total_bars = float(np.sum(historical_array))
+        continuation_steps = float(np.sum(historical_array - 1.0))
+        return (continuation_steps + 1.0) / (total_bars + 2.0)
 
     def test_current_persistence(
         self,
@@ -226,11 +333,16 @@ class RegimeValidator:
             regime_type: Type of regime for context
             p_ii: Self-transition probability, ideally sourced from the fitted
                 HMM's transition-matrix diagonal (D7, PIISource.HMM_TRANSITION_MATRIX).
-                If omitted, falls back to an MLE fit on `historical_durations`
-                (PIISource.MLE_FALLBACK), recorded explicitly as anti-conservative.
+                If omitted, falls back to a Laplace-smoothed MLE fit on
+                `historical_durations` (PIISource.MLE_FALLBACK), recorded
+                explicitly as anti-conservative. Accepts the degenerate
+                endpoints 0.0 and 1.0, which are clamped off the boundary and
+                recorded in `SojournNullResult.pii_clamp`; values outside
+                [0, 1] raise.
 
         Returns:
-            PersistenceTestResult with statistical test results
+            PersistenceTestResult whose `p_value`/`is_significant` are driven by
+            the survival named in `sojourn_null.gating_statistic`.
         """
         if len(historical_durations) < 10:
             raise ValueError(f"Need at least 10 historical durations for testing, got {len(historical_durations)}")
@@ -238,26 +350,35 @@ class RegimeValidator:
         historical_array = np.array(historical_durations, dtype=float)
 
         if p_ii is not None:
-            if not (0.0 <= p_ii < 1.0):
-                raise ValueError(f"p_ii must be in [0, 1), got {p_ii}")
+            p_ii_raw = float(p_ii)
             pii_source = PIISource.HMM_TRANSITION_MATRIX
         else:
-            p_ii = self._mle_p_ii_from_durations(historical_array)
+            p_ii_raw = self._mle_p_ii_from_durations(historical_array)
             pii_source = PIISource.MLE_FALLBACK
 
+        # A fitted transition-matrix diagonal of exactly 1.0 (near-absorbing
+        # state) or 0.0 is a degenerate but legitimate estimate: degrade it off
+        # the boundary and record the move rather than raising or silently
+        # emitting an exact-zero p-value.
+        p_ii_used, pii_clamp = clamp_p_ii(p_ii_raw)
+
         n_spells = len(historical_durations)
-        single_survival = geometric_survival(current_duration, p_ii)
-        max_of_n = max_of_n_survival(current_duration, p_ii, n_spells)
-        verdict = SojournVerdict.SIGNIFICANT if single_survival < self.alpha else SojournVerdict.NOT_SIGNIFICANT
+        single_survival = geometric_survival(current_duration, p_ii_used)
+        max_of_n = max_of_n_survival(current_duration, p_ii_used, n_spells)
+        gating_value = select_gating_value(_GATING_STATISTIC, single_survival, max_of_n)
+        verdict = SojournVerdict.SIGNIFICANT if gating_value < self.alpha else SojournVerdict.NOT_SIGNIFICANT
 
         sojourn_null = SojournNullResult(
             current_duration=current_duration,
-            p_ii=p_ii,
+            p_ii=p_ii_used,
+            p_ii_raw=p_ii_raw,
             pii_source=pii_source,
+            pii_clamp=pii_clamp,
             n_spells=n_spells,
             single_survival=single_survival,
             max_of_n_survival=max_of_n,
             alpha=self.alpha,
+            gating_statistic=_GATING_STATISTIC,
             verdict=verdict,
         )
 
@@ -273,11 +394,14 @@ class RegimeValidator:
         return PersistenceTestResult(
             current_duration=current_duration,
             historical_durations=historical_durations,
-            p_value=single_survival,
+            p_value=gating_value,
             is_significant=(verdict is SojournVerdict.SIGNIFICANT),
             effect_size=float(effect_size),
             statistical_power=float(power_result["power"]),
-            method_used=f"geometric_sojourn_null(p_ii={p_ii:.4f},source={pii_source.value})",
+            method_used=(
+                f"geometric_sojourn_null(p_ii={p_ii_used:.4f},source={pii_source.value},"
+                f"clamp={pii_clamp.value},gate={_GATING_STATISTIC.value})"
+            ),
             sojourn_null=sojourn_null,
             percentile_rank=percentile_rank,
         )
@@ -537,6 +661,9 @@ class RegimeValidator:
         # transition-matrix diagonal (D7, PIISource.HMM_TRANSITION_MATRIX) —
         # the model's own statement about persistence, estimated from the
         # full state path, rather than the MLE-on-observed-durations fallback.
+        # A near-absorbing fitted state (diagonal == 1.0) is degraded by
+        # `clamp_p_ii` downstream and recorded in `sojourn_null.pii_clamp`,
+        # never raised.
         state_label = regime_result.state_labels.get(test_state, f"state_{test_state}")
         p_ii = float(regime_result.fitted_model.transmat_[test_state, test_state])
         return self.test_current_persistence(current_duration, historical_durations, f"regime_{state_label}", p_ii=p_ii)

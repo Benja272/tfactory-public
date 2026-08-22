@@ -17,12 +17,16 @@ import numpy as np
 import pytest
 
 from src.analysis.statistical_validation import (
+    GatingStatistic,
     PersistenceTestResult,
+    PIIClamp,
     PIISource,
     RegimeValidator,
     SojournVerdict,
+    clamp_p_ii,
     geometric_survival,
     max_of_n_survival,
+    select_gating_value,
 )
 
 _HISTORICAL = [3, 4, 5, 4, 3, 6, 5, 4, 3, 5, 4, 6, 5, 3, 4, 5, 6, 4, 3, 5, 4, 6, 5, 4, 3]  # max = 6, n = 25
@@ -131,14 +135,17 @@ class TestPIISource:
         result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL)
 
         assert result.sojourn_null.pii_source is PIISource.MLE_FALLBACK
-        mean_duration = float(np.mean(_HISTORICAL))
-        expected_p_ii = (mean_duration - 1.0) / mean_duration
+        # Laplace (add-one) smoothed MLE in sufficient-statistic form:
+        # (sum(d - 1) + 1) / (sum(d) + 2). See TestMLEFallbackNeverProducesAMechanicalZero.
+        total_bars = float(np.sum(_HISTORICAL))
+        continuations = total_bars - len(_HISTORICAL)
+        expected_p_ii = (continuations + 1.0) / (total_bars + 2.0)
         assert result.sojourn_null.p_ii == pytest.approx(expected_p_ii)
 
     def test_p_ii_out_of_range_is_rejected(self):
         validator = RegimeValidator(n_bootstrap=200)
         with pytest.raises(ValueError, match="p_ii"):
-            validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL, p_ii=1.0)
+            validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL, p_ii=1.7)
 
     def test_regime_persistence_sources_p_ii_from_transmat_diagonal(self):
         """`test_current_regime_persistence` must read p_ii from
@@ -210,3 +217,189 @@ class TestMultipleTestingCorrectionMethodIsTraceable:
         result = validator.validate_multiple_indicators(current_regimes, historical_regimes)
 
         assert result.correction_method == "fdr_bh"
+
+
+class TestGatingStatisticIsStated:
+    """Pre-merge finding 1: the result object must STATE which of the two
+    survival numbers actually drives ``p_value`` / ``is_significant``.
+
+    ``single_survival`` and ``max_of_n_survival`` are both reported, but only
+    one is the gate. Leaving that implicit is what let the P8 calibration study
+    measure ``max_of_n_survival`` while production gated on ``single_survival``.
+    """
+
+    def test_result_states_the_gating_statistic(self):
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL)
+
+        sojourn = result.sojourn_null
+        assert sojourn.gating_statistic is GatingStatistic.SINGLE_SURVIVAL
+        assert sojourn.gating_value == pytest.approx(sojourn.single_survival)
+        assert sojourn.gating_value == pytest.approx(result.p_value)
+
+    def test_verdict_follows_the_gating_value_not_the_selection_context(self):
+        """A case where the two numbers straddle alpha: p_ii=0.72, d=11 gives
+        single_survival=0.72**10=0.0374 (< alpha) but max_of_n over 25 spells
+        =0.614 (>> alpha). The verdict must follow the GATING number."""
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        result = validator.test_current_persistence(current_duration=11, historical_durations=_HISTORICAL, p_ii=0.72)
+
+        sojourn = result.sojourn_null
+        assert sojourn.single_survival == pytest.approx(0.72**10)
+        assert sojourn.single_survival < 0.05
+        assert sojourn.max_of_n_survival > 0.05
+        assert sojourn.verdict is SojournVerdict.SIGNIFICANT
+        assert result.is_significant is True
+        assert sojourn.gating_value == pytest.approx(sojourn.single_survival)
+
+    def test_gating_value_selection_is_a_pure_function_of_the_label(self):
+        assert select_gating_value(GatingStatistic.SINGLE_SURVIVAL, 0.01, 0.9) == pytest.approx(0.01)
+        assert select_gating_value(GatingStatistic.MAX_OF_N_SURVIVAL, 0.01, 0.9) == pytest.approx(0.9)
+
+
+class TestMLEFallbackNeverProducesAMechanicalZero:
+    """Pre-merge finding 2: the unsmoothed MLE returned p_ii=0.0 when every
+    historical duration was 1, and geometric_survival(d>1, 0.0) == 0.0 EXACTLY
+    -- the p=0 defect this phase exists to remove, re-entering through the
+    fallback estimator. Laplace (add-one) smoothing makes the estimate strictly
+    interior by construction.
+    """
+
+    def test_all_unit_durations_do_not_zero_the_p_value(self):
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        all_ones = [1] * 25  # sum(d) = 25, sum(d - 1) = 0 -> unsmoothed MLE p_ii = 0.0
+
+        result = validator.test_current_persistence(current_duration=4, historical_durations=all_ones)
+
+        assert result.sojourn_null.pii_source is PIISource.MLE_FALLBACK
+        assert result.sojourn_null.p_ii > 0.0, "MLE fallback collapsed to a degenerate p_ii=0"
+        assert result.p_value > 0.0, "mechanical p=0.0 is back via the MLE fallback"
+        assert np.isfinite(result.p_value)
+
+    def test_laplace_smoothed_estimate_is_hand_computed_on_unit_durations(self):
+        # (sum(d - 1) + 1) / (sum(d) + 2) = (0 + 1) / (25 + 2) = 1/27
+        validator = RegimeValidator(n_bootstrap=200)
+        result = validator.test_current_persistence(current_duration=4, historical_durations=[1] * 25)
+        assert result.sojourn_null.p_ii == pytest.approx(1.0 / 27.0)
+
+    def test_laplace_smoothed_estimate_is_hand_computed_on_varied_durations(self):
+        # sum(_HISTORICAL) = 109 over 25 spells -> (109 - 25 + 1) / (109 + 2) = 85/111
+        validator = RegimeValidator(n_bootstrap=200)
+        result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL)
+        assert result.sojourn_null.p_ii == pytest.approx(85.0 / 111.0)
+
+    def test_smoothed_estimate_stays_close_to_the_unsmoothed_mle_for_real_data(self):
+        """Smoothing must fix the degenerate corner without moving a
+        well-populated estimate materially (85/111 vs the raw 84/109)."""
+        raw_mle = 84.0 / 109.0
+        validator = RegimeValidator(n_bootstrap=200)
+        result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL)
+        assert abs(result.sojourn_null.p_ii - raw_mle) < 0.01
+
+
+class TestNearAbsorbingPIIDegradesInsteadOfCrashing:
+    """Pre-merge finding 3: the HMM transition-matrix diagonal was read
+    unguarded, and geometric_survival rejects p_ii >= 1.0 with ValueError, so a
+    near-absorbing fitted state CRASHED the persistence test. It must degrade to
+    an uninformative (never-significant) verdict, with the clamp recorded.
+    """
+
+    def test_p_ii_of_exactly_one_is_clamped_not_raised(self):
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL, p_ii=1.0)
+
+        sojourn = result.sojourn_null
+        assert sojourn.pii_clamp is PIIClamp.CLAMPED_TO_CEILING
+        assert sojourn.p_ii_raw == 1.0
+        assert sojourn.p_ii < 1.0
+        # An absorbing state persisting is not surprising: p -> 1, never significant.
+        assert result.p_value == pytest.approx(1.0)
+        assert result.is_significant is False
+
+    def test_p_ii_of_exactly_zero_is_clamped_to_the_floor(self):
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL, p_ii=0.0)
+
+        sojourn = result.sojourn_null
+        assert sojourn.pii_clamp is PIIClamp.CLAMPED_TO_FLOOR
+        assert sojourn.p_ii_raw == 0.0
+        assert sojourn.p_ii > 0.0
+        assert result.p_value > 0.0, "p_ii=0 reintroduced an exact-zero p-value"
+
+    def test_interior_p_ii_records_no_clamp(self):
+        validator = RegimeValidator(n_bootstrap=200)
+        result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL, p_ii=0.82)
+
+        assert result.sojourn_null.pii_clamp is PIIClamp.NONE
+        assert result.sojourn_null.p_ii == pytest.approx(0.82)
+        assert result.sojourn_null.p_ii_raw == pytest.approx(0.82)
+
+    def test_p_ii_above_one_is_still_rejected(self):
+        validator = RegimeValidator(n_bootstrap=200)
+        with pytest.raises(ValueError, match="p_ii"):
+            validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL, p_ii=1.5)
+
+    def test_negative_p_ii_is_still_rejected(self):
+        validator = RegimeValidator(n_bootstrap=200)
+        with pytest.raises(ValueError, match="p_ii"):
+            validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL, p_ii=-0.1)
+
+    def test_clamp_helper_is_a_pure_function(self):
+        assert clamp_p_ii(0.5) == (0.5, PIIClamp.NONE)
+        clamped_high, flag_high = clamp_p_ii(1.0)
+        assert flag_high is PIIClamp.CLAMPED_TO_CEILING
+        assert 0.0 < clamped_high < 1.0
+        clamped_low, flag_low = clamp_p_ii(0.0)
+        assert flag_low is PIIClamp.CLAMPED_TO_FLOOR
+        assert 0.0 < clamped_low < 1.0
+
+    def test_absorbing_transmat_diagonal_degrades_through_the_regime_entry_point(self):
+        """The production entry point reads transmat_[s, s] directly; a fitted
+        model with an absorbing state must produce a result, not an exception."""
+        from src.analysis.regime_detection import RegimeAnalysisResult
+
+        class _AbsorbingFittedModel:
+            transmat_ = np.array([[1.0, 0.0], [0.2, 0.8]])
+
+        segments = []
+        for _ in range(12):
+            segments += [0, 0, 0, 1, 1]
+        hidden_states = np.array(segments)
+
+        regime_result = RegimeAnalysisResult(
+            asset_symbol="TEST",
+            timeframe="1d",
+            analysis_period=("2020-01-01", "2020-12-31"),
+            fitted_model=_AbsorbingFittedModel(),
+            hidden_states=hidden_states,
+            state_labels={0: "state_0", 1: "state_1"},
+            current_state=0,
+            current_state_label="state_0",
+            model_selection_results={},
+            selected_n_states=2,
+            feature_names=["f"],
+            features_scaled=True,
+        )
+
+        validator = RegimeValidator(n_bootstrap=200)
+        result = validator.test_current_regime_persistence(regime_result, ohlc_data=None, test_state=0)
+
+        assert result.sojourn_null.pii_clamp is PIIClamp.CLAMPED_TO_CEILING
+        assert result.sojourn_null.p_ii_raw == 1.0
+        assert result.is_significant is False
+
+
+class TestAlgoTokenBumpedForTheChangedNull:
+    """EC4/D3: `register_algo_token` must be bumped whenever the algorithm's
+    cached OUTPUT would change for the SAME inputs. The Laplace-smoothed MLE
+    fallback changes the p-value of every cached MLE-sourced sojourn test
+    (0.7706 -> 0.7658 on `_HISTORICAL`, and 0.0 -> strictly positive on
+    all-unit durations), so a stale `geometric_v1` token would let poisoned
+    cache entries survive.
+    """
+
+    def test_sojourn_null_token_is_registered_at_the_bumped_version(self):
+        from src.core.cache.algo_registry import registered_tokens
+
+        tokens = {token.name: token.version for token in registered_tokens()}
+        assert tokens["sojourn_null"] == "geometric_v2"
