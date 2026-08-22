@@ -20,7 +20,11 @@ pytestmark = pytest.mark.calibration_deep
 
 _SEED = 20260819
 _CONFIDENCE = 0.95
-_N = 1000  # base simulation scale; the study also runs at 4*_N = 4000
+# Base simulation scale; the study also runs at 4*_N. F7 raised this from 1000:
+# _error_for_n_sims(1000) = 0.031, and the rank-error guard (error < (1-p)/2 =
+# 0.025 at p=0.95) now rejects that request instead of sizing against a rank band
+# that cannot be resolved. 2000 paths -> error = 0.0219, admissible at both tiers.
+_N = 2000
 
 # Fixed per-trade log-return fixture — deliberately NOT regenerated inside the
 # estimator functions, since assert_stable_n_vs_4n requires estimator_fn to be a
@@ -42,19 +46,25 @@ def _error_for_n_sims(n_sim: int) -> float:
 
 def _max_dd_estimator(n_sim: int, seed: int) -> float:
     error = _error_for_n_sims(n_sim)
-    result = vince_drawdown_risk([_TRADE_RETURNS], confidence=_CONFIDENCE, error=error, random_state=seed)[0]
+    result = vince_drawdown_risk(
+        [_TRADE_RETURNS], quantile_level=_CONFIDENCE, ci_level=_CONFIDENCE, error=error, random_state=seed
+    )[0]
     return result.max_dd
 
 
 def _car_estimator(n_sim: int, seed: int) -> float:
     error = _error_for_n_sims(n_sim)
-    result = vince_drawdown_risk([_TRADE_RETURNS], confidence=_CONFIDENCE, error=error, random_state=seed)[0]
+    result = vince_drawdown_risk(
+        [_TRADE_RETURNS], quantile_level=_CONFIDENCE, ci_level=_CONFIDENCE, error=error, random_state=seed
+    )[0]
     return result.car
 
 
 def _ruin_risk_estimator(n_sim: int, seed: int) -> float:
     error = _error_for_n_sims(n_sim)
-    result = vince_drawdown_risk([_TRADE_RETURNS], confidence=_CONFIDENCE, error=error, random_state=seed)[0]
+    result = vince_drawdown_risk(
+        [_TRADE_RETURNS], quantile_level=_CONFIDENCE, ci_level=_CONFIDENCE, error=error, random_state=seed
+    )[0]
     return result.ruin_risk
 
 
@@ -89,3 +99,76 @@ if __name__ == "__main__":
         print("max_dd: STABLE (unexpected before the P6 fix)")
     except CalibrationAssertionError as e:
         print(f"max_dd: UNSTABLE (expected before the P6 fix) -- {e}")
+
+
+# --- 6.6a: exact order-statistic CI coverage in heavy tails -------------------
+#
+# The binomial n_sims formula controls RANK precision only; the VALUE half-width
+# is err / f(q_p) and therefore collapses or explodes with the tail density
+# (T3 study: 0.16x-2.44x of the nominal error). The reported CI must not inherit
+# that fragility: it is an EXACT distribution-free order-statistic interval, so
+# its coverage must hold at the nominal level even on a Student-t(3) trade
+# distribution, where no normal approximation would survive.
+
+_HEAVY_TAIL_TRADES = np.random.default_rng(20260821).standard_t(3, size=40) * 0.02
+_REFERENCE_N = 100_000
+_COVERAGE_N = 2_000
+_COVERAGE_REPLICATES = 300
+_CI_LEVEL = 0.95
+_MIN_COVERAGE = 0.93
+
+
+def _path_max_dds(n_sim: int, seed: int) -> np.ndarray:
+    """Per-path max-drawdown sample of size ~n_sim from the heavy-tail fixture."""
+    result = vince_drawdown_risk(
+        [_HEAVY_TAIL_TRADES],
+        quantile_level=0.95,
+        ci_level=_CI_LEVEL,
+        error=_error_for_n_sims(n_sim),
+        random_state=seed,
+    )[0]
+    return result.path_max_dds_distribution
+
+
+def test_order_statistic_ci_covers_the_heavy_tail_reference_quantiles():
+    """Coverage of the exact CI for CAR p95 and max_dd p99 against a large-n
+    reference quantile, on Student-t(3) trade returns.
+
+    Reference truth = the quantile of a 100k-path run (rank SE ~3e-4, two orders
+    of magnitude below the CI width at n=2000). Coverage is then measured over
+    300 independent 2000-path replicates and must clear 0.93 for BOTH reported
+    quantiles (nominal 0.95; the construction is conservative, so the observed
+    rate sits at or above nominal up to binomial noise).
+    """
+    reference_paths = _path_max_dds(_REFERENCE_N, seed=_SEED)
+    reference_car = float(np.quantile(reference_paths, 0.95))
+    reference_max_dd = float(np.quantile(reference_paths, 0.99))
+
+    car_hits = 0
+    max_dd_hits = 0
+    for replicate in range(_COVERAGE_REPLICATES):
+        result = vince_drawdown_risk(
+            [_HEAVY_TAIL_TRADES],
+            quantile_level=0.95,
+            ci_level=_CI_LEVEL,
+            error=_error_for_n_sims(_COVERAGE_N),
+            random_state=_SEED + 1 + replicate,
+        )[0]
+        if result.car_ci_lower <= reference_car <= result.car_ci_upper:
+            car_hits += 1
+        if result.max_dd_ci_lower <= reference_max_dd <= result.max_dd_ci_upper:
+            max_dd_hits += 1
+
+    car_coverage = car_hits / _COVERAGE_REPLICATES
+    max_dd_coverage = max_dd_hits / _COVERAGE_REPLICATES
+
+    assert car_coverage >= _MIN_COVERAGE, (
+        f"CAR p95 order-statistic CI covered the reference quantile "
+        f"{car_hits}/{_COVERAGE_REPLICATES} = {car_coverage:.3f} < {_MIN_COVERAGE} "
+        f"(nominal {_CI_LEVEL}) on Student-t(3) trades"
+    )
+    assert max_dd_coverage >= _MIN_COVERAGE, (
+        f"max_dd p99 order-statistic CI covered the reference quantile "
+        f"{max_dd_hits}/{_COVERAGE_REPLICATES} = {max_dd_coverage:.3f} < {_MIN_COVERAGE} "
+        f"(nominal {_CI_LEVEL}) on Student-t(3) trades"
+    )

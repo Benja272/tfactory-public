@@ -343,7 +343,10 @@ class PositionSizingLayer(BaseValidationLayer):
                 accumulated_oos_array = np.array(accumulated_returns)
                 vince_results = vince_drawdown_risk(
                     [accumulated_oos_array],
-                    confidence=config.car_confidence,
+                    # F7: `confidence` used to set both roles; the CAR quantile is
+                    # what car_confidence means, so pass it explicitly and leave
+                    # ci_level at its default coverage for the reported intervals.
+                    quantile_level=config.car_confidence,
                     random_state=42,
                 )
                 vr = vince_results[0]

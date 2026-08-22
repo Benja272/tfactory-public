@@ -132,7 +132,8 @@ def _vince_drawdown_risk_sequential(
         car=car,
         rrr=rrr,
         ruin_risk=ruin_risk,
-        confidence_level=confidence,
+        quantile_level=confidence,
+        ci_level=confidence,
         n_simulations=n_sims,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
@@ -168,7 +169,8 @@ class TestPositionSizingVectorization:
         assert abs(sequential_result.ruin_risk - vectorized_result.ruin_risk) < 0.01  # 1% tolerance for ruin risk
 
         # Check that basic structure is maintained
-        assert vectorized_result.confidence_level == sequential_result.confidence_level
+        assert vectorized_result.quantile_level == sequential_result.quantile_level
+        assert vectorized_result.ci_level == sequential_result.ci_level
         assert vectorized_result.initial_capital == sequential_result.initial_capital
         assert vectorized_result.returns_mode == sequential_result.returns_mode
 
@@ -208,7 +210,8 @@ class TestPositionSizingVectorization:
             assert abs(seq_result.ruin_risk - batch_result.ruin_risk) < 0.05, f"Ruin risk difference for array {i}"
 
             # Check structure consistency
-            assert batch_result.confidence_level == seq_result.confidence_level
+            assert batch_result.quantile_level == seq_result.quantile_level
+            assert batch_result.ci_level == seq_result.ci_level
             assert batch_result.initial_capital == seq_result.initial_capital
 
     def test_vince_drawdown_per_path_max_dd_analytical(self):
@@ -258,7 +261,8 @@ class TestPositionSizingVectorization:
 
         gpu = _gpu_matrix_optimized(
             _convert_to_batch_structure([arr]),
-            confidence=0.95,
+            quantile_level=0.95,
+            ci_level=0.95,
             error=0.01,
             periods_per_year=365,
             initial_capital=10000.0,
@@ -292,7 +296,8 @@ class TestPositionSizingVectorization:
         cpu = vince_drawdown_risk([arr], confidence=0.95, random_state=42)[0]
         gpu = _gpu_matrix_optimized(
             _convert_to_batch_structure([arr]),
-            confidence=0.95,
+            quantile_level=0.95,
+            ci_level=0.95,
             error=0.01,
             periods_per_year=365,
             initial_capital=10000.0,
@@ -329,7 +334,8 @@ class TestPositionSizingVectorization:
 
         result = _gpu_matrix_optimized(
             batch,
-            confidence=0.95,
+            quantile_level=0.95,
+            ci_level=0.95,
             error=0.01,
             periods_per_year=365,
             initial_capital=10000.0,
@@ -482,7 +488,8 @@ class TestResultTypeValidation:
             car=0.1,
             rrr=1.5,
             ruin_risk=0.01,
-            confidence_level=0.95,
+            quantile_level=0.95,
+            ci_level=0.95,
             n_simulations=100,
             initial_capital=10000.0,
             ruin_threshold=0.5,

@@ -25,8 +25,14 @@ class VinceDrawdownRiskResult:
     rrr: float  # Risk-Return Ratio
     ruin_risk: float
 
-    # Additional metadata
-    confidence_level: float
+    # Additional metadata. R#4c/F7: the single `confidence` knob conflated two
+    # different levels, so they are now declared separately.
+    quantile_level: float
+    """p of the REPORTED CAR quantile (the p-quantile of the per-path max-drawdown
+    distribution). Nothing to do with the confidence of any interval."""
+    ci_level: float
+    """Coverage of the reported order-statistic confidence intervals, and the level
+    whose z-score drives the n_simulations sizing formula."""
     n_simulations: int
     initial_capital: float
     ruin_threshold: float
@@ -56,11 +62,24 @@ class VinceDrawdownRiskResult:
     """Simulations required for ruin_risk via the proportion-CI formula at p=0.5
     (the variance-maximizing case, since ruin_risk can fall anywhere in [0,1])."""
     n_sims_target_car: Optional[int] = None
-    """Simulations required for CAR via the quantile-precision criterion at
-    p=confidence (CAR is a known order statistic, not an unknown proportion)."""
+    """Simulations required for the CAR quantile at p=quantile_level. This is a
+    RANK (probability) precision target: it controls F(car_hat) landing within
+    +/- error of quantile_level, NOT the width of car_hat in drawdown units."""
+    n_sims_target_max_dd: Optional[int] = None
+    """Same rank-precision target evaluated at p=max_dd_quantile_level, so the
+    reported p99 estimator is sized explicitly instead of riding along unsized."""
     n_sims_rationale: Optional[str] = None
-    """Plain-language explanation of how n_simulations was derived from the two
-    per-target counts above."""
+    """Plain-language explanation of how n_simulations was derived from the
+    per-target counts above, including what the formula does and does not control."""
+
+    # F7/weak-spots verdict C: rank precision is not value precision, so the
+    # value-scale uncertainty of each reported quantile is surfaced explicitly as
+    # an EXACT distribution-free order-statistic interval (no normal approximation,
+    # no density estimate) at `ci_level`.
+    car_ci_lower: Optional[float] = None
+    car_ci_upper: Optional[float] = None
+    max_dd_ci_lower: Optional[float] = None
+    max_dd_ci_upper: Optional[float] = None
 
     def __post_init__(self):
         """Validate result fields after initialization."""
@@ -71,8 +90,16 @@ class VinceDrawdownRiskResult:
             raise ValueError(f"Max drawdown must be >= 0, got {self.max_dd}")
         if self.car < 0:
             raise ValueError(f"CAR must be >= 0, got {self.car}")
-        if not (0 < self.confidence_level < 1):
-            raise ValueError(f"Confidence level must be (0,1), got {self.confidence_level}")
+        if not (0 < self.quantile_level < 1):
+            raise ValueError(f"quantile_level must be (0,1), got {self.quantile_level}")
+        if not (0 < self.ci_level < 1):
+            raise ValueError(f"ci_level must be (0,1), got {self.ci_level}")
+        if self.car_ci_lower is not None and self.car_ci_upper is not None:
+            if self.car_ci_lower > self.car_ci_upper:
+                raise ValueError(f"car CI is inverted: [{self.car_ci_lower}, {self.car_ci_upper}]")
+        if self.max_dd_ci_lower is not None and self.max_dd_ci_upper is not None:
+            if self.max_dd_ci_lower > self.max_dd_ci_upper:
+                raise ValueError(f"max_dd CI is inverted: [{self.max_dd_ci_lower}, {self.max_dd_ci_upper}]")
         if not (0 < self.max_dd_quantile_level < 1):
             raise ValueError(f"max_dd_quantile_level must be (0,1), got {self.max_dd_quantile_level}")
         if self.n_sims_target_ruin_risk is not None and self.n_sims_target_ruin_risk < 0:

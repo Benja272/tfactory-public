@@ -13,7 +13,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import pygad
 from scipy.optimize import minimize
-from scipy.stats import norm
+from scipy.stats import binom, norm
 
 # Direct imports - assume libraries are available
 from sklearn.cluster import KMeans
@@ -27,9 +27,10 @@ from .result_types.position_sizing_results import (
     VinceDrawdownRiskResult,
 )
 
-# D3/EC4 (P6, 6.8): with-replacement sampling + p99 quantile + dual n_sims sizing
-# changed this algorithm's cached OUTPUT for the same inputs — bump its token.
-register_algo_token("position_sizing_sampling", "v2_with_replacement_p99")
+# D3/EC4 (P6, 6.8/F7): with-replacement sampling + p99 quantile + per-target
+# n_sims sizing + exact order-statistic CI fields changed this algorithm's cached
+# OUTPUT for the same inputs — bump its token.
+register_algo_token("position_sizing_sampling", "v3_order_stat_ci")
 
 # R#4b: max_dd reports this quantile of the per-path max-drawdown distribution,
 # never the raw maximum (DG12).
@@ -99,6 +100,8 @@ def vince_drawdown_risk(
     log_returns_array: List[np.ndarray],  # Always a list
     confidence: float = 0.95,
     error: float = 0.01,
+    quantile_level: Optional[float] = None,
+    ci_level: Optional[float] = None,
     periods_per_year: int = 365,
     initial_capital: float = 10000.0,
     is_log_returns: bool = True,
@@ -117,8 +120,16 @@ def vince_drawdown_risk(
 
     Args:
         log_returns_array: List of np.ndarray of per-period log returns
-        confidence: quantile for CAR (same as percentile constraint)
-        error: ±error margin for CAR estimate
+        confidence: LEGACY conflated knob. Seeds BOTH quantile_level and ci_level
+            when neither is given explicitly. Kept only until the non-P6 call
+            sites (``metrics.py``, ``optimization.py``) migrate to the split
+            keywords; prefer passing quantile_level/ci_level.
+        quantile_level: p of the REPORTED CAR quantile (default 0.95 via
+            ``confidence``). max_dd always reports MAX_DD_QUANTILE_LEVEL.
+        ci_level: coverage of the reported order-statistic intervals and the
+            level whose z-score sizes n_simulations (default 0.95 via ``confidence``).
+        error: half-width of the RANK (probability) band targeted by the n_sims
+            sizing formula — see ``_target_n_sims``. NOT a drawdown-unit tolerance.
         periods_per_year: bars per year (e.g., 365)
         initial_capital: starting equity per simulation
         is_log_returns: if True, treat data as log returns (use exp); else as simple returns (use 1+r)
@@ -130,6 +141,11 @@ def vince_drawdown_risk(
     Returns:
         List of VinceDrawdownRiskResult with comprehensive drawdown analysis
     """
+    quantile_level, ci_level = _resolve_levels(confidence, quantile_level, ci_level)
+    # Validate the sizing request HERE: the per-array processing loops below swallow
+    # per-array exceptions into empty results, so a configuration error raised
+    # deeper down would be silently converted into zeroed output.
+    _validate_rank_error(quantile_level, error)
     n_combinations = len(log_returns_array)
 
     if n_combinations > 1000:
@@ -137,7 +153,8 @@ def vince_drawdown_risk(
         batch_structure = _convert_to_batch_structure(log_returns_array)
         return _gpu_matrix_optimized(
             batch_structure,
-            confidence,
+            quantile_level,
+            ci_level,
             error,
             periods_per_year,
             initial_capital,
@@ -151,7 +168,8 @@ def vince_drawdown_risk(
         # CPU batch processing for medium-sized batches
         return _cpu_batch_processing(
             log_returns_array,
-            confidence,
+            quantile_level,
+            ci_level,
             error,
             periods_per_year,
             initial_capital,
@@ -163,7 +181,8 @@ def vince_drawdown_risk(
         # Sequential processing for small batches (no overhead)
         return _cpu_sequential_processing(
             log_returns_array,
-            confidence,
+            quantile_level,
+            ci_level,
             error,
             periods_per_year,
             initial_capital,
@@ -173,31 +192,138 @@ def vince_drawdown_risk(
         )
 
 
-def _target_n_sims(confidence: float, error: float) -> Tuple[int, int, str]:
-    """R#4c: size n_sims separately per target estimator.
+def _resolve_levels(
+    confidence: float, quantile_level: Optional[float], ci_level: Optional[float]
+) -> Tuple[float, float]:
+    """F7: de-conflate the legacy single ``confidence`` knob.
 
-    ruin_risk is an unknown Bernoulli proportion that can fall anywhere in
-    [0,1], so its classical proportion-CI sample size uses the
-    variance-maximizing p=0.5 (worst case over the whole range). CAR is a
-    KNOWN order statistic (the ``confidence``-quantile of the per-path
-    max-drawdown distribution), so the same binomial-CI sample-size formula
-    evaluated at its actual target rank p=confidence gives the precision
-    needed to pin down that specific quantile, without paying for the
-    worst-case p=0.5 assumption. Since p*(1-p) is maximized at p=0.5,
-    n_sims_target_ruin_risk >= n_sims_target_car for any confidence != 0.5.
+    ``confidence`` used to mean two unrelated things at once: the p of the
+    reported CAR quantile, and the confidence level of the sizing/interval.
+    Explicit ``quantile_level``/``ci_level`` override it; when absent it seeds
+    both, so existing keyword callers keep their previous behaviour.
 
     Returns:
-        (n_sims_target_ruin_risk, n_sims_target_car, rationale)
+        (quantile_level, ci_level)
     """
-    z = norm.ppf(1 - (1 - confidence) / 2)
-    n_sims_target_ruin_risk = int((z / error) ** 2 * 0.5 * (1 - 0.5))
-    n_sims_target_car = int((z / error) ** 2 * confidence * (1 - confidence))
+    resolved_quantile = confidence if quantile_level is None else quantile_level
+    resolved_ci = confidence if ci_level is None else ci_level
+    for name, value in (("quantile_level", resolved_quantile), ("ci_level", resolved_ci)):
+        if not 0.0 < value < 1.0:
+            raise ValueError(f"{name} must be in (0, 1), got {value}")
+    return float(resolved_quantile), float(resolved_ci)
+
+
+def _validate_rank_error(quantile_level: float, error: float) -> None:
+    """Reject a rank half-width whose band would run into the sample maximum.
+
+    The sizing formula targets the RANK band ``[p - error, p + error]``. Once
+    ``error >= (1 - p)/2`` that band reaches (or passes) 1.0, so the count it
+    returns describes an interval the sample can never resolve — the T3 study's
+    ``quantile_level=0.99, error=0.01`` case, whose band [0.98, 1.00] is pinned
+    to the sample max. Raise rather than size silently.
+    """
+    if error <= 0.0:
+        raise ValueError(f"error must be positive, got {error}")
+    limit = (1.0 - quantile_level) / 2.0
+    if error >= limit:
+        raise ValueError(
+            f"error={error} is inadmissible for quantile_level={quantile_level}: the rank band "
+            f"[{quantile_level - error:.4g}, {quantile_level + error:.4g}] reaches the sample maximum. "
+            f"Require error < (1 - quantile_level)/2 = {limit:.4g}."
+        )
+
+
+def _target_n_sims(quantile_level: float, error: float, ci_level: float) -> Tuple[int, int, int, str]:
+    """R#4c/F7: size n_sims per target estimator, in RANK (probability) units.
+
+    Every term is the same binomial sample-size formula ``n = (z/error)^2 * p(1-p)``.
+    What it controls is the RANK of the estimate: the realized ``F(q_hat)`` lands
+    within ``+/- error`` of the target ``p`` at confidence ``ci_level``. It does
+    NOT control the estimate's precision in drawdown units — that is
+    ``error / f(q_p)``, i.e. it is divided by the density at the quantile, so it
+    tightens in dense regions and blows up in thin tails. The T3 brute-force study
+    measured realized value half-widths at 0.16x-2.44x of the nominal ``error``
+    across heavy-tail regimes. Value-scale uncertainty is therefore reported
+    separately and exactly, via ``quantile_order_statistic_ci``.
+
+    Per-target ``p``:
+      * ruin_risk uses p=0.5 — an unknown Bernoulli proportion can fall anywhere
+        in [0,1] and p(1-p) is maximized there, so this is the worst case.
+      * CAR uses p=quantile_level, its actual target rank.
+      * max_dd uses p=MAX_DD_QUANTILE_LEVEL, so the reported p99 estimator is
+        sized explicitly instead of riding along unsized. Its own rank band
+        would need ``error < 0.005`` to clear the sample max, which is why this
+        term is informational: it is far below the p=0.5 term at any usable
+        ``error`` and never governs ``n_simulations`` in practice.
+
+    Returns:
+        (n_sims_target_ruin_risk, n_sims_target_car, n_sims_target_max_dd, rationale)
+    """
+    _validate_rank_error(quantile_level, error)
+
+    z = norm.ppf(1 - (1 - ci_level) / 2)
+    scale = (z / error) ** 2
+    n_sims_target_ruin_risk = int(scale * 0.5 * (1 - 0.5))
+    n_sims_target_car = int(scale * quantile_level * (1 - quantile_level))
+    n_sims_target_max_dd = int(scale * MAX_DD_QUANTILE_LEVEL * (1 - MAX_DD_QUANTILE_LEVEL))
     rationale = (
-        "n_simulations = max(n_sims_target_ruin_risk, n_sims_target_car); "
-        "ruin_risk sized via the proportion formula at the conservative p=0.5; "
-        "CAR sized via the quantile-precision criterion at p=confidence."
+        "n_simulations = max(n_sims_target_ruin_risk, n_sims_target_car, n_sims_target_max_dd), "
+        f"every term from n = (z/error)^2 * p(1-p) at ci_level={ci_level:.4g}. "
+        "This is RANK (probability) precision: the realized rank F(estimate) lands within "
+        f"+/-{error:.4g} of its target p. It is NOT value precision, which costs error / f(q_p) "
+        "and therefore scales with the tail density -- measured at 0.16x-2.44x of the nominal "
+        "error across heavy-tail regimes. "
+        "ruin_risk uses p=0.5 (an unknown proportion, variance-maximizing); CAR uses "
+        f"p=quantile_level={quantile_level:.4g}; max_dd uses p={MAX_DD_QUANTILE_LEVEL:.4g}. "
+        "Value-scale uncertainty is reported separately as exact distribution-free "
+        "order-statistic intervals (car_ci_lower/upper, max_dd_ci_lower/upper)."
     )
-    return n_sims_target_ruin_risk, n_sims_target_car, rationale
+    return n_sims_target_ruin_risk, n_sims_target_car, n_sims_target_max_dd, rationale
+
+
+def quantile_order_statistic_ci(values: np.ndarray, quantile_level: float, ci_level: float) -> Tuple[float, float]:
+    """Exact distribution-free confidence interval for a population quantile.
+
+    With ``X_(1) <= ... <= X_(n)`` the sorted sample and ``B ~ Binomial(n, p)``
+    counting draws at or below the true quantile ``q_p``::
+
+        P(X_(l) <= q_p < X_(u)) = F_B(u - 1) - F_B(l - 1)
+
+    Choosing ``l`` and ``u`` so that ``F_B(l-1) <= alpha/2`` and
+    ``F_B(u-1) >= 1 - alpha/2`` gives coverage of at least ``ci_level`` for ANY
+    continuous distribution: no normal approximation, no density estimate, no
+    bootstrap. The bounds are observed sample values, never interpolated, which
+    is what makes the interval honest in the heavy tails where the binomial
+    rank-precision sizing says nothing about value precision.
+
+    Args:
+        values: sample of the statistic (unsorted is fine)
+        quantile_level: p of the quantile being bracketed
+        ci_level: nominal coverage of the interval
+
+    Returns:
+        (lower_bound, upper_bound), both sample order statistics
+    """
+    if not 0.0 < quantile_level < 1.0:
+        raise ValueError(f"quantile_level must be in (0, 1), got {quantile_level}")
+    if not 0.0 < ci_level < 1.0:
+        raise ValueError(f"ci_level must be in (0, 1), got {ci_level}")
+
+    sorted_values = np.sort(np.asarray(values, dtype=float))
+    n = sorted_values.size
+    if n == 0:
+        raise ValueError("values must be non-empty")
+
+    alpha = 1.0 - ci_level
+    lower_rank = int(binom.ppf(alpha / 2.0, n, quantile_level))
+    upper_rank = int(binom.ppf(1.0 - alpha / 2.0, n, quantile_level)) + 1
+    # Clamp when the binomial mass runs off the end of the sample (small n and an
+    # extreme p): the interval degrades to one-sided at the sample extreme rather
+    # than indexing out of range.
+    lower_rank = min(max(lower_rank, 1), n)
+    upper_rank = min(max(upper_rank, 1), n)
+
+    return float(sorted_values[lower_rank - 1]), float(sorted_values[upper_rank - 1])
 
 
 def _convert_to_batch_structure(trade_returns_list: List[np.ndarray]) -> BatchTradeReturns:
@@ -218,7 +344,8 @@ def _convert_to_batch_structure(trade_returns_list: List[np.ndarray]) -> BatchTr
 
 def _cpu_sequential_processing(
     log_returns_array: List[np.ndarray],
-    confidence: float,
+    quantile_level: float,
+    ci_level: float,
     error: float,
     periods_per_year: int,
     initial_capital: float,
@@ -234,7 +361,8 @@ def _cpu_sequential_processing(
             # Use original logic for each array
             result = _vince_drawdown_risk_single(
                 array,
-                confidence,
+                quantile_level,
+                ci_level,
                 error,
                 periods_per_year,
                 initial_capital,
@@ -246,14 +374,17 @@ def _cpu_sequential_processing(
         except Exception as e:
             print(f"Skipping array {i}: {e}")
             # Add empty result to maintain index alignment
-            results.append(_create_empty_result(confidence, initial_capital, ruin_threshold, is_log_returns))
+            results.append(
+                _create_empty_result(quantile_level, ci_level, initial_capital, ruin_threshold, is_log_returns)
+            )
 
     return results
 
 
 def _cpu_batch_processing(
     log_returns_array: List[np.ndarray],
-    confidence: float,
+    quantile_level: float,
+    ci_level: float,
     error: float,
     periods_per_year: int,
     initial_capital: float,
@@ -269,7 +400,8 @@ def _cpu_batch_processing(
         try:
             result = _vince_drawdown_risk_single(
                 array,
-                confidence,
+                quantile_level,
+                ci_level,
                 error,
                 periods_per_year,
                 initial_capital,
@@ -280,14 +412,17 @@ def _cpu_batch_processing(
             results.append(result)
         except Exception as e:
             print(f"Skipping array {i}: {e}")
-            results.append(_create_empty_result(confidence, initial_capital, ruin_threshold, is_log_returns))
+            results.append(
+                _create_empty_result(quantile_level, ci_level, initial_capital, ruin_threshold, is_log_returns)
+            )
 
     return results
 
 
 def _gpu_matrix_optimized(
     batch_returns: BatchTradeReturns,
-    confidence: float,
+    quantile_level: float,
+    ci_level: float,
     error: float,
     periods_per_year: int,
     initial_capital: float,
@@ -305,9 +440,14 @@ def _gpu_matrix_optimized(
         gpu_matrix = cp.asarray(batch_returns.returns_matrix)  # (n_strategies, max_trades)
         valid_counts = cp.asarray(batch_returns.valid_counts)
 
-        # R#4a/R#4c: size n_sims per target estimator (see _target_n_sims).
-        n_sims_target_ruin_risk, n_sims_target_car, n_sims_rationale = _target_n_sims(confidence, error)
-        n_permutations = max(n_sims_target_ruin_risk, n_sims_target_car)
+        # R#4a/R#4c/F7: size n_sims per target estimator (see _target_n_sims).
+        (
+            n_sims_target_ruin_risk,
+            n_sims_target_car,
+            n_sims_target_max_dd,
+            n_sims_rationale,
+        ) = _target_n_sims(quantile_level, error, ci_level)
+        n_permutations = max(n_sims_target_ruin_risk, n_sims_target_car, n_sims_target_max_dd)
 
         if random_state is not None:
             cp.random.seed(random_state)
@@ -372,7 +512,15 @@ def _gpu_matrix_optimized(
             # GPU-accelerated statistics. R#4b: max_dd is the MAX_DD_QUANTILE_LEVEL
             # quantile of the per-path distribution, never the raw maximum.
             max_dd = float(cp.percentile(strategy_drawdowns, MAX_DD_QUANTILE_LEVEL * 100))
-            car = float(cp.percentile(strategy_drawdowns, confidence * 100))
+            car = float(cp.percentile(strategy_drawdowns, quantile_level * 100))
+
+            # F7: same exact order-statistic bounds as the CPU path. The rank
+            # indices are pure scipy/numpy; only the sorted sample lives on GPU.
+            host_drawdowns = cp.asnumpy(strategy_drawdowns)
+            car_ci_lower, car_ci_upper = quantile_order_statistic_ci(host_drawdowns, quantile_level, ci_level)
+            max_dd_ci_lower, max_dd_ci_upper = quantile_order_statistic_ci(
+                host_drawdowns, MAX_DD_QUANTILE_LEVEL, ci_level
+            )
 
             # Convert valid count to int for indexing and slicing
             valid_count = int(valid_counts[i])
@@ -400,7 +548,8 @@ def _gpu_matrix_optimized(
                     car=car,
                     rrr=rrr,
                     ruin_risk=ruin_risk,
-                    confidence_level=confidence,
+                    quantile_level=quantile_level,
+                    ci_level=ci_level,
                     n_simulations=n_permutations,
                     initial_capital=initial_capital,
                     ruin_threshold=ruin_threshold,
@@ -408,7 +557,12 @@ def _gpu_matrix_optimized(
                     max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
                     n_sims_target_ruin_risk=n_sims_target_ruin_risk,
                     n_sims_target_car=n_sims_target_car,
+                    n_sims_target_max_dd=n_sims_target_max_dd,
                     n_sims_rationale=n_sims_rationale,
+                    car_ci_lower=car_ci_lower,
+                    car_ci_upper=car_ci_upper,
+                    max_dd_ci_lower=max_dd_ci_lower,
+                    max_dd_ci_upper=max_dd_ci_upper,
                 )
             )
 
@@ -423,7 +577,8 @@ def _gpu_matrix_optimized(
         ]
         return _cpu_batch_processing(
             trade_returns_list,
-            confidence,
+            quantile_level,
+            ci_level,
             error,
             periods_per_year,
             initial_capital,
@@ -435,7 +590,8 @@ def _gpu_matrix_optimized(
 
 def _vince_drawdown_risk_single(
     log_returns_array: np.ndarray,
-    confidence: float,
+    quantile_level: float,
+    ci_level: float,
     error: float,
     periods_per_year: int,
     initial_capital: float,
@@ -444,20 +600,27 @@ def _vince_drawdown_risk_single(
     random_state: Optional[int],
 ) -> VinceDrawdownRiskResult:
     """Original single-array implementation for compatibility."""
-    # 1) R#4c: size n_sims per target estimator (see _target_n_sims).
-    n_sims_target_ruin_risk, n_sims_target_car, n_sims_rationale = _target_n_sims(confidence, error)
-    n_sims = max(n_sims_target_ruin_risk, n_sims_target_car)
+    # 1) R#4c/F7: size n_sims per target estimator (see _target_n_sims).
+    (
+        n_sims_target_ruin_risk,
+        n_sims_target_car,
+        n_sims_target_max_dd,
+        n_sims_rationale,
+    ) = _target_n_sims(quantile_level, error, ci_level)
+    n_sims = max(n_sims_target_ruin_risk, n_sims_target_car, n_sims_target_max_dd)
 
     # Degenerate config (e.g. error >= 1.0) can round both targets to 0; bail out
     # with an empty result instead of reducing over an empty array later.
     if n_sims == 0:
         return _create_empty_result(
-            confidence,
+            quantile_level,
+            ci_level,
             initial_capital,
             ruin_threshold,
             is_log_returns,
             n_sims_target_ruin_risk=n_sims_target_ruin_risk,
             n_sims_target_car=n_sims_target_car,
+            n_sims_target_max_dd=n_sims_target_max_dd,
             n_sims_rationale=n_sims_rationale,
         )
 
@@ -495,7 +658,13 @@ def _vince_drawdown_risk_single(
     max_dd = float(np.quantile(path_max_dds, MAX_DD_QUANTILE_LEVEL))
 
     # 4) CAR quantile over the per-path max drawdown distribution
-    car = float(np.quantile(path_max_dds, confidence))
+    car = float(np.quantile(path_max_dds, quantile_level))
+
+    # 4b) F7/verdict C: the binomial sizing above buys RANK precision only, so
+    # the VALUE uncertainty of each reported quantile is surfaced exactly, with a
+    # distribution-free order-statistic interval over the same path sample.
+    car_ci_lower, car_ci_upper = quantile_order_statistic_ci(path_max_dds, quantile_level, ci_level)
+    max_dd_ci_lower, max_dd_ci_upper = quantile_order_statistic_ci(path_max_dds, MAX_DD_QUANTILE_LEVEL, ci_level)
 
     # 5) Representative (worst) path peaks/drawdowns
     worst_idx = int(path_max_dds.argmax())
@@ -532,7 +701,8 @@ def _vince_drawdown_risk_single(
         car=car,
         rrr=rrr,
         ruin_risk=ruin_risk,
-        confidence_level=confidence,
+        quantile_level=quantile_level,
+        ci_level=ci_level,
         n_simulations=n_sims,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
@@ -544,7 +714,12 @@ def _vince_drawdown_risk_single(
         max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
         n_sims_target_ruin_risk=n_sims_target_ruin_risk,
         n_sims_target_car=n_sims_target_car,
+        n_sims_target_max_dd=n_sims_target_max_dd,
         n_sims_rationale=n_sims_rationale,
+        car_ci_lower=car_ci_lower,
+        car_ci_upper=car_ci_upper,
+        max_dd_ci_lower=max_dd_ci_lower,
+        max_dd_ci_upper=max_dd_ci_upper,
     )
 
 
@@ -570,12 +745,14 @@ def _compute_max_run_length(binary_matrix: np.ndarray) -> np.ndarray:
 
 
 def _create_empty_result(
-    confidence: float,
+    quantile_level: float,
+    ci_level: float,
     initial_capital: float,
     ruin_threshold: float,
     is_log_returns: bool,
     n_sims_target_ruin_risk: Optional[int] = None,
     n_sims_target_car: Optional[int] = None,
+    n_sims_target_max_dd: Optional[int] = None,
     n_sims_rationale: Optional[str] = None,
 ) -> VinceDrawdownRiskResult:
     """Create empty result for failed calculations."""
@@ -586,7 +763,8 @@ def _create_empty_result(
         car=0.0,
         rrr=np.nan,
         ruin_risk=0.0,
-        confidence_level=confidence,
+        quantile_level=quantile_level,
+        ci_level=ci_level,
         n_simulations=0,
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
@@ -594,6 +772,7 @@ def _create_empty_result(
         max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
         n_sims_target_ruin_risk=n_sims_target_ruin_risk,
         n_sims_target_car=n_sims_target_car,
+        n_sims_target_max_dd=n_sims_target_max_dd,
         n_sims_rationale=n_sims_rationale,
     )
 
@@ -930,7 +1109,7 @@ def find_optimal_f(
             )  # Weighted portfolio log returns per trade
             vince_results = vince_drawdown_risk(
                 [portfolio_log_returns],  # Wrap in list for new interface
-                confidence=car_confidence,
+                quantile_level=car_confidence,
                 is_log_returns=True,  # Log returns, not P&L values
                 ruin_threshold=ruin_threshold,
                 random_state=random_state,  # Use consistent random state
@@ -1024,7 +1203,7 @@ def find_optimal_f(
         )  # Weighted portfolio log returns per trade
         vince_results = vince_drawdown_risk(
             [portfolio_log_returns],  # Wrap in list for new interface
-            confidence=car_confidence,
+            quantile_level=car_confidence,
             is_log_returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold,
             random_state=random_state,  # Use consistent random state
