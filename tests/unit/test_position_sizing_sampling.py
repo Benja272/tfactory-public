@@ -89,17 +89,6 @@ class TestP99QuantileMaxDrawdown:
         expected = float(np.quantile(result.path_max_dds_distribution, result.max_dd_quantile_level))
         assert result.max_dd == pytest.approx(expected, rel=1e-9)
 
-    def test_max_dd_is_not_the_raw_maximum(self):
-        """max_dd (p99) must be strictly below the raw max(paths) whenever the
-        per-path distribution has enough spread for the two to differ — the raw
-        maximum is exactly what DG12 requires replacing.
-        """
-        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], confidence=0.95, error=0.01, random_state=42)[0]
-
-        assert result.path_max_dds_distribution is not None
-        raw_max = float(np.max(result.path_max_dds_distribution))
-        assert result.max_dd <= raw_max
-
 
 class TestNSimsPerTargetEstimator:
     """6.6: n_sims is sized per target estimator and the choice is recorded."""
@@ -112,13 +101,6 @@ class TestNSimsPerTargetEstimator:
         assert result.n_sims_target_ruin_risk > 0
         assert result.n_sims_target_car > 0
         assert result.n_sims_rationale
-        assert "ruin_risk" in result.n_sims_rationale
-        assert "car" in result.n_sims_rationale.lower() or "CAR" in result.n_sims_rationale
-
-    def test_n_simulations_is_the_max_of_both_targets(self):
-        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], confidence=0.95, error=0.02, random_state=1)[0]
-
-        assert result.n_simulations == max(result.n_sims_target_ruin_risk, result.n_sims_target_car)
 
     def test_ruin_risk_uses_worst_case_p_half_car_uses_target_quantile(self):
         """Ruin risk's proportion formula (p=0.5) is variance-maximizing over
@@ -176,6 +158,20 @@ class TestRankPrecisionContract:
         assert result.n_simulations > 0
         assert result.quantile_level == pytest.approx(0.99)
 
+    def test_rank_band_reaching_the_bottom_of_the_scale_is_also_rejected(self):
+        """The band is two-sided, so the guard must be too. ``quantile_level=0.02``
+        with ``error=0.02`` gives the band [0.00, 0.04]: its LOWER edge is pinned
+        to the sample minimum, an order statistic no simulation count can buy
+        precision for — exactly the mirror image of the p+error >= 1.0 case.
+        """
+        with pytest.raises(ValueError) as excinfo:
+            vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.02, ci_level=0.95, error=0.02, random_state=1)
+
+        message = str(excinfo.value)
+        assert "0.0 (the sample minimum)" in message, (
+            f"error message must state the TRUE consequence -- the band reaching 0.0 -- got: {message}"
+        )
+
     def test_rank_error_between_the_old_and_new_limits_is_admissible(self):
         """The previous guard used (1-p)/2, which rejected bands that the sample
         can resolve perfectly well. At p=0.95 the band for err=0.03 is
@@ -229,43 +225,21 @@ class TestAdaptiveDefaultRankError:
 
 
 class TestNSimsRationaleScope:
-    """6.6-F7 fix round 1: the rationale must state the dominance argument and
-    the true scope of the reported intervals.
+    """6.6-F7: two scope guards on the typed rationale, and only two.
+
+    Prose is not behaviour, so this pins exactly the two claims a reader could
+    act on wrongly if they went missing: WHAT the sizing formula controls (rank,
+    not value precision) and WHAT the reported intervals cover (the resampling
+    distribution, not the finite trade sample). Every other substring assertion
+    on this string was churn — it broke on wording, never on a defect.
     """
 
-    def test_rationale_states_the_ruin_term_dominates(self):
+    def test_rationale_scopes_the_sizing_to_rank_precision_and_the_ci_to_resampling(self):
         result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, random_state=1)[0]
 
         rationale = result.n_sims_rationale.lower()
-        assert "dominates" in rationale, f"rationale must state the p=0.5 term dominates, got: {rationale}"
-        assert "order-statistic" in rationale, (
-            f"rationale must say p99 value precision is carried by the CI, got: {rationale}"
-        )
-
-    def test_rationale_scopes_the_ci_to_the_resampling_distribution(self):
-        """The order-statistic CI brackets the quantile of the BOOTSTRAP
-        resampling distribution conditional on the observed trade multiset. It
-        says nothing about estimation uncertainty from the finite trade sample,
-        and the rationale must not let a reader assume otherwise.
-        """
-        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, random_state=1)[0]
-
-        rationale = result.n_sims_rationale.lower()
+        assert "rank" in rationale, f"rationale must state RANK (not value) precision, got: {rationale}"
         assert "resampling distribution" in rationale, f"rationale must scope the CI, got: {rationale}"
-        assert "observed trade multiset" in rationale, f"rationale must name the conditioning set, got: {rationale}"
-
-    def test_rationale_states_rank_precision_and_its_value_caveat(self):
-        """The typed rationale must describe what the formula actually controls
-        (rank/probability precision) and must NOT claim it pins down the
-        quantile VALUE, which costs err / f(q_p) and varies with the tail density.
-        """
-        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], confidence=0.95, error=0.01, random_state=1)[0]
-
-        rationale = result.n_sims_rationale.lower()
-        assert "rank" in rationale, f"rationale must state RANK precision, got: {rationale}"
-        assert "pin down" not in rationale, f"rationale must drop the old value-precision claim, got: {rationale}"
-        assert "value" in rationale, f"rationale must name the value-precision caveat, got: {rationale}"
-        assert "density" in rationale, f"rationale must name the density term, got: {rationale}"
 
 
 class TestQuantileOrderStatisticCI:
@@ -412,3 +386,141 @@ class TestQuantileLevelCiLevelSplit:
 
         assert result.quantile_level == pytest.approx(0.90)
         assert result.ci_level == pytest.approx(0.90)
+
+
+class TestPerArrayFailuresPropagate:
+    """Round 2, finding 1: per-array exceptions must NOT be swallowed into zeros.
+
+    ``_cpu_sequential_processing``/``_cpu_batch_processing`` used to wrap every
+    per-array call in ``except Exception`` and substitute an all-zero result.
+    A zeroed ``VinceDrawdownRiskResult`` is not "no answer": it reads as
+    max_dd=0, car=0, ruin_risk=0 — a perfectly safe strategy — and Layer 5,
+    ``metrics.py`` and the optimizer all consume it as if it were measured.
+    CLAUDE.md: no swallowing errors without throwing.
+    """
+
+    def test_insufficient_sizing_raises_instead_of_returning_a_zeroed_result(self):
+        """quantile_level=0.90, ci_level=0.95, error=0.06 sizes n_sims=266, which
+        cannot support the two-sided order-statistic interval for the reported
+        max_dd p99 (that needs n>=368). The interval primitive raises; before this
+        fix the raise was caught per array and reported as zeros.
+        """
+        with pytest.raises(ValueError):
+            vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.90, ci_level=0.95, error=0.06, random_state=1)
+
+    def test_empty_trade_array_raises_instead_of_returning_a_zeroed_result(self):
+        """Zero trades cannot produce a drawdown distribution. Reporting
+        max_dd=0/ruin_risk=0 for an empty input is a fabricated measurement, so
+        the empty case is rejected explicitly rather than routed to an empty result.
+        """
+        with pytest.raises(ValueError) as excinfo:
+            vince_drawdown_risk([np.array([])], quantile_level=0.95, ci_level=0.95, random_state=1)
+
+        assert "empty" in str(excinfo.value).lower()
+
+
+class TestNSimsSufficiencyAndCeiling:
+    """Round 2, finding 2: the simulation count is validated at the entry point.
+
+    Both bounds are pure functions of (quantile_level, error, ci_level), so both
+    are resolved next to ``_resolve_rank_error`` — before any array is touched
+    and before any memory is allocated — instead of surfacing from deep inside a
+    per-array call where the failure used to be swallowed.
+    """
+
+    def test_n_sims_below_the_order_statistic_minimum_raises_naming_both_counts(self):
+        with pytest.raises(ValueError) as excinfo:
+            vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.90, ci_level=0.95, error=0.06, random_state=1)
+
+        message = str(excinfo.value)
+        assert "266" in message, f"message must name the resolved n_sims, got: {message}"
+        assert "368" in message, f"message must name the minimum resolving n, got: {message}"
+        assert "0.06" in message, f"message must name the error that produced it, got: {message}"
+        assert "0.99" in message, f"message must name the quantile that needs the minimum, got: {message}"
+
+    def test_the_reported_resolving_error_actually_resolves(self):
+        """Triangulation: the message points at a smaller ``error``; halving it
+        quadruples n_sims past the minimum and the same call then succeeds.
+        """
+        result = vince_drawdown_risk(
+            [_TWO_TRADE_FIXTURE], quantile_level=0.90, ci_level=0.95, error=0.03, random_state=1
+        )[0]
+
+        assert result.n_simulations >= 368
+
+    def test_ceiling_rejects_a_configuration_that_would_allocate_unbounded_memory(self):
+        """quantile_level=0.999 resolves error=0.0005 and asks for 3,841,458 paths.
+        At 50 trades that is ~2 GB of int64 index + float64 equity/running-max/
+        drawdown matrices, so it must be refused with the numbers named rather
+        than attempted.
+        """
+        with pytest.raises(ValueError) as excinfo:
+            vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.999, ci_level=0.95, random_state=1)
+
+        message = str(excinfo.value)
+        assert "3841458" in message, f"message must name the requested n_sims, got: {message}"
+        assert "1000000" in message, f"message must name the ceiling, got: {message}"
+        assert "0.0005" in message, f"message must name the resolved error, got: {message}"
+        assert "0.999" in message, f"message must name the quantile level, got: {message}"
+
+
+# Low-volatility fixture for the CAGR-horizon study: 50 trades keeps the horizon
+# meaningful, and the small sigma keeps the Monte Carlo noise on the mean final
+# equity well under the tolerances below (see each test's derivation).
+_HORIZON_TRADES = np.random.default_rng(20260822).normal(0.001, 0.005, 50)
+_FLAT_UP_TRADES = np.full(20, np.log(1.01))
+
+
+class TestCagrHorizon:
+    """Round 2, finding 3: the CAGR horizon is the trade count, not the path count.
+
+    Each simulated path replays ``n_trades`` trades; ``n_sims`` is how many
+    independent paths were drawn. Using ``n_sims`` as the number of elapsed
+    periods made the reported annualization a function of the simulation budget:
+    asking for more precision silently changed the reported CAGR.
+    """
+
+    def test_cagr_annualizes_over_the_trade_horizon(self):
+        """Zero-noise closed form. 20 identical +1% trades make every path
+        identical, so mean final equity is exactly ``C * 1.01**20`` and the only
+        free quantity is the horizon: ``years = n_trades / periods_per_year``.
+        """
+        result = vince_drawdown_risk(
+            [_FLAT_UP_TRADES], quantile_level=0.95, ci_level=0.95, periods_per_year=20, random_state=5
+        )[0]
+
+        assert result.cagr_horizon_trades == 20
+        assert result.cagr == pytest.approx(1.01**20 - 1, rel=1e-9)
+
+    def test_cagr_and_rrr_are_invariant_to_n_sims(self):
+        """error 0.02 -> 0.01 quadruples n_sims (2401 -> 9603). The reported CAGR
+        is an estimate of the same population quantity at both budgets, so it may
+        only move by Monte Carlo error (~1.5% here), never by the 4x factor the
+        n_sims horizon imposed.
+        """
+        coarse = vince_drawdown_risk(
+            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.95, error=0.02, periods_per_year=50, random_state=7
+        )[0]
+        fine = vince_drawdown_risk(
+            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.95, error=0.01, periods_per_year=50, random_state=7
+        )[0]
+
+        assert fine.n_simulations > 3.9 * coarse.n_simulations
+        assert fine.cagr == pytest.approx(coarse.cagr, rel=0.05)
+        assert fine.rrr == pytest.approx(coarse.rrr, rel=0.10)
+
+    def test_cagr_and_rrr_are_invariant_to_ci_level(self):
+        """ci_level buys interval coverage, not a different reporting horizon.
+        Raising it 0.95 -> 0.99 raises n_sims by (z99/z95)^2 ~ 1.73x, which under
+        the old horizon moved the reported CAGR by the same factor.
+        """
+        at_95 = vince_drawdown_risk(
+            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.95, error=0.01, periods_per_year=50, random_state=7
+        )[0]
+        at_99 = vince_drawdown_risk(
+            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.99, error=0.01, periods_per_year=50, random_state=7
+        )[0]
+
+        assert at_99.n_simulations > at_95.n_simulations
+        assert at_99.cagr == pytest.approx(at_95.cagr, rel=0.05)
+        assert at_99.rrr == pytest.approx(at_95.rrr, rel=0.10)

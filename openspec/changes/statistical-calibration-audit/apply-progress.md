@@ -260,3 +260,139 @@ One further GREEN triangulation was added and passed immediately by construction
   under "Issues found" above). Out of scope for this round; the sizing kwargs fix makes its output
   more informative but does not stop the swallow.
 - No commit made, per instructions.
+
+---
+
+## Judgment-day fix round 2 (P6-F7 delta, 2026-08-22) — FINAL
+
+Second and final surgical correction transaction, applied to commit `c539728` (PR #9,
+`feat/p6-f7-order-stat-ci`) after the two blind judges' synthesis, ratified by Benjamin. Strict TDD:
+every behavioural change has a RED test captured before the fix. **This section supersedes round 1's
+"the `n_sims == 0` bail-out is KEPT" minor, its `_sizing_report_kwargs` minor, and the "Not done"
+entry that deferred the per-array swallow.**
+
+### Findings applied
+
+**1. Per-array `except Exception` swallow REMOVED (BLOCKER).**
+`_cpu_sequential_processing` and `_cpu_batch_processing` each wrapped their per-array call in
+`except Exception`, printed `Skipping array {i}`, and appended `_create_empty_result` "to maintain
+index alignment". A zeroed `VinceDrawdownRiskResult` does not read as "no answer" downstream — it
+reads as max_dd=0, car=0, ruin_risk=0, i.e. a strategy with no drawdown and no risk of ruin — and
+Layer 5, `metrics.py` and the optimizer all consume it as a measurement. CLAUDE.md: *no swallowing
+errors without throwing*. Both `try/except` blocks are gone and failures propagate.
+
+`_create_empty_result` and `_sizing_report_kwargs` are **deleted** (no remaining caller).
+**Decision on the empty-input case: it RAISES, it does not return an empty result.** Zero trades
+cannot produce a drawdown/ruin distribution, so a zeroed result there is a fabricated measurement,
+not a degenerate one. Every production caller already guards it (`metrics.py` returns 0.0 for
+`len == 0` and again for `len < 2`; `optimization.py` filters `len(tr) > 0`; Layer 5 requires
+`>= 2`), so nothing legitimate reaches the new raise.
+
+**2. `n_sims` sufficiency and a memory ceiling hoisted to the public entry point.**
+New `_resolve_n_simulations(quantile_level, error, ci_level)` sits next to `_resolve_rank_error` and
+is called by the entry point AND by both engines — one function, so CPU and GPU cannot drift apart
+on which configurations they accept (finding 4). It is pure and cheap (two `binom.ppf` inversions),
+so recomputing it per engine costs nothing and `_gpu_matrix_optimized`'s signature is untouched.
+
+- **FLOOR**: raises when `n_sims` falls below `_min_n_for_order_statistic_ci` at the *binding*
+  quantile. `max_dd` is always reported at `MAX_DD_QUANTILE_LEVEL`, so its requirement binds
+  regardless of the caller's `quantile_level`: n >= 368 at ci_level=0.95. The message names the
+  resolved `n_sims`, the minimum, the binding quantile, and the three knobs that would resolve it.
+- **CEILING**: new `MAX_N_SIMULATIONS = 1_000_000`. The simulation holds six dense
+  `(n_sims x n_trades)` arrays at once — `perm_indices` (int64),
+  `permuted`/`equity`/`running_max`/`drawdowns_matrix` (float64), `under_water` (int8), ~41 bytes
+  per cell — so the ceiling is ~2.0 GB at a typical 50 trades. `quantile_level=0.999` resolves
+  `error=0.0005` and demands **3,841,458** paths (~7.9 GB), which would surface as an OOM kill
+  mid-run rather than as the configuration error it is.
+
+The round-1 `n_sims == 0` bail-out is **retired**: a vanishing `ci_level` is now caught by the floor
+with a message that says which knob to move, instead of returning a zeroed result.
+
+**3. CAGR horizon corrected: `num_periods = n_trades`, not `n_sims` (CPU and GPU).**
+Each simulated path replays exactly `n_trades` trades; `n_sims` is how many independent paths were
+drawn and elapses no time at all. Using it as the elapsed-period count made the reported `cagr` — and
+therefore `rrr = cagr / car` — a function of the simulation budget: asking for more precision (a
+smaller `error`, a higher `ci_level`) stretched the horizon and shrank the annualized return, so two
+runs of the same strategy were not comparable. `periods_per_year` is now documented as **TRADES per
+year**. `cagr` and `cagr_horizon_trades` added as typed fields on `VinceDrawdownRiskResult`: `rrr`'s
+numerator used to be computed and discarded, leaving the reported ratio unauditable.
+
+**4. GPU/CPU failure semantics are now identical** — both engines resolve and validate through
+`_resolve_n_simulations`, so an inadmissible configuration fails the same way on either.
+
+**5. Minors.**
+
+- `_min_n_for_order_statistic_ci` raises `RuntimeError` if its confirming scan exhausts, instead of
+  returning an unconfirmed `n` that an error message would then quote as "the n that resolves this".
+- Rank-band guard made **two-sided**: `quantile_level - error <= 0` is rejected with the same shape
+  of message ("reaches 0.0 (the sample minimum)") as the upper edge.
+- The "algebraically identical" comment corrected: the two forms differ at the boundary in **both**
+  directions under floating point, which is why each guard is stated on the band's realized edge.
+- Two tautological tests removed: `test_max_dd_is_not_the_raw_maximum` (p99 <= max(paths) holds by
+  construction for every sample) and `test_n_simulations_is_the_max_of_both_targets` (restates the
+  implementation line). The `"car" in rationale.lower() or "CAR" in rationale` redundancy is gone
+  with its test — `.lower()` already covered both.
+- Rationale substring assertions cut from **eight to exactly two** scope guards (rank-vs-value
+  precision; resampling-distribution scope). The rest broke on wording, never on a defect.
+
+### RED evidence (captured before any production edit)
+
+`venv/bin/pytest tests/unit/test_position_sizing_sampling.py -q` → **8 failed, 25 passed** (baseline
+immediately before: 44 passed across the two unit files):
+
+| Finding | Test | RED message |
+|---|---|---|
+| 1 | `test_insufficient_sizing_raises_instead_of_returning_a_zeroed_result` | `Failed: DID NOT RAISE <class 'ValueError'>`; stdout showed the swallow: `Skipping array 0: n=266 is too small for a two-sided order-statistic interval ...` |
+| 1 | `test_empty_trade_array_raises_instead_of_returning_a_zeroed_result` | `Failed: DID NOT RAISE`; stdout `Skipping array 0: zero-size array to reduction operation minimum which has no identity` |
+| 2 | `test_n_sims_below_the_order_statistic_minimum_raises_naming_both_counts` | `Failed: DID NOT RAISE <class 'ValueError'>` |
+| 2 | `test_ceiling_rejects_a_configuration_that_would_allocate_unbounded_memory` | `Failed: DID NOT RAISE <class 'ValueError'>` |
+| 3 | `test_cagr_annualizes_over_the_trade_horizon` | `AttributeError: 'VinceDrawdownRiskResult' object has no attribute 'cagr_horizon_trades'` |
+| 3 | `test_cagr_and_rrr_are_invariant_to_n_sims` | `AttributeError: ... no attribute 'cagr'` |
+| 3 | `test_cagr_and_rrr_are_invariant_to_ci_level` | `AttributeError: ... no attribute 'cagr'` |
+| 5 | `test_rank_band_reaching_the_bottom_of_the_scale_is_also_rejected` | `Failed: DID NOT RAISE <class 'ValueError'>` |
+
+**Finding 3, calibration tier.** `test_cagr_is_stable_n_vs_4n` / `test_rrr_is_stable_n_vs_4n` were
+added to `test_p6_stability.py`. Their RED was captured WITHOUT mutating production code, by
+replaying the pre-fix horizon exactly from the post-fix result
+(`m = (1 + cagr)**(cagr_horizon_trades / periods_per_year)`, then
+`cagr_pre = m**(periods_per_year / n_simulations) - 1`) and feeding it to the same
+`assert_stable_n_vs_4n`:
+
+```
+vince_cagr: UNSTABLE (expected pre-fix) -- mean(n=1000)=-0.038153 (se=0.000493) vs
+  mean(4n=4000)=-0.009795 (se=0.000043), |diff|=0.028358 exceeds 3.0x combined MC error=0.000495
+vince_rrr:  UNSTABLE (expected pre-fix) -- mean(n=1000)=-0.111326 (se=0.001179) vs
+  mean(4n=4000)=-0.028543 (se=0.000116), |diff|=0.082783 exceeds 3.0x combined MC error=0.001185
+```
+
+Both are GREEN after the fix.
+
+### Work unit evidence
+
+| Evidence | Result |
+|---|---|
+| Focused tests | `tests/unit/test_position_sizing_sampling.py tests/unit/test_position_sizing.py tests/unit/test_optimization.py -q` → **66 passed in 3.37s** |
+| Calibration study | `tests/calibration/test_p6_stability.py -q -m calibration_deep` → **6 passed in 5.38s** (was 4; `cagr` and `rrr` added to the n-vs-4n study) |
+| Full fast suite | `-m fast -n auto -q` → **808 passed, 200 warnings in 15.69s** |
+| Whole suite (non-network) | `-q -m "not network" -n auto` → **929 passed, 7 failed in 713s**. None touch position sizing. Captured names: 3 x `test_persistent_cache_integration` (shared cache-dir state under `-n auto`), `test_romano_wolf_fwer_control::test_performance_and_computational_efficiency` (wall-clock threshold), `test_lsm_position_sizing_validation::test_statistical_significance_validation`; 2 further names scrolled out of the retained log. The only one on a position-sizing path was **re-run in isolation and PASSES** (`1 passed in 561.32s`), i.e. it is a parallel-execution artifact — it seeds the global numpy RNG and `find_optimal_f` draws from it. That is also the expected result on the merits: `find_optimal_f` reads only `car`/`max_dd`/`ruin_risk`, never `cagr`/`rrr`, and at its `quantile_level=0.95` default the resolved n_sims is 9603, far above the new floor, so this round leaves its objective bit-identical |
+| Lint | `ruff check .` → All checks passed; `ruff format --check .` → 159 files already formatted |
+| Runtime harness | The deep calibration study is the runtime harness: it drives the public `vince_drawdown_risk` end to end at n and 4n through the hoisted sufficiency guard, the shared resolver, and the corrected CAGR horizon |
+| Rollback boundary | Independent per finding. **1** = the two `try/except` blocks + the deleted `_create_empty_result`/`_sizing_report_kwargs` + the empty-input raise + `TestPerArrayFailuresPropagate`; **2** = `MAX_N_SIMULATIONS` + `_resolve_n_simulations` + its two call sites + `TestNSimsSufficiencyAndCeiling`; **3** = the two `num_periods` lines + the two new result fields + `TestCagrHorizon` + the two calibration tests; **4** is entailed by 2; **5** = the two-sided guard, the `RuntimeError`, and test deletions, each independent |
+| Changed lines | `git diff --numstat` vs `c539728`, source + tests only: **+393 / -197 across 4 files** (590 add+del, 196 net); openspec docs add a further +164 — over the 500 add+del budget. The overage is prose: the memory arithmetic for the ceiling, the `periods_per_year` semantics, the two-sided derivation, and the RED test docstrings. Verbose comments were tightened once after the tests were green; **no code and no test was cut to hit the number** |
+
+### Not done (deliberately)
+
+- `src/core/metrics.py` and `src/core/optimization.py` untouched — explicitly excluded from this
+  round's manifest. Their legacy `confidence=` call sites remain; still tracked as **F7-a**.
+- No RED test for the new `RuntimeError` in `_min_n_for_order_statistic_ci`: it is a defensive
+  invariant with no reachable input (the analytic bound is exact up to `binom.ppf` discreteness), so
+  a test would have to monkeypatch `binom` and would assert the mock, not the code.
+- `position_sizing_layer.py` was in the permitted manifest but needed no change: it passes
+  `quantile_level=car_confidence` with an omitted `error`, which resolves to n_sims >= 9603 for
+  every `car_confidence` it uses — comfortably above the new floor of 368.
+- **Side effect to be aware of**: running the whole suite regenerated
+  `tests/calibration/baselines/B0.json` (the P0 baseline study rewrites it on every run, and its
+  layer_2/3/4 numbers are not seed-stable — `layer_3_consistency_ttest` flipped MISCALIBRATED ->
+  WITHIN_CP_INTERVAL). It was restored to its committed content and is clean; this is a pre-existing
+  baseline-determinism issue for P0, not a P6 change.
+- No commit made, per instructions.

@@ -36,6 +36,16 @@ register_algo_token("position_sizing_sampling", "v3_order_stat_ci")
 # never the raw maximum (DG12).
 MAX_DD_QUANTILE_LEVEL = 0.99
 
+# Hard ceiling on the resolved simulation count. n_sims grows as 1/error^2 and
+# `error` resolves from `quantile_level`, so a deep quantile silently asks for an
+# enormous count: quantile_level=0.999 resolves error=0.0005 and demands 3,841,458
+# paths. The simulation holds six dense (n_sims x n_trades) arrays at once —
+# perm_indices (int64), permuted/equity/running_max/drawdowns_matrix (float64),
+# under_water (int8) — i.e. ~41 bytes per cell, so 1e6 x 50 trades ~ 2.0 GB and that
+# 3.84M would be ~7.9 GB, discovered as an OOM kill mid-run rather than as the
+# configuration error it is.
+MAX_N_SIMULATIONS = 1_000_000
+
 
 @dataclass
 class BatchTradeReturns:
@@ -137,7 +147,13 @@ def vince_drawdown_risk(
             When omitted it resolves to ``min(0.01, (1 - quantile_level)/2)``, which
             keeps the historical 0.01 for p<=0.98 and stays strictly inside the
             admissibility guard for tighter quantiles.
-        periods_per_year: bars per year (e.g., 365)
+        periods_per_year: TRADES per year, the unit in which the reported ``cagr``
+            is annualized. Each simulated path replays exactly ``n_trades`` trades,
+            so the elapsed horizon of a path is ``n_trades / periods_per_year``
+            years — it is a property of the trade series, never of how many paths
+            were drawn. Pass the strategy's realized trade frequency (e.g. 50 for
+            a strategy that trades ~50 times a year); the 365 default only makes
+            sense for a series whose "trades" are daily bars.
         initial_capital: starting equity per simulation
         is_log_returns: if True, treat data as log returns (use exp); else as simple returns (use 1+r)
         ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5)
@@ -149,10 +165,14 @@ def vince_drawdown_risk(
         List of VinceDrawdownRiskResult with comprehensive drawdown analysis
     """
     quantile_level, ci_level = _resolve_levels(confidence, quantile_level, ci_level)
-    # Resolve/validate the sizing request HERE: the per-array processing loops below
-    # swallow per-array exceptions into empty results, so a configuration error raised
-    # deeper down would be silently converted into zeroed output.
+    # Resolve and validate the WHOLE sizing request HERE, before a single array is
+    # touched or a single matrix is allocated. The rank band, the simulation count,
+    # its order-statistic sufficiency and its memory ceiling are all pure functions
+    # of (quantile_level, error, ci_level), so a misconfiguration is knowable up
+    # front and belongs at the public boundary — not surfacing from inside a
+    # per-array call, where it used to be the deepest of several failure modes.
     error = _resolve_rank_error(quantile_level, error)
+    _resolve_n_simulations(quantile_level, error, ci_level)
     n_combinations = len(log_returns_array)
 
     if n_combinations > 1000:
@@ -223,14 +243,15 @@ def _resolve_levels(
 def _resolve_rank_error(quantile_level: float, error: Optional[float]) -> float:
     """Resolve an omitted rank half-width and reject an inadmissible one.
 
-    The sizing formula targets the RANK band ``[p - error, p + error]``. That
-    band runs off the top of the probability scale exactly when
-    ``error >= 1 - p``: at that point ``p + error >= 1.0``, so the upper edge is
-    the sample maximum — an order statistic the count cannot buy precision for.
-    That, and only that, is what the guard rejects. The T3 study's
-    ``quantile_level=0.99, error=0.01`` case sits exactly on the boundary
-    (band [0.98, 1.00]) and is refused; ``quantile_level=0.95, error=0.03``
-    (band [0.92, 0.98]) is perfectly resolvable and is allowed.
+    The sizing formula targets the RANK band ``[p - error, p + error]``, and the
+    band must lie strictly inside the open probability scale (0, 1). It runs off
+    the TOP when ``error >= 1 - p`` (the upper edge becomes the sample maximum)
+    and off the BOTTOM when ``error >= p`` (the lower edge becomes the sample
+    minimum). Either way the edge is a sample extreme, an order statistic no
+    simulation count can buy precision for, so both directions are rejected. The
+    T3 study's ``quantile_level=0.99, error=0.01`` case sits exactly on the upper
+    boundary (band [0.98, 1.00]) and is refused; ``quantile_level=0.95,
+    error=0.03`` (band [0.92, 0.98]) is perfectly resolvable and is allowed.
 
     When ``error`` is omitted it resolves to ``min(0.01, (1 - p)/2)``, i.e. half
     the available tail width, capped at the historical default. That keeps
@@ -243,15 +264,24 @@ def _resolve_rank_error(quantile_level: float, error: Optional[float]) -> float:
     error = float(error)
     if error <= 0.0:
         raise ValueError(f"error must be positive, got {error}")
-    # Stated as the band's own upper edge rather than as `error >= 1 - quantile_level`:
-    # the two are algebraically identical, but `1 - 0.99` carries float dust
-    # (0.010000000000000009) that would let the exact boundary case slip through.
-    limit = 1.0 - quantile_level
+    # Each guard is stated on the band's own realized edge, not against a
+    # precomputed limit. The two forms agree in exact arithmetic but differ AT THE
+    # BOUNDARY in BOTH directions under floating point: `1 - 0.99` evaluates to
+    # 0.010000000000000009, so `error >= 1 - quantile_level` would ADMIT error=0.01
+    # at p=0.99 whose band really does reach 1.0, and the mirror subtraction can
+    # round the other way and REJECT a band that is strictly inside. Only the
+    # realized edge matches the derivation on both sides.
     if quantile_level + error >= 1.0:
         raise ValueError(
             f"error={error} is inadmissible for quantile_level={quantile_level}: the rank band "
             f"[{quantile_level - error:.4g}, {quantile_level + error:.4g}] reaches 1.0 (the sample maximum), "
-            f"so no simulation count can resolve it. Require error < 1 - quantile_level = {limit:.4g}."
+            f"so no simulation count can resolve it. Require error < 1 - quantile_level = {1.0 - quantile_level:.4g}."
+        )
+    if quantile_level - error <= 0.0:
+        raise ValueError(
+            f"error={error} is inadmissible for quantile_level={quantile_level}: the rank band "
+            f"[{quantile_level - error:.4g}, {quantile_level + error:.4g}] reaches 0.0 (the sample minimum), "
+            f"so no simulation count can resolve it. Require error < quantile_level = {quantile_level:.4g}."
         )
     return error
 
@@ -313,6 +343,60 @@ def _target_n_sims(quantile_level: float, error: Optional[float], ci_level: floa
     return n_sims_target_ruin_risk, n_sims_target_car, error, rationale
 
 
+def _resolve_n_simulations(
+    quantile_level: float, error: Optional[float], ci_level: float
+) -> Tuple[int, int, int, float, str]:
+    """Resolve the simulation count and refuse a count that cannot deliver.
+
+    ONE function, called by the public entry point and by BOTH engines, so CPU and
+    GPU cannot drift apart on which configurations they accept. Pure and cheap
+    (two ``binom.ppf`` inversions), so recomputing it per engine costs nothing and
+    leaves ``_gpu_matrix_optimized``'s signature intact. Both bounds are knowable
+    before any data is seen:
+
+    * CEILING — ``MAX_N_SIMULATIONS`` (see the constant for the memory arithmetic).
+    * FLOOR — a two-sided order-statistic interval does not exist until the
+      binomial ranks fall inside ``1..n``. ``max_dd`` is always reported at
+      ``MAX_DD_QUANTILE_LEVEL``, so its requirement binds regardless of what the
+      caller asked for: n >= 368 at ci_level=0.95, which a coarse ``error`` misses.
+
+    Returns:
+        (n_simulations, n_sims_target_ruin_risk, n_sims_target_car, resolved_error, rationale)
+    """
+    n_sims_target_ruin_risk, n_sims_target_car, rank_error, rationale = _target_n_sims(quantile_level, error, ci_level)
+    n_sims = max(n_sims_target_ruin_risk, n_sims_target_car)
+
+    if n_sims > MAX_N_SIMULATIONS:
+        raise ValueError(
+            f"n_simulations={n_sims} resolved from quantile_level={quantile_level:.4g}, "
+            f"error={rank_error:.4g}, ci_level={ci_level:.4g} exceeds MAX_N_SIMULATIONS={MAX_N_SIMULATIONS}. "
+            f"The count scales as 1/error^2 and an omitted error resolves to min(0.01, (1 - quantile_level)/2), "
+            f"so a deep quantile_level buys a very small error automatically. Raise `error` explicitly, "
+            f"lower `ci_level`, or report a less extreme `quantile_level`."
+        )
+
+    # The binding quantile is whichever of the two REPORTED quantiles needs more
+    # samples — the caller's CAR level, or the fixed p99 the max_dd field always
+    # reports. Naming the wrong one would send the caller tuning a knob that is
+    # not the constraint.
+    min_n_car = _min_n_for_order_statistic_ci(quantile_level, ci_level)
+    min_n_max_dd = _min_n_for_order_statistic_ci(MAX_DD_QUANTILE_LEVEL, ci_level)
+    binding_quantile = quantile_level if min_n_car >= min_n_max_dd else MAX_DD_QUANTILE_LEVEL
+    min_n = max(min_n_car, min_n_max_dd)
+
+    if n_sims < min_n:
+        raise ValueError(
+            f"n_simulations={n_sims} resolved from quantile_level={quantile_level:.4g}, "
+            f"error={rank_error:.4g}, ci_level={ci_level:.4g} is too small to report a two-sided "
+            f"order-statistic interval at p={binding_quantile:.4g}: at least n={min_n} paths are required "
+            f"(below that the binomial ranks fall outside 1..n and the interval does not exist). "
+            f"Lower `error` (n scales as 1/error^2), lower `ci_level`, or move `quantile_level` "
+            f"away from the tail."
+        )
+
+    return n_sims, n_sims_target_ruin_risk, n_sims_target_car, rank_error, rationale
+
+
 def _min_n_for_order_statistic_ci(quantile_level: float, ci_level: float) -> int:
     """Smallest sample size whose binomial ranks both fall inside ``1..n``.
 
@@ -329,9 +413,17 @@ def _min_n_for_order_statistic_ci(quantile_level: float, ci_level: float) -> int
     for candidate in range(n, n + 16):
         lower = int(binom.ppf(alpha / 2.0, candidate, quantile_level))
         upper = int(binom.ppf(1.0 - alpha / 2.0, candidate, quantile_level)) + 1
-        if lower >= 1 and upper <= candidate:
+        if lower >= 1 and upper >= 1 and upper <= candidate:
             return candidate
-    return n
+    # Unreachable for any (p, ci) the callers admit: the analytic bound is exact up
+    # to the discreteness of binom.ppf, so the confirming scan resolves within a
+    # couple of steps. Returning `n` unconfirmed would be worse than useless — it
+    # would be quoted in an error message as "the n that resolves this" while not
+    # actually resolving it, sending the caller round the same failure again.
+    raise RuntimeError(
+        f"could not confirm a resolving sample size for quantile_level={quantile_level}, "
+        f"ci_level={ci_level}: the analytic bound n={n} did not verify within 16 steps"
+    )
 
 
 def quantile_order_statistic_ci(values: np.ndarray, quantile_level: float, ci_level: float) -> Tuple[float, float]:
@@ -426,35 +518,31 @@ def _cpu_sequential_processing(
     ruin_threshold: float,
     random_state: Optional[int],
 ) -> List[VinceDrawdownRiskResult]:
-    """Sequential processing for small batches (no overhead)."""
+    """Sequential processing for small batches (no overhead).
+
+    Failures PROPAGATE. This loop used to catch every ``Exception`` per array and
+    substitute an all-zero result to "maintain index alignment", which is the one
+    thing a risk engine must never do: max_dd=0, car=0, ruin_risk=0 does not read
+    as "unknown" downstream, it reads as a strategy with no drawdown and no risk
+    of ruin, and Layer 5, ``metrics.py`` and the optimizer all consume it as a
+    measurement. The alignment argument does not survive either — the caller gets
+    the same length only by being handed fabricated numbers.
+    """
     results = []
-    # Sizing is a pure function of the configuration, so the failure path can report
-    # the SAME typed sizing fields as the success path instead of silent Nones.
-    sizing_kwargs = _sizing_report_kwargs(quantile_level, error, ci_level)
 
     for i, array in enumerate(log_returns_array):
-        try:
-            # Use original logic for each array
-            result = _vince_drawdown_risk_single(
-                array,
-                quantile_level,
-                ci_level,
-                error,
-                periods_per_year,
-                initial_capital,
-                is_log_returns,
-                ruin_threshold,
-                random_state + i if random_state is not None else None,
-            )
-            results.append(result)
-        except Exception as e:
-            print(f"Skipping array {i}: {e}")
-            # Add empty result to maintain index alignment
-            results.append(
-                _create_empty_result(
-                    quantile_level, ci_level, initial_capital, ruin_threshold, is_log_returns, **sizing_kwargs
-                )
-            )
+        result = _vince_drawdown_risk_single(
+            array,
+            quantile_level,
+            ci_level,
+            error,
+            periods_per_year,
+            initial_capital,
+            is_log_returns,
+            ruin_threshold,
+            random_state + i if random_state is not None else None,
+        )
+        results.append(result)
 
     return results
 
@@ -470,33 +558,26 @@ def _cpu_batch_processing(
     ruin_threshold: float,
     random_state: Optional[int],
 ) -> List[VinceDrawdownRiskResult]:
-    """CPU batch processing for medium-sized batches (50x speedup)."""
+    """CPU batch processing for medium-sized batches (50x speedup).
+
+    Failures PROPAGATE, for the same reason as the sequential path above.
+    """
     # Use parallel processing or optimized loops
     results = []
-    # Same typed sizing report on the failure path as on the success path.
-    sizing_kwargs = _sizing_report_kwargs(quantile_level, error, ci_level)
 
     for i, array in enumerate(log_returns_array):
-        try:
-            result = _vince_drawdown_risk_single(
-                array,
-                quantile_level,
-                ci_level,
-                error,
-                periods_per_year,
-                initial_capital,
-                is_log_returns,
-                ruin_threshold,
-                random_state + i if random_state is not None else None,
-            )
-            results.append(result)
-        except Exception as e:
-            print(f"Skipping array {i}: {e}")
-            results.append(
-                _create_empty_result(
-                    quantile_level, ci_level, initial_capital, ruin_threshold, is_log_returns, **sizing_kwargs
-                )
-            )
+        result = _vince_drawdown_risk_single(
+            array,
+            quantile_level,
+            ci_level,
+            error,
+            periods_per_year,
+            initial_capital,
+            is_log_returns,
+            ruin_threshold,
+            random_state + i if random_state is not None else None,
+        )
+        results.append(result)
 
     return results
 
@@ -522,14 +603,16 @@ def _gpu_matrix_optimized(
         gpu_matrix = cp.asarray(batch_returns.returns_matrix)  # (n_strategies, max_trades)
         valid_counts = cp.asarray(batch_returns.valid_counts)
 
-        # R#4a/R#4c/F7: size n_sims per target estimator (see _target_n_sims).
+        # R#4a/R#4c/F7: size and validate n_sims through the SAME resolver the CPU
+        # path uses, so an inadmissible configuration fails identically on both
+        # engines instead of being accepted by whichever one happened to run.
         (
+            n_permutations,
             n_sims_target_ruin_risk,
             n_sims_target_car,
             rank_error,
             n_sims_rationale,
-        ) = _target_n_sims(quantile_level, error, ci_level)
-        n_permutations = max(n_sims_target_ruin_risk, n_sims_target_car)
+        ) = _resolve_n_simulations(quantile_level, error, ci_level)
 
         if random_state is not None:
             cp.random.seed(random_state)
@@ -614,8 +697,9 @@ def _gpu_matrix_optimized(
             ruin_count = cp.sum(min_equity < initial_capital * ruin_threshold)
             ruin_risk = float(ruin_count / n_permutations)
 
-            # Calculate CAGR
-            num_periods = len(strategy_drawdowns)
+            # Calculate CAGR — horizon is this strategy's TRADE count, not the path
+            # count (which is what len(strategy_drawdowns) was). Mirrors the CPU path.
+            num_periods = valid_count
             years = num_periods / periods_per_year
             start_val, end_val = initial_capital, float(cp.mean(equity_curves[i, :, -1]))
             cagr = (end_val / start_val) ** (1 / years) - 1
@@ -645,6 +729,8 @@ def _gpu_matrix_optimized(
                     car_ci_upper=car_ci_upper,
                     max_dd_ci_lower=max_dd_ci_lower,
                     max_dd_ci_upper=max_dd_ci_upper,
+                    cagr=float(cagr),
+                    cagr_horizon_trades=valid_count,
                 )
             )
 
@@ -682,30 +768,24 @@ def _vince_drawdown_risk_single(
     random_state: Optional[int],
 ) -> VinceDrawdownRiskResult:
     """Original single-array implementation for compatibility."""
-    # 1) R#4c/F7: size n_sims per target estimator (see _target_n_sims).
+    # 1) R#4c/F7: size n_sims per target estimator and validate it (see
+    # _resolve_n_simulations). The old `n_sims == 0` bail-out is gone: a vanishing
+    # ci_level rounds both targets to 0, which is now caught by the sufficiency
+    # floor with a message that says which knob to move, instead of returning a
+    # zeroed result that reads as a measured risk of nothing.
     (
+        n_sims,
         n_sims_target_ruin_risk,
         n_sims_target_car,
         rank_error,
         n_sims_rationale,
-    ) = _target_n_sims(quantile_level, error, ci_level)
-    n_sims = max(n_sims_target_ruin_risk, n_sims_target_car)
+    ) = _resolve_n_simulations(quantile_level, error, ci_level)
 
-    # Still reachable, but no longer via a large `error`: the rank guard now rejects
-    # error >= 1 - quantile_level. What survives is a vanishing `ci_level` (z -> 0 as
-    # ci_level -> 0), which rounds both targets to 0. Bail out with an empty result
-    # instead of reducing over an empty array later.
-    if n_sims == 0:
-        return _create_empty_result(
-            quantile_level,
-            ci_level,
-            initial_capital,
-            ruin_threshold,
-            is_log_returns,
-            n_sims_target_ruin_risk=n_sims_target_ruin_risk,
-            n_sims_target_car=n_sims_target_car,
-            rank_error=rank_error,
-            n_sims_rationale=n_sims_rationale,
+    n_trades = len(log_returns_array)
+    if n_trades == 0:
+        raise ValueError(
+            "log_returns_array is empty: a drawdown/ruin distribution cannot be simulated from zero trades. "
+            "Filter empty series at the call site rather than reporting max_dd=0/ruin_risk=0 for them."
         )
 
     # 2) Generate equity curves and record minima
@@ -719,7 +799,6 @@ def _vince_drawdown_risk_single(
     # Monte-Carlo sampled) — a fixed-multiset permutation can never repeat a losing
     # outcome and, because log returns are additive, always sums to the same
     # terminal equity regardless of order.
-    n_trades = len(log_returns_array)
     perm_indices = np.random.randint(0, n_trades, size=(n_sims, n_trades))
     permuted = log_returns_array[perm_indices]  # (n_sims, n_trades)
     if is_log_returns:
@@ -755,8 +834,15 @@ def _vince_drawdown_risk_single(
     peaks = running_max[worst_idx]
     dd = drawdowns_matrix[worst_idx]
 
-    # 6) CAGR — mirror GPU: one period per simulated path, mean final equity
-    num_periods = n_sims
+    # 6) CAGR — the horizon is the TRADE count, not the path count. Every simulated
+    # path replays exactly n_trades trades, so one path spans
+    # n_trades / periods_per_year years; n_sims is how many such paths were drawn
+    # in parallel and elapses no time at all. Using n_sims here made the reported
+    # CAGR a function of the simulation budget: asking for more precision (a
+    # smaller `error`, a higher `ci_level`) silently stretched the horizon and
+    # shrank the annualized return, so cagr and rrr were not comparable between
+    # two runs of the same strategy.
+    num_periods = n_trades
     years = num_periods / periods_per_year
     start_val, end_val = initial_capital, float(np.mean(equity[:, -1]))
     cagr = (end_val / start_val) ** (1 / years) - 1
@@ -804,6 +890,8 @@ def _vince_drawdown_risk_single(
         car_ci_upper=car_ci_upper,
         max_dd_ci_lower=max_dd_ci_lower,
         max_dd_ci_upper=max_dd_ci_upper,
+        cagr=float(cagr),
+        cagr_horizon_trades=n_trades,
     )
 
 
@@ -826,60 +914,6 @@ def _compute_max_run_length(binary_matrix: np.ndarray) -> np.ndarray:
         max_runs = np.maximum(max_runs, current_runs)
 
     return max_runs
-
-
-def _sizing_report_kwargs(quantile_level: float, error: Optional[float], ci_level: float) -> dict:
-    """Typed sizing fields for a result that never got to run its simulation.
-
-    The sizing is a pure function of (quantile_level, error, ci_level), so a
-    per-array failure can still report exactly which configuration was requested
-    — the same fields the success path reports, rather than silent Nones.
-    """
-    (
-        n_sims_target_ruin_risk,
-        n_sims_target_car,
-        rank_error,
-        n_sims_rationale,
-    ) = _target_n_sims(quantile_level, error, ci_level)
-    return {
-        "n_sims_target_ruin_risk": n_sims_target_ruin_risk,
-        "n_sims_target_car": n_sims_target_car,
-        "rank_error": rank_error,
-        "n_sims_rationale": n_sims_rationale,
-    }
-
-
-def _create_empty_result(
-    quantile_level: float,
-    ci_level: float,
-    initial_capital: float,
-    ruin_threshold: float,
-    is_log_returns: bool,
-    n_sims_target_ruin_risk: Optional[int] = None,
-    n_sims_target_car: Optional[int] = None,
-    rank_error: Optional[float] = None,
-    n_sims_rationale: Optional[str] = None,
-) -> VinceDrawdownRiskResult:
-    """Create empty result for failed calculations."""
-    return VinceDrawdownRiskResult(
-        peaks=np.array([]),
-        drawdowns=np.array([]),
-        max_dd=0.0,
-        car=0.0,
-        rrr=np.nan,
-        ruin_risk=0.0,
-        quantile_level=quantile_level,
-        ci_level=ci_level,
-        n_simulations=0,
-        initial_capital=initial_capital,
-        ruin_threshold=ruin_threshold,
-        returns_mode=is_log_returns,
-        max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
-        n_sims_target_ruin_risk=n_sims_target_ruin_risk,
-        n_sims_target_car=n_sims_target_car,
-        rank_error=rank_error,
-        n_sims_rationale=n_sims_rationale,
-    )
 
 
 def create_empirical_distribution(

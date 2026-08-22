@@ -69,6 +69,22 @@ def _ruin_risk_estimator(n_sim: int, seed: int) -> float:
     return result.ruin_risk
 
 
+def _cagr_estimator(n_sim: int, seed: int) -> float:
+    error = _error_for_n_sims(n_sim)
+    result = vince_drawdown_risk(
+        [_TRADE_RETURNS], quantile_level=_CONFIDENCE, ci_level=_CONFIDENCE, error=error, random_state=seed
+    )[0]
+    return result.cagr
+
+
+def _rrr_estimator(n_sim: int, seed: int) -> float:
+    error = _error_for_n_sims(n_sim)
+    result = vince_drawdown_risk(
+        [_TRADE_RETURNS], quantile_level=_CONFIDENCE, ci_level=_CONFIDENCE, error=error, random_state=seed
+    )[0]
+    return result.rrr
+
+
 def test_max_dd_is_stable_n_vs_4n():
     """GREEN only after 6.5: max_dd (p99 quantile) must not drift between n and 4n.
 
@@ -90,6 +106,26 @@ def test_ruin_risk_is_stable_n_vs_4n():
     P6 fix.
     """
     assert_stable_n_vs_4n(_ruin_risk_estimator, n=_N, seed=_SEED, method="vince_ruin_risk")
+
+
+def test_cagr_is_stable_n_vs_4n():
+    """GREEN only after the round-2 CAGR-horizon fix.
+
+    Before it, ``years = n_sims / periods_per_year`` made the annualization
+    exponent a function of the simulation budget, so the reported CAGR moved by a
+    factor of ~4 between n and 4n — an estimator that changes when you buy more
+    precision, which is exactly what SC6 forbids. After the fix the horizon is
+    ``n_trades / periods_per_year``, identical at both scales, and only Monte
+    Carlo error on the mean final equity remains.
+    """
+    assert_stable_n_vs_4n(_cagr_estimator, n=_N, seed=_SEED, method="vince_cagr")
+
+
+def test_rrr_is_stable_n_vs_4n():
+    """rrr = cagr / car. car was already stable, so rrr inherited the CAGR
+    horizon defect one-for-one and is GREEN only after the same fix.
+    """
+    assert_stable_n_vs_4n(_rrr_estimator, n=_N, seed=_SEED, method="vince_rrr")
 
 
 if __name__ == "__main__":

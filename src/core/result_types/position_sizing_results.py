@@ -98,6 +98,18 @@ class VinceDrawdownRiskResult:
     max_dd_ci_lower: Optional[float] = None
     max_dd_ci_upper: Optional[float] = None
 
+    # Round 2, finding 3: rrr = cagr / car, but cagr itself used to be computed and
+    # discarded, so the numerator of the reported ratio was unauditable. Both it and
+    # the horizon it was annualized over are now reported.
+    cagr: float = float("nan")
+    """Annualized growth of the MEAN final equity across simulated paths, over a
+    horizon of `cagr_horizon_trades / periods_per_year` years."""
+    cagr_horizon_trades: Optional[int] = None
+    """Number of trades in one simulated path — the elapsed horizon `cagr` is
+    annualized over. It is a property of the trade series, NOT of `n_simulations`:
+    drawing more paths samples the same horizon more finely, it does not make time
+    pass. Reported so a reader can check which of the two the annualization used."""
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         # Validate ranges
@@ -125,6 +137,8 @@ class VinceDrawdownRiskResult:
             raise ValueError(f"n_sims_target_car must be >= 0, got {self.n_sims_target_car}")
         if self.rank_error is not None and not (0 < self.rank_error < 1):
             raise ValueError(f"rank_error must be in (0,1), got {self.rank_error}")
+        if self.cagr_horizon_trades is not None and self.cagr_horizon_trades <= 0:
+            raise ValueError(f"cagr_horizon_trades must be positive, got {self.cagr_horizon_trades}")
 
 
 @dataclass

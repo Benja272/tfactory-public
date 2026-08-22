@@ -320,6 +320,34 @@ Registry item 4 (a/b/c). Budget: **~250 lines + ~120 for F7** (~370 total). Para
   `_COVERAGE_N = 2000`. `tests/unit/test_position_sizing.py` is also part of this manifest extension
   (`confidence_level` → `quantile_level`/`ci_level`, 3 `_gpu_matrix_optimized` call sites).
   **Delivery**: 6.6/6.6a/6.6b land in PR **#6** (`feat/p6-position-sizing`, open) BEFORE its adversarial review. Follow-up **F7**. Rejected alternatives (do not re-open): KDE density top-up (data-dependent n, new knob, 2-4× cost, cache-key churn); R `LSPM` oracle (never computes a quantile).
+  **Judgment-day fix round 2 (2026-08-22, PR #9 / `feat/p6-f7-order-stat-ci`, on `c539728`)** —
+  supersedes the "`n_sims == 0` bail-out is KEPT" and the `_sizing_report_kwargs` minors of round 1:
+  1. **Per-array `except Exception` swallow REMOVED** from `_cpu_sequential_processing` and
+     `_cpu_batch_processing`. It converted every failure into `_create_empty_result` — max_dd=0,
+     car=0, ruin_risk=0 — which downstream reads as a measured risk of nothing, not as "no answer".
+     `_create_empty_result` and `_sizing_report_kwargs` are deleted; an empty trade array now raises
+     explicitly rather than being routed to a zeroed result.
+  2. **Sizing sufficiency hoisted** to the public entry point via the new `_resolve_n_simulations`,
+     shared by the entry point, `_vince_drawdown_risk_single` and `_gpu_matrix_optimized` so CPU and
+     GPU accept exactly the same configurations. It raises when `n_sims` falls below the
+     order-statistic floor (`_min_n_for_order_statistic_ci` at the binding quantile — always at
+     least the fixed p99 the `max_dd` field reports, i.e. n>=368 at ci_level=0.95) and above the new
+     `MAX_N_SIMULATIONS = 1_000_000` ceiling (~2.0 GB of dense matrices at 50 trades; p=0.999
+     resolves error=0.0005 and would demand 3,841,458 paths ~ 7.9 GB).
+  3. **CAGR horizon corrected**: `num_periods = n_trades`, not `n_sims`, on BOTH engines. A path
+     replays `n_trades` trades; `n_sims` is how many paths were drawn and elapses no time, so the
+     old form made `cagr`/`rrr` a function of the simulation budget. `periods_per_year` documented
+     as TRADES per year; `cagr` and `cagr_horizon_trades` added as typed fields (`rrr`'s numerator
+     was previously computed and discarded, so the reported ratio was unauditable).
+  4. **Rank-band guard is now two-sided** — `quantile_level - error <= 0` is rejected with the same
+     shape of message as the upper edge; `_min_n_for_order_statistic_ci` raises `RuntimeError` if
+     its confirming scan exhausts instead of returning an unconfirmed `n` that an error message
+     would then quote as resolving.
+  5. **Test hygiene**: the two tautological tests (`test_max_dd_is_not_the_raw_maximum`,
+     `test_n_simulations_is_the_max_of_both_targets`) removed; the rationale substring assertions
+     cut from eight to exactly two scope guards (rank precision, resampling-distribution scope).
+  6. **6.9's stability report extended**: `cagr` and `rrr` join `max_dd`/`car`/`ruin_risk` in the
+     n-vs-4n study — both were n-dependent before finding 3 and are stable after.
 - [x] 6.7 COMPLETED. Wired the OOS-cache-miss fallback in `src/core/validation/layers/position_sizing_layer.py` (the only branch in this layer with a live `Backtester`) to `ReturnSeriesProducer.from_backtest(context.backtester_oos, 0, ReturnSeriesKind.PER_TRADE)` instead of reading `.trade_returns` directly off `extract_trades()`. `RS2` `RS4`
 - [x] 6.8 COMPLETED. `register_algo_token("position_sizing_sampling", "v2_with_replacement_p99")` called at import time in `src/core/position_sizing.py` (module P6 owns), per D3 — never editing `algo_registry.py`/`fingerprint.py` directly. `EC4`
 - [x] 6.9 COMPLETED. Phase gate: n-vs-4n stability report — see 6.2's evidence (max_dd, car, ruin_risk all stable post-fix). vs B1: `B1.json`'s `layer_5_position_sizing` entry explicitly records "PASS/FAIL is a feasibility threshold, not a null-hypothesis test... no nominal level to compare", so there is no B1 numeric baseline for L5 to diverge from — trivially satisfied. Fast suite 783 passed (was 775 pre-P6, +8 new unit tests); `calibration_fast` 28 passed unchanged (P6 has no fast-tier calibration test, only deep-tier). `ruff check`/`ruff format --check` clean on all P6 files. DoD 1-3
