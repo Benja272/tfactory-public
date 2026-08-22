@@ -20,11 +20,12 @@ pytestmark = pytest.mark.calibration_deep
 
 _SEED = 20260819
 _CONFIDENCE = 0.95
-# Base simulation scale; the study also runs at 4*_N. F7 raised this from 1000:
-# _error_for_n_sims(1000) = 0.031, and the rank-error guard (error < (1-p)/2 =
-# 0.025 at p=0.95) now rejects that request instead of sizing against a rank band
-# that cannot be resolved. 2000 paths -> error = 0.0219, admissible at both tiers.
-_N = 2000
+# Base simulation scale; the study also runs at 4*_N. F7 briefly raised this to
+# 2000 only to satisfy an over-tight rank-error guard ((1-p)/2 = 0.025 at p=0.95),
+# which rejected _error_for_n_sims(1000) = 0.031. The guard is now the
+# derivation-consistent error < 1 - p = 0.05, under which the band [0.919, 0.981]
+# is perfectly resolvable, so the study returns to its original scale.
+_N = 1000
 
 # Fixed per-trade log-return fixture — deliberately NOT regenerated inside the
 # estimator functions, since assert_stable_n_vs_4n requires estimator_fn to be a
@@ -134,11 +135,13 @@ def test_order_statistic_ci_covers_the_heavy_tail_reference_quantiles():
     """Coverage of the exact CI for CAR p95 and max_dd p99 against a large-n
     reference quantile, on Student-t(3) trade returns.
 
-    Reference truth = the quantile of a 100k-path run (rank SE ~3e-4, two orders
-    of magnitude below the CI width at n=2000). Coverage is then measured over
-    300 independent 2000-path replicates and must clear 0.93 for BOTH reported
-    quantiles (nominal 0.95; the construction is conservative, so the observed
-    rate sits at or above nominal up to binomial noise).
+    Reference truth = the quantile of a 100k-path run. Its p99 rank SE is
+    sqrt(0.99*0.01/1e5) ~ 3.1e-4, against a nominal CI width at n=2000 of
+    ~2*z*sqrt(0.99*0.01/2000) ~ 8.7e-3 -- a factor of ~28, i.e. about 1.5 orders
+    of magnitude, not two. Coverage is then measured over 300 independent
+    2000-path replicates and must clear 0.93 for BOTH reported quantiles
+    (nominal 0.95; the construction is conservative, so the observed rate sits at
+    or above nominal up to binomial noise).
     """
     reference_paths = _path_max_dds(_REFERENCE_N, seed=_SEED)
     reference_car = float(np.quantile(reference_paths, 0.95))

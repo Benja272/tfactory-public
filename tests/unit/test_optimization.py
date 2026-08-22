@@ -619,8 +619,8 @@ class TestVectorizedOptimization:
             metrics_to_calculate=[MetricType.ROMAD],
             use_permutations=True,
             # Larger rank error for faster testing, but P6/F7 rejects
-            # error >= (1 - quantile_level)/2 = 0.025 at the default p=0.95:
-            # the rank band [0.85, 1.05] it used to request is unresolvable.
+            # error >= 1 - quantile_level = 0.05 at the default p=0.95: the rank
+            # band [0.85, 1.05] it used to request runs past 1.0 entirely.
             error=0.02,
         )
 

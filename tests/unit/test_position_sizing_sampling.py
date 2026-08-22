@@ -149,11 +149,11 @@ class TestRankPrecisionContract:
     """
 
     def test_inadmissible_rank_error_raises(self):
-        """err >= (1 - p)/2 pushes the rank band [p-err, p+err] onto the sample
-        maximum, so the count it produces is meaningless. It must raise.
-        At quantile_level=0.99 the limit is (1-0.99)/2 = 0.005, so err=0.01 is
-        inadmissible (the T3 study's `confidence=0.99 -> n_car=656` case, whose
-        rank band [0.98, 1.00] reaches the sample max).
+        """The guard is derivation-consistent: the rank band is [p-err, p+err],
+        so it reaches the top of the probability scale exactly when
+        ``err >= 1 - p``. At quantile_level=0.99 the limit is 0.01, so err=0.01
+        is inadmissible (the T3 study's `confidence=0.99 -> n_car=656` case,
+        whose band [0.98, 1.00] is pinned to the sample maximum).
         """
         with pytest.raises(ValueError) as excinfo:
             vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.99, ci_level=0.95, error=0.01, random_state=1)
@@ -161,10 +161,13 @@ class TestRankPrecisionContract:
         message = str(excinfo.value)
         assert "0.01" in message, f"error message must name the rejected error, got: {message}"
         assert "0.99" in message, f"error message must name the quantile level, got: {message}"
+        assert "1.0 (the sample maximum)" in message, (
+            f"error message must state the TRUE consequence -- the band reaching 1.0 -- got: {message}"
+        )
 
     def test_admissible_rank_error_below_the_limit_still_sizes(self):
         """Triangulation: the same quantile_level with err strictly under
-        (1-p)/2 = 0.005 is admissible and produces a positive simulation count.
+        1 - p = 0.01 is admissible and produces a positive simulation count.
         """
         result = vince_drawdown_risk(
             [_TWO_TRADE_FIXTURE], quantile_level=0.99, ci_level=0.95, error=0.004, random_state=1
@@ -172,6 +175,84 @@ class TestRankPrecisionContract:
 
         assert result.n_simulations > 0
         assert result.quantile_level == pytest.approx(0.99)
+
+    def test_rank_error_between_the_old_and_new_limits_is_admissible(self):
+        """The previous guard used (1-p)/2, which rejected bands that the sample
+        can resolve perfectly well. At p=0.95 the band for err=0.03 is
+        [0.92, 0.98] -- nowhere near 1.0 -- so it must be ACCEPTED.
+        """
+        result = vince_drawdown_risk(
+            [_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, error=0.03, random_state=1
+        )[0]
+
+        assert result.rank_error == pytest.approx(0.03)
+        assert result.n_simulations > 0
+
+
+class TestAdaptiveDefaultRankError:
+    """6.6-F7 fix round 1: omitting ``error`` resolves it from quantile_level.
+
+    A fixed 0.01 default is inadmissible for any p above 0.99 and sits at the
+    boundary for p=0.99 itself, so an omitted error resolves to
+    ``min(0.01, (1 - quantile_level)/2)`` -- always strictly inside the guard.
+    """
+
+    def test_p95_default_is_unchanged(self):
+        """Regression pin: the historical p=0.95 sizing must not move."""
+        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, random_state=1)[0]
+
+        assert result.rank_error == pytest.approx(0.01)
+        assert result.n_sims_target_ruin_risk == 9603
+        assert result.n_sims_target_car == 1824
+        assert result.n_simulations == 9603
+
+    def test_p99_default_resolves_instead_of_raising(self):
+        """With a fixed 0.01 default, quantile_level=0.99 could not be requested
+        at all: the guard rejected its own default. The adaptive default
+        resolves error=0.005 and sizes normally.
+        """
+        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.99, ci_level=0.95, random_state=1)[0]
+
+        assert result.rank_error == pytest.approx(0.005)
+        assert result.n_sims_target_ruin_risk == 38414
+        assert result.n_simulations == 38414
+
+    def test_resolved_error_is_recorded_on_the_result(self):
+        """Explicitly passed errors are reported verbatim, so a reader can always
+        tell which rank band the count was sized for.
+        """
+        result = vince_drawdown_risk(
+            [_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, error=0.02, random_state=1
+        )[0]
+
+        assert result.rank_error == pytest.approx(0.02)
+
+
+class TestNSimsRationaleScope:
+    """6.6-F7 fix round 1: the rationale must state the dominance argument and
+    the true scope of the reported intervals.
+    """
+
+    def test_rationale_states_the_ruin_term_dominates(self):
+        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, random_state=1)[0]
+
+        rationale = result.n_sims_rationale.lower()
+        assert "dominates" in rationale, f"rationale must state the p=0.5 term dominates, got: {rationale}"
+        assert "order-statistic" in rationale, (
+            f"rationale must say p99 value precision is carried by the CI, got: {rationale}"
+        )
+
+    def test_rationale_scopes_the_ci_to_the_resampling_distribution(self):
+        """The order-statistic CI brackets the quantile of the BOOTSTRAP
+        resampling distribution conditional on the observed trade multiset. It
+        says nothing about estimation uncertainty from the finite trade sample,
+        and the rationale must not let a reader assume otherwise.
+        """
+        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, random_state=1)[0]
+
+        rationale = result.n_sims_rationale.lower()
+        assert "resampling distribution" in rationale, f"rationale must scope the CI, got: {rationale}"
+        assert "observed trade multiset" in rationale, f"rationale must name the conditioning set, got: {rationale}"
 
     def test_rationale_states_rank_precision_and_its_value_caveat(self):
         """The typed rationale must describe what the formula actually controls
@@ -214,6 +295,38 @@ class TestQuantileOrderStatisticCI:
         assert lower in values
         assert upper in values
         assert lower < float(np.quantile(values, 0.95)) < upper
+
+    def test_is_exported_from_the_core_package(self):
+        """The primitive is part of the public statistical surface, so it must be
+        reachable the same way ``vince_drawdown_risk`` is.
+        """
+        from src.core import quantile_order_statistic_ci as exported
+
+        assert exported is quantile_order_statistic_ci
+
+    def test_raises_when_the_binomial_rank_runs_off_the_sample(self):
+        """n=50 at p=0.99, ci=0.95 needs upper rank 51 -- one past the sample.
+        Clamping it back to n silently returns a one-sided interval whose real
+        coverage is below nominal, so it must raise and say what n would resolve.
+        """
+        values = np.linspace(0.0, 1.0, 50)
+
+        with pytest.raises(ValueError) as excinfo:
+            quantile_order_statistic_ci(values, quantile_level=0.99, ci_level=0.95)
+
+        message = str(excinfo.value)
+        assert "50" in message, f"message must name the sample size, got: {message}"
+        assert "0.99" in message, f"message must name the quantile level, got: {message}"
+        assert "0.95" in message, f"message must name the ci level, got: {message}"
+        assert "368" in message, f"message must name the minimum resolving n, got: {message}"
+
+    def test_the_reported_minimum_n_actually_resolves(self):
+        """Triangulation: the n named in the error message must itself succeed."""
+        values = np.linspace(0.0, 1.0, 368)
+
+        lower, upper = quantile_order_statistic_ci(values, quantile_level=0.99, ci_level=0.95)
+
+        assert lower < upper
 
     def test_interval_widens_with_the_ci_level(self):
         """Same sample, same quantile: a 0.99 interval must contain the 0.80 one."""
@@ -299,14 +412,3 @@ class TestQuantileLevelCiLevelSplit:
 
         assert result.quantile_level == pytest.approx(0.90)
         assert result.ci_level == pytest.approx(0.90)
-
-    def test_max_dd_p99_target_is_sized_explicitly_and_enters_the_max(self):
-        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], confidence=0.95, error=0.02, random_state=1)[0]
-
-        assert result.n_sims_target_max_dd is not None
-        assert result.n_sims_target_max_dd > 0
-        assert result.n_simulations == max(
-            result.n_sims_target_ruin_risk,
-            result.n_sims_target_car,
-            result.n_sims_target_max_dd,
-        )

@@ -24,6 +24,10 @@
 
 ### What changed
 
+> **Partially superseded.** The guard formula, the `n_sims_target_max_dd` sizing term, the
+> `_N 1000 -> 2000` change, and deviation #2 below were corrected on 2026-08-22 — see
+> **Judgment-day fix round 1** at the end of this file. Everything else in this section stands.
+
 **Rank vs value precision (6.6-F7).** The binomial sizing `n = (z/err)^2 * p(1-p)` controls the
 **rank** of the estimate — the realized `F(q̂)` lands within `± err` of the target `p`. It does not
 control precision in drawdown units, which costs `err / f(q_p)` and therefore scales with the tail
@@ -142,3 +146,117 @@ RED messages captured before implementation:
   RED tests. The natural cut point if a split is wanted is the calibration coverage study
   (`test_p6_stability.py`, 91 lines) plus its dependency on the CI fields.
 - **Decision needed from the orchestrator**: accept `size:exception` for PR #6, or split.
+
+---
+
+## Judgment-day fix round 1 (P6-F7 delta, 2026-08-22)
+
+Surgical correction transaction applied to commit `2e3524b` after the two blind judges' synthesis,
+ratified by Benjamin. Strict TDD: every behavioural change has a RED test captured before the fix.
+**This section supersedes the guard description, the `n_sims_target_max_dd` description, the
+`_N 1000 -> 2000` row, and deviation #2 above.**
+
+### Findings applied
+
+**1. Guard (BLOCKER) — over-rejecting, and the message was false.**
+`err >= (1 - p)/2` was not what the derivation supports. The rank band is `[p - err, p + err]`; it
+becomes unresolvable exactly when its upper edge reaches the sample maximum, i.e. when
+`p + err >= 1.0`. The old bound rejected perfectly resolvable requests (p=0.95, err=0.03 → band
+[0.92, 0.98]) and its message claimed the band "reaches the sample maximum" when it did not.
+`_validate_rank_error` → `_resolve_rank_error`, which:
+
+- raises when `quantile_level + error >= 1.0` (written on the band's own upper edge rather than as
+  `error >= 1 - quantile_level`: algebraically identical, but `1 - 0.99` carries float dust
+  `0.010000000000000009` that would let the exact boundary case slip through), with a message that
+  states the true consequence — "reaches 1.0 (the sample maximum)";
+- resolves an omitted `error` (parameter is now `Optional[float] = None`) to
+  `min(0.01, (1 - quantile_level)/2)`. A fixed 0.01 default was itself inadmissible at p=0.99, so
+  the function used to reject its own default and p=0.99 was unrequestable;
+- returns the resolved value, recorded on the new typed field `VinceDrawdownRiskResult.rank_error`.
+
+Pinned consequences: p=0.95 defaults **unchanged** (n_ruin 9603, n_car 1824, n_simulations 9603);
+p=0.99 with omitted `error` → err=0.005, n_ruin **38414** instead of raising; p=0.99 with explicit
+`error=0.01` still raises; p=0.95 with `error=0.03` now **accepted**.
+
+**2. `n_sims_target_max_dd` removed** — field, third `max(...)` term (CPU and GPU), and the
+tautological `test_max_dd_p99_target_is_sized_explicitly_and_enters_the_max`. Since `p(1-p) <= 0.25`
+for every p, the ruin term `0.25 * scale` dominates the p99 term `0.0099 * scale` for **every**
+admissible input, so a p99 "target" can never govern `n_simulations`; publishing it implied a
+precision guarantee the sizing does not provide. `_target_n_sims` now returns
+`(n_ruin, n_car, resolved_error, rationale)`. Both the rationale and the `n_sims_target_car` field
+doc state the dominance argument and that p99 value precision is carried by the order-statistic
+interval, not by a sizing target. **This retires deviation #2 above**: the guard/p99 tension it
+described no longer exists, because there is no p99 sizing term to guard.
+
+**3. `quantile_order_statistic_ci` no longer clamps.** When the binomial rank runs below 1 or above
+n the two-sided interval does not exist; clamping silently returned a one-sided interval at the
+sample extreme whose realized coverage is below nominal, reported as if nominal. It now raises,
+naming n, p, ci_level and the minimum n that would resolve (`_min_n_for_order_statistic_ci`:
+analytic inversion of `(1-p)^n < alpha/2` and `p^n <= alpha/2`, confirmed against the actual
+`binom.ppf` ranks). Docstring corrected: "exact" → coverage **at least** the nominal `ci_level`;
+"for ANY continuous distribution" → **distribution-free; conservative under ties**.
+
+**4. CI scope stated explicitly** in the `car_ci_*`/`max_dd_ci_*` field docs, the primitive
+docstring, and `n_sims_rationale`: the bounds bracket the quantile of the **bootstrap resampling
+distribution conditional on the observed trade multiset** — the Monte Carlo error at the chosen
+`n_simulations`. They do **not** capture estimation uncertainty from the finite trade sample.
+
+**5. Minors.**
+
+- `test_p6_stability.py` docstring SE claim corrected: reference p99 rank SE ~3.1e-4 vs a nominal
+  CI width at n=2000 of ~8.7e-3 is a factor of **~28, about 1.5 orders of magnitude**, not two.
+- `_N` **reverted 2000 → 1000**. It had been raised only to satisfy the old guard
+  (`_error_for_n_sims(1000) = 0.031 >= 0.025`); under `error < 1 - p = 0.05` that band is
+  admissible. The coverage study is unaffected — it uses its own `_COVERAGE_N = 2000`.
+- The `n_sims == 0` bail-out is **KEPT**, not removed, with its comment corrected. It is no longer
+  reachable via a large `error` (the guard rejects that), but it IS still reachable via a vanishing
+  `ci_level` (`z -> 0`), which rounds both targets to 0. Removing it would introduce a crash path on
+  an empty reduction. Chosen deliberately over the "remove it" option.
+- `quantile_order_statistic_ci` exported from `src/core/__init__.py` (import + `__all__`).
+- Failure-path `_create_empty_result` calls in `_cpu_sequential_processing` and
+  `_cpu_batch_processing` now pass the same sizing kwargs as the `n_sims == 0` path, via the new
+  `_sizing_report_kwargs` helper — consistent typed reporting instead of silent `None`s.
+- `ci_level` documented (field doc + parameter doc + layer call site) as intentionally **decoupled**
+  from `car_confidence`: a non-default `car_confidence` changes WHICH quantile is reported, not how
+  many paths are simulated.
+- `tests/unit/test_position_sizing.py` added to the F7-b manifest-extension note in `tasks.md`.
+
+### RED evidence (captured before any production edit)
+
+`venv/bin/pytest tests/unit/test_position_sizing_sampling.py -q` → **9 failed, 19 passed**:
+
+| Finding | Test | RED message |
+|---|---|---|
+| 1 | `test_inadmissible_rank_error_raises` | `AssertionError: error message must state the TRUE consequence -- the band reaching 1.0` |
+| 1 | `test_rank_error_between_the_old_and_new_limits_is_admissible` | `ValueError: error=0.03 is inadmissible for quantile_level=0.95 ... Require error < (1 - quantile_level)/2 = 0.025.` |
+| 1 | `test_p95_default_is_unchanged` | `AttributeError: 'VinceDrawdownRiskResult' object has no attribute 'rank_error'` |
+| 1 | `test_p99_default_resolves_instead_of_raising` | `ValueError: error=0.01 is inadmissible for quantile_level=0.99` (the function rejecting its own default) |
+| 1 | `test_resolved_error_is_recorded_on_the_result` | `AttributeError: ... no attribute 'rank_error'` |
+| 2 | `test_rationale_states_the_ruin_term_dominates` | `AssertionError: rationale must state the p=0.5 term dominates` |
+| 4 | `test_rationale_scopes_the_ci_to_the_resampling_distribution` | `AssertionError: rationale must scope the CI` |
+| 3 | `test_raises_when_the_binomial_rank_runs_off_the_sample` | `Failed: DID NOT RAISE <class 'ValueError'>` |
+| 5 | `test_is_exported_from_the_core_package` | `ImportError: cannot import name 'quantile_order_statistic_ci' from 'src.core'` |
+
+One further GREEN triangulation was added and passed immediately by construction
+(`test_the_reported_minimum_n_actually_resolves`, n=368 at p=0.99/ci=0.95).
+
+### Work unit evidence
+
+| Evidence | Result |
+|---|---|
+| Focused tests | `venv/bin/pytest tests/unit/test_position_sizing_sampling.py tests/unit/test_position_sizing.py -q` → **44 passed in 9.52s** |
+| Calibration study | `venv/bin/pytest tests/calibration/test_p6_stability.py -q -m calibration_deep` → **4 passed in 5.01s** (at the reverted `_N = 1000`) |
+| Full fast suite | `venv/bin/pytest -m fast -n auto -q` → **803 passed, 204 warnings in 15.78s** |
+| Lint | `venv/bin/ruff check .` → All checks passed; `venv/bin/ruff format --check .` → 159 files already formatted |
+| Runtime harness | The calibration study is the runtime harness: it drives the public `vince_drawdown_risk` path end to end at both `n` and `4n`, through the new guard and the non-clamping CI |
+| Rollback boundary | Independent per finding. Finding 1 = `_resolve_rank_error` + `rank_error` field + its 5 tests; finding 2 = the `_target_n_sims` tuple + both `max(...)` sites + the deleted test; finding 3 = `quantile_order_statistic_ci` + `_min_n_for_order_statistic_ci` + its 2 tests; findings 4/5 are comment/export-only apart from `_sizing_report_kwargs` |
+| Changed lines | `git diff --stat` vs `2e3524b`: **327 insertions, 92 deletions across 7 files** (419 add+del, 235 net) — over the ≤400 add+del budget by 19 lines, entirely in required docstring/rationale text for findings 3 and 4; no code was trimmed to hit the number |
+
+### Not done (deliberately)
+
+- `src/core/metrics.py` and `src/core/optimization.py` untouched — outside the manifest. The legacy
+  `confidence=` call sites remain; still tracked as follow-up **F7-a**.
+- The pre-existing per-array exception swallow in `position_sizing.py` is unchanged (still logged
+  under "Issues found" above). Out of scope for this round; the sizing kwargs fix makes its output
+  more informative but does not stop the swallow.
+- No commit made, per instructions.

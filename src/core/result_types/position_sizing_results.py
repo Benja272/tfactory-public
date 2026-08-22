@@ -32,7 +32,10 @@ class VinceDrawdownRiskResult:
     distribution). Nothing to do with the confidence of any interval."""
     ci_level: float
     """Coverage of the reported order-statistic confidence intervals, and the level
-    whose z-score drives the n_simulations sizing formula."""
+    whose z-score drives the n_simulations sizing formula. Intentionally DECOUPLED
+    from the reported quantile (Layer 5's `car_confidence` feeds `quantile_level`
+    only), so changing which CAR quantile is reported no longer silently changes
+    how many simulations were run."""
     n_simulations: int
     initial_capital: float
     ruin_threshold: float
@@ -64,18 +67,32 @@ class VinceDrawdownRiskResult:
     n_sims_target_car: Optional[int] = None
     """Simulations required for the CAR quantile at p=quantile_level. This is a
     RANK (probability) precision target: it controls F(car_hat) landing within
-    +/- error of quantile_level, NOT the width of car_hat in drawdown units."""
-    n_sims_target_max_dd: Optional[int] = None
-    """Same rank-precision target evaluated at p=max_dd_quantile_level, so the
-    reported p99 estimator is sized explicitly instead of riding along unsized."""
+    +/- rank_error of quantile_level, NOT the width of car_hat in drawdown units.
+
+    There is deliberately no companion target for the reported max_dd (p99):
+    since p(1-p) <= 0.25 for every p, the ruin_risk term at p=0.5 dominates both
+    this term and any p99 term for every admissible input, so a p99 "target"
+    could never govern n_simulations and would only imply a precision guarantee
+    the sizing does not provide. The p99 estimator's value precision is carried
+    by max_dd_ci_lower/upper instead."""
+    rank_error: Optional[float] = None
+    """The RESOLVED rank half-width the sizing was computed for. When the caller
+    omits `error` it resolves to min(0.01, (1 - quantile_level)/2), so this field
+    records the band [quantile_level - rank_error, quantile_level + rank_error]
+    that n_simulations actually targets."""
     n_sims_rationale: Optional[str] = None
     """Plain-language explanation of how n_simulations was derived from the
     per-target counts above, including what the formula does and does not control."""
 
     # F7/weak-spots verdict C: rank precision is not value precision, so the
     # value-scale uncertainty of each reported quantile is surfaced explicitly as
-    # an EXACT distribution-free order-statistic interval (no normal approximation,
-    # no density estimate) at `ci_level`.
+    # a distribution-free order-statistic interval (no normal approximation, no
+    # density estimate) at `ci_level`, with coverage at least nominal.
+    #
+    # SCOPE (all four bounds): these bracket the quantile of the BOOTSTRAP
+    # RESAMPLING DISTRIBUTION conditional on the observed trade multiset — i.e.
+    # the Monte Carlo error at this n_simulations. They do NOT capture estimation
+    # uncertainty arising from the finite trade sample the paths were drawn from.
     car_ci_lower: Optional[float] = None
     car_ci_upper: Optional[float] = None
     max_dd_ci_lower: Optional[float] = None
@@ -106,6 +123,8 @@ class VinceDrawdownRiskResult:
             raise ValueError(f"n_sims_target_ruin_risk must be >= 0, got {self.n_sims_target_ruin_risk}")
         if self.n_sims_target_car is not None and self.n_sims_target_car < 0:
             raise ValueError(f"n_sims_target_car must be >= 0, got {self.n_sims_target_car}")
+        if self.rank_error is not None and not (0 < self.rank_error < 1):
+            raise ValueError(f"rank_error must be in (0,1), got {self.rank_error}")
 
 
 @dataclass
