@@ -25,7 +25,15 @@ from .regime_detection import RegimeAnalysisResult
 
 # P8 token: bumped whenever the closed-form sojourn null's algorithm changes
 # in a way that would change a cached statistic computed from it (D3, EC4).
-register_algo_token("sojourn_null", "geometric_v1")
+# geometric_v1 -> geometric_v2 (2026-08-22): the MLE fallback is now
+# Laplace-smoothed and p_ii is clamped off the degenerate boundaries, so the
+# same inputs produce different p-values than v1 did.
+# geometric_v2 -> geometric_v3 (2026-08-23): the same inputs again produce
+# different outputs -- a floor-clamped p_ii now yields a NaN p-value and
+# SojournVerdict.NOT_VALIDATABLE instead of a mechanically significant one, the
+# unsmoothed estimate is reported on p_ii_raw, and a zero-spread history yields
+# a NaN effect size and a NaN power instead of inf and 0.95.
+register_algo_token("sojourn_null", "geometric_v3")
 
 
 class PIISource(Enum):
@@ -35,7 +43,11 @@ class PIISource(Enum):
     transition-matrix diagonal, estimated from the full state path. MLE_FALLBACK
     fits p_ii to the SAME historical durations that produced the observed
     duration under test -- circular and anti-conservative, licensed only as an
-    explicitly recorded fallback when no fitted model is available.
+    explicitly recorded fallback when no fitted model is available. The working
+    value on that path is Laplace-smoothed (see ``_mle_p_ii_from_durations``) so
+    it is never degenerate; the unsmoothed estimate, which CAN be 0.0, is kept
+    on ``SojournNullResult.p_ii_raw`` and the transformation is named by
+    ``SojournNullResult.p_ii_smoothing``.
     """
 
     HMM_TRANSITION_MATRIX = "hmm_transition_matrix"
@@ -43,10 +55,148 @@ class PIISource(Enum):
 
 
 class SojournVerdict(Enum):
-    """Outcome of the sojourn-null significance test."""
+    """Outcome of the sojourn-null significance test.
+
+    NOT_VALIDATABLE is the degraded outcome: the geometric null could not be
+    evaluated at all because the estimated continuation probability sat on the
+    degenerate floor (see ``PIIClamp.CLAMPED_TO_FLOOR``). It is NOT a third
+    significance level -- ``is_significant`` is False and the p-value is NaN,
+    because there is no measurement to report.
+    """
 
     SIGNIFICANT = "significant"
     NOT_SIGNIFICANT = "not_significant"
+    NOT_VALIDATABLE = "not_validatable"
+
+
+class PIISmoothing(Enum):
+    """Whether the p_ii estimate was smoothed before the null consumed it.
+
+    NONE is the transmat path: the fitted HMM's diagonal is used exactly as the
+    model reports it. LAPLACE_ADD_ONE is the MLE fallback, where the raw
+    sufficient-statistic estimate ``sum(d - 1) / sum(d)`` is replaced by
+    ``(sum(d - 1) + 1) / (sum(d) + 2)``. The two paths are therefore NOT
+    comparable numbers, which is why the smoothing is typed on the result
+    instead of being folded invisibly into ``p_ii``.
+    """
+
+    NONE = "none"
+    LAPLACE_ADD_ONE = "laplace_add_one"
+
+
+class PIIClamp(Enum):
+    """Whether the p_ii handed to the null sat on a degenerate boundary.
+
+    A fitted HMM can produce a transition-matrix diagonal of exactly 1.0 (a
+    near-absorbing state) or exactly 0.0 (a state that never repeats). Neither
+    is a proper geometric sojourn, and the two degrade DIFFERENTLY:
+
+    * CLAMPED_TO_CEILING (p_ii -> 1): the state barely ever leaves, so
+      persisting is unsurprising. The clamped value 1 - eps is evaluated
+      normally and drives S(d) -> 1, i.e. never significant. The number is
+      meaningful; only its precision is degraded.
+    * CLAMPED_TO_FLOOR (p_ii -> 0): the state cannot last two bars under its own
+      estimate, so the null assigns essentially all of its mass to d = 1 and
+      ANY longer duration looks infinitely surprising. Evaluating the clamped
+      value 1e-9 would return ~1e-63 at d = 8 -- always below alpha, i.e.
+      mechanically SIGNIFICANT regardless of the data -- and would underflow to
+      exactly 0.0 in float64 from d = 37 on. The null is therefore NOT evaluated
+      at the floor: every survival number is NaN and the verdict is
+      ``SojournVerdict.NOT_VALIDATABLE``.
+
+    Either way the flag is recorded on ``SojournNullResult.pii_clamp``, so a
+    degraded input is never mistaken for a measured one.
+    """
+
+    NONE = "none"
+    CLAMPED_TO_FLOOR = "clamped_to_floor"
+    CLAMPED_TO_CEILING = "clamped_to_ceiling"
+
+
+class GatingStatistic(Enum):
+    """Which survival number drives the significance verdict.
+
+    ``SojournNullResult`` reports two numbers: the single-regime survival and
+    the selection-adjusted max-of-n context number. Exactly ONE of them is the
+    gate (``PersistenceTestResult.p_value`` / ``.is_significant``, and the
+    Benjamini-Hochberg input in ``validate_multiple_indicators``); the other is
+    reported context. Stating the gate on the result keeps calibration studies
+    honest -- a size study that measures the non-gating statistic proves nothing
+    about the decision the library actually makes.
+    """
+
+    SINGLE_SURVIVAL = "single_survival"
+    MAX_OF_N_SURVIVAL = "max_of_n_survival"
+
+
+# The gate is the single-regime survival: the question the caller asks is "is
+# THIS regime unusually long", and the max-of-n number answers a different,
+# multiplicity-adjusted question that is reported alongside it as context.
+_GATING_STATISTIC = GatingStatistic.SINGLE_SURVIVAL
+
+# Distance from the degenerate boundaries {0, 1} within which p_ii is treated as
+# sitting ON that boundary. At the CEILING the clamped value 1 - eps is a usable
+# input: it degrades a near-absorbing state to S(d) -> 1 instead of raising. At
+# the FLOOR it is only a marker -- the caller must not evaluate the null there
+# (see PIIClamp.CLAMPED_TO_FLOOR); eps is small enough that p_ii ** (d - 1)
+# underflows to exactly 0.0 from d = 37 on, and is mechanically below any usable
+# alpha long before that.
+_P_II_EPSILON = 1e-9
+
+
+def clamp_p_ii(p_ii: float) -> Tuple[float, PIIClamp]:
+    """Pull a probability off the degenerate boundaries, reporting whether it moved.
+
+    Accepts the closed interval [0, 1] -- both endpoints are legitimate outputs
+    of a fitted transition matrix -- and returns a value in [eps, 1-eps]
+    together with the ``PIIClamp`` that records the move. Values outside [0, 1]
+    and non-finite values are contract violations, not degenerate estimates, and
+    still raise.
+
+    What the returned VALUE guarantees, precisely: it is a float strictly inside
+    (0, 1), so ``geometric_survival`` will accept it. It does NOT guarantee a
+    usable p-value. At the floor the returned eps is a boundary marker, not an
+    estimate: callers must branch on the returned ``PIIClamp`` rather than feed
+    a floor-clamped value into the null (``RegimeValidator.test_current_persistence``
+    does exactly that).
+    """
+    value = float(p_ii)
+    if not np.isfinite(value) or not (0.0 <= value <= 1.0):
+        raise ValueError(f"p_ii must be a finite probability in [0, 1], got {p_ii}")
+    if value <= _P_II_EPSILON:
+        return _P_II_EPSILON, PIIClamp.CLAMPED_TO_FLOOR
+    if value >= 1.0 - _P_II_EPSILON:
+        return 1.0 - _P_II_EPSILON, PIIClamp.CLAMPED_TO_CEILING
+    return value, PIIClamp.NONE
+
+
+def select_gating_value(statistic: GatingStatistic, single_survival: float, max_of_n: float) -> float:
+    """Return the survival number that ``statistic`` designates as the gate.
+
+    Exhaustive by construction: an unrecognised label raises rather than falling
+    through to ``max_of_n``, so adding a third ``GatingStatistic`` member cannot
+    silently gate on the wrong number.
+    """
+    if statistic is GatingStatistic.SINGLE_SURVIVAL:
+        return single_survival
+    if statistic is GatingStatistic.MAX_OF_N_SURVIVAL:
+        return max_of_n
+    raise ValueError(f"unknown gating statistic {statistic!r}: no survival number is designated as the gate")
+
+
+def standardized_effect_size(current_duration: int, historical_array: np.ndarray) -> float:
+    """(current - mean) / std of the historical durations, or NaN when std == 0.
+
+    A history in which every spell has the same length carries no scale to
+    standardise against, so the standardised effect size is UNDEFINED. Returning
+    NaN says that; the unguarded division said ``inf`` (or NaN when the current
+    duration happened to equal the mean) after emitting a ``RuntimeWarning``,
+    which is a number-shaped way of saying nothing.
+    """
+    std = float(np.std(historical_array))
+    if std == 0.0:
+        return float("nan")
+    return float((current_duration - float(np.mean(historical_array))) / std)
 
 
 def geometric_survival(d: int, p_ii: float) -> float:
@@ -56,10 +206,26 @@ def geometric_survival(d: int, p_ii: float) -> float:
     probability ``p_ii`` has duration D on support {1, 2, 3, ...} with
     P(D = d) = (1 - p_ii) * p_ii ** (d - 1) (the chain leaves the state on
     each step independently with probability 1 - p_ii). Its survival function
-    is therefore P(D >= d) = p_ii ** (d - 1): exactly 1.0 at d=1 (a spell
-    always lasts at least one bar) and strictly positive for every finite d,
-    so an unprecedented duration is always graded, never mechanically zeroed
-    (DG13).
+    is therefore P(D >= d) = p_ii ** (d - 1): exactly 1.0 at d=1 (a spell always
+    lasts at least one bar) and, in exact arithmetic, strictly positive for
+    every finite d whenever p_ii > 0 -- so an unprecedented duration is graded
+    rather than mechanically zeroed (DG13).
+
+    What float64 does NOT guarantee: "strictly positive" is a statement about
+    exact arithmetic. ``p_ii ** (d - 1)`` underflows to exactly 0.0 once
+    (d - 1) * log10(p_ii) drops below about -324; at p_ii = 1e-9 that happens at
+    d = 37. The grading guarantee therefore holds for the p_ii values production
+    actually reaches -- the fitted transmat diagonal, or the Laplace-smoothed
+    MLE, both far from 0 -- and NOT for arbitrarily small inputs. The near-zero
+    case is excluded upstream instead of papered over here:
+    ``RegimeValidator.test_current_persistence`` detects
+    ``PIIClamp.CLAMPED_TO_FLOOR`` and reports ``NOT_VALIDATABLE`` without
+    calling this function at all.
+
+    The degenerate p_ii == 0.0 input is still accepted because it is
+    mathematically correct in isolation -- a state with zero continuation
+    probability genuinely cannot last two bars, so S(d > 1) = 0 is a true
+    statement about that chain rather than an artefact of the estimator.
     """
     if d < 1:
         raise ValueError(f"d must be >= 1 (a spell lasts at least one bar), got {d}")
@@ -91,21 +257,50 @@ class SojournNullResult:
     always-graded number (P(D >= current_duration) under the geometric null);
     ``max_of_n_survival`` is the selection-adjusted context number reported
     alongside it (P(max of ``n_spells`` draws >= current_duration)).
+
+    ``gating_statistic`` names which of the two actually drove ``verdict``.
+    ``p_ii_raw`` is the estimate exactly as it arrived -- the fitted transmat
+    diagonal, or the UNSMOOTHED MLE ``sum(d - 1) / sum(d)`` -- while ``p_ii`` is
+    the working value the null consumed; ``p_ii_smoothing`` and ``pii_clamp``
+    name every transformation between the two, so a degraded input is always
+    visible.
+
+    When ``pii_clamp`` is ``PIIClamp.CLAMPED_TO_FLOOR`` the null was not
+    evaluated: ``single_survival``, ``max_of_n_survival`` and ``gating_value``
+    are all NaN and ``verdict`` is ``SojournVerdict.NOT_VALIDATABLE``. ``p_ii``
+    then records the floor the clamp produced, NOT a value any survival was
+    computed at.
     """
 
     current_duration: int
     p_ii: float
+    p_ii_raw: float
     pii_source: PIISource
+    p_ii_smoothing: PIISmoothing
+    pii_clamp: PIIClamp
     n_spells: int
     single_survival: float
     max_of_n_survival: float
     alpha: float
+    gating_statistic: GatingStatistic
     verdict: SojournVerdict
+
+    @property
+    def gating_value(self) -> float:
+        """The survival number that ``gating_statistic`` says produced ``verdict``."""
+        return select_gating_value(self.gating_statistic, self.single_survival, self.max_of_n_survival)
 
 
 @dataclass
 class PersistenceTestResult:
-    """Results from persistence significance testing"""
+    """Results from persistence significance testing.
+
+    ``p_value`` is the survival named by ``sojourn_null.gating_statistic``. It is
+    NaN -- with ``is_significant`` False -- when the null was not evaluable
+    (``sojourn_null.verdict is SojournVerdict.NOT_VALIDATABLE``). ``effect_size``
+    is NaN when the historical durations have zero spread. Consumers that
+    aggregate these fields must therefore be NaN-aware.
+    """
 
     current_duration: int
     historical_durations: List[int]
@@ -144,6 +339,10 @@ class RegimeValidationResult:
 
     # Overall risk assessment
     risk_level: str  # 'LOW', 'MEDIUM', 'HIGH'
+    # One FULL "{indicator}_{state}" description per rejected hypothesis. Not
+    # bare indicator names: a single indicator can be tested in several states,
+    # and both parts may contain underscores, so truncating at the first "_"
+    # both mislabels and collapses distinct hypotheses.
     significant_indicators: List[str]
     risk_factors: List[str]
 
@@ -154,8 +353,19 @@ class RegimeValidationResult:
     # closed-form FWER method exists elsewhere in the codebase, so
     # Benjamini-Hochberg FDR over the valid closed-form sojourn p-values
     # supersedes Romano-Wolf FWER over the item-14-invalid null.
-    # "none_single_test" when 0 or 1 tests ran (multiple testing not applicable).
+    # "none_single_test" when 0 or 1 EVALUABLE tests ran (multiple testing not
+    # applicable).
     correction_method: str
+
+    # FULL "{indicator}_{state}" descriptions of the tests the geometric null
+    # could not evaluate at all (SojournVerdict.NOT_VALIDATABLE, p-value NaN).
+    # They are NOT members of the tested family: a hypothesis that was never
+    # measured cannot be rejected, cannot be corrected for, and cannot count
+    # towards the risk denominators. They are reported here rather than dropped,
+    # because "we could not test this state" is itself information the caller
+    # needs -- and because feeding their NaN into Benjamini-Hochberg raised
+    # `ValueError` out of `scipy.stats.false_discovery_control`.
+    not_validatable_tests: List[str]
 
 
 class RegimeValidator:
@@ -196,18 +406,43 @@ class RegimeValidator:
         self.multiple_testing = MultipleTestingController(alpha=alpha, method="fdr_bh")
 
     @staticmethod
-    def _mle_p_ii_from_durations(historical_array: np.ndarray) -> float:
-        """MLE of the geometric continuation probability from observed durations.
+    def _mle_p_ii_from_durations(historical_array: np.ndarray) -> Tuple[float, float]:
+        """Return (raw MLE, Laplace-smoothed MLE) of the continuation probability.
 
-        For D ~ Geometric(1 - p_ii) on support {1, 2, ...}, E[D] = 1 / (1 - p_ii),
-        so p_ii_hat = (mean(D) - 1) / mean(D). Anti-conservative fallback only
-        (PIISource.MLE_FALLBACK, D7): fitting p_ii to the same durations that
-        produced the observed maximum is circular.
+        BOTH are returned because they are different numbers and the caller must
+        record both: the raw estimate is what the data said, the smoothed one is
+        what the null consumed (``SojournNullResult.p_ii_raw`` vs ``.p_ii``,
+        distinguished by ``PIISmoothing.LAPLACE_ADD_ONE``).
+
+        For D ~ Geometric(1 - p_ii) on support {1, 2, ...} the MLE in
+        sufficient-statistic form counts continuation steps against total steps:
+        p_ii_hat = sum(d - 1) / sum(d), algebraically identical to the mean form
+        (mean(D) - 1) / mean(D).
+
+        That raw estimator is EXACTLY 0.0 whenever every observed duration is 1
+        (sum(d - 1) = 0), which lands on the degenerate floor and makes the test
+        unusable. Add-one (Laplace) smoothing, (sum(d - 1) + 1) / (sum(d) + 2),
+        is the standard Bayesian correction for that boundary: it is strictly
+        interior to (0, 1) by construction for any set of durations >= 1, so the
+        smoothed value never clamps.
+
+        DIRECTION OF THE SMOOTHING (this is not a neutral repair). Add-one pulls
+        the estimate towards 1/2. Regime persistence lives ABOVE 1/2, so in
+        practice it pulls p_ii DOWN, which shrinks the survival p_ii ** (d - 1)
+        and produces MORE rejections. It is conservative exactly at the
+        degenerate corner it exists to fix and ANTI-conservative everywhere
+        else; the pull is O(1 / sum(d)), but near alpha it can flip a verdict
+        (ten spells of length 5, current = 14: raw 0.8 -> p = 0.0550, smoothed
+        0.7885 -> p = 0.0455, straddling alpha = 0.05).
+
+        Anti-conservative fallback only (PIISource.MLE_FALLBACK, D7): fitting
+        p_ii to the same durations that produced the observed maximum is circular.
         """
-        mean_duration = float(np.mean(historical_array))
-        if mean_duration <= 0.0:
-            return 0.0
-        return max(0.0, (mean_duration - 1.0) / mean_duration)
+        total_bars = float(np.sum(historical_array))
+        continuation_steps = float(np.sum(historical_array - 1.0))
+        raw = continuation_steps / total_bars
+        smoothed = (continuation_steps + 1.0) / (total_bars + 2.0)
+        return raw, smoothed
 
     def test_current_persistence(
         self,
@@ -226,11 +461,16 @@ class RegimeValidator:
             regime_type: Type of regime for context
             p_ii: Self-transition probability, ideally sourced from the fitted
                 HMM's transition-matrix diagonal (D7, PIISource.HMM_TRANSITION_MATRIX).
-                If omitted, falls back to an MLE fit on `historical_durations`
-                (PIISource.MLE_FALLBACK), recorded explicitly as anti-conservative.
+                If omitted, falls back to a Laplace-smoothed MLE fit on
+                `historical_durations` (PIISource.MLE_FALLBACK), recorded
+                explicitly as anti-conservative. Accepts the degenerate
+                endpoints 0.0 and 1.0, which are clamped off the boundary and
+                recorded in `SojournNullResult.pii_clamp`; values outside
+                [0, 1] raise.
 
         Returns:
-            PersistenceTestResult with statistical test results
+            PersistenceTestResult whose `p_value`/`is_significant` are driven by
+            the survival named in `sojourn_null.gating_statistic`.
         """
         if len(historical_durations) < 10:
             raise ValueError(f"Need at least 10 historical durations for testing, got {len(historical_durations)}")
@@ -238,31 +478,54 @@ class RegimeValidator:
         historical_array = np.array(historical_durations, dtype=float)
 
         if p_ii is not None:
-            if not (0.0 <= p_ii < 1.0):
-                raise ValueError(f"p_ii must be in [0, 1), got {p_ii}")
+            p_ii_raw = float(p_ii)
+            p_ii_working = p_ii_raw
             pii_source = PIISource.HMM_TRANSITION_MATRIX
+            p_ii_smoothing = PIISmoothing.NONE
         else:
-            p_ii = self._mle_p_ii_from_durations(historical_array)
+            p_ii_raw, p_ii_working = self._mle_p_ii_from_durations(historical_array)
             pii_source = PIISource.MLE_FALLBACK
+            p_ii_smoothing = PIISmoothing.LAPLACE_ADD_ONE
+
+        # A fitted transition-matrix diagonal of exactly 1.0 (near-absorbing
+        # state) or 0.0 is a degenerate but legitimate estimate: record which
+        # boundary was hit rather than raising.
+        p_ii_used, pii_clamp = clamp_p_ii(p_ii_working)
 
         n_spells = len(historical_durations)
-        single_survival = geometric_survival(current_duration, p_ii)
-        max_of_n = max_of_n_survival(current_duration, p_ii, n_spells)
-        verdict = SojournVerdict.SIGNIFICANT if single_survival < self.alpha else SojournVerdict.NOT_SIGNIFICANT
+        if pii_clamp is PIIClamp.CLAMPED_TO_FLOOR:
+            # The null is not evaluable here. Under p_ii -> 0 essentially all of
+            # the mass sits at d = 1, so ANY longer duration comes back below
+            # alpha no matter what the data say -- a mechanically SIGNIFICANT
+            # verdict manufactured from a degenerate estimate. Report the
+            # degradation instead of a number (finding 1).
+            single_survival = float("nan")
+            max_of_n = float("nan")
+            verdict = SojournVerdict.NOT_VALIDATABLE
+        else:
+            single_survival = geometric_survival(current_duration, p_ii_used)
+            max_of_n = max_of_n_survival(current_duration, p_ii_used, n_spells)
+            gating_value = select_gating_value(_GATING_STATISTIC, single_survival, max_of_n)
+            verdict = SojournVerdict.SIGNIFICANT if gating_value < self.alpha else SojournVerdict.NOT_SIGNIFICANT
 
         sojourn_null = SojournNullResult(
             current_duration=current_duration,
-            p_ii=p_ii,
+            p_ii=p_ii_used,
+            p_ii_raw=p_ii_raw,
             pii_source=pii_source,
+            p_ii_smoothing=p_ii_smoothing,
+            pii_clamp=pii_clamp,
             n_spells=n_spells,
             single_survival=single_survival,
             max_of_n_survival=max_of_n,
             alpha=self.alpha,
+            gating_statistic=_GATING_STATISTIC,
             verdict=verdict,
         )
 
-        # Effect size: how many standard deviations above mean
-        effect_size = (current_duration - np.mean(historical_array)) / np.std(historical_array)
+        # Effect size: how many standard deviations above mean (NaN when the
+        # history has no spread to standardise against).
+        effect_size = standardized_effect_size(current_duration, historical_array)
 
         # Statistical power estimation
         power_result = self._estimate_persistence_power(historical_array, current_duration)
@@ -273,11 +536,15 @@ class RegimeValidator:
         return PersistenceTestResult(
             current_duration=current_duration,
             historical_durations=historical_durations,
-            p_value=single_survival,
+            p_value=sojourn_null.gating_value,
             is_significant=(verdict is SojournVerdict.SIGNIFICANT),
-            effect_size=float(effect_size),
+            effect_size=effect_size,
             statistical_power=float(power_result["power"]),
-            method_used=f"geometric_sojourn_null(p_ii={p_ii:.4f},source={pii_source.value})",
+            method_used=(
+                f"geometric_sojourn_null(p_ii={p_ii_used:.4f},source={pii_source.value},"
+                f"smoothing={p_ii_smoothing.value},clamp={pii_clamp.value},"
+                f"gate={_GATING_STATISTIC.value},verdict={verdict.value})"
+            ),
             sojourn_null=sojourn_null,
             percentile_rank=percentile_rank,
         )
@@ -334,6 +601,7 @@ class RegimeValidator:
         self,
         current_regimes: Dict[str, Dict[str, int]],  # indicator -> state -> duration
         historical_regimes: Dict[str, Dict[str, List[int]]],  # indicator -> state -> durations
+        p_ii_by_state: Optional[Dict[str, Dict[str, float]]] = None,  # indicator -> state -> p_ii
     ) -> RegimeValidationResult:
         """
         Validate regime persistence across multiple indicators with multiple testing correction.
@@ -341,6 +609,13 @@ class RegimeValidator:
         Args:
             current_regimes: Current regime durations per indicator and state
             historical_regimes: Historical regime durations per indicator and state
+            p_ii_by_state: Self-transition probabilities per indicator and state,
+                sourced from a fitted HMM's transition-matrix diagonal (D7,
+                PIISource.HMM_TRANSITION_MATRIX). Any indicator/state pair absent
+                from this mapping falls back to the circular, anti-conservative
+                MLE-on-observed-durations estimate. `validate_regime_result`
+                always supplies it — a caller that fitted a model must not throw
+                its transition matrix away.
 
         Returns:
             RegimeValidationResult with comprehensive validation
@@ -367,9 +642,11 @@ class RegimeValidator:
                 if len(historical_durations) < 10:
                     continue  # Skip if insufficient historical data
 
-                # Test current persistence
+                # Test current persistence, preferring the caller-supplied
+                # transition-matrix diagonal over the MLE fallback (D7).
+                state_p_ii = None if p_ii_by_state is None else p_ii_by_state.get(indicator, {}).get(state)
                 test_result = self.test_current_persistence(
-                    current_duration, historical_durations, f"{indicator}_{state}"
+                    current_duration, historical_durations, f"{indicator}_{state}", p_ii=state_p_ii
                 )
 
                 persistence_tests[indicator][state] = test_result
@@ -383,28 +660,52 @@ class RegimeValidator:
                     ci.indicator = indicator  # Set correct indicator
                     confidence_intervals[indicator][state] = ci
 
-        # Apply multiple testing correction if we have multiple tests. The
-        # closed-form sojourn null (DG13) produces valid p-values directly
+        # The tested FAMILY is the evaluable subset. A NOT_VALIDATABLE sojourn
+        # (floor-clamped p_ii) reports a NaN p-value, and a NaN is not a
+        # hypothesis the correction can act on: `scipy.stats.false_discovery_control`
+        # raises `ValueError("ps must include only numbers between 0 and 1")`,
+        # which `BenjaminiHochbergFDR.fdr_procedure`'s `except (AttributeError,
+        # TypeError)` does not catch. Dropping it here is the statistically
+        # correct move independently of the crash: an unmeasured hypothesis
+        # cannot be rejected and must not inflate the multiplicity denominator.
+        evaluable_indices = [index for index, p_val in enumerate(p_values) if np.isfinite(p_val)]
+        not_validatable_tests = [
+            test_descriptions[index] for index in range(len(p_values)) if not np.isfinite(p_values[index])
+        ]
+
+        # Apply multiple testing correction if we have multiple EVALUABLE tests.
+        # The closed-form sojourn null (DG13) produces valid p-values directly
         # (`test_result.p_value`, the single-regime geometric survival), so
         # this now runs Benjamini-Hochberg FDR on those p-values instead of
         # Romano-Wolf over the deleted bootstrap-of-max null distributions.
-        if len(p_values) > 1:
+        if len(evaluable_indices) > 1:
             correction_method = "fdr_bh"
             mt_result = self.multiple_testing.control_error_rate(
-                p_values=np.array(p_values),
-                hypothesis_descriptions=test_descriptions,
+                p_values=np.array([p_values[index] for index in evaluable_indices]),
+                hypothesis_descriptions=[test_descriptions[index] for index in evaluable_indices],
                 alternative="greater",  # Testing for unusually long durations
             )
 
+            # `rejected_hypotheses` is a List[int] of REJECTED INDICES (see
+            # `romano_wolf.MultipleTestingResult`, built by `np.where(...)`), NOT
+            # a per-hypothesis boolean mask. Zipping it against the descriptions
+            # paired description k with the k-th rejected INDEX (naming the wrong
+            # hypothesis) and dropped index 0 whenever it was rejected, because 0
+            # is falsy. Index directly instead -- and through `evaluable_indices`,
+            # because those indices are positions in the SUBSET handed to the
+            # correction, not in the full description list.
             significant_indicators = [
-                desc.split("_")[0]
-                for desc, rejected in zip(test_descriptions, mt_result.rejected_hypotheses)
-                if rejected
+                test_descriptions[evaluable_indices[subset_index]] for subset_index in mt_result.rejected_hypotheses
             ]
         else:
+            # 0 or 1 evaluable tests: multiple testing is not applicable, and
+            # with 0 the loop below simply yields nothing.
             correction_method = "none_single_test"
+            # Full description, not `desc.split("_")[0]`: descriptions are
+            # "{indicator}_{state}" and both parts may themselves contain
+            # underscores, so the split truncated "rsi_regime_bull" to "rsi".
             significant_indicators = [
-                desc.split("_")[0] for desc, p_val in zip(test_descriptions, p_values) if p_val < self.alpha
+                test_descriptions[index] for index in evaluable_indices if p_values[index] < self.alpha
             ]
 
         # Assess overall risk level
@@ -419,6 +720,7 @@ class RegimeValidator:
             significant_indicators=list(set(significant_indicators)),
             risk_factors=risk_factors,
             correction_method=correction_method,
+            not_validatable_tests=not_validatable_tests,
         )
 
     def _estimate_persistence_power(
@@ -427,11 +729,17 @@ class RegimeValidator:
         """Estimate statistical power for persistence test"""
 
         # Simple power estimation based on effect size
-        effect_size = (current_duration - np.mean(historical_durations)) / np.std(historical_durations)
+        effect_size = standardized_effect_size(current_duration, historical_durations)
 
         # Power estimation using normal approximation
-        # This is simplified - could use more sophisticated methods
-        if abs(effect_size) < 0.2:
+        # This is simplified - could use more sophisticated methods.
+        # NaN first: every comparison against NaN is False, so an undefined
+        # effect size (zero-spread history) fell through the whole ladder to the
+        # final `else` and was reported as 0.95 -- "very high power" claimed on
+        # the strength of a quantity that does not exist.
+        if not np.isfinite(effect_size):
+            power = float("nan")
+        elif abs(effect_size) < 0.2:
             power = 0.2  # Low power for small effects
         elif abs(effect_size) < 0.5:
             power = 0.5  # Medium power for medium effects
@@ -449,22 +757,35 @@ class RegimeValidator:
 
         risk_factors = []
 
+        # Only EVALUABLE tests are measurements. A NOT_VALIDATABLE sojourn
+        # produced no p-value at all, so counting it in `total_tests` would
+        # shrink the significance ratio with a non-measurement, and counting its
+        # percentile rank would let an untestable spell drive the risk level.
+        evaluable_tests = [
+            test_result
+            for indicator_tests in persistence_tests.values()
+            for test_result in indicator_tests.values()
+            if test_result.sojourn_null.verdict is not SojournVerdict.NOT_VALIDATABLE
+        ]
+
         # Count significant tests
         total_significant = len(significant_indicators)
-        total_tests = sum(len(states) for states in persistence_tests.values())
+        total_tests = len(evaluable_tests)
 
         if total_tests == 0:
+            n_degraded = sum(len(states) for states in persistence_tests.values())
+            if n_degraded > 0:
+                return "LOW", [f"No evaluable persistence tests: all {n_degraded} were not validatable"]
             return "LOW", ["Insufficient data for assessment"]
 
         # Check for high percentile ranks (unusual persistence)
         high_percentile_count = 0
-        for indicator_tests in persistence_tests.values():
-            for test_result in indicator_tests.values():
-                if test_result.percentile_rank > 95:
-                    high_percentile_count += 1
-                    risk_factors.append(f"Very high persistence percentile: {test_result.percentile_rank:.1f}%")
-                elif test_result.percentile_rank > 90:
-                    risk_factors.append(f"High persistence percentile: {test_result.percentile_rank:.1f}%")
+        for test_result in evaluable_tests:
+            if test_result.percentile_rank > 95:
+                high_percentile_count += 1
+                risk_factors.append(f"Very high persistence percentile: {test_result.percentile_rank:.1f}%")
+            elif test_result.percentile_rank > 90:
+                risk_factors.append(f"High persistence percentile: {test_result.percentile_rank:.1f}%")
 
         # Determine risk level
         significance_ratio = total_significant / total_tests if total_tests > 0 else 0
@@ -497,10 +818,16 @@ class RegimeValidator:
             RegimeValidationResult with comprehensive validation
         """
         # Convert RegimeAnalysisResult to format expected by validation
-        current_regimes, historical_regimes = self._convert_regime_result_for_validation(regime_result, ohlc_data)
+        current_regimes, historical_regimes, p_ii_by_state = self._convert_regime_result_for_validation(
+            regime_result, ohlc_data
+        )
 
-        # Run validation
-        validation_result = self.validate_multiple_indicators(current_regimes, historical_regimes)
+        # Run validation. `p_ii_by_state` carries the fitted model's own
+        # transition-matrix diagonals (D7): a model was fitted here, so the
+        # circular MLE-on-observed-durations fallback must not be taken.
+        validation_result = self.validate_multiple_indicators(
+            current_regimes, historical_regimes, p_ii_by_state=p_ii_by_state
+        )
 
         # Set proper metadata
         validation_result.asset_symbol = regime_result.asset_symbol
@@ -537,13 +864,16 @@ class RegimeValidator:
         # transition-matrix diagonal (D7, PIISource.HMM_TRANSITION_MATRIX) —
         # the model's own statement about persistence, estimated from the
         # full state path, rather than the MLE-on-observed-durations fallback.
+        # A near-absorbing fitted state (diagonal == 1.0) is degraded by
+        # `clamp_p_ii` downstream and recorded in `sojourn_null.pii_clamp`,
+        # never raised.
         state_label = regime_result.state_labels.get(test_state, f"state_{test_state}")
         p_ii = float(regime_result.fitted_model.transmat_[test_state, test_state])
         return self.test_current_persistence(current_duration, historical_durations, f"regime_{state_label}", p_ii=p_ii)
 
     def _convert_regime_result_for_validation(
         self, regime_result: RegimeAnalysisResult, ohlc_data: OHLCData
-    ) -> Tuple[Dict[str, Dict[str, int]], Dict[str, Dict[str, List[int]]]]:
+    ) -> Tuple[Dict[str, Dict[str, int]], Dict[str, Dict[str, List[int]]], Dict[str, Dict[str, float]]]:
         """
         Convert RegimeAnalysisResult to format expected by validation methods.
 
@@ -552,7 +882,10 @@ class RegimeValidator:
             ohlc_data: Original OHLC data
 
         Returns:
-            Tuple of (current_regimes, historical_regimes) in expected format
+            Tuple of (current_regimes, historical_regimes, p_ii_by_state) in
+            expected format. `p_ii_by_state` reads the fitted model's own
+            transition-matrix diagonal for each state, exactly as
+            `test_current_regime_persistence` does (D7).
         """
         # Extract all regime episodes
         regime_episodes = self._extract_regime_episodes(regime_result.hidden_states)
@@ -562,6 +895,9 @@ class RegimeValidator:
 
         # Historical regimes (all previous episodes for each state)
         historical_regimes = {"regime": {}}
+
+        # Self-transition probabilities straight off the fitted model (D7)
+        p_ii_by_state = {"regime": {}}
 
         # Group episodes by state
         for state in regime_result.state_labels.keys():
@@ -582,8 +918,9 @@ class RegimeValidator:
 
                 if historical_durations:
                     historical_regimes["regime"][state_label] = historical_durations
+                    p_ii_by_state["regime"][state_label] = float(regime_result.fitted_model.transmat_[state, state])
 
-        return current_regimes, historical_regimes
+        return current_regimes, historical_regimes, p_ii_by_state
 
     def _extract_state_durations(self, regime_result: RegimeAnalysisResult, target_state: int) -> Tuple[int, List[int]]:
         """
@@ -595,6 +932,11 @@ class RegimeValidator:
 
         Returns:
             Tuple of (current_duration, historical_durations)
+
+        The last episode for the state is treated as "current" whether or not it
+        is still ongoing at the end of the sample: when it is ongoing that is the
+        live spell, and when it is not, it is the most recent completed one. The
+        two cases used to be written as separate branches with identical bodies.
         """
         regime_episodes = self._extract_regime_episodes(regime_result.hidden_states)
 
@@ -604,16 +946,8 @@ class RegimeValidator:
         if not state_episodes:
             raise ValueError(f"No episodes found for state {target_state}")
 
-        # Check if last episode is current (still ongoing)
-        last_episode = state_episodes[-1]
-        if last_episode["end_idx"] == len(regime_result.hidden_states) - 1:
-            # Last episode is current
-            current_duration = last_episode["duration"]
-            historical_durations = [ep["duration"] for ep in state_episodes[:-1]]
-        else:
-            # No current episode, use last as current
-            current_duration = last_episode["duration"]
-            historical_durations = [ep["duration"] for ep in state_episodes[:-1]]
+        current_duration = state_episodes[-1]["duration"]
+        historical_durations = [ep["duration"] for ep in state_episodes[:-1]]
 
         return current_duration, historical_durations
 

@@ -51,7 +51,20 @@ from .regime_detection import RegimeAnalysisResult, RegimeConfig, RegimeDetector
 from .seasonality_analysis import SeasonalityAnalyzer, SeasonalityTestResult, SeasonalPattern, SeasonalQuantiles
 
 # Statistical validation
-from .statistical_validation import ConfidenceIntervals, PersistenceTestResult, RegimeValidationResult, RegimeValidator
+from .statistical_validation import (
+    ConfidenceIntervals,
+    GatingStatistic,
+    PersistenceTestResult,
+    PIIClamp,
+    PIISmoothing,
+    PIISource,
+    RegimeValidationResult,
+    RegimeValidator,
+    SojournNullResult,
+    SojournVerdict,
+    clamp_p_ii,
+    select_gating_value,
+)
 
 
 # Convenience functions for integrated workflows
@@ -268,6 +281,15 @@ __all__ = [
     "PersistenceTestResult",
     "RegimeValidationResult",
     "ConfidenceIntervals",
+    # Closed-form geometric sojourn null (DG13) — typed result surface
+    "SojournNullResult",
+    "SojournVerdict",
+    "GatingStatistic",
+    "PIISource",
+    "PIISmoothing",
+    "PIIClamp",
+    "clamp_p_ii",
+    "select_gating_value",
     # Convenience functions
     "analyze_regime_comprehensive",
     "quick_regime_analysis",
