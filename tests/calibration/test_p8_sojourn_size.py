@@ -276,7 +276,6 @@ def size_study(gating_replicates) -> SizeStudyResult:
     measured_size = n_reject / n_sim
     ci_lower, ci_upper = clopper_pearson_interval(n_reject, n_sim, confidence=1.0 - level)
     mc_standard_error = math.sqrt(measured_size * (1.0 - measured_size) / n_sim)
-    exact_size = _P_II ** (_gating_critical_duration(_P_II, alpha) - 1)
 
     assert not is_asserting_generator(generator_id), (
         "a generator that licensed a size ASSERTION would make Verdict.CHARACTERIZED the wrong verdict for this study"
@@ -297,7 +296,14 @@ def size_study(gating_replicates) -> SizeStudyResult:
         n_reject=n_reject,
         asserted=False,
         verdict=Verdict.CHARACTERIZED,
-        distortion_ratio=measured_size / exact_size,
+        # measured_size / alpha, NOT measured_size / exact_size: that is the
+        # shared definition in `src/simulation/calibration/assertions.py:89`, and
+        # a typed field that means something different in one study is not
+        # comparable with the others. The exact-lattice comparison is a separate,
+        # P8-local question and is asserted locally in
+        # `test_gating_size_matches_the_exact_lattice_size_and_never_exceeds_alpha`
+        # via Clopper-Pearson containment of `exact_size`.
+        distortion_ratio=measured_size / alpha,
     )
 
 
@@ -364,6 +370,18 @@ def test_gating_size_matches_the_exact_lattice_size_and_never_exceeds_alpha(gati
     )
     assert size_study.n_sim == n_sim
     assert size_study.measured_size == pytest.approx(size_study.n_reject / n_sim)
+
+    # `distortion_ratio` is the SHARED calibration contract measured_size /
+    # alpha (`src/simulation/calibration/assertions.py:89`), which is what makes
+    # this study's field commensurable with every other size study in the suite.
+    # The P8-specific comparison against the exact LATTICE size is a different
+    # quantity and stays local -- it is the Clopper-Pearson containment assertion
+    # below. Storing the lattice ratio in the typed field would silently redefine
+    # the field for one study and make cross-study comparison meaningless.
+    assert size_study.distortion_ratio == pytest.approx(size_study.measured_size / alpha), (
+        "distortion_ratio must be measured_size / alpha, the definition every other "
+        "SizeStudyResult in the suite carries"
+    )
 
     assert size_study.ci_lower <= exact_size <= size_study.ci_upper, (
         f"P8 GATING (single_survival) size={size_study.measured_size:.4f} "

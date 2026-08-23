@@ -407,11 +407,18 @@ class TestAlgoTokenBumpedForTheChangedNull:
     (0.7706 -> 0.7658 on `_HISTORICAL`, and 0.0 -> strictly positive on
     all-unit durations), so a stale `geometric_v1` token would let poisoned
     cache entries survive.
+
+    v2 -> v3 (judgment-day rounds 1 and 2) changes the output again for
+    identical inputs: a floor-clamped p_ii now yields a NaN p-value and
+    `SojournVerdict.NOT_VALIDATABLE` where v2 returned a mechanically
+    significant one, `p_ii_raw` carries the unsmoothed estimate, and a
+    zero-spread history yields a NaN effect size and a NaN power where v2
+    returned inf and 0.95.
     """
 
     def test_sojourn_null_token_is_registered_at_the_bumped_version(self):
         tokens = {token.name: token.version for token in registered_tokens()}
-        assert tokens["sojourn_null"] == "geometric_v2"
+        assert tokens["sojourn_null"] == "geometric_v3"
 
 
 class TestFloorClampDegradesInsteadOfManufacturingSignificance:
@@ -725,3 +732,166 @@ class TestSelectGatingValueRejectsAnUnknownLabel:
     def test_unknown_gating_statistic_raises(self):
         with pytest.raises(ValueError, match="gating statistic"):
             select_gating_value("single_survival", 0.01, 0.9)
+
+
+class TestNotValidatableTestsAreNotMembersOfTheTestedFamily:
+    """Judgment-day round 2, finding 1 (CRITICAL): a NOT_VALIDATABLE test used
+    to be pushed into the Benjamini-Hochberg input as a NaN p-value.
+
+    `scipy.stats.false_discovery_control` raises
+    `ValueError("ps must include only numbers between 0 and 1")` on a NaN, and
+    the local `except (AttributeError, TypeError)` in
+    `BenjaminiHochbergFDR.fdr_procedure` does not catch a `ValueError` -- so any
+    fitted state whose transition-matrix diagonal sat on the degenerate floor
+    crashed the whole multi-indicator validation.
+
+    The crash fix and the statistically correct move coincide: a hypothesis the
+    null could not evaluate is not a MEMBER of the tested family. It is dropped
+    from the correction, reported explicitly on
+    `RegimeValidationResult.not_validatable_tests` so it is never silently lost,
+    and excluded from the risk assessment's denominators because it is not a
+    measurement.
+    """
+
+    _REJECTING = (0.72, 20)  # S = 0.72 ** 19 = 0.00195
+    _NOT_REJECTING = (0.9, 2)  # S = 0.9
+    _CLAMPED = (0.0, 20)  # floor clamp -> SojournVerdict.NOT_VALIDATABLE, p = NaN
+
+    @staticmethod
+    def _run(pairs):
+        """`pairs` is an ordered list of (indicator, state, (p_ii, duration))."""
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        current_regimes = {indicator: {state: spec[1]} for indicator, state, spec in pairs}
+        historical_regimes = {indicator: {state: _HISTORICAL} for indicator, state, _ in pairs}
+        p_ii_by_state = {indicator: {state: spec[0]} for indicator, state, spec in pairs}
+        return validator.validate_multiple_indicators(current_regimes, historical_regimes, p_ii_by_state=p_ii_by_state)
+
+    def test_one_clamped_of_two_leaves_a_single_evaluable_test(self):
+        """Two pairs, one degenerate: the family has ONE member left, so the
+        single-test path runs and Benjamini-Hochberg is not applicable."""
+        result = self._run(
+            [
+                ("rsi_regime", "bull_run", self._CLAMPED),
+                ("atr_regime", "bear_run", self._NOT_REJECTING),
+            ]
+        )
+
+        assert result.correction_method == "none_single_test"
+        assert result.not_validatable_tests == ["rsi_regime_bull_run"]
+        assert result.significant_indicators == []
+
+    def test_the_clamped_test_is_still_reported_never_silently_dropped(self):
+        result = self._run(
+            [
+                ("rsi_regime", "bull_run", self._CLAMPED),
+                ("atr_regime", "bear_run", self._REJECTING),
+            ]
+        )
+
+        assert result.not_validatable_tests == ["rsi_regime_bull_run"]
+        assert "bull_run" in result.persistence_tests["rsi_regime"]
+        degraded = result.persistence_tests["rsi_regime"]["bull_run"]
+        assert degraded.sojourn_null.verdict is SojournVerdict.NOT_VALIDATABLE
+        assert np.isnan(degraded.p_value)
+
+    def test_bh_runs_over_the_evaluable_subset_and_names_the_right_hypothesis(self):
+        """Three pairs with the degenerate one FIRST: the rejected subset index
+        must be mapped back through the subset's own index array. Reading the
+        subset index as a full-family index would name the not-rejecting
+        hypothesis instead."""
+        result = self._run(
+            [
+                ("vol_regime", "flat_run", self._CLAMPED),
+                ("atr_regime", "bear_run", self._NOT_REJECTING),
+                ("rsi_regime", "bull_run", self._REJECTING),
+            ]
+        )
+
+        assert result.correction_method == "fdr_bh"
+        assert result.not_validatable_tests == ["vol_regime_flat_run"]
+        assert result.significant_indicators == ["rsi_regime_bull_run"]
+
+    def test_bh_subset_also_works_with_the_degenerate_test_last(self):
+        result = self._run(
+            [
+                ("rsi_regime", "bull_run", self._REJECTING),
+                ("atr_regime", "bear_run", self._NOT_REJECTING),
+                ("vol_regime", "flat_run", self._CLAMPED),
+            ]
+        )
+
+        assert result.correction_method == "fdr_bh"
+        assert result.not_validatable_tests == ["vol_regime_flat_run"]
+        assert result.significant_indicators == ["rsi_regime_bull_run"]
+
+    def test_every_test_clamped_leaves_an_empty_family_without_dividing_by_zero(self):
+        result = self._run(
+            [
+                ("rsi_regime", "bull_run", self._CLAMPED),
+                ("atr_regime", "bear_run", self._CLAMPED),
+                ("vol_regime", "flat_run", self._CLAMPED),
+            ]
+        )
+
+        assert result.significant_indicators == []
+        assert sorted(result.not_validatable_tests) == [
+            "atr_regime_bear_run",
+            "rsi_regime_bull_run",
+            "vol_regime_flat_run",
+        ]
+        assert result.risk_level == "LOW"
+
+    def test_a_degenerate_test_does_not_count_towards_the_significance_denominator(self):
+        """`_assess_risk_level` reported "1/2 indicators statistically
+        significant" when only ONE of the two was ever measured."""
+        result = self._run(
+            [
+                ("rsi_regime", "bull_run", self._REJECTING),
+                ("vol_regime", "flat_run", self._CLAMPED),
+            ]
+        )
+
+        assert result.significant_indicators == ["rsi_regime_bull_run"]
+        assert any("1/1 indicators statistically significant" in factor for factor in result.risk_factors)
+
+    def test_a_degenerate_test_does_not_raise_the_risk_level_through_its_percentile(self):
+        """The clamped test's duration of 20 sits at percentile 100 over
+        `_HISTORICAL` (max 6). Counting it as "very high persistence" would push
+        the risk level to MEDIUM on the strength of a spell the null could not
+        evaluate at all."""
+        result = self._run(
+            [
+                ("rsi_regime", "bull_run", self._CLAMPED),
+                ("atr_regime", "bear_run", self._NOT_REJECTING),
+            ]
+        )
+
+        assert result.risk_level == "LOW"
+        assert not any("persistence percentile" in factor for factor in result.risk_factors)
+
+
+class TestPowerIsUndefinedWhenTheEffectSizeIs:
+    """Judgment-day round 2, finding 4: `_estimate_persistence_power` compared
+    `abs(effect_size)` against a ladder of thresholds. Every comparison against
+    NaN is False, so the chain fell through to the final `else` and reported
+    0.95 -- "very high power" -- for a history with no scale to standardise
+    against, i.e. exactly the case where the effect size is UNDEFINED.
+    """
+
+    def test_power_is_nan_when_the_effect_size_is_nan(self):
+        historical = [5] * 10  # std == 0 exactly -> effect size is NaN
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        result = validator.test_current_persistence(current_duration=14, historical_durations=historical)
+
+        assert np.isnan(result.effect_size)
+        assert np.isnan(result.statistical_power), (
+            "an undefined effect size cannot support a power estimate; 0.95 asserted the opposite of what is known"
+        )
+
+    def test_power_is_still_a_number_when_the_effect_size_is_defined(self):
+        validator = RegimeValidator(n_bootstrap=200, alpha=0.05)
+        result = validator.test_current_persistence(current_duration=8, historical_durations=_HISTORICAL)
+
+        assert np.isfinite(result.effect_size)
+        assert np.isfinite(result.statistical_power)
+        assert 0.0 < result.statistical_power <= 1.0

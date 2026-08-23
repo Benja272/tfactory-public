@@ -777,3 +777,109 @@ requirement rather than departing from it.
   `validate_regime_result` repairs, roughly 60 production + 130 test lines) are independent of
   findings 1-3 and stand alone.
 - **Decision needed from the orchestrator**: accept `size:exception` for PR #10, or split.
+
+---
+
+## Work unit: Judgment-day fix round 2 (FINAL) — P8 gate fixes
+
+**Branch**: `feat/p8-gate-fixes` (worktree, HEAD `deb75b9`, rebased on main incl. P6-F7) — 2026-08-23
+**Mode**: Strict TDD — RED first for every behavioural change.
+**Scope**: the four confirmed findings (both blind judges, ratified by Benjamin) plus two doc records.
+**Status**: COMPLETE — all four fixed, each preceded by a failing test.
+
+### Finding 1 (CRITICAL) — a NaN p-value crashed Benjamini-Hochberg
+
+`validate_multiple_indicators` appended `test_result.p_value` unconditionally. A floor-clamped
+`p_ii` yields `SojournVerdict.NOT_VALIDATABLE` with `p_value = NaN` (round 1's own fix), and
+`control_error_rate` → `romano_wolf.py:264` `scipy.stats.false_discovery_control` raises
+`ValueError("ps must include only numbers between 0 and 1")`. The local
+`except (AttributeError, TypeError)` in `BenjaminiHochbergFDR.fdr_procedure` does **not** catch a
+`ValueError`, so the whole multi-indicator validation died on any degenerate fitted state.
+
+The crash fix and the statistically correct move coincide: **a hypothesis the null could not
+evaluate is not a member of the tested family**. It cannot be rejected, and it must not inflate the
+multiplicity denominator or the risk denominators.
+
+- Family = `evaluable_indices` (`np.isfinite(p_value)`). BH runs over that subset only; the
+  single-test path runs when exactly one evaluable test remains; zero evaluable tests take the same
+  branch and yield an empty `significant_indicators` without touching BH.
+- `mt_result.rejected_hypotheses` indices are positions in the **subset**, so they are mapped back
+  through `evaluable_indices`; without that a rejection at subset position 1 names the wrong
+  hypothesis whenever a degenerate test precedes it.
+- Excluded tests are reported, never dropped: new typed
+  `RegimeValidationResult.not_validatable_tests: List[str]`, FULL `"{indicator}_{state}"` names.
+- `_assess_risk_level` counts **measurements only**: a degenerate spell of duration 20 over a max-6
+  history sits at percentile 100 and used to push the risk level to MEDIUM on a test that was never
+  evaluated. Zero evaluable tests return `LOW` with an explicit reason, no division by zero.
+
+RED: 7 tests in `TestNotValidatableTestsAreNotMembersOfTheTestedFamily` — five raised
+`ValueError: 'ps' must include only numbers between 0 and 1` at `scipy/stats/_morestats.py:4532`,
+the two single-evaluable-test cases failed on the missing `not_validatable_tests` attribute.
+
+### Finding 2 — `distortion_ratio` must mean the same thing in every study
+
+The typed `SizeStudyResult` in `tests/calibration/test_p8_sojourn_size.py` set
+`distortion_ratio = measured_size / exact_size` (1.2020) while the shared contract at
+`src/simulation/calibration/assertions.py:89` is `measured_size / alpha` (0.9000) — a typed field
+meaning something different in one study is not comparable with the others. It now carries
+`measured_size / alpha`; the P8-local exact-lattice comparison stays in the Clopper-Pearson
+containment assertion inside `test_gating_size_matches_the_exact_lattice_size_and_never_exceeds_alpha`.
+
+RED: `assert 1.2019531762754536 == 0.8999999999999999 ± 9.0e-07`.
+
+### Finding 3 — algo token bumped `geometric_v2` → `geometric_v3` (EC4/D3)
+
+Round 1 left the open EC4 question; round 2 resolves it. The same inputs now produce different
+outputs — `p_ii_raw` (unsmoothed) on every MLE-sourced result, `p_value` NaN on floor-clamped ones,
+`statistical_power` NaN on a zero-spread history — a stale token would let cache entries computed
+under the old mechanically-significant floor behaviour survive.
+
+RED: `TestAlgoTokenBumpedForTheChangedNull::test_sojourn_null_token_is_registered_at_the_bumped_version`
+(`assert 'geometric_v2' == 'geometric_v3'`). tasks.md 8.7 updated.
+
+### Finding 4 — power reported 0.95 for an undefined effect size
+
+`_estimate_persistence_power` compared `abs(effect_size)` against a threshold ladder; every
+comparison against NaN is False, so a zero-spread history fell through to the final `else` and
+claimed 0.95 — "very high power" — for a quantity that does not exist. A `not np.isfinite` branch
+now reports `power = NaN`. The dict return shape is untouched (pre-existing follow-up).
+
+RED: `TestPowerIsUndefinedWhenTheEffectSizeIs::test_power_is_nan_when_the_effect_size_is_nan`
+(`assert np.isnan(0.95)`).
+
+### Finding 5 (doc record only, NOT fixed) — the BH branch is unreachable from `validate_regime_result`
+
+`_convert_regime_result_for_validation` records a `current_regimes` entry only for a state whose
+last episode is still ongoing, and at most one state can be ongoing — so the library's own regime
+entry point always produces exactly one hypothesis and always takes `none_single_test`. FDR control
+is exercised only by direct `validate_multiple_indicators` callers and by the unit tests. A
+reachability fact about the caller, not a defect in the correction. Recorded in tasks.md 8.8.
+
+### Work Unit Evidence
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_sojourn_null.py -q` | **68 passed** (was 59; +9 new) |
+| `venv/bin/pytest tests/calibration/test_p8_sojourn_size.py -q -m "calibration_fast or calibration_deep"` | **6 passed** |
+| `venv/bin/pytest tests/integration/test_hmm_regime_statistical_integration.py -q` | **8 passed** (unchanged, no expectation edit) |
+| `venv/bin/pytest -m fast -n auto -q` | **876 passed** |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 161 files already formatted |
+
+### Files changed
+
+- `src/analysis/statistical_validation.py` — token `geometric_v3`; `not_validatable_tests`;
+  evaluable-subset family + subset→full index mapping in `validate_multiple_indicators`; NaN-first
+  branch in `_estimate_persistence_power`; measurement-only denominators in `_assess_risk_level`.
+- `tests/unit/test_sojourn_null.py` — 9 new tests in 2 new classes; token expectation and its
+  docstring updated.
+- `tests/calibration/test_p8_sojourn_size.py` — `distortion_ratio` on the shared contract plus an
+  assertion pinning it; the now-unused `exact_size` local removed from the fixture (it survives in
+  the test that actually compares against the lattice).
+- `openspec/.../{tasks.md,apply-progress.md}` — 8.7 token resolution, 8.8 follow-up, this section.
+
+### Review budget
+
+294 changed lines of code/tests (270 added, 24 deleted, excluding this documentation section) —
+**within the ≤400 budget**. Nothing outside the four confirmed findings was touched;
+`src/simulation/romano_wolf.py` and `src/simulation/calibration/report_types.py` were deliberately
+left alone (outside the manifest).

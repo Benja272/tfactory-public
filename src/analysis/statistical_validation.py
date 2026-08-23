@@ -28,7 +28,12 @@ from .regime_detection import RegimeAnalysisResult
 # geometric_v1 -> geometric_v2 (2026-08-22): the MLE fallback is now
 # Laplace-smoothed and p_ii is clamped off the degenerate boundaries, so the
 # same inputs produce different p-values than v1 did.
-register_algo_token("sojourn_null", "geometric_v2")
+# geometric_v2 -> geometric_v3 (2026-08-23): the same inputs again produce
+# different outputs -- a floor-clamped p_ii now yields a NaN p-value and
+# SojournVerdict.NOT_VALIDATABLE instead of a mechanically significant one, the
+# unsmoothed estimate is reported on p_ii_raw, and a zero-spread history yields
+# a NaN effect size and a NaN power instead of inf and 0.95.
+register_algo_token("sojourn_null", "geometric_v3")
 
 
 class PIISource(Enum):
@@ -348,8 +353,19 @@ class RegimeValidationResult:
     # closed-form FWER method exists elsewhere in the codebase, so
     # Benjamini-Hochberg FDR over the valid closed-form sojourn p-values
     # supersedes Romano-Wolf FWER over the item-14-invalid null.
-    # "none_single_test" when 0 or 1 tests ran (multiple testing not applicable).
+    # "none_single_test" when 0 or 1 EVALUABLE tests ran (multiple testing not
+    # applicable).
     correction_method: str
+
+    # FULL "{indicator}_{state}" descriptions of the tests the geometric null
+    # could not evaluate at all (SojournVerdict.NOT_VALIDATABLE, p-value NaN).
+    # They are NOT members of the tested family: a hypothesis that was never
+    # measured cannot be rejected, cannot be corrected for, and cannot count
+    # towards the risk denominators. They are reported here rather than dropped,
+    # because "we could not test this state" is itself information the caller
+    # needs -- and because feeding their NaN into Benjamini-Hochberg raised
+    # `ValueError` out of `scipy.stats.false_discovery_control`.
+    not_validatable_tests: List[str]
 
 
 class RegimeValidator:
@@ -644,16 +660,29 @@ class RegimeValidator:
                     ci.indicator = indicator  # Set correct indicator
                     confidence_intervals[indicator][state] = ci
 
-        # Apply multiple testing correction if we have multiple tests. The
-        # closed-form sojourn null (DG13) produces valid p-values directly
+        # The tested FAMILY is the evaluable subset. A NOT_VALIDATABLE sojourn
+        # (floor-clamped p_ii) reports a NaN p-value, and a NaN is not a
+        # hypothesis the correction can act on: `scipy.stats.false_discovery_control`
+        # raises `ValueError("ps must include only numbers between 0 and 1")`,
+        # which `BenjaminiHochbergFDR.fdr_procedure`'s `except (AttributeError,
+        # TypeError)` does not catch. Dropping it here is the statistically
+        # correct move independently of the crash: an unmeasured hypothesis
+        # cannot be rejected and must not inflate the multiplicity denominator.
+        evaluable_indices = [index for index, p_val in enumerate(p_values) if np.isfinite(p_val)]
+        not_validatable_tests = [
+            test_descriptions[index] for index in range(len(p_values)) if not np.isfinite(p_values[index])
+        ]
+
+        # Apply multiple testing correction if we have multiple EVALUABLE tests.
+        # The closed-form sojourn null (DG13) produces valid p-values directly
         # (`test_result.p_value`, the single-regime geometric survival), so
         # this now runs Benjamini-Hochberg FDR on those p-values instead of
         # Romano-Wolf over the deleted bootstrap-of-max null distributions.
-        if len(p_values) > 1:
+        if len(evaluable_indices) > 1:
             correction_method = "fdr_bh"
             mt_result = self.multiple_testing.control_error_rate(
-                p_values=np.array(p_values),
-                hypothesis_descriptions=test_descriptions,
+                p_values=np.array([p_values[index] for index in evaluable_indices]),
+                hypothesis_descriptions=[test_descriptions[index] for index in evaluable_indices],
                 alternative="greater",  # Testing for unusually long durations
             )
 
@@ -662,14 +691,22 @@ class RegimeValidator:
             # a per-hypothesis boolean mask. Zipping it against the descriptions
             # paired description k with the k-th rejected INDEX (naming the wrong
             # hypothesis) and dropped index 0 whenever it was rejected, because 0
-            # is falsy. Index directly instead.
-            significant_indicators = [test_descriptions[index] for index in mt_result.rejected_hypotheses]
+            # is falsy. Index directly instead -- and through `evaluable_indices`,
+            # because those indices are positions in the SUBSET handed to the
+            # correction, not in the full description list.
+            significant_indicators = [
+                test_descriptions[evaluable_indices[subset_index]] for subset_index in mt_result.rejected_hypotheses
+            ]
         else:
+            # 0 or 1 evaluable tests: multiple testing is not applicable, and
+            # with 0 the loop below simply yields nothing.
             correction_method = "none_single_test"
             # Full description, not `desc.split("_")[0]`: descriptions are
             # "{indicator}_{state}" and both parts may themselves contain
             # underscores, so the split truncated "rsi_regime_bull" to "rsi".
-            significant_indicators = [desc for desc, p_val in zip(test_descriptions, p_values) if p_val < self.alpha]
+            significant_indicators = [
+                test_descriptions[index] for index in evaluable_indices if p_values[index] < self.alpha
+            ]
 
         # Assess overall risk level
         risk_level, risk_factors = self._assess_risk_level(persistence_tests, significant_indicators)
@@ -683,6 +720,7 @@ class RegimeValidator:
             significant_indicators=list(set(significant_indicators)),
             risk_factors=risk_factors,
             correction_method=correction_method,
+            not_validatable_tests=not_validatable_tests,
         )
 
     def _estimate_persistence_power(
@@ -694,8 +732,14 @@ class RegimeValidator:
         effect_size = standardized_effect_size(current_duration, historical_durations)
 
         # Power estimation using normal approximation
-        # This is simplified - could use more sophisticated methods
-        if abs(effect_size) < 0.2:
+        # This is simplified - could use more sophisticated methods.
+        # NaN first: every comparison against NaN is False, so an undefined
+        # effect size (zero-spread history) fell through the whole ladder to the
+        # final `else` and was reported as 0.95 -- "very high power" claimed on
+        # the strength of a quantity that does not exist.
+        if not np.isfinite(effect_size):
+            power = float("nan")
+        elif abs(effect_size) < 0.2:
             power = 0.2  # Low power for small effects
         elif abs(effect_size) < 0.5:
             power = 0.5  # Medium power for medium effects
@@ -713,22 +757,35 @@ class RegimeValidator:
 
         risk_factors = []
 
+        # Only EVALUABLE tests are measurements. A NOT_VALIDATABLE sojourn
+        # produced no p-value at all, so counting it in `total_tests` would
+        # shrink the significance ratio with a non-measurement, and counting its
+        # percentile rank would let an untestable spell drive the risk level.
+        evaluable_tests = [
+            test_result
+            for indicator_tests in persistence_tests.values()
+            for test_result in indicator_tests.values()
+            if test_result.sojourn_null.verdict is not SojournVerdict.NOT_VALIDATABLE
+        ]
+
         # Count significant tests
         total_significant = len(significant_indicators)
-        total_tests = sum(len(states) for states in persistence_tests.values())
+        total_tests = len(evaluable_tests)
 
         if total_tests == 0:
+            n_degraded = sum(len(states) for states in persistence_tests.values())
+            if n_degraded > 0:
+                return "LOW", [f"No evaluable persistence tests: all {n_degraded} were not validatable"]
             return "LOW", ["Insufficient data for assessment"]
 
         # Check for high percentile ranks (unusual persistence)
         high_percentile_count = 0
-        for indicator_tests in persistence_tests.values():
-            for test_result in indicator_tests.values():
-                if test_result.percentile_rank > 95:
-                    high_percentile_count += 1
-                    risk_factors.append(f"Very high persistence percentile: {test_result.percentile_rank:.1f}%")
-                elif test_result.percentile_rank > 90:
-                    risk_factors.append(f"High persistence percentile: {test_result.percentile_rank:.1f}%")
+        for test_result in evaluable_tests:
+            if test_result.percentile_rank > 95:
+                high_percentile_count += 1
+                risk_factors.append(f"Very high persistence percentile: {test_result.percentile_rank:.1f}%")
+            elif test_result.percentile_rank > 90:
+                risk_factors.append(f"High persistence percentile: {test_result.percentile_rank:.1f}%")
 
         # Determine risk level
         significance_ratio = total_significant / total_tests if total_tests > 0 else 0
