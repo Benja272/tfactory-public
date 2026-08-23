@@ -872,3 +872,115 @@ reachability fact about the caller, not a defect in the correction. Recorded in 
 **within the ≤400 budget**. Nothing outside the four confirmed findings was touched;
 `src/simulation/romano_wolf.py` and `src/simulation/calibration/report_types.py` were deliberately
 left alone (outside the manifest).
+
+---
+
+## Work unit: P5 monkey test redesign — tasks 5.1-5.8
+
+Branch `feat/p5-monkey-placement` (worktree `.claude/worktrees/p5-monkey`), wave 4.1, PR 8.
+Mode: **Strict TDD**. Registry item 12 (measured 2.89x scale mismatch), D4 revised 2026-08-21.
+Tasks 5.9 (phase gate) and 5.10 (dual-judge review) remain OPEN.
+
+### What changed conceptually
+
+The monkey null is no longer "generate random signals and hope they look like the strategy". It is
+**block re-placement of the strategy's own trades**: `extract_position_blocks()` decomposes the REAL
+resolved OOS position series into `PositionBlock(direction, start, duration)` plus the `n+1` gap
+durations (leading and trailing flat segments included), and each replicate permutes the block order
+and the gap order INDEPENDENTLY and re-lays them alternately. Total length, n_trades, the full
+duration multiset, the long/short mix and time in market are preserved EXACTLY, by construction
+rather than by tuning.
+
+Observed and null statistics are now columns of ONE scored matrix. `score_position_matrix()` makes a
+single `run_backtest(..., signals_are_events=False)` call on an `(n_bars, B+1)` positions frame
+(column 0 = observed) plus one `extract_trades(range(B+1))` call, and reads every criterion from
+`ReturnSeriesProducer.from_backtest(..., IN_MARKET_BARS)`. The second scoring path is deleted.
+
+### TDD cycle evidence
+
+| Task | Test file | Layer | Safety net | RED (captured failure) | GREEN | Triangulate | Refactor |
+|---|---|---|---|---|---|---|---|
+| 5.1 | `tests/unit/test_monkey_structure.py` | Unit | 39/39 pre-existing green | `ImportError: cannot import name 'MIN_BLOCKS_FOR_PLACEMENT' from ...monkey_test_layer` | 4 tests pass | 2nd profile (5 blocks, long-only, 64% exposure) | naming/pure-function split |
+| 5.2 | same | Unit | same | same ImportError (`score_position_matrix`, `MonkeyPlacementResults` absent) | 2 tests pass | trade-count invariance across all 17 columns | provenance extracted to `ScoringProvenance` |
+| 5.5a | same | Unit | same | same ImportError (`placement_null_cardinality` absent) | 3 tests pass | rotation vs block-replacement cardinality contrast | cardinality computed in log space (170! overflows) |
+| 5.5b | same | Unit | same | same ImportError | 4 tests pass | 1-block, 0-block and coarse-2-block cases | NOT_VALIDATABLE path isolated in one method |
+| 5.3 | `tests/calibration/test_p5_monkey_size.py` | Calibration | n/a (new study) | study written against `MonkeyPlacementResults.granularity`, which did not exist | 4 tests pass, 4.2s | verdict-follows-p check + independent granularity re-derivation | fixed layout hoisted to module scope |
+
+RED was captured ONCE for the whole structural file (a single collection-time `ImportError`), because
+all four REDs reference production symbols that did not exist. The pre-fix divergence 5.2 exists to
+catch was measured directly on the old code before any edit (see below), not merely asserted.
+
+### Measured evidence
+
+| Claim | Measurement |
+|---|---|
+| R#12 two scoring paths differ | ONE fixed 250-bar position series, 12 blocks: engine path (costs, per-trade) = **-0.176652** over **12 trades**; inline monkey path (`signal*log_return`, no costs) = **-0.064484** over **96 bar-"trades"**. Absolute gap **0.112168**. |
+| Structure preserved | 64/64 monkeys: 12 trades, duration multiset `(4,5,6,7,8,9,9,9,10,10,11,12)`, mix (8 long, 4 short), time in market 0.400000 exactly. |
+| Phipson-Smyth gap (block re-placement) | `m_t = 12!·13! =` **2.983e18**; `1/(m_t+1) =` 3.35e-19 **<** `np.spacing(0.01) =` 1.73e-18 → leading term is exact in float64, no correction reported. |
+| Phipson-Smyth gap (rotation) | `m_t = T = 250`; gap bound `0.5/(m_t+1) =` 2.0e-3 ≈ **20% of p_min** at B=99 → materially non-negligible, which is why rotation is opt-in only. |
+| Empirical size (N1, B=99, n_sim=200) | n_reject = **9/200**, measured size **0.0450**, Clopper-Pearson[level=0.001] = **(0.0113, 0.1144)** contains alpha = 0.05 → `Verdict.PASS`, `asserted=True`. |
+| Granularity is recorded, never a trigger | Calibration study: 99/99 distinct criterion values in every replicate. Unit study: a 2-block run reaches only 2!·3! = **12** distinct layouts, `resolves_alpha=False`, and is still graded **FAIL** with a finite p-value. |
+
+### Work unit evidence
+
+| Evidence | Value |
+|---|---|
+| Focused test command | `venv/bin/pytest tests/unit/test_monkey_structure.py tests/unit/test_monkey_test_layer.py -q` → **22 passed** |
+| Calibration command | `venv/bin/pytest tests/calibration/test_p5_monkey_size.py -q -m calibration_fast` → **4 passed in 4.2s** (tier budget 60s) |
+| Runtime harness | `venv/bin/pytest tests/integration/test_comprehensive_robustness_pipeline.py -q -k monkey` → **1 passed** (exercises the untouched legacy `src/core/tester.monkey_test`) |
+| Regression suite | `venv/bin/pytest -m fast -n auto -q` → **900 passed** |
+| Lint/format | `venv/bin/ruff check .` clean; `venv/bin/ruff format --check .` 167 files already formatted |
+| Rollback boundary | Revert `src/core/validation/layers/monkey_test_layer.py`, `src/core/validation/results/`, the `MonkeyTestLayerConfig` and `MonkeyTestResults` field edits, and the three test files. Layer 6 is optional and last; no other layer reads these symbols. |
+
+### Files changed
+
+- `src/core/validation/layers/monkey_test_layer.py` — full rewrite. Deleted: `SimulationConfig`,
+  `_generate_random_signals_activity_matched`, `_generate_advanced_random_signals`,
+  `_calculate_random_strategy_performance`, `monkey_test()`, `_compute_empirical_hold_prob`. Added:
+  `extract_position_blocks`, `place_blocks`, `placement_null_cardinality`, `generate_placement_null`,
+  `score_position_matrix`, `build_compound_null_declaration`, `alternative_for_metric`,
+  `MIN_BLOCKS_FOR_PLACEMENT`, and the `register_algo_token("monkey_placement", "block_replacement_v1")`
+  call (task 5.8).
+- `src/core/validation/results/__init__.py`, `src/core/validation/results/monkey_test_results.py` — new
+  package. `PlacementAlgorithm`, `PositionBlock`, `BlockDecomposition`, `ScoringProvenance`,
+  `ScoredColumns`, `MonkeyPlacementResults` (extends `MonkeyTestResults`, so
+  `orchestrator._resolve_layer_status` keeps reading `recommendation` unchanged).
+- `src/core/validation/base/config_classes.py` — `MonkeyTestLayerConfig`: removed `sampling_method`,
+  `advanced_sampling`, `match_activity`; added `placement: PlacementAlgorithm`.
+- `src/core/result_types/tester_results.py` — removed the dead `empirical_hold_prob` field.
+- `tests/unit/test_monkey_structure.py` (new), `tests/calibration/test_p5_monkey_size.py` (new),
+  `tests/unit/test_monkey_test_layer.py` (B5-era sampler tests deleted; OOS-scope tests rewritten
+  against observable behaviour instead of a patched collaborator).
+
+### Deliberately NOT done
+
+- `src/core/tester.py`'s legacy module-level `monkey_test()` is untouched, per the manifest. It still
+  carries the old random-signal sampler and is still what
+  `tests/integration/test_comprehensive_robustness_pipeline.py` exercises.
+- Tasks 5.9 (phase gate incl. before/after vs B1) and 5.10 (dual-judge review) are left open.
+- `skills/tfactory-validation/SKILL.md:99` and `docs/B_FIXES_IMPLEMENTATION.md` still document the
+  retired `sampling_method` / `empirical_hold_prob` surface. Both are outside the P5 manifest.
+
+### Review budget — OVER
+
+| Bucket | Added | Deleted | Changed |
+|---|---|---|---|
+| Production (3 edited + 2 new files) | 677 | 461 | 1138 |
+| Tests (1 rewritten + 2 new files) | 910 | 525 | 1435 |
+| **Total** | **1587** | **986** | **2573** |
+
+This exceeds the 800-line review budget and the ~620-line `size:exception` granted for the phase. Two
+mitigations for the reviewer, neither of which changes the number: roughly 1000 of the deleted lines
+are pure removal of the superseded B5 random-signal sampler and its tests, and the 733 new test lines
+are the four REDs `tasks.md` mandates plus the calibration study. The unit is not splittable without
+shipping a half-migrated layer (the config-field removal, the result-type change and the single
+scoring path are one atomic contract). Flagged for the orchestrator to decide.
+
+### Open concern for the orchestrator
+
+`is_significant` uses the codebase-wide strict `p_value < alpha` (matching `permutation_layer.py`).
+At the fast tier's B=99 that attains 0.04, not the exact 0.05 the tier's B was chosen to deliver
+(`p <= alpha` would attain exactly 0.05). Measured on this study: 9 rejections under `<` versus 11
+under `<=`. The size assertion passes either way at n_sim=200, but the strict comparison makes every
+resampling gate in the codebase slightly conservative. This is a cross-layer DG1 convention question,
+not P5's to change unilaterally — raised here for a follow-up.

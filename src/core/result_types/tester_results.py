@@ -1081,11 +1081,13 @@ class MonkeyTestResults:
     n_random_strategies: int
     recommendation: str
 
-    # Activity-matching metadata
+    # Scope metadata
     oos_only: bool = True
     """True when the monkey test was run on OOS bars only (recommended default)."""
-    empirical_hold_prob: float = 0.6
-    """Empirical hold probability of the real strategy, used for activity-matching random signals."""
+    # `empirical_hold_prob` was removed with P5: the activity-matched random-signal
+    # sampler it configured is gone, and the block re-placement null preserves the
+    # real trading frequency exactly rather than approximating it with a hold
+    # probability. See `MonkeyPlacementResults.time_in_market` for the measured value.
 
     # RS3/VT1 (P2): populated by TesterCore.run_monkey_test (tester.py), whose
     # monkey_strategy_func scores backtest_result.trade_returns — PER_TRADE, per
