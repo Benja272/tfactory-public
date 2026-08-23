@@ -581,3 +581,199 @@ than departing from it.
   plus the typed gate field stand alone at ~380 lines.
 - **Decision needed from the orchestrator**: accept `size:exception` for PR #8, or split.
 >>>>>>> 18dd06c (fix(analysis): sojourn gate calibrated on its gating statistic; smoothed p_ii; absorbing-state clamp (P8 pre-merge))
+
+## Work unit: Judgment-day fix round 1 — P8 gate fixes
+
+**Date**: 2026-08-23
+**Branch / PR**: `feat/p8-gate-fixes` (PR #10), stacked on `feat/p8-sojourn-null` (PR #8), worktree `agent-ad0ecbbf691ff5864`
+**Mode**: Strict TDD (RED captured before every behavioural change)
+**Delivery**: stacked-to-`feat/p8-sojourn-null`
+**Scope**: six findings confirmed by two blind judges and ratified by Benjamin (2026-08-22). Ratified
+and NOT re-opened: the discrete conservative gate (exact size 0.0374), Laplace add-one smoothing,
+and the clamp to `[eps, 1-eps]`. No task checkboxes changed — 8.1-8.9 were already complete.
+
+### Status
+
+| # | Finding | State | Summary |
+|---|---|---|---|
+| 1 | Floor clamp manufactured significance | Complete — fixed | `CLAMPED_TO_FLOOR` now degrades to `NOT_VALIDATABLE` / `p=NaN` instead of being evaluated |
+| 2 | `p_ii_raw` held the SMOOTHED value | Complete — fixed | Raw MLE recorded as raw; new typed `PIISmoothing`; direction documented and pinned |
+| 3 | Size-study honesty | Complete — fixed | CP bound reframed as a sanity bound; typed `SizeStudyResult` / `Verdict.CHARACTERIZED` emitted |
+| 4 | `rejected_hypotheses` read as a boolean mask (pre-existing CRITICAL) | Complete — fixed | Indexed directly; full descriptions, no `split("_")[0]` |
+| 5 | D7 pass-through missing | Complete — fixed | `validate_regime_result` now forwards the fitted `transmat_` diagonals |
+| 6 | Minors (effect size, selector, imports, dead branches, exports) | Complete — fixed | See below |
+
+### Finding 1 — the floor clamp had to degrade like the ceiling
+
+`clamp_p_ii` floored `p_ii = 0.0` at `_P_II_EPSILON = 1e-9` and the null was then EVALUATED there.
+`geometric_survival(8, 1e-9) ≈ 1e-63` is below any usable alpha, so **every floor-clamped result came
+back SIGNIFICANT regardless of the data** — the mechanical-verdict defect DG13 exists to remove,
+wearing the clamp's clothes. And `1e-9 ** (d - 1)` underflows to **exactly 0.0** in float64 from
+`d = 37` on, so the docstring invariant "no p-value is ever mechanically 0" was simply false.
+
+Fixed: `test_current_persistence` branches on `PIIClamp.CLAMPED_TO_FLOOR` and does not call the null
+— `single_survival` / `max_of_n_survival` / `gating_value` / `p_value` are NaN, `is_significant` is
+False, and the verdict is the new `SojournVerdict.NOT_VALIDATABLE` member (typed, no strings). The
+ceiling path is unchanged: it stays a usable degraded number (`S(d) → 1`, never significant).
+Docstrings on `PIIClamp`, `clamp_p_ii`, `geometric_survival`, `SojournNullResult` and
+`PersistenceTestResult` were rewritten to state what is actually guaranteed — in particular that
+`geometric_survival`'s positivity claim holds in exact arithmetic, not in float64, and that the
+near-zero case is excluded upstream rather than papered over.
+
+### Finding 2 — raw vs smoothed `p_ii`, and the DIRECTION of the smoothing
+
+`_mle_p_ii_from_durations` returned the smoothed value and the caller stored it as `p_ii_raw`, so
+`p_ii_raw == p_ii` on every MLE-sourced result and the smoothing was invisible. It now returns
+`(raw, smoothed)`; `p_ii_raw` is the unsmoothed MLE `sum(d-1)/sum(d)`, `p_ii` is the working value,
+and the new typed `PIISmoothing` {NONE, LAPLACE_ADD_ONE} separates the transmat path from the MLE
+path — on the result object and inside `method_used`.
+
+Direction, now documented on the estimator and pinned by test: add-one pulls towards 1/2, regime
+persistence lives above 1/2, so it pulls `p_ii` **DOWN**, shrinking `p_ii ** (d-1)` and producing
+**MORE** rejections. Conservative exactly at the degenerate corner it repairs, anti-conservative
+everywhere else. Judges' example, pinned: `historical = [5]*10`, `current = 14` → raw `0.8` gives
+`p = 0.054976` (> alpha), smoothed `0.788462` gives `p = 0.045514` (< alpha). It flips the verdict.
+
+### Finding 3 — what the size study can and cannot show
+
+`test_gating_size_matches_the_exact_lattice_size_and_never_exceeds_alpha` was written as though its
+Clopper-Pearson interval established the 0.03744 lattice size. At `n_sim = 200` that interval is
+roughly 0.01-0.09 wide and **contains both 0.037 and 0.05**; it cannot distinguish them. Its
+docstring now says so and names
+`test_gating_verdict_equals_the_closed_form_critical_duration` — an exact, non-Monte-Carlo identity
+— as the carrier of the claim. The test also asserts that the interval still straddles both values,
+so the framing cannot go stale silently.
+
+The study now emits a typed `SizeStudyResult` (`src/simulation/calibration/report_types.py`) with
+`Verdict.CHARACTERIZED`, `asserted=False`, `b=0` (the closed form draws no resamples) and
+`distortion_ratio` against the exact lattice size. It is constructed directly, deliberately not via
+`assert_size_contains_alpha`: that gate is registered for the exchangeable N1/N2/N6 generators only
+and asserts containment of nominal alpha, which is the wrong number here. `is_asserting_generator`
+is called to prove the generator does not license an assertion.
+
+Two claims in the surrounding prose were also corrected: the simulator's `completed >= 10` filter
+**does** condition on the ongoing run length (a fixed 400-step horizon means a longer ongoing spell
+closes fewer spells) — negligibly, since ~69 spells close per path and the floor sits deep in the
+lower tail; and the age-unbiasedness argument needs only **stationarity + the Markov property**, so
+the appeal to reversibility was dropped.
+
+### Finding 4 — a `List[int]` of indices read as a boolean mask (pre-existing CRITICAL)
+
+`MultipleTestingResult.rejected_hypotheses` is a list of REJECTED INDICES (`romano_wolf.py:27`,
+built by `list(np.where(...)[0])`; the correct consumer is `multiple_testing.py:169-171`).
+`validate_multiple_indicators` zipped it against `test_descriptions` and filtered on truthiness, so
+it paired description *k* with the *k*-th rejected INDEX — naming the wrong indicator — and dropped
+hypothesis index 0 entirely whenever it was rejected, because `0` is falsy. `significant_indicators`
+drives `risk_level`, so the risk assessment was wrong too. Now indexed directly. Separately,
+`desc.split("_")[0]` truncated `"rsi_regime_bull_run"` to `"rsi"`; the full description is kept,
+which also makes `significant_indicators` commensurate with `total_tests` (both count
+indicator/state pairs) in `_assess_risk_level`.
+
+### Finding 5 — `validate_regime_result` threw the fitted transition matrix away
+
+`validate_multiple_indicators` never passed `p_ii`, so every test reached through
+`validate_regime_result` took the MLE-on-observed-durations fallback — the path D7 marks as circular
+and anti-conservative and licenses only when no fitted model exists. A fitted model existed the
+whole time. `_convert_regime_result_for_validation` now also returns `p_ii_by_state` read from
+`regime_result.fitted_model.transmat_[state, state]` (the same code path
+`test_current_regime_persistence` uses), and `validate_multiple_indicators` takes an optional
+`p_ii_by_state` mapping and forwards it per indicator/state. `pii_source` reports
+`HMM_TRANSITION_MATRIX` on that path.
+
+### Finding 6 — minors
+
+- `standardized_effect_size` (new module-level pure function) returns **NaN** when the historical
+  durations have zero spread, instead of dividing by zero to `inf` behind a `RuntimeWarning`. Used
+  by both `test_current_persistence` and `_estimate_persistence_power`, so the warning is gone from
+  both. A zero-variance history has no scale to standardise against; NaN says that, `inf` does not.
+- `select_gating_value` raises on an unrecognised label instead of falling through to `max_of_n`, so
+  a future third `GatingStatistic` member cannot silently gate on the wrong number.
+- Function-level imports in the new tests hoisted to module top (`RegimeAnalysisResult`,
+  `registered_tokens`).
+- `_extract_state_durations`'s two branches had identical bodies; collapsed, with a docstring line
+  saying why the last episode is "current" either way.
+- `src/analysis/__init__.py` now exports `GatingStatistic`, `PIIClamp`, `PIISmoothing`, `PIISource`,
+  `SojournNullResult`, `SojournVerdict`, `clamp_p_ii`, `select_gating_value`.
+
+### TDD Cycle Evidence
+
+| Finding | Test file | RED (captured before the fix) | GREEN |
+|---|---|---|---|
+| 2 (typed surface) | `tests/unit/test_sojourn_null.py` | Collection error: `ImportError: cannot import name 'PIISmoothing' from 'src.analysis.statistical_validation'` | Yes |
+| 1 | `tests/unit/test_sojourn_null.py` | `AssertionError: p_ii=0.0 at d=8 produced a SIGNIFICANT verdict` (and d=40); `assert np.isnan(1.0000000000000005e-63)` at d=8, `assert np.isnan(0.0)` at d=40 — the underflow, observed | Yes — 7 cases (d ∈ {8, 40} × 3 aspects + the underflow pin) |
+| 2 (raw value) | `tests/unit/test_sojourn_null.py` | `assert 0.7657657657657657 == 0.7706422018348624 ± 7.7e-07`; `the raw MLE must be reported as the degenerate 0.0 it is: assert 0.037037 == 0.0`; `assert 'smoothing=laplace_add_one' in 'geometric_sojourn_null(p_ii=0.7658,source=mle_fallback,clamp=none,gate=single_survival)'` | Yes — 5 cases |
+| 2 (direction) | `tests/unit/test_sojourn_null.py` | `assert 0.7884615384615384 == 0.8 ± 8.0e-07`; `assert 0.04551417448474173 > 0.05` | Yes — 2 cases |
+| 3 | `tests/calibration/test_p8_sojourn_size.py` | `fixture 'size_study' not found` — no typed report was emitted anywhere | Yes |
+| 4 | `tests/unit/test_sojourn_null.py` | `TypeError: validate_multiple_indicators() got an unexpected keyword argument 'p_ii_by_state'` ×5 (the p-value control the index cases need did not exist) | Yes — 5 cases (index 0 only, index 1 only, both, underscore truncation, single-test path) |
+| 5 | `tests/unit/test_sojourn_null.py` | Same `TypeError`, then `ValueError: Bootstrap resampling requires minimum 20 observations ... got 11` — fixture widened from 12 to 25 runs | Yes — 2 cases |
+| 6 (effect size) | `tests/unit/test_sojourn_null.py` | `RuntimeWarning: divide by zero encountered in scalar divide` raised as an error | Yes — 2 cases |
+| 6 (selector) | `tests/unit/test_sojourn_null.py` | `DID NOT RAISE ValueError` | Yes |
+
+Aggregate RED: **21 failures + 1 collection error** across the six findings, all captured before any
+production behaviour changed.
+
+### Work Unit Evidence
+
+| Evidence | Result |
+|---|---|
+| Focused unit command | `venv/bin/pytest tests/unit/test_sojourn_null.py -q` → **59 passed** (baseline 35; +24) |
+| Calibration study | `venv/bin/pytest tests/calibration/test_p8_sojourn_size.py -q -m "calibration_fast or calibration_deep"` → **6 passed in 2.36s**, inside the 60s fast-tier budget |
+| Runtime harness | `venv/bin/pytest tests/integration/test_hmm_regime_statistical_integration.py -q` → **8 passed in 16.92s** — no expectation edit was needed |
+| Full fast suite | `venv/bin/pytest -m fast -n auto -q` → **834 passed in 15.76s** (baseline 810; +24) |
+| Lint | `venv/bin/ruff check .` → All checks passed; `venv/bin/ruff format --check .` → 159 files already formatted (3 files formatted once mid-cycle, all suites re-run green after) |
+| Rollback boundary | Revert the 5 files below. `statistical_validation.py` is P8's exclusive manifest; `src/analysis/__init__.py` only gains re-exports; no other module constructs `SojournNullResult` or reads the new fields |
+
+### Files changed
+
+| File | Action | What |
+|---|---|---|
+| `src/analysis/statistical_validation.py` | Modified | Floor-clamp degradation + `SojournVerdict.NOT_VALIDATABLE`; `PIISmoothing` enum and `p_ii_smoothing` field; `_mle_p_ii_from_durations` → `(raw, smoothed)`; `standardized_effect_size`; exhaustive `select_gating_value`; `p_ii_by_state` pass-through; rejected-index fix; `_extract_state_durations` collapsed; docstrings corrected |
+| `src/analysis/__init__.py` | Modified | Eight sojourn-null symbols re-exported (imports + `__all__`) |
+| `tests/unit/test_sojourn_null.py` | Modified | +24 tests across 7 new classes; imports hoisted; the floor-clamp expectation superseded in place with a note saying why |
+| `tests/calibration/test_p8_sojourn_size.py` | Modified | `size_study` fixture emitting a typed `SizeStudyResult`; sanity-bound docstring; simulator-filter and stationarity corrections |
+| `openspec/changes/statistical-calibration-audit/tasks.md` | Modified | 8.7 token note corrected to `geometric_v2` (+ open EC4 question); 8.8 judgment-day round-1 subsection |
+
+### Deviations from design
+
+None. D7 (`p_ii` from the transmat diagonal, MLE as a recorded fallback) is now honoured on the
+`validate_regime_result` path it was silently bypassing, and DG13's closed-form null is unchanged.
+The `NOT_VALIDATABLE` verdict and the `p_ii_smoothing` field extend VT1's typed-explanation
+requirement rather than departing from it.
+
+### Issues found — reported, NOT fixed here
+
+- **Open EC4 question for the orchestrator**: round 1 changes output for identical inputs —
+  `p_ii_raw` on every MLE-sourced result (smoothed → unsmoothed) and `p_value` on floor-clamped ones
+  (~1e-63 → NaN). The `sojourn_null` token was left at `geometric_v2` because a further bump was not
+  among the confirmed findings. If either field is ever cached, a `geometric_v3` bump is owed.
+- **Pre-existing, out of scope**: `_estimate_persistence_power` returns
+  `Dict[str, Union[float, str]]` instead of a typed object (judges explicitly deferred this). Note
+  that with a NaN effect size it falls through every `abs(...) <` branch to `power = 0.95` — the
+  same behaviour it already had with `inf`, so this fix neither introduces nor worsens it, but it
+  reports "very high power" for a case that has none.
+- **Pre-existing, out of scope**: `BootstrapEngine.resample` emits
+  `RuntimeWarning: invalid value encountered in divide` from `statsmodels`' `acf` when every
+  duration in the array is identical (zero variance). Newly *exercised* by the finding-5 tests,
+  which use a synthetic path with constant spell lengths; it is a warning, not a failure, and lives
+  in `src/simulation/`, outside this unit's manifest.
+- `RegimeValidationResult.significant_indicators` now holds `"{indicator}_{state}"` descriptions
+  rather than bare indicator names. Two example scripts print this field
+  (`examples/phase7_2_statistical_validation.py:123`,
+  `examples/integrated_analysis_example.py:162`); neither parses it, so both still run, but the
+  printed labels are now more specific.
+
+### Review budget
+
+- **This work unit: 838 reviewable changed lines — over the ≤600 budget.** (1035 including this
+  `apply-progress.md` record itself, which is process prose rather than reviewable change.)
+- Breakdown: production 354 (`statistical_validation.py` 330, `__init__.py` 24); tests
+  481 (`test_sojourn_null.py` 334, `test_p8_sojourn_size.py` 147); `tasks.md` 3.
+- Where the overage is: tests are 57% of it and are almost entirely the RED cases the six findings
+  mandate under Strict TDD (24 new tests, several parametrized over two durations). Of the
+  production diff, a large share is the docstring rewrite finding 1 explicitly asked for — the
+  previous docstrings asserted guarantees that were false, and replacing a false guarantee with a
+  true one costs lines.
+- Natural cut point if a split is wanted: findings 4 + 5 (the `validate_multiple_indicators` /
+  `validate_regime_result` repairs, roughly 60 production + 130 test lines) are independent of
+  findings 1-3 and stand alone.
+- **Decision needed from the orchestrator**: accept `size:exception` for PR #10, or split.
