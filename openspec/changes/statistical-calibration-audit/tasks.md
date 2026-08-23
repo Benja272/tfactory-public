@@ -286,14 +286,72 @@ Registry item 4 (a/b/c). Budget: **~250 lines + ~120 for F7** (~370 total). Para
 - [x] 6.4 COMPLETED. Implemented with-replacement `n^q` sampling (`np.random.randint(0, n_trades, size=(n_sims, n_trades))`) in both the CPU (`_vince_drawdown_risk_single`) and GPU (`_gpu_matrix_optimized`, best-effort — untested in this sandbox, no cupy/CUDA) paths of `src/core/position_sizing.py`, replacing the without-replacement `argsort`-of-noise permutation. `DG12` `R#4a`
 - [x] 6.5 COMPLETED. Replaced `max(paths)` with `np.quantile(path_max_dds, MAX_DD_QUANTILE_LEVEL)` (p99) in both CPU and GPU paths; `VinceDrawdownRiskResult.max_dd_quantile_level: float = 0.99` reports the level explicitly. `DG12` `R#4b`
 - [x] 6.6 (original scope) COMPLETED. Added `_target_n_sims(confidence, error)` helper in `position_sizing.py`: `n_sims_target_ruin_risk` via the proportion formula at the conservative p=0.5 (ruin_risk is an unknown proportion in [0,1]); `n_sims_target_car` via the same formula at p=confidence (CAR is a known order statistic, so the worst-case p=0.5 is unnecessarily conservative). `n_simulations = max(...)`. All three plus a plain-language `n_sims_rationale` recorded as typed fields on `VinceDrawdownRiskResult`. `DG12` `R#4c` `VT1`
-- [ ] 6.6-F7 Amend 6.6: size `n_sims` per target estimator: proportion formula for `ruin_risk`, quantile-precision criterion for CAR; record the chosen `n_sims` and its rationale as typed fields. **Weak-spots verdict A+C (2026-08-21): KEEP the binomial formula `n = (z/err)²·p(1−p)` unchanged** — document its typed fields as **RANK (probability) precision** (it controls `F(q̂) ∈ [p ± err]`; VALUE precision is `err/f(q_p)`, realized half-width 0.16×-2.44× of the nominal ±0.01 in heavy tails) and add the guard `err < (1−p)/2`. `DG12` `R#4c` `VT1`
-- [ ] 6.6a RED: `tests/unit/test_position_sizing_sampling.py` — the reported CAR p95 and max_dd p99 each carry an **exact distribution-free order-statistic confidence interval** as typed fields; `tests/calibration/test_p6_stability.py` measures its coverage against a known heavy-tail reference and asserts **coverage ≥ 0.93** (session-measured 0.935-0.98). Also RED: `err ≥ (1−p)/2` raises instead of silently sizing. `DG12` `R#4c` `SC6`
-- [ ] 6.6b Implement 6.6a: exact order-statistic CI bounds (binomial index bounds on the sorted path statistics, no distributional assumption) for CAR p95 and max_dd p99 as typed fields; **SPLIT the `confidence` parameter** into `quantile_level` (the p of the quantile) and `ci_level` (the coverage of the CI), which it currently conflates; size `max_dd` p99 explicitly instead of leaving it unsized. `DG12` `R#4c` `VT1`
+- [x] 6.6-F7 COMPLETED. Amend 6.6: size `n_sims` per target estimator: proportion formula for `ruin_risk`, quantile-precision criterion for CAR; record the chosen `n_sims` and its rationale as typed fields. **Weak-spots verdict A+C (2026-08-21): KEEP the binomial formula `n = (z/err)²·p(1−p)` unchanged** — document its typed fields as **RANK (probability) precision** (it controls `F(q̂) ∈ [p ± err]`; VALUE precision is `err/f(q_p)`, realized half-width 0.16×-2.44× of the nominal ±0.01 in heavy tails) and add the guard `err < (1−p)/2`. `DG12` `R#4c` `VT1` **Evidence**: `_target_n_sims(quantile_level, error, ci_level)` numerics unchanged (defaults still 9603/1824, max unchanged); docstring + `n_sims_target_car` field doc + `n_sims_rationale` rewritten to RANK (probability) precision with the `err/f(q_p)` value caveat (0.16x-2.44x, T3); `_validate_rank_error` raises `ValueError` naming both values, checked at the PUBLIC entry point because the per-array loops swallow exceptions into empty results. RED: `test_inadmissible_rank_error_raises` (pre-fix `TypeError: unexpected keyword 'quantile_level'`), `test_rationale_states_rank_precision_and_its_value_caveat` (pre-fix `assert 'rank' in '...quantile-precision criterion at p=confidence.'`).
+  **Judgment-day fix round 1 (2026-08-22) — SUPERSEDES the guard and the p99-target evidence above**:
+  (a) the guard is now the derivation-consistent `quantile_level + error >= 1.0` (equivalently
+  `error >= 1 − p`), not `err >= (1−p)/2`, which over-rejected resolvable bands such as
+  p=0.95/err=0.03 → [0.92, 0.98]; the message now states the TRUE consequence ("reaches 1.0 (the
+  sample maximum)"). `_validate_rank_error` is replaced by `_resolve_rank_error`, which ALSO
+  resolves an omitted `error` to `min(0.01, (1−p)/2)` — so p=0.99 is requestable at all (it used to
+  be rejected by its own fixed 0.01 default) — and records the resolved value on the new typed
+  field `VinceDrawdownRiskResult.rank_error`. Defaults pinned by test at p=0.95: n_ruin **9603**,
+  n_car **1824**, n_simulations **9603** (unchanged); p=0.99 omitted error → err=0.005,
+  n_ruin **38414**. (b) `n_sims_target_max_dd` is **REMOVED** (field, third `max(...)` term on CPU
+  and GPU, and the tautological `test_max_dd_p99_target_is_sized_explicitly_and_enters_the_max`):
+  since `p(1−p) ≤ 0.25` for every p, the ruin term `0.25·scale` dominates the p99 term
+  `0.0099·scale` for every admissible input, so it could never govern `n_simulations` and only
+  implied a precision guarantee the sizing does not give. p99 value precision is carried by
+  `max_dd_ci_lower/upper`. RED: `test_rank_error_between_the_old_and_new_limits_is_admissible`,
+  `test_p95_default_is_unchanged`, `test_p99_default_resolves_instead_of_raising`,
+  `test_resolved_error_is_recorded_on_the_result`, `test_rationale_states_the_ruin_term_dominates`.
+- [x] 6.6a COMPLETED. RED: `tests/unit/test_position_sizing_sampling.py` — the reported CAR p95 and max_dd p99 each carry an **exact distribution-free order-statistic confidence interval** as typed fields; `tests/calibration/test_p6_stability.py` measures its coverage against a known heavy-tail reference and asserts **coverage ≥ 0.93** (session-measured 0.935-0.98). Also RED: `err ≥ (1−p)/2` raises instead of silently sizing. `DG12` `R#4c` `SC6` **Evidence**: 12 new unit tests in `test_position_sizing_sampling.py` (RED pre-fix: `ImportError: cannot import name 'quantile_order_statistic_ci'`); `test_order_statistic_ci_covers_the_heavy_tail_reference_quantiles` in `test_p6_stability.py` (RED pre-fix: `TypeError: unexpected keyword 'quantile_level'`) measures coverage on Student-t(3) trades against a 100k-path reference: **CAR p95 289/300 = 0.963, max_dd p99 289/300 = 0.963**, both ≥ 0.93 (nominal 0.95).
+- [x] 6.6b COMPLETED. Implement 6.6a: exact order-statistic CI bounds (binomial index bounds on the sorted path statistics, no distributional assumption) for CAR p95 and max_dd p99 as typed fields; **SPLIT the `confidence` parameter** into `quantile_level` (the p of the quantile) and `ci_level` (the coverage of the CI), which it currently conflates; size `max_dd` p99 explicitly instead of leaving it unsized. `DG12` `R#4c` `VT1` **Evidence**: public `quantile_order_statistic_ci(values, quantile_level, ci_level)` — binomial index bounds on the sorted per-path statistics, bounds are observed order statistics, verified against the textbook n=20/p=0.5 median interval [X_(6), X_(15)]; wired on BOTH the CPU (`_vince_drawdown_risk_single`) and GPU (`_gpu_matrix_optimized`, via `cp.asnumpy` — same numpy code) paths; new typed fields `car_ci_lower/upper`, `max_dd_ci_lower/upper`, `ci_level`, `n_sims_target_max_dd` (the last one REMOVED again in judgment-day fix round 1 — see 6.6-F7; `rank_error` added in its place). `confidence_level` REPLACED by `quantile_level` + `ci_level` on `VinceDrawdownRiskResult`; `vince_drawdown_risk` gains explicit `quantile_level`/`ci_level` keywords (`_resolve_levels`), with `confidence` kept as the legacy seed for the non-P6 callers (`metrics.py`, `optimization.py`) — see F7-a. P6 cache token bumped to `v3_order_stat_ci`.
+  **F7-a follow-up (NEW, out of P6 manifest)**: `vince_drawdown_risk` still accepts the legacy
+  conflated `confidence` keyword because `src/core/metrics.py` (4 sites) and
+  `src/core/optimization.py` (1 site) are outside P6's exclusive manifest. Migrate them to
+  `quantile_level=`/`ci_level=` and delete the legacy parameter.
+  **F7-b (manifest extension taken)**: `tests/unit/test_optimization.py::test_vectorized_with_permutations`
+  passed `error=0.1` at p=0.95 (rank band [0.85, 1.05]) which the new guard correctly rejects;
+  changed to `error=0.02` (1 line + 3 comment lines) — this one STANDS: 0.1 is inadmissible under the
+  corrected guard too (0.95 + 0.1 = 1.05 > 1.0). `tests/calibration/test_p6_stability.py`'s `_N` was
+  raised 1000 -> 2000 for the same reason and is **REVERTED to 1000** in judgment-day fix round 1:
+  `_error_for_n_sims(1000)=0.031` is admissible under `error < 1 − p = 0.05` (band [0.919, 0.981]),
+  and the raise had no other justification — the coverage study keeps its own independent
+  `_COVERAGE_N = 2000`. `tests/unit/test_position_sizing.py` is also part of this manifest extension
+  (`confidence_level` → `quantile_level`/`ci_level`, 3 `_gpu_matrix_optimized` call sites).
   **Delivery**: 6.6/6.6a/6.6b land in PR **#6** (`feat/p6-position-sizing`, open) BEFORE its adversarial review. Follow-up **F7**. Rejected alternatives (do not re-open): KDE density top-up (data-dependent n, new knob, 2-4× cost, cache-key churn); R `LSPM` oracle (never computes a quantile).
+  **Judgment-day fix round 2 (2026-08-22, PR #9 / `feat/p6-f7-order-stat-ci`, on `c539728`)** —
+  supersedes the "`n_sims == 0` bail-out is KEPT" and the `_sizing_report_kwargs` minors of round 1:
+  1. **Per-array `except Exception` swallow REMOVED** from `_cpu_sequential_processing` and
+     `_cpu_batch_processing`. It converted every failure into `_create_empty_result` — max_dd=0,
+     car=0, ruin_risk=0 — which downstream reads as a measured risk of nothing, not as "no answer".
+     `_create_empty_result` and `_sizing_report_kwargs` are deleted; an empty trade array now raises
+     explicitly rather than being routed to a zeroed result.
+  2. **Sizing sufficiency hoisted** to the public entry point via the new `_resolve_n_simulations`,
+     shared by the entry point, `_vince_drawdown_risk_single` and `_gpu_matrix_optimized` so CPU and
+     GPU accept exactly the same configurations. It raises when `n_sims` falls below the
+     order-statistic floor (`_min_n_for_order_statistic_ci` at the binding quantile — always at
+     least the fixed p99 the `max_dd` field reports, i.e. n>=368 at ci_level=0.95) and above the new
+     `MAX_N_SIMULATIONS = 1_000_000` ceiling (~2.0 GB of dense matrices at 50 trades; p=0.999
+     resolves error=0.0005 and would demand 3,841,458 paths ~ 7.9 GB).
+  3. **CAGR horizon corrected**: `num_periods = n_trades`, not `n_sims`, on BOTH engines. A path
+     replays `n_trades` trades; `n_sims` is how many paths were drawn and elapses no time, so the
+     old form made `cagr`/`rrr` a function of the simulation budget. `periods_per_year` documented
+     as TRADES per year; `cagr` and `cagr_horizon_trades` added as typed fields (`rrr`'s numerator
+     was previously computed and discarded, so the reported ratio was unauditable).
+  4. **Rank-band guard is now two-sided** — `quantile_level - error <= 0` is rejected with the same
+     shape of message as the upper edge; `_min_n_for_order_statistic_ci` raises `RuntimeError` if
+     its confirming scan exhausts instead of returning an unconfirmed `n` that an error message
+     would then quote as resolving.
+  5. **Test hygiene**: the two tautological tests (`test_max_dd_is_not_the_raw_maximum`,
+     `test_n_simulations_is_the_max_of_both_targets`) removed; the rationale substring assertions
+     cut from eight to exactly two scope guards (rank precision, resampling-distribution scope).
+  6. **6.9's stability report extended**: `cagr` and `rrr` join `max_dd`/`car`/`ruin_risk` in the
+     n-vs-4n study — both were n-dependent before finding 3 and are stable after.
 - [x] 6.7 COMPLETED. Wired the OOS-cache-miss fallback in `src/core/validation/layers/position_sizing_layer.py` (the only branch in this layer with a live `Backtester`) to `ReturnSeriesProducer.from_backtest(context.backtester_oos, 0, ReturnSeriesKind.PER_TRADE)` instead of reading `.trade_returns` directly off `extract_trades()`. `RS2` `RS4`
 - [x] 6.8 COMPLETED. `register_algo_token("position_sizing_sampling", "v2_with_replacement_p99")` called at import time in `src/core/position_sizing.py` (module P6 owns), per D3 — never editing `algo_registry.py`/`fingerprint.py` directly. `EC4`
 - [x] 6.9 COMPLETED. Phase gate: n-vs-4n stability report — see 6.2's evidence (max_dd, car, ruin_risk all stable post-fix). vs B1: `B1.json`'s `layer_5_position_sizing` entry explicitly records "PASS/FAIL is a feasibility threshold, not a null-hypothesis test... no nominal level to compare", so there is no B1 numeric baseline for L5 to diverge from — trivially satisfied. Fast suite 783 passed (was 775 pre-P6, +8 new unit tests); `calibration_fast` 28 passed unchanged (P6 has no fast-tier calibration test, only deep-tier). `ruff check`/`ruff format --check` clean on all P6 files. DoD 1-3
-- [x] 6.10 Adversarial dual-judge review of PR 5. DoD 4 — run 2026-08-19 on the pre-PR candidate: both blind judges APPROVE with zero blockers and no fix round required. All findings pre-existing (GPU batch heterogeneous-length padding contamination, GPU shared cross-strategy draw, GPU zero-guard — all traced to the base code) or quality suggestions (explicit series_kind at construction sites, tautological assertion, CAR sizing density-term note, Layer 5 fallback coverage) — recorded as wave-3 follow-ups. The 0.5→0.75 expectation updates were independently re-derived by both judges (wide margin, not knife-edge). **Re-judge required for the F7 delta (6.6-F7/6.6a/6.6b) before merge.**
+- [x] 6.10 Adversarial dual-judge review of PR 5. DoD 4 — run 2026-08-19 on the pre-PR candidate: both blind judges APPROVE with zero blockers and no fix round required. All findings pre-existing (GPU batch heterogeneous-length padding contamination, GPU shared cross-strategy draw, GPU zero-guard — all traced to the base code) or quality suggestions (explicit series_kind at construction sites, tautological assertion, CAR sizing density-term note, Layer 5 fallback coverage) — recorded as wave-3 follow-ups. The 0.5→0.75 expectation updates were independently re-derived by both judges (wide margin, not knife-edge). **Re-judge required for the F7 delta (6.6-F7/6.6a/6.6b) before merge — STILL PENDING as of 2026-08-22; the F7 delta (624 changed lines) has NOT been judged.**
 
 ---
 

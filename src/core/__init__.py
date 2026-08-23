@@ -88,6 +88,7 @@ from .position_sizing import (
     compute_joint_hpr,
     kelly_fraction,
     confidence_weighted_f,
+    quantile_order_statistic_ci,
     vince_drawdown_risk,
 )
 
@@ -158,6 +159,7 @@ __all__ = [
     "compute_joint_hpr",
     "kelly_fraction",
     "confidence_weighted_f",
+    "quantile_order_statistic_ci",
     "vince_drawdown_risk",
     # Optimization
     "StrategyOptimizer",
