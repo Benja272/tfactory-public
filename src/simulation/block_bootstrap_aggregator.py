@@ -18,7 +18,10 @@ Bootstrap method selection (method='auto'):
   - AutocorrelationDetector.recommend_method() selects 'simple', 'block',
     'stationary', or 'garch_bootstrap' based on the series' autocorrelation
     and ARCH structure.
-  - 'stationary': Politis-Romano with avg_block_length = max(3, 0.1 * n).
+  - 'stationary': Politis-Romano with avg_block_length from the single
+    Politis-White block-length provider, AutocorrelationDetector.optimal_block_length
+    (P3, DG9, registry item 8) — not the flat max(3, 0.1 * n) heuristic this
+    replaced.
   - 'block': fixed blocks via BootstrapEngine._block_bootstrap.
   - 'simple': IID resampling (only when autocorrelation is negligible).
 

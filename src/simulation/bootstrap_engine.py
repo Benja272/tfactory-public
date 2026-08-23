@@ -16,6 +16,16 @@ from .confidence_intervals import ConfidenceIntervals
 from .gpu_backend import ArrayLike, cp, gpu_device_available
 from .statistical_tests import StatisticalTests
 
+# NOTE: `.resampling` (Alternative, resampling_p_value) is imported LAZILY
+# inside `_bootstrap_p_value`, not at module scope. `resampling.py` imports
+# `..core.cache.algo_registry`, which requires initializing `src.core`; and
+# `src.core.__init__` imports `.tester`, which imports `MonteCarloEngine` back
+# from `src.simulation`. `bootstrap_engine.py` is loaded early in
+# `src/simulation/__init__.py` (before `.monte_carlo_engine` defines that
+# name), so a module-level import here hits that partially-initialized-module
+# cycle. Deferring to call time avoids it without editing either package's
+# `__init__.py` or P2's `resampling.py` (outside this phase's manifest).
+
 
 @dataclass
 class BootstrapResult:
@@ -185,7 +195,9 @@ class BootstrapEngine:
                 )
             bootstrap_samples = self._block_bootstrap(data, n_bootstrap, block_size)
         elif method == "stationary":
-            avg_block_length = max(3, int(0.1 * len(data)))
+            # DG9/R#8: sourced from the single Politis-White block-length
+            # provider, not the flat `max(3, 0.1 * n)` heuristic this replaced.
+            avg_block_length = self.autocorr_detector.optimal_block_length(data)
             bootstrap_samples = self._stationary_bootstrap(data, n_bootstrap, avg_block_length)
         elif method == "garch_bootstrap":
             # GARCH bootstrap validation
@@ -250,8 +262,11 @@ class BootstrapEngine:
                 bootstrap_samples[i] = new_returns
 
         except Exception:
-            # Fallback to stationary bootstrap if GARCH bootstrap fails
-            bootstrap_samples = self._stationary_bootstrap(data, n_bootstrap, max(3, int(0.1 * n)))
+            # Fallback to stationary bootstrap if GARCH bootstrap fails (DG9/R#8:
+            # single block-length provider, not the flat 0.1n heuristic)
+            bootstrap_samples = self._stationary_bootstrap(
+                data, n_bootstrap, self.autocorr_detector.optimal_block_length(data)
+            )
 
         return bootstrap_samples
 
@@ -586,15 +601,25 @@ class BootstrapEngine:
             return t_stats
 
     def _bootstrap_p_value(self, original_stat: float, bootstrap_stats: np.ndarray, alternative: str) -> float:
-        """Calculate bootstrap p-value (CPU operation)."""
+        """Calculate bootstrap p-value via the single resampling primitive (DG1).
 
-        if alternative == "two-sided":
-            p_value = np.mean(np.abs(bootstrap_stats) >= np.abs(original_stat))
-        elif alternative == "greater":
-            p_value = np.mean(bootstrap_stats >= original_stat)
-        elif alternative == "less":
-            p_value = np.mean(bootstrap_stats <= original_stat)
-        else:
+        Adopts `resampling_p_value` (registry item 1, Phipson-Smyth 2010):
+        `p = (n_better + 1) / (n_valid + 1)`, replacing the prior inline `b/m`
+        formula this method used. Numerical delta: `b/m` could reach exactly
+        0.0 when no bootstrap replicate was as extreme as observed; the
+        corrected formula's floor is `1/(n_valid+1)`, so a p-value of exactly
+        0.0 is now unreachable, and every value shifts up by roughly
+        `1/(n_valid+1)` relative to the old formula.
+        """
+        from .resampling import Alternative, resampling_p_value  # lazy: see module note above
+
+        alternative_map = {
+            "two-sided": Alternative.TWO_SIDED,
+            "greater": Alternative.GREATER,
+            "less": Alternative.LESS,
+        }
+        if alternative not in alternative_map:
             raise ValueError("alternative must be 'two-sided', 'greater', or 'less'")
 
-        return float(p_value)
+        result = resampling_p_value(original_stat, bootstrap_stats, alternative_map[alternative])
+        return result.p_value
