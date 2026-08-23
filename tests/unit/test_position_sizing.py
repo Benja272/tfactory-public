@@ -68,7 +68,11 @@ def _vince_drawdown_risk_sequential(
         np.random.seed(random_state)
 
     # Per-path drawdown reference (matches the production impl): drawdown is
-    # computed WITHIN each path, never across path boundaries.
+    # computed WITHIN each path, never across path boundaries. P6/DG12: sample
+    # each path's trade sequence WITH replacement (Vince eq. 5.04/5.05), not a
+    # permutation of the fixed multiset — a repeated losing trade must be
+    # reachable within a single path.
+    n_trades = len(log_returns_array)
     path_max_dds = []
     final_equities = []
     ruin_count = 0
@@ -76,7 +80,7 @@ def _vince_drawdown_risk_sequential(
     worst_drawdowns = np.array([])
     worst_path_max_dd = -np.inf
     for _ in range(n_sims):
-        perm = np.random.permutation(log_returns_array)
+        perm = np.random.choice(log_returns_array, size=n_trades, replace=True)
         if is_log_returns:
             eq = initial_capital * np.cumprod(np.exp(perm))
         else:
@@ -97,9 +101,10 @@ def _vince_drawdown_risk_sequential(
         if np.min(eq) < initial_capital * ruin_threshold:
             ruin_count += 1
 
-    # 3) Aggregate per-path drawdowns across paths
+    # 3) Aggregate per-path drawdowns across paths. R#4b: max_dd is the p99
+    # quantile of the distribution, never the raw (non-convergent) maximum.
     path_max_dds = np.asarray(path_max_dds)
-    max_dd = float(path_max_dds.max())
+    max_dd = float(np.quantile(path_max_dds, 0.99))
 
     # 4) CAR quantile over the per-path max drawdown distribution
     car = float(np.quantile(path_max_dds, confidence))
@@ -207,21 +212,25 @@ class TestPositionSizingVectorization:
             assert batch_result.initial_capital == seq_result.initial_capital
 
     def test_vince_drawdown_per_path_max_dd_analytical(self):
-        """Per-path max drawdown must not bleed peaks across permutation paths.
+        """Per-path max drawdown must not bleed peaks across simulated paths, and
+        (post-P6/DG12) must reach the drawdown that only a REPEATED draw can
+        produce, since paths are now sampled WITH replacement.
 
-        Fixture with analytical ground truth: a two-trade array whose every
-        permutation yields the SAME per-path max drawdown of 0.5, so the correct
-        answer is deterministic regardless of the Monte Carlo seed.
+        Fixture with analytical ground truth: a two-trade array [+50%, -50%] (log
+        space). With replacement, all 2^2=4 equally-likely sequences are:
 
-          [up, down]: equity [C, 1.5C, 0.75C] -> running max [C, 1.5C, 1.5C]
-                      dd = [0, 0, 0.5]                 -> path max dd = 0.5
-          [down, up]: equity [C, 0.5C, 0.75C] -> running max [C, C, C]
-                      dd = [0, 0.5, 0.25]              -> path max dd = 0.5
+          [up, up]:     equity [C, 1.5C, 2.25C]  -> dd = [0, 0, 0]      -> path max dd = 0.0
+          [up, down]:   equity [C, 1.5C, 0.75C]  -> dd = [0, 0, 0.5]    -> path max dd = 0.5
+          [down, up]:   equity [C, 0.5C, 0.75C]  -> dd = [0, 0.5, 0.25] -> path max dd = 0.5
+          [down, down]: equity [C, 0.5C, 0.25C]  -> dd = [0, 0.5, 0.75] -> path max dd = 0.75
 
-        The buggy implementation concatenates all paths and runs a single cummax,
-        so the 1.5C peak of one path bleeds into the next path's trough
-        (0.5C) -> dd = (1.5C - 0.5C) / 1.5C = 0.667 > 0.5. This test fails on the
-        concatenated impl and passes once drawdown is computed per path.
+        [down, down] requires drawing the losing trade twice — impossible under
+        permutation-without-replacement, whose ceiling is 0.5 (every ordering of
+        this fixed multiset sums to the same terminal equity, since log returns
+        are additive). With ~25% of paths landing on 0.75 and n_simulations in the
+        thousands (confidence=0.95, error=0.01), the p99 quantile (max_dd) and the
+        p95 quantile (car) both land on 0.75 deterministically — no permutation
+        can ever produce this value, so this is the RED evidence for DG12's fix.
         """
         from src.core.position_sizing import vince_drawdown_risk
 
@@ -229,19 +238,19 @@ class TestPositionSizingVectorization:
 
         result = vince_drawdown_risk([arr], confidence=0.95, random_state=42)[0]
 
-        assert result.max_dd == pytest.approx(0.5, abs=1e-9)
-        assert result.car == pytest.approx(0.5, abs=1e-9)
+        assert result.max_dd == pytest.approx(0.75, abs=1e-9)
+        assert result.car == pytest.approx(0.75, abs=1e-9)
 
     @pytest.mark.skipif(not _gpu_available(), reason="GPU/cupy not available")
-    def test_gpu_uses_permutation_not_bootstrap(self):
-        """GPU must permute trades (without replacement), not resample with
-        replacement.
+    def test_gpu_uses_bootstrap_not_permutation(self):
+        """GPU must sample WITH replacement (Vince eq. 5.04/5.05, DG12/P6), not
+        permute a fixed multiset.
 
-        Fixture ``[log(1.5), log(0.5)]``: the only true permutations are
-        [up, down] and [down, up], both with per-path max drawdown 0.5. If the GPU
-        samples WITH replacement it can draw [down, down] = [0.5, 0.5] ->
-        equity [C, 0.5C, 0.25C] -> max drawdown 0.75, which no permutation can
-        produce. Asserting 0.5 catches the bootstrap bug.
+        Fixture ``[log(1.5), log(0.5)]``: without replacement the only two
+        orderings both give per-path max drawdown 0.5 (see the CPU analytical
+        test's derivation). Only a WITH-replacement draw can reach [down, down]
+        -> equity [C, 0.5C, 0.25C] -> max drawdown 0.75. Asserting 0.75 catches a
+        regression back to permutation-only sampling.
         """
         from src.core.position_sizing import _convert_to_batch_structure, _gpu_matrix_optimized
 
@@ -260,16 +269,17 @@ class TestPositionSizingVectorization:
             gpu_memory_gb=8.0,
         )[0]
 
-        assert gpu.max_dd == pytest.approx(0.5, abs=1e-9)
-        assert gpu.car == pytest.approx(0.5, abs=1e-9)
+        assert gpu.max_dd == pytest.approx(0.75, abs=1e-9)
+        assert gpu.car == pytest.approx(0.75, abs=1e-9)
 
     @pytest.mark.skipif(not _gpu_available(), reason="GPU/cupy not available")
     def test_cpu_gpu_drawdown_parity(self):
         """CPU and GPU paths must agree on max_dd/car for a shared fixture.
 
-        With the initial-capital prepend and permutation (not bootstrap) on both
-        engines, the analytical two-trade fixture yields max drawdown 0.5 on every
-        permutation, so both engines must report exactly 0.5.
+        With the initial-capital prepend and with-replacement sampling (DG12/P6)
+        on both engines, the analytical two-trade fixture's p99/p95 quantiles both
+        land on the [down, down] outcome (0.75 — see the CPU analytical test's
+        derivation), so both engines must report exactly 0.75.
         """
         from src.core.position_sizing import (
             _convert_to_batch_structure,

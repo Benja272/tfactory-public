@@ -19,12 +19,21 @@ from scipy.stats import norm
 from sklearn.cluster import KMeans
 
 # Import result objects for type safety
+from .cache.algo_registry import register_algo_token
 from .result_types.position_sizing_results import (
     EmpiricalDistributionResult,
     OptimalFResult,
     ScenarioCombination,
     VinceDrawdownRiskResult,
 )
+
+# D3/EC4 (P6, 6.8): with-replacement sampling + p99 quantile + dual n_sims sizing
+# changed this algorithm's cached OUTPUT for the same inputs — bump its token.
+register_algo_token("position_sizing_sampling", "v2_with_replacement_p99")
+
+# R#4b: max_dd reports this quantile of the per-path max-drawdown distribution,
+# never the raw maximum (DG12).
+MAX_DD_QUANTILE_LEVEL = 0.99
 
 
 @dataclass
@@ -164,6 +173,33 @@ def vince_drawdown_risk(
         )
 
 
+def _target_n_sims(confidence: float, error: float) -> Tuple[int, int, str]:
+    """R#4c: size n_sims separately per target estimator.
+
+    ruin_risk is an unknown Bernoulli proportion that can fall anywhere in
+    [0,1], so its classical proportion-CI sample size uses the
+    variance-maximizing p=0.5 (worst case over the whole range). CAR is a
+    KNOWN order statistic (the ``confidence``-quantile of the per-path
+    max-drawdown distribution), so the same binomial-CI sample-size formula
+    evaluated at its actual target rank p=confidence gives the precision
+    needed to pin down that specific quantile, without paying for the
+    worst-case p=0.5 assumption. Since p*(1-p) is maximized at p=0.5,
+    n_sims_target_ruin_risk >= n_sims_target_car for any confidence != 0.5.
+
+    Returns:
+        (n_sims_target_ruin_risk, n_sims_target_car, rationale)
+    """
+    z = norm.ppf(1 - (1 - confidence) / 2)
+    n_sims_target_ruin_risk = int((z / error) ** 2 * 0.5 * (1 - 0.5))
+    n_sims_target_car = int((z / error) ** 2 * confidence * (1 - confidence))
+    rationale = (
+        "n_simulations = max(n_sims_target_ruin_risk, n_sims_target_car); "
+        "ruin_risk sized via the proportion formula at the conservative p=0.5; "
+        "CAR sized via the quantile-precision criterion at p=confidence."
+    )
+    return n_sims_target_ruin_risk, n_sims_target_car, rationale
+
+
 def _convert_to_batch_structure(trade_returns_list: List[np.ndarray]) -> BatchTradeReturns:
     """Convert variable-length arrays to GPU-optimized padded matrix."""
     n_strategies = len(trade_returns_list)
@@ -269,10 +305,9 @@ def _gpu_matrix_optimized(
         gpu_matrix = cp.asarray(batch_returns.returns_matrix)  # (n_strategies, max_trades)
         valid_counts = cp.asarray(batch_returns.valid_counts)
 
-        # Calculate number of simulations needed
-        z = norm.ppf(1 - (1 - confidence) / 2)
-        p = 0.5
-        n_permutations = int((z / error) ** 2 * p * (1 - p))
+        # R#4a/R#4c: size n_sims per target estimator (see _target_n_sims).
+        n_sims_target_ruin_risk, n_sims_target_car, n_sims_rationale = _target_n_sims(confidence, error)
+        n_permutations = max(n_sims_target_ruin_risk, n_sims_target_car)
 
         if random_state is not None:
             cp.random.seed(random_state)
@@ -281,12 +316,12 @@ def _gpu_matrix_optimized(
         max_trades = gpu_matrix.shape[1]
         valid_mask = cp.arange(max_trades)[None, :] < valid_counts[:, None]
 
-        # Generate ALL permutations for ALL strategies simultaneously.
-        # Permute WITHOUT replacement (argsort of uniform noise gives an independent
-        # random permutation per row) — using cp.random.choice would sample WITH
-        # replacement (bootstrap), letting a path repeat/drop trades and inflate the
-        # drawdown beyond anything a real reordering can produce.
-        perm_indices = cp.argsort(cp.random.random((n_permutations, max_trades)), axis=1)
+        # R#4a (DG12, Vince eq. 5.04/5.05): sample sequences WITH replacement —
+        # n^q sequences, Monte-Carlo sampled rather than enumerated. A repeated
+        # losing trade must be reachable within one path; a permutation of a
+        # fixed multiset (the prior argsort-based draw) can never repeat an
+        # outcome and always sums to the same terminal equity.
+        perm_indices = cp.random.randint(0, max_trades, size=(n_permutations, max_trades))
 
         # MASSIVE VECTORIZATION: All strategies × all permutations at once
         # Shape: (n_strategies, n_permutations, max_trades)
@@ -334,8 +369,9 @@ def _gpu_matrix_optimized(
         for i in range(len(batch_returns.strategy_ids)):
             strategy_drawdowns = max_drawdowns[i]
 
-            # GPU-accelerated statistics
-            max_dd = float(cp.max(strategy_drawdowns))
+            # GPU-accelerated statistics. R#4b: max_dd is the MAX_DD_QUANTILE_LEVEL
+            # quantile of the per-path distribution, never the raw maximum.
+            max_dd = float(cp.percentile(strategy_drawdowns, MAX_DD_QUANTILE_LEVEL * 100))
             car = float(cp.percentile(strategy_drawdowns, confidence * 100))
 
             # Convert valid count to int for indexing and slicing
@@ -369,6 +405,10 @@ def _gpu_matrix_optimized(
                     initial_capital=initial_capital,
                     ruin_threshold=ruin_threshold,
                     returns_mode=is_log_returns,
+                    max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
+                    n_sims_target_ruin_risk=n_sims_target_ruin_risk,
+                    n_sims_target_car=n_sims_target_car,
+                    n_sims_rationale=n_sims_rationale,
                 )
             )
 
@@ -404,15 +444,22 @@ def _vince_drawdown_risk_single(
     random_state: Optional[int],
 ) -> VinceDrawdownRiskResult:
     """Original single-array implementation for compatibility."""
-    # 1) Determine number of simulations
-    z = norm.ppf(1 - (1 - confidence) / 2)
-    p = 0.5
-    n_sims = int((z / error) ** 2 * p * (1 - p))
+    # 1) R#4c: size n_sims per target estimator (see _target_n_sims).
+    n_sims_target_ruin_risk, n_sims_target_car, n_sims_rationale = _target_n_sims(confidence, error)
+    n_sims = max(n_sims_target_ruin_risk, n_sims_target_car)
 
-    # Degenerate config (e.g. error >= 1.0) can round n_sims to 0; bail out with an
-    # empty result instead of reducing over an empty array later.
+    # Degenerate config (e.g. error >= 1.0) can round both targets to 0; bail out
+    # with an empty result instead of reducing over an empty array later.
     if n_sims == 0:
-        return _create_empty_result(confidence, initial_capital, ruin_threshold, is_log_returns)
+        return _create_empty_result(
+            confidence,
+            initial_capital,
+            ruin_threshold,
+            is_log_returns,
+            n_sims_target_ruin_risk=n_sims_target_ruin_risk,
+            n_sims_target_car=n_sims_target_car,
+            n_sims_rationale=n_sims_rationale,
+        )
 
     # 2) Generate equity curves and record minima
     if random_state is not None:
@@ -420,11 +467,13 @@ def _vince_drawdown_risk_single(
 
     # Per-path drawdown, fully vectorized over simulations: compute drawdown WITHIN
     # each path and never across path boundaries (a concatenated cummax would let one
-    # path's peak bleed into the next path, inflating max_dd and car). Permuting via
-    # argsort of uniform noise samples WITHOUT replacement (a true reordering of the
-    # trades), matching np.random.permutation while keeping the work in numpy.
+    # path's peak bleed into the next path, inflating max_dd and car). R#4a (DG12,
+    # Vince eq. 5.04/5.05): sample sequences WITH replacement (n^q sequences,
+    # Monte-Carlo sampled) — a fixed-multiset permutation can never repeat a losing
+    # outcome and, because log returns are additive, always sums to the same
+    # terminal equity regardless of order.
     n_trades = len(log_returns_array)
-    perm_indices = np.argsort(np.random.random((n_sims, n_trades)), axis=1)
+    perm_indices = np.random.randint(0, n_trades, size=(n_sims, n_trades))
     permuted = log_returns_array[perm_indices]  # (n_sims, n_trades)
     if is_log_returns:
         equity = initial_capital * np.cumprod(np.exp(permuted), axis=1)
@@ -441,8 +490,9 @@ def _vince_drawdown_risk_single(
     drawdowns_matrix = np.where(running_max > 0, (running_max - equity) / running_max, 0.0)
     path_max_dds = drawdowns_matrix.max(axis=1)  # (n_sims,)
 
-    # 3) Aggregate per-path drawdowns across paths (GPU semantics)
-    max_dd = float(path_max_dds.max())
+    # 3) Aggregate per-path drawdowns across paths (GPU semantics). R#4b:
+    # MAX_DD_QUANTILE_LEVEL quantile, never the raw (non-convergent) maximum.
+    max_dd = float(np.quantile(path_max_dds, MAX_DD_QUANTILE_LEVEL))
 
     # 4) CAR quantile over the per-path max drawdown distribution
     car = float(np.quantile(path_max_dds, confidence))
@@ -491,6 +541,10 @@ def _vince_drawdown_risk_single(
         tuw_p50=tuw_p50,
         tuw_p95=tuw_p95,
         tuw_max=tuw_max,
+        max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
+        n_sims_target_ruin_risk=n_sims_target_ruin_risk,
+        n_sims_target_car=n_sims_target_car,
+        n_sims_rationale=n_sims_rationale,
     )
 
 
@@ -516,7 +570,13 @@ def _compute_max_run_length(binary_matrix: np.ndarray) -> np.ndarray:
 
 
 def _create_empty_result(
-    confidence: float, initial_capital: float, ruin_threshold: float, is_log_returns: bool
+    confidence: float,
+    initial_capital: float,
+    ruin_threshold: float,
+    is_log_returns: bool,
+    n_sims_target_ruin_risk: Optional[int] = None,
+    n_sims_target_car: Optional[int] = None,
+    n_sims_rationale: Optional[str] = None,
 ) -> VinceDrawdownRiskResult:
     """Create empty result for failed calculations."""
     return VinceDrawdownRiskResult(
@@ -531,6 +591,10 @@ def _create_empty_result(
         initial_capital=initial_capital,
         ruin_threshold=ruin_threshold,
         returns_mode=is_log_returns,
+        max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
+        n_sims_target_ruin_risk=n_sims_target_ruin_risk,
+        n_sims_target_car=n_sims_target_car,
+        n_sims_rationale=n_sims_rationale,
     )
 
 

@@ -28,6 +28,7 @@ from ...result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
+from ...return_series import ReturnSeriesKind, ReturnSeriesProducer
 from ..base.config_classes import PositionSizingLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
@@ -178,8 +179,11 @@ class PositionSizingLayer(BaseValidationLayer):
                 oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
                 oos_log_returns = oos_ohlc.compute_log_returns()
                 context.backtester_oos.run_backtest(oos_signals, oos_log_returns)
-                oos_detailed = context.backtester_oos.extract_trades([0])[0]
-                oos_trade_returns = oos_detailed.trade_returns
+                # RS2/RS4 (P6, 6.7): obtain the PER_TRADE series from the single
+                # P2 producer instead of reading trade_returns off extract_trades()
+                # directly.
+                oos_series = ReturnSeriesProducer.from_backtest(context.backtester_oos, 0, ReturnSeriesKind.PER_TRADE)
+                oos_trade_returns = oos_series.values
 
             # Calculate unsized performance (f=1, 100% capital)
             if len(oos_trade_returns) > 0:

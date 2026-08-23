@@ -10,6 +10,8 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from ..return_series import ReturnSeriesKind
+
 
 @dataclass
 class VinceDrawdownRiskResult:
@@ -40,6 +42,26 @@ class VinceDrawdownRiskResult:
     tuw_max: Optional[float] = None
     """Maximum time under water observed across all simulated paths (in bars)."""
 
+    # RS3/RS4 (validation-transparency): the series this result was computed
+    # from, declared as a typed field rather than a tacit convention. Vince
+    # HPRs are ALWAYS per-trade returns.
+    series_kind: ReturnSeriesKind = ReturnSeriesKind.PER_TRADE
+
+    # R#4b: max_dd is a quantile of the per-path max-drawdown distribution
+    # (not the raw maximum) — this records which quantile, explicitly.
+    max_dd_quantile_level: float = 0.99
+
+    # R#4c/VT1: n_simulations is sized per target estimator; these record how.
+    n_sims_target_ruin_risk: Optional[int] = None
+    """Simulations required for ruin_risk via the proportion-CI formula at p=0.5
+    (the variance-maximizing case, since ruin_risk can fall anywhere in [0,1])."""
+    n_sims_target_car: Optional[int] = None
+    """Simulations required for CAR via the quantile-precision criterion at
+    p=confidence (CAR is a known order statistic, not an unknown proportion)."""
+    n_sims_rationale: Optional[str] = None
+    """Plain-language explanation of how n_simulations was derived from the two
+    per-target counts above."""
+
     def __post_init__(self):
         """Validate result fields after initialization."""
         # Validate ranges
@@ -51,6 +73,12 @@ class VinceDrawdownRiskResult:
             raise ValueError(f"CAR must be >= 0, got {self.car}")
         if not (0 < self.confidence_level < 1):
             raise ValueError(f"Confidence level must be (0,1), got {self.confidence_level}")
+        if not (0 < self.max_dd_quantile_level < 1):
+            raise ValueError(f"max_dd_quantile_level must be (0,1), got {self.max_dd_quantile_level}")
+        if self.n_sims_target_ruin_risk is not None and self.n_sims_target_ruin_risk < 0:
+            raise ValueError(f"n_sims_target_ruin_risk must be >= 0, got {self.n_sims_target_ruin_risk}")
+        if self.n_sims_target_car is not None and self.n_sims_target_car < 0:
+            raise ValueError(f"n_sims_target_car must be >= 0, got {self.n_sims_target_car}")
 
 
 @dataclass
