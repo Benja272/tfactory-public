@@ -1,18 +1,12 @@
 # Apply Progress — `statistical-calibration-audit`
 
 > Filesystem mirror of the project notes topic `sdd/statistical-calibration-audit/apply-progress`.
-<<<<<<< HEAD
-> This file covers the **P6 / F7 work unit only**. The project notes artifact is cumulative across all
-> phases (P2, P3, P8, P6-F7) and remains the authoritative merged record.
-=======
-> This file carries the **P6 / F7** work unit and the **P8 pre-merge fixes**. The project notes artifact is
+> This file carries the **P6 / F7** work unit with its two judgment-day fix rounds, and the **P8 pre-merge fixes** with their two judgment-day fix rounds. The project notes artifact is
 > cumulative across all phases (P2, P3, P8, P6-F7) and remains the authoritative merged record.
 >
 > Provenance note (2026-08-22): the P6/F7 section below was authored on `feat/p6-position-sizing`
 > (commit `2e3524b`) and is reproduced here **verbatim** so the P8 branch does not fork the record.
-> Only this blockquote — which claimed the file covered P6/F7 *only* — was corrected. On merge,
-> prefer this branch's copy: it is a strict superset.
->>>>>>> 18dd06c (fix(analysis): sojourn gate calibrated on its gating statistic; smoothed p_ii; absorbing-state clamp (P8 pre-merge))
+> Only this blockquote — which claimed the file covered P6/F7 *only* — was corrected. Merged on main 2026-08-23 (conflict markers from the P8 rebase resolved).
 
 ## Work unit: P6 follow-up F7 — tasks 6.6-F7, 6.6a, 6.6b
 
@@ -34,13 +28,10 @@
 
 ### What changed
 
-<<<<<<< HEAD
 > **Partially superseded.** The guard formula, the `n_sims_target_max_dd` sizing term, the
 > `_N 1000 -> 2000` change, and deviation #2 below were corrected on 2026-08-22 — see
 > **Judgment-day fix round 1** at the end of this file. Everything else in this section stands.
 
-=======
->>>>>>> 18dd06c (fix(analysis): sojourn gate calibrated on its gating statistic; smoothed p_ii; absorbing-state clamp (P8 pre-merge))
 **Rank vs value precision (6.6-F7).** The binomial sizing `n = (z/err)^2 * p(1-p)` controls the
 **rank** of the estimate — the realized `F(q̂)` lands within `± err` of the target `p`. It does not
 control precision in drawdown units, which costs `err / f(q_p)` and therefore scales with the tail
@@ -162,7 +153,6 @@ RED messages captured before implementation:
 
 ---
 
-<<<<<<< HEAD
 ## Judgment-day fix round 1 (P6-F7 delta, 2026-08-22)
 
 Surgical correction transaction applied to commit `2e3524b` after the two blind judges' synthesis,
@@ -410,7 +400,7 @@ Both are GREEN after the fix.
   WITHIN_CP_INTERVAL). It was restored to its committed content and is clean; this is a pre-existing
   baseline-determinism issue for P0, not a P6 change.
 - No commit made, per instructions.
-=======
+
 ## Work unit: P8 pre-merge fixes — wave-3 gate findings 1-3
 
 **Date**: 2026-08-22
@@ -580,7 +570,6 @@ than departing from it.
 - The natural cut point if a split is wanted is the calibration study (198 lines): findings 2 and 3
   plus the typed gate field stand alone at ~380 lines.
 - **Decision needed from the orchestrator**: accept `size:exception` for PR #8, or split.
->>>>>>> 18dd06c (fix(analysis): sojourn gate calibrated on its gating statistic; smoothed p_ii; absorbing-state clamp (P8 pre-merge))
 
 ## Work unit: Judgment-day fix round 1 — P8 gate fixes
 
