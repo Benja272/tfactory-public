@@ -618,7 +618,10 @@ class TestVectorizedOptimization:
             self.ohlc_data,
             metrics_to_calculate=[MetricType.ROMAD],
             use_permutations=True,
-            error=0.1,  # Larger error for faster testing
+            # Larger rank error for faster testing, but P6/F7 rejects
+            # error >= 1 - quantile_level = 0.05 at the default p=0.95: the rank
+            # band [0.85, 1.05] it used to request runs past 1.0 entirely.
+            error=0.02,
         )
 
         # Validate result structure with permutations
