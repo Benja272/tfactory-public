@@ -4,9 +4,13 @@ At small OOS window sizes (the project's real walk-forward windows run 60-150
 bars), a permutation null can be too *lumpy* — too few distinct achievable
 criterion values to resolve the requested alpha at all. This module counts
 distinct criterion values across B replicates and flags when the resolution is
-insufficient, which is exactly the trigger D4 uses to escalate monkey-test
-placement from rotation to block re-placement, and the gate P4b's pooled
-verdict degrades on (SC9, item 2 open sub-question).
+insufficient, which is the gate P4b's pooled verdict degrades on (SC9, item 2
+open sub-question).
+
+The monkey test (P5) MEASURES and RECORDS this number and nothing more: the
+escalation ladder that once used it to switch placement algorithms was deleted
+with the D4 revision of 2026-08-21, so granularity never changes a monkey-test
+verdict.
 """
 
 import numpy as np

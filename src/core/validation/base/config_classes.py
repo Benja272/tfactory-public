@@ -168,10 +168,10 @@ class MonkeyTestLayerConfig:
 
     The B5-era random-signal knobs (`sampling_method`, `advanced_sampling`,
     `match_activity`) are DELETED, not deprecated: the D4 placement null
-    re-places the strategy's own trade blocks, so there is no random-signal
+    re-places the strategy's own exposure segments, so there is no random-signal
     sampler left to configure and nothing to activity-match — n_trades, the
-    duration multiset, the long/short mix and time in market are preserved by
-    construction.
+    duration multiset, the long/short bar mix, time in market and the
+    transition-cost count are preserved by construction.
     """
 
     # Monkey test configuration
@@ -179,11 +179,12 @@ class MonkeyTestLayerConfig:
     metric: MetricType = MetricType.ROMAD
     alpha: float = 0.05
 
-    # Placement null (D4, revised 2026-08-21)
-    placement: PlacementAlgorithm = PlacementAlgorithm.BLOCK_REPLACEMENT
-    """Block re-placement is the primary null. Circular rotation is available as
-    an explicit opt-in variant only — its permutation space has just T members,
-    so its Phipson-Smyth gap is not negligible (T45 evidence)."""
+    # Placement null (D4, revised 2026-08-24)
+    placement: PlacementAlgorithm = PlacementAlgorithm.SEGMENT_REPLACEMENT
+    """Exposure-segment re-placement is the primary null. Circular rotation is
+    available as an explicit opt-in variant only — its permutation space has
+    just T members, so its Phipson-Smyth gap is not negligible (T45 evidence),
+    and it splits any segment that wraps the window boundary."""
 
     # OOS-only comparison (avoids in-sample contamination)
     use_oos_only: bool = True

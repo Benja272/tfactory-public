@@ -1,28 +1,63 @@
-"""Monkey Test Layer (Optional) — structure-preserving block re-placement null.
+"""Monkey Test Layer (Optional) — structure-preserving exposure-segment null.
 
 The monkey test asks "is there edge in general?". Answering that requires a
 null that keeps what the strategy actually DID and randomizes only WHEN it did
-it. D4 (revised 2026-08-21) therefore makes **block re-placement** the null:
-the empirical multiset of trade blocks `(direction, duration)` and of gap
-durations is kept intact, and only their order and placement are randomized.
-Every monkey replicate carries the observed run's n_trades, full duration
-multiset, long/short mix and time in market — exactly (DG11).
+it. D4 (revised 2026-08-24, superseding the 2026-08-21 *block* formulation)
+makes the **exposure segment** the exchangeable unit: a maximal run of NON-ZERO
+positions, carried VERBATIM including any direct reversal inside it. A segment
+`(+1, +1, -1)` is ONE unit holding two trades and one two-cost reversal
+junction; the null moves it, never takes it apart.
 
-Two properties of that choice matter statistically:
+H0, restated: **the timing of exposure has no selectivity, conditional on the
+full structure of the operative including reversals.**
 
-* The permutation space has `n_blocks! * (n_blocks+1)!` members, which is
-  astronomically large for any realistic run. The Phipson-Smyth (2010) gap
-  between the exact permutation p-value and the leading term `(b+1)/(m+1)` is
-  bounded by `1/(m_t+1)`, so it falls below one float64 ulp of the reported
-  p-value and NO correction term is reported (T45 evidence, DG1).
-* Circular rotation — the superseded default — exposes only `T` placements, so
-  its gap bound `0.5/T` is material (2e-3 at T=250) and a block that wraps the
-  series boundary is split in two. It ships as an explicit opt-in variant and
-  is never the default.
+Why the unit had to become the segment rather than the trade block:
+
+* Gaps BETWEEN segments are flat runs, so they are `>= 1` bar by definition.
+  Two segments can therefore never land adjacent, and the same-direction MERGE
+  that silently destroyed `n_trades` and the duration multiset under the block
+  formulation is impossible **by construction** — no rejection, no repair, no
+  loss of uniformity over the group action.
+* Every transition cost travels WITH its segment: 1 unit per entry, 2 per
+  internal reversal, 1 per exit. Total cost is `2 * n_trades` in the observed
+  column and in every replicate alike, so the columns are cost-exchangeable and
+  the permutation p-value is exact. Under the block formulation the in-market
+  cost depended on how many zero-length gaps happened to fall between
+  same-direction blocks, which made the test direction-mix dependent
+  (conservative for long-only, ANTI-conservative for reversal-heavy runs).
+
+Two window conventions keep every column comparable bar for bar:
+
+* Contract A (D1) executes a position decided at bar `t` from bar `t+1`, so the
+  engine DISCARDS the last decided bar. That bar is forced flat for every
+  column including the observed, so no replicate can smuggle exposure into a
+  bar the engine throws away.
+* One further trailing bar is RESERVED flat, so the held series always ends
+  flat and every trade pays its exit. Without it a layout that spends its whole
+  end budget on the leading side escapes one exit charge, which is exactly the
+  cost asymmetry above in a different disguise.
+
+The permutation space has `n_seg! * (n_seg-1)! * (end_budget + 1)` assignments
+— astronomically large from about 8 segments on (4.7e9 at 8 segments with a
+22-bar end budget, 4.4e17 at 12). The Phipson-Smyth (2010) gap between the
+exact permutation p-value and the leading term `(b+1)/(m+1)` is bounded by
+`1/(m_t+1)`, roughly 16 orders of magnitude below the resampling standard
+error `sqrt(p(1-p)/B)` that actually limits the reported p-value, so NO
+correction term is reported (T45 evidence, DG1).
+
+That group is smaller than the block formulation's `n! * (n+1)!` by about a
+factor `n_seg / (end_budget+1)`, so the stricter T45 phrasing — the gap below
+one float64 ulp of a p=0.01 verdict — now crosses over at 13 segments instead
+of 12. The verdict is unchanged (the correction is unreportable either way),
+but the numeric boundary moved and is asserted at its measured value. Circular
+rotation — the superseded default — exposes only `T` placements, so its gap
+bound `0.5/T` is material (2e-3 at T=250) and a segment that wraps the series
+boundary is split in two. It ships as an explicit opt-in variant, is never the
+default, and is NOT structure-preserving.
 
 There is no granularity-escalation ladder: granularity is MEASURED and RECORDED
 on the result (SC9) and never changes a verdict. `NOT_VALIDATABLE` survives
-only for degenerate inputs — fewer than `MIN_BLOCKS_FOR_PLACEMENT` blocks.
+only for degenerate inputs — fewer than `MIN_SEGMENTS_FOR_PLACEMENT` segments.
 
 Observed and null statistics are columns of ONE scored matrix: a single
 `Backtester.run_backtest()` call plus one `extract_trades()` call, with the same
@@ -30,11 +65,13 @@ costs, alignment and return-series definition for every column. That removes the
 pre-P5 second scoring path, whose inline `signal * log_return` bar loop scored
 monkeys without costs and at bar granularity while the observed run went through
 the engine at trade granularity (registry item 12, measured 2.89x scale
-mismatch).
+mismatch). The scoring runs on a PRIVATE `Backtester` cloned from the pipeline's
+cost configuration, so the shared backtester's matrix cache — which other layers
+and the report still read — is never replaced by the monkey run.
 """
 
 import math
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -53,32 +90,49 @@ from ..base.config_classes import MonkeyTestLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
 from ..results.monkey_test_results import (
-    BlockDecomposition,
+    ExposureSegment,
     MonkeyPlacementResults,
     PlacementAlgorithm,
-    PositionBlock,
     ScoredColumns,
     ScoringProvenance,
+    SegmentDecomposition,
 )
 
 # D3: P5's cache token. Any persistently-cached monkey statistic invalidates
 # when the placement null changes, because the token folds into config_hash.
-register_algo_token("monkey_placement", "block_replacement_v1")
+# Bumped from `block_replacement_v1` when the exchangeable unit became the
+# exposure segment (D4 revised 2026-08-24): the statistics are not comparable.
+register_algo_token("monkey_placement", "segment_replacement_v1")
 
-MIN_BLOCKS_FOR_PLACEMENT = 2
-"""Fewer than two trade blocks leaves nothing to re-place: the only honest
-verdict is NOT_VALIDATABLE, reported together with the measured block count.
+MIN_SEGMENTS_FOR_PLACEMENT = 2
+"""Fewer than two exposure segments leaves nothing to re-place: the only honest
+verdict is NOT_VALIDATABLE, reported together with the measured segment count.
 This is the ONLY surviving NOT_VALIDATABLE trigger (D4 revised 2026-08-21)."""
+
+RESERVED_TRAILING_FLAT_BARS = 2
+"""Decided bars at the end of the window that carry no layout, for every column.
+
+One is the bar Contract A discards outright (a position decided at the last bar
+never executes). The second is a RESERVED flat bar that guarantees the held
+series ends flat, so every trade pays its exit and the transition-cost count is
+identical across columns. Both are forced flat for the OBSERVED column too, so
+the columns stay comparable bar for bar."""
 
 SCORING_FUNCTION_NAME = "monkey_test_layer.score_position_matrix"
 """The single scoring path. Recorded as provenance on every result so a second
 path cannot be reintroduced without the DG11 assertions noticing."""
 
-_GRANULARITY_GENERATOR_ID = "monkey_block_replacement"
+_GRANULARITY_GENERATOR_ID = "monkey_segment_replacement"
 
 # Metrics where a LOWER value is better need the lower-tail alternative; using
 # GREATER for all of them would silently invert the test for drawdown.
 _LOWER_IS_BETTER_METRICS = frozenset({MetricType.MAX_DRAWDOWN})
+
+# RS4 assigns equity-curve / drawdown / time-under-water criteria the CALENDAR
+# series: a drawdown computed on in-market bars only would splice away the flat
+# stretches the drawdown actually ran through. Everything else here is a
+# resampling-family statistic and takes exposure time.
+_DRAWDOWN_FAMILY_METRICS = frozenset({MetricType.ROMAD, MetricType.ROMAD_CAR, MetricType.MAX_DRAWDOWN})
 
 
 def alternative_for_metric(metric: MetricType) -> Alternative:
@@ -86,96 +140,133 @@ def alternative_for_metric(metric: MetricType) -> Alternative:
     return Alternative.LESS if metric in _LOWER_IS_BETTER_METRICS else Alternative.GREATER
 
 
-def extract_position_blocks(positions: NDArray[np.float64]) -> BlockDecomposition:
-    """Decompose a REAL held-position series into trade blocks and gap durations.
+def series_kind_for_metric(metric: MetricType) -> ReturnSeriesKind:
+    """Return series RS4 assigns this criterion's family (W1).
+
+    Drawdown and equity-curve criteria consume ``ALL_BARS``; resampling-family
+    criteria consume ``IN_MARKET_BARS``. The choice is a pure function of the
+    metric, so the observed column and every replicate are scored on the same
+    series by construction.
+    """
+    return ReturnSeriesKind.ALL_BARS if metric in _DRAWDOWN_FAMILY_METRICS else ReturnSeriesKind.IN_MARKET_BARS
+
+
+def extract_exposure_segments(layout: NDArray[np.float64]) -> SegmentDecomposition:
+    """Decompose a layout window into exposure segments and gaps.
 
     Args:
-        positions: Held positions per bar, values in {-1, 0, 1}.
+        layout: held positions over the LAYOUT window, values in {-1, 0, 1}.
 
     Returns:
-        A ``BlockDecomposition`` whose blocks and gaps reconstruct the series
-        exactly. Leading and trailing flat segments are included as gaps (both
-        possibly 0), which is what makes total length invariant under a
-        re-placement.
+        A ``SegmentDecomposition`` whose segments, interior gaps and pooled end
+        budget reconstruct the window exactly. Each segment carries its internal
+        position sequence verbatim, so a direct reversal stays inside the unit
+        that is re-placed rather than becoming a zero-length gap between two
+        units.
 
     Raises:
         ValueError: if any bar carries a position outside {-1, 0, 1}.
     """
-    values = np.asarray(positions, dtype=float)
+    values = np.asarray(layout, dtype=float)
     if values.ndim != 1:
-        raise ValueError(f"positions must be 1-D, got shape {values.shape}")
-    signs = np.sign(values).astype(int)
+        raise ValueError(f"layout must be 1-D, got shape {values.shape}")
     if not np.all(np.isin(values, (-1.0, 0.0, 1.0))):
         offending = np.unique(values[~np.isin(values, (-1.0, 0.0, 1.0))])
-        raise ValueError(f"positions must hold only -1, 0 or 1; found {offending}")
+        raise ValueError(f"layout must hold only -1, 0 or 1; found {offending}")
 
-    total_bars = int(values.size)
-    blocks: list[PositionBlock] = []
-    gap_durations: list[int] = []
+    signs = np.sign(values).astype(int)
+    layout_bars = int(signs.size)
+    segments: List[ExposureSegment] = []
+    interior_gaps: List[int] = []
 
     index = 0
-    gap_run = 0
-    while index < total_bars:
+    leading_flat = 0
+    pending_gap = 0
+    while index < layout_bars:
         if signs[index] == 0:
-            gap_run += 1
+            if segments:
+                pending_gap += 1
+            else:
+                leading_flat += 1
             index += 1
             continue
-        direction = int(signs[index])
+        if segments:
+            interior_gaps.append(pending_gap)
+            pending_gap = 0
         start = index
-        while index < total_bars and signs[index] == direction:
+        while index < layout_bars and signs[index] != 0:
             index += 1
-        blocks.append(PositionBlock(direction=direction, start=start, duration=index - start))
-        gap_durations.append(gap_run)
-        gap_run = 0
-    gap_durations.append(gap_run)
+        segments.append(ExposureSegment(values=tuple(int(sign) for sign in signs[start:index])))
+    trailing_flat = pending_gap
 
-    return BlockDecomposition(blocks=tuple(blocks), gap_durations=tuple(gap_durations), total_bars=total_bars)
+    return SegmentDecomposition(
+        segments=tuple(segments),
+        interior_gaps=tuple(interior_gaps),
+        end_budget=leading_flat + trailing_flat,
+        layout_bars=layout_bars,
+    )
 
 
-def place_blocks(
-    block_profile: Tuple[Tuple[int, int], ...],
-    gap_durations: Tuple[int, ...],
-    total_bars: int,
+def place_segments(
+    segments: Tuple[ExposureSegment, ...],
+    interior_gaps: Tuple[int, ...],
+    leading_flat: int,
+    layout_bars: int,
 ) -> NDArray[np.float64]:
-    """Lay an ordered block profile and gap sequence out into a position series.
+    """Lay an ordered segment sequence and gap sequence out into a layout window.
 
     Args:
-        block_profile: ordered ``(direction, duration)`` pairs.
-        gap_durations: ordered gap lengths, one more than the number of blocks.
-        total_bars: expected length of the produced series.
+        segments: ordered exposure segments, each laid out verbatim.
+        interior_gaps: ordered gap lengths, one FEWER than the segments.
+        leading_flat: flat bars before the first segment; the rest of the end
+            budget becomes the trailing flat run.
+        layout_bars: expected length of the produced window.
 
     Returns:
-        A position array of length ``total_bars``: gap, block, gap, block, ...,
-        gap. Because the block and gap multisets are unchanged, so are
-        n_trades, the duration multiset, the long/short mix and time in market.
+        A position array of length ``layout_bars``: leading flat, segment, gap,
+        segment, ..., segment, trailing flat. Because the segment and gap
+        multisets are unchanged and every interior gap is at least 1, so are
+        n_trades, the trade-duration multiset, the long/short bar mix, time in
+        market and the transition-cost count.
     """
-    if len(gap_durations) != len(block_profile) + 1:
-        raise ValueError(f"expected {len(block_profile) + 1} gaps for {len(block_profile)} blocks")
+    if len(interior_gaps) != max(len(segments) - 1, 0):
+        raise ValueError(f"expected {max(len(segments) - 1, 0)} interior gaps for {len(segments)} segments")
+    if leading_flat < 0:
+        raise ValueError(f"leading_flat must be non-negative, got {leading_flat}")
 
-    positions = np.zeros(total_bars, dtype=float)
-    cursor = gap_durations[0]
-    for (direction, duration), gap in zip(block_profile, gap_durations[1:]):
-        positions[cursor : cursor + duration] = float(direction)
-        cursor += duration + gap
-    if cursor != total_bars:
-        raise ValueError(f"layout consumed {cursor} bars but the window has {total_bars}")
+    positions = np.zeros(layout_bars, dtype=float)
+    cursor = leading_flat
+    for position, segment in enumerate(segments):
+        end = cursor + segment.duration
+        if end > layout_bars:
+            raise ValueError(f"layout overflowed: segment {position} would end at bar {end} of {layout_bars}")
+        positions[cursor:end] = np.asarray(segment.values, dtype=float)
+        cursor = end
+        if position < len(interior_gaps):
+            cursor += interior_gaps[position]
     return positions
 
 
-def placement_null_cardinality(decomposition: BlockDecomposition, algorithm: PlacementAlgorithm) -> float:
-    """Number of distinct placements the null can reach (`m_t`).
+def placement_null_cardinality(decomposition: SegmentDecomposition, algorithm: PlacementAlgorithm) -> float:
+    """Number of ASSIGNMENTS the null can draw (`m_t`).
 
-    Block re-placement permutes the block order and, independently, the gap
-    order: `n_blocks! * (n_blocks+1)!`. Circular rotation reaches exactly `T`.
-    The value is what makes the Phipson-Smyth gap bound `1/(m_t+1)` auditable
-    instead of merely asserted (T45 evidence).
+    Segment re-placement draws a segment order, an independent interior-gap
+    order and an end split: `n_seg! * (n_seg-1)! * (end_budget + 1)`. Distinct
+    LAYOUTS can be fewer when the segment or gap multisets repeat, so this
+    counts assignments and bounds distinct layouts from above — which is the
+    direction the Phipson-Smyth argument needs, since a smaller group would
+    only widen the `1/(m_t+1)` gap, and the count stays astronomical from about
+    8 segments on either way. Circular rotation reaches exactly `T`.
+
+    The value is what makes the gap bound auditable instead of merely asserted
+    (T45 evidence).
     """
     if algorithm is PlacementAlgorithm.CIRCULAR_ROTATION:
-        return float(decomposition.total_bars)
-    if algorithm is PlacementAlgorithm.BLOCK_REPLACEMENT:
-        n = decomposition.n_blocks
+        return float(decomposition.layout_bars)
+    if algorithm is PlacementAlgorithm.SEGMENT_REPLACEMENT:
+        n = decomposition.n_segments
         # Computed in log space first: 170! already overflows float64.
-        log_cardinality = math.lgamma(n + 1) + math.lgamma(n + 2)
+        log_cardinality = math.lgamma(n + 1) + math.lgamma(max(n - 1, 0) + 1) + math.log(decomposition.end_budget + 1)
         if log_cardinality > math.log(np.finfo(np.float64).max):
             return float("inf")
         return math.exp(log_cardinality)
@@ -183,50 +274,106 @@ def placement_null_cardinality(decomposition: BlockDecomposition, algorithm: Pla
 
 
 def generate_placement_null(
-    observed_positions: NDArray[np.float64],
-    decomposition: BlockDecomposition,
+    observed_layout: NDArray[np.float64],
+    decomposition: SegmentDecomposition,
     n_monkeys: int,
     rng: np.random.Generator,
-    algorithm: PlacementAlgorithm = PlacementAlgorithm.BLOCK_REPLACEMENT,
+    algorithm: PlacementAlgorithm = PlacementAlgorithm.SEGMENT_REPLACEMENT,
 ) -> NDArray[np.float64]:
-    """Build ``n_monkeys`` null position series as COLUMNS of one matrix.
+    """Build ``n_monkeys`` null layout windows as COLUMNS of one matrix.
+
+    Every SEGMENT_REPLACEMENT column is validated by RE-EXTRACTING it and
+    comparing its ``LayoutInvariants`` against the observed decomposition's.
+    The construction already makes a mismatch impossible, so the guard is a
+    standing proof rather than a repair step — it raises on any divergence and
+    never patches a column (a silently repaired replicate would break the
+    uniformity the exactness argument rests on).
 
     Args:
-        observed_positions: the real held-position series.
-        decomposition: its block/gap decomposition.
+        observed_layout: the real held-position series over the layout window.
+        decomposition: its segment/gap decomposition.
         n_monkeys: number of replicates (B).
         rng: seeded generator — the whole null is reproducible from it.
-        algorithm: BLOCK_REPLACEMENT (default) or the optional
-            CIRCULAR_ROTATION variant.
+        algorithm: SEGMENT_REPLACEMENT (default) or the optional
+            CIRCULAR_ROTATION variant, which is NOT structure-preserving and
+            is therefore excluded from the round-trip guard.
 
     Returns:
-        Array of shape ``(total_bars, n_monkeys)``.
+        Array of shape ``(layout_bars, n_monkeys)``.
+
+    Raises:
+        ValueError: if ``n_monkeys`` is not positive, or if a generated column
+            fails the round-trip guard.
     """
     if n_monkeys < 1:
         raise ValueError(f"n_monkeys must be positive, got {n_monkeys}")
 
-    total_bars = decomposition.total_bars
-    monkeys = np.zeros((total_bars, n_monkeys), dtype=float)
+    layout_bars = decomposition.layout_bars
+    monkeys = np.zeros((layout_bars, n_monkeys), dtype=float)
 
     if algorithm is PlacementAlgorithm.CIRCULAR_ROTATION:
-        # The full rotation group, drawn with replacement: m_t + 1 = T.
-        offsets = rng.integers(0, total_bars, size=n_monkeys)
+        # The full rotation group, drawn with replacement: it has exactly T
+        # members, so m_t = T (T45). Rotation splits a segment that wraps the
+        # boundary, so no round-trip guard applies to it.
+        offsets = rng.integers(0, layout_bars, size=n_monkeys)
         for column, offset in enumerate(offsets):
-            monkeys[:, column] = np.roll(observed_positions, int(offset))
+            monkeys[:, column] = np.roll(observed_layout, int(offset))
         return monkeys
 
-    if algorithm is not PlacementAlgorithm.BLOCK_REPLACEMENT:
+    if algorithm is not PlacementAlgorithm.SEGMENT_REPLACEMENT:
         raise ValueError(f"Unknown placement algorithm: {algorithm}")
 
-    profile = tuple((block.direction, block.duration) for block in decomposition.blocks)
-    gaps = np.asarray(decomposition.gap_durations, dtype=int)
+    expected = decomposition.invariants
+    segments = decomposition.segments
+    gaps = np.asarray(decomposition.interior_gaps, dtype=int)
     for column in range(n_monkeys):
-        block_order = rng.permutation(len(profile))
+        segment_order = rng.permutation(len(segments))
         gap_order = rng.permutation(len(gaps))
-        permuted_profile = tuple(profile[i] for i in block_order)
-        permuted_gaps = tuple(int(gaps[i]) for i in gap_order)
-        monkeys[:, column] = place_blocks(permuted_profile, permuted_gaps, total_bars)
+        # The pooled end budget is split uniformly at random over its
+        # `end_budget + 1` splits; either end may receive 0 bars.
+        leading_flat = int(rng.integers(0, decomposition.end_budget + 1))
+        layout = place_segments(
+            segments=tuple(segments[i] for i in segment_order),
+            interior_gaps=tuple(int(gaps[i]) for i in gap_order),
+            leading_flat=leading_flat,
+            layout_bars=layout_bars,
+        )
+        actual = extract_exposure_segments(layout).invariants
+        if actual != expected:
+            raise ValueError(
+                f"placement round-trip guard failed on replicate {column}: the laid-out column re-extracts to "
+                f"{actual}, which is not exchangeable with the observed layout {expected}"
+            )
+        monkeys[:, column] = layout
     return monkeys
+
+
+def build_position_matrix(
+    observed_layout: NDArray[np.float64],
+    monkeys: NDArray[np.float64],
+    total_bars: int,
+) -> NDArray[np.float64]:
+    """Assemble the decided-position matrix scored in one backtest call.
+
+    Column 0 is the observed layout, columns 1.. are the replicates, and the
+    final ``RESERVED_TRAILING_FLAT_BARS`` decided bars are flat for EVERY
+    column: one because Contract A discards it, one so the held series ends
+    flat and every trade pays its exit (F3). Forcing them identically is what
+    makes time in market and the transition-cost count identical across columns
+    by construction rather than by fixture design.
+    """
+    layout_bars = observed_layout.size
+    if monkeys.shape[0] != layout_bars:
+        raise ValueError(f"monkeys cover {monkeys.shape[0]} bars but the observed layout covers {layout_bars}")
+    if total_bars != layout_bars + RESERVED_TRAILING_FLAT_BARS:
+        raise ValueError(
+            f"total_bars must be layout_bars + {RESERVED_TRAILING_FLAT_BARS} = "
+            f"{layout_bars + RESERVED_TRAILING_FLAT_BARS}, got {total_bars}"
+        )
+    positions = np.zeros((total_bars, monkeys.shape[1] + 1), dtype=float)
+    positions[:layout_bars, 0] = observed_layout
+    positions[:layout_bars, 1:] = monkeys
+    return positions
 
 
 def score_position_matrix(
@@ -235,7 +382,7 @@ def score_position_matrix(
     index: pd.Index,
     log_returns: pd.Series,
     metric: MetricType,
-    series_kind: ReturnSeriesKind = ReturnSeriesKind.IN_MARKET_BARS,
+    series_kind: ReturnSeriesKind,
 ) -> ScoredColumns:
     """Score every column of a positions matrix through ONE backtest call.
 
@@ -244,21 +391,23 @@ def score_position_matrix(
     function, with the same costs, the same Contract A alignment and the same
     declared return series, by construction rather than by convention.
 
-    ``IN_MARKET_BARS`` is the declared series: RS4 assigns resampling
-    procedures the exposure-time series, and because block re-placement keeps
-    the transition count identical across every column, the cost bars that
-    series excludes are identical in number for the observed run and every
-    monkey — the comparison stays like for like.
+    The criterion is computed with ``use_permutations=False`` so it is a
+    deterministic function of the column's returns. The default ROMAD path
+    otherwise runs an unseeded Monte Carlo drawdown estimate per column, which
+    made the p-value irreproducible from the layer's seed and cost roughly a
+    thousand simulations per replicate.
 
     Args:
-        backtester: the pipeline backtester whose cost configuration defines
-            the scoring. Its matrix cache is replaced by this call.
-        positions: held positions, shape ``(n_bars, n_columns)``, column 0 the
-            observed run.
+        backtester: the backtester whose cost configuration defines the
+            scoring. Its matrix cache is replaced by this call, so callers pass
+            a PRIVATE instance rather than a shared pipeline backtester.
+        positions: decided positions, shape ``(n_bars, n_columns)``, column 0
+            the observed run.
         index: bar index the positions are aligned to.
         log_returns: the asset's log return series.
         metric: criterion metric.
-        series_kind: return series each column's criterion is computed on.
+        series_kind: return series each column's criterion is computed on, as
+            assigned by ``series_kind_for_metric`` — the same for every column.
 
     Returns:
         ``ScoredColumns`` with one criterion value and one trade count per
@@ -283,7 +432,9 @@ def score_position_matrix(
     for column in range(n_columns):
         series = ReturnSeriesProducer.from_backtest(backtester, column, series_kind)
         criterion_values[column] = (
-            calculate_performance_metrics(series.values, metric, "log") if series.values.size else np.nan
+            calculate_performance_metrics(series.values, metric, "log", use_permutations=False)
+            if series.values.size
+            else np.nan
         )
         trade_counts[column] = detailed_by_column[column].num_trades
 
@@ -296,7 +447,7 @@ def score_position_matrix(
 
 
 def build_compound_null_declaration(
-    decomposition: BlockDecomposition,
+    decomposition: SegmentDecomposition,
     algorithm: PlacementAlgorithm,
     n_monkeys: int,
 ) -> str:
@@ -305,19 +456,23 @@ def build_compound_null_declaration(
     A rejection means "there is edge" OR "the bars are not exchangeable within
     the window" — the report must state both branches, never just the first.
     """
-    n_long, n_short = decomposition.long_short_mix
+    n_long_bars, n_short_bars = decomposition.long_short_mix
     return (
-        f"Compound null: a significant monkey-test result means EITHER the strategy has genuine edge "
-        f"OR the bar returns are not exchangeable within this window (trend, volatility clustering or "
-        f"serial dependence). The null re-places the strategy's own {decomposition.n_blocks} trade blocks "
-        f"({n_long} long, {n_short} short) and their {len(decomposition.gap_durations)} gap segments using "
-        f"{algorithm.value} over {n_monkeys} replicates, holding n_trades, the full trade-duration multiset "
-        f"and time in market ({decomposition.time_in_market:.1%}) fixed, and randomizing only the ORDER and "
-        f"PLACEMENT of those blocks. It therefore does NOT certify entry/exit timing skill."
+        f"Compound null: the timing of exposure has no selectivity, conditional on the full structure of the "
+        f"operative including reversals. A significant monkey-test result therefore means EITHER the strategy "
+        f"has genuine edge OR the bar returns are not exchangeable within this window (trend, volatility "
+        f"clustering or serial dependence). The null re-places the strategy's own {decomposition.n_segments} "
+        f"exposure segments — carrying {decomposition.n_trades} trades and {decomposition.n_reversals} direct "
+        f"reversals verbatim, {n_long_bars} long and {n_short_bars} short bars — together with their "
+        f"{len(decomposition.interior_gaps)} interior gaps and a {decomposition.end_budget}-bar end budget, using "
+        f"{algorithm.value} over {n_monkeys} replicates. n_trades, the full trade-duration multiset, time in "
+        f"market ({decomposition.time_in_market:.1%}) and the transition-cost count "
+        f"({decomposition.transition_cost_units} units) are held fixed; only the ORDER and PLACEMENT of the "
+        f"segments vary. It therefore does NOT certify entry/exit timing skill."
     )
 
 
-def _duration_summary(decomposition: BlockDecomposition) -> Tuple[int, int, int]:
+def _duration_summary(decomposition: SegmentDecomposition) -> Tuple[int, int, int]:
     """``(min, median, max)`` trade duration; all zeros when there are no trades."""
     durations = decomposition.duration_multiset
     if not durations:
@@ -336,12 +491,12 @@ def _empty_distribution() -> RandomDistributionStats:
 
 
 class MonkeyTestLayer(BaseValidationLayer):
-    """Optional Monkey Test Layer — structure-preserving placement null (D4).
+    """Optional Monkey Test Layer — exposure-segment placement null (D4).
 
     Evaluates the real strategy and its null replicates over the same window
     (OOS only by default) and through the same single scoring call, so the
-    comparison is between one strategy and re-placements of its own trades
-    rather than between two differently-measured quantities.
+    comparison is between one strategy and re-placements of its own exposure
+    segments rather than between two differently-measured quantities.
     """
 
     def __init__(self):
@@ -350,7 +505,7 @@ class MonkeyTestLayer(BaseValidationLayer):
     def _execute_layer(
         self, context: LayerExecutionContext, config: Optional[MonkeyTestLayerConfig] = None, **layer_params
     ) -> MonkeyPlacementResults:
-        """Run the block-re-placement monkey test.
+        """Run the exposure-segment re-placement monkey test.
 
         Args:
             context: Shared execution context.
@@ -359,8 +514,14 @@ class MonkeyTestLayer(BaseValidationLayer):
 
         Returns:
             ``MonkeyPlacementResults`` carrying the verdict and the typed P5
-            evidence (placement algorithm, block structure, measured
+            evidence (placement algorithm, segment structure, measured
             granularity, compound-null declaration, scoring provenance).
+
+        Raises:
+            ValueError: if the window is too short to hold a layout, or if the
+                OBSERVED criterion is not finite — a non-finite observed
+                statistic cannot be ranked against the null, and reporting it
+                as a verdict would fabricate one.
         """
         if config is None:
             config = MonkeyTestLayerConfig()
@@ -368,39 +529,60 @@ class MonkeyTestLayer(BaseValidationLayer):
             if hasattr(config, key):
                 setattr(config, key, value)
 
-        print("Running monkey test with a structure-preserving block re-placement null...")
+        print("Running monkey test with a structure-preserving exposure-segment re-placement null...")
 
         best_params = self._resolve_best_params(context)
         eval_data = context.get_oos_data() if config.use_oos_only else context.data
-        backtester = self._resolve_backtester(context, config)
+        backtester = self._private_backtester(context, config)
 
         log_returns = eval_data.compute_log_returns()
         strategy = context.strategy_class(best_params)
         resolved = strategy.resolve_positions(eval_data.data, strategy.ALLOW_LONG, strategy.ALLOW_SHORT)
-        observed_positions = resolved.reindex(log_returns.index).to_numpy(dtype=float)
-        decomposition = extract_position_blocks(observed_positions)
+        decided_positions = resolved.reindex(log_returns.index).to_numpy(dtype=float)
 
-        if decomposition.n_blocks < MIN_BLOCKS_FOR_PLACEMENT:
+        total_bars = int(decided_positions.size)
+        layout_bars = total_bars - RESERVED_TRAILING_FLAT_BARS
+        if layout_bars < 1:
+            raise ValueError(
+                f"the monkey test needs more than {RESERVED_TRAILING_FLAT_BARS} bars to lay out a null; "
+                f"the {'OOS' if config.use_oos_only else 'full'} window has {total_bars}"
+            )
+        # F3: the trailing decided bars are forced flat for EVERY column, the
+        # observed one included, so no column can hold exposure the engine
+        # discards and no column escapes an exit charge.
+        observed_layout = decided_positions[:layout_bars]
+        decomposition = extract_exposure_segments(observed_layout)
+
+        if decomposition.n_segments < MIN_SEGMENTS_FOR_PLACEMENT:
             return self._not_validatable_result(decomposition, config)
 
         rng = np.random.default_rng(context.random_state)
         monkeys = generate_placement_null(
-            observed_positions=observed_positions,
+            observed_layout=observed_layout,
             decomposition=decomposition,
             n_monkeys=config.n_monkey_strategies,
             rng=rng,
             algorithm=config.placement,
         )
+        series_kind = series_kind_for_metric(config.metric)
         scored = score_position_matrix(
             backtester=backtester,
-            positions=np.column_stack([observed_positions, monkeys]),
+            positions=build_position_matrix(observed_layout, monkeys, total_bars),
             index=log_returns.index,
             log_returns=log_returns,
             metric=config.metric,
-            series_kind=ReturnSeriesKind.IN_MARKET_BARS,
+            series_kind=series_kind,
         )
 
         observed_statistic = float(scored.criterion_values[0])
+        if not np.isfinite(observed_statistic):
+            # W2: a NaN/Inf observed statistic compares FALSE against every null
+            # draw, which would hand back p = 1/(B+1) — the strongest possible
+            # rejection — from an absent statistic. Fail loudly instead.
+            raise ValueError(
+                f"the observed {config.metric.value} criterion on the {series_kind.value} series is "
+                f"{observed_statistic}, which cannot be ranked against the null; refusing to report a verdict"
+            )
         null_statistics = scored.criterion_values[1:]
         resampling_result = resampling_p_value(
             observed_statistic,
@@ -412,7 +594,7 @@ class MonkeyTestLayer(BaseValidationLayer):
         valid_null = null_statistics[np.isfinite(null_statistics)]
         granularity = measure_granularity(
             criterion_values=null_statistics,
-            window_bars=decomposition.total_bars,
+            window_bars=layout_bars,
             b=config.n_monkey_strategies,
             alpha=config.alpha,
             generator_id=_GRANULARITY_GENERATOR_ID,
@@ -430,12 +612,19 @@ class MonkeyTestLayer(BaseValidationLayer):
             recommendation="PASS" if is_significant else "FAIL",
             oos_only=config.use_oos_only,
             series_kind=scored.series_kind,
-            series_label=f"in-market {config.metric.value}",
+            series_label=f"{scored.series_kind.value} {config.metric.value}",
             placement_algorithm=config.placement,
-            n_blocks=decomposition.n_blocks,
+            n_segments=decomposition.n_segments,
+            n_trades=decomposition.n_trades,
+            n_reversals=decomposition.n_reversals,
             duration_multiset=decomposition.duration_multiset,
+            segment_multiset=decomposition.segment_multiset,
+            interior_gap_multiset=tuple(sorted(decomposition.interior_gaps)),
+            end_budget=decomposition.end_budget,
             long_short_mix=decomposition.long_short_mix,
             time_in_market=decomposition.time_in_market,
+            transition_cost_units=decomposition.transition_cost_units,
+            layout_bars=decomposition.layout_bars,
             placement_cardinality=placement_null_cardinality(decomposition, config.placement),
             null_statistics=tuple(float(value) for value in null_statistics),
             granularity=granularity,
@@ -451,11 +640,14 @@ class MonkeyTestLayer(BaseValidationLayer):
             p_min=resampling_result.p_min,
             n_valid=resampling_result.n_valid,
             n_attempted=resampling_result.n_attempted,
-            block_durations_summary=_duration_summary(decomposition),
+            trade_durations_summary=_duration_summary(decomposition),
         )
 
         print(f"   Monkey test complete: {result.recommendation}")
-        print(f"   Blocks re-placed: {result.n_blocks}  |  time in market: {result.time_in_market:.1%}")
+        print(
+            f"   Segments re-placed: {result.n_segments} ({result.n_trades} trades, "
+            f"{result.n_reversals} reversals)  |  time in market: {result.time_in_market:.1%}"
+        )
         print(f"   P-value: {result.p_value:.4f} (p_min={result.p_min:.4f}, n_valid={result.n_valid})")
         print(f"   Null granularity: {granularity.distinct_count} distinct values (recorded, not a gate)")
 
@@ -470,23 +662,32 @@ class MonkeyTestLayer(BaseValidationLayer):
         return context.optimizer.optimize(context.get_insample_data()).best_params
 
     @staticmethod
-    def _resolve_backtester(context: LayerExecutionContext, config: MonkeyTestLayerConfig) -> Backtester:
-        """The pipeline backtester whose costs define the scoring.
+    def _private_backtester(context: LayerExecutionContext, config: MonkeyTestLayerConfig) -> Backtester:
+        """A PRIVATE backtester carrying the pipeline's exact cost configuration.
 
-        Scoring reuses the pipeline's own backtester so the monkey statistics
-        carry the same costs as every other layer's. Its matrix cache is
-        replaced by the monkey run — safe because this layer is optional and
-        runs last.
+        Scoring must charge the same costs as every other layer, so the cost
+        fields are cloned from the pipeline's own backtester. It must NOT be
+        the same object: ``score_position_matrix`` replaces the instance's
+        matrix cache with a (B+1)-column run, and other layers and the report
+        still read the single-strategy cache the pipeline left there (W4).
         """
         preferred = context.backtester_oos if config.use_oos_only else context.backtester_insample
         fallback = context.backtester_insample if config.use_oos_only else context.backtester_oos
-        backtester = preferred if preferred is not None else fallback
-        if backtester is None:
+        source = preferred if preferred is not None else fallback
+        if source is None:
             raise ValueError(
                 "MonkeyTestLayer needs a Backtester on the execution context "
                 "(backtester_oos or backtester_insample); both are None"
             )
-        return backtester
+        return Backtester(
+            initial_capital=source.initial_capital,
+            estimated_trade_size_pct=source.estimated_trade_size_pct,
+            slippage=source.slippage,
+            commission=source.commission,
+            commission_type=source.commission_type,
+            fixed_cost_per_trade=source.fixed_cost_per_trade,
+            dynamic_stepping=source.dynamic_stepping,
+        )
 
     @staticmethod
     def _distribution_stats(valid_null: NDArray[np.float64]) -> RandomDistributionStats:
@@ -503,13 +704,14 @@ class MonkeyTestLayer(BaseValidationLayer):
         )
 
     def _not_validatable_result(
-        self, decomposition: BlockDecomposition, config: MonkeyTestLayerConfig
+        self, decomposition: SegmentDecomposition, config: MonkeyTestLayerConfig
     ) -> MonkeyPlacementResults:
-        """Degenerate input: fewer than two blocks leaves nothing to re-place."""
+        """Degenerate input: fewer than two segments leaves nothing to re-place."""
         print(
-            f"   Monkey test NOT_VALIDATABLE: the observed run has {decomposition.n_blocks} trade block(s), "
-            f"fewer than the {MIN_BLOCKS_FOR_PLACEMENT} needed to re-place anything."
+            f"   Monkey test NOT_VALIDATABLE: the observed run has {decomposition.n_segments} exposure segment(s), "
+            f"fewer than the {MIN_SEGMENTS_FOR_PLACEMENT} needed to re-place anything."
         )
+        series_kind = series_kind_for_metric(config.metric)
         return MonkeyPlacementResults(
             original_performance=float("nan"),
             percentile_rank=float("nan"),
@@ -519,23 +721,30 @@ class MonkeyTestLayer(BaseValidationLayer):
             n_random_strategies=0,
             recommendation="NOT_VALIDATABLE",
             oos_only=config.use_oos_only,
-            series_kind=ReturnSeriesKind.IN_MARKET_BARS,
-            series_label=f"in-market {config.metric.value}",
+            series_kind=series_kind,
+            series_label=f"{series_kind.value} {config.metric.value}",
             placement_algorithm=config.placement,
-            n_blocks=decomposition.n_blocks,
+            n_segments=decomposition.n_segments,
+            n_trades=decomposition.n_trades,
+            n_reversals=decomposition.n_reversals,
             duration_multiset=decomposition.duration_multiset,
+            segment_multiset=decomposition.segment_multiset,
+            interior_gap_multiset=tuple(sorted(decomposition.interior_gaps)),
+            end_budget=decomposition.end_budget,
             long_short_mix=decomposition.long_short_mix,
             time_in_market=decomposition.time_in_market,
+            transition_cost_units=decomposition.transition_cost_units,
+            layout_bars=decomposition.layout_bars,
             placement_cardinality=placement_null_cardinality(decomposition, config.placement),
             compound_null_declaration=(
-                f"NOT VALIDATABLE: the observed run has {decomposition.n_blocks} trade block(s), fewer than the "
-                f"{MIN_BLOCKS_FOR_PLACEMENT} required to build a placement null. No p-value is reported; the "
+                f"NOT VALIDATABLE: the observed run has {decomposition.n_segments} exposure segment(s), fewer than "
+                f"the {MIN_SEGMENTS_FOR_PLACEMENT} required to build a placement null. No p-value is reported; the "
                 "compound null (edge OR non-exchangeable bars) was never tested."
             ),
             p_min=float("nan"),
             n_valid=0,
             n_attempted=config.n_monkey_strategies,
-            block_durations_summary=_duration_summary(decomposition),
+            trade_durations_summary=_duration_summary(decomposition),
         )
 
     def _estimate_computation_time(self) -> float:

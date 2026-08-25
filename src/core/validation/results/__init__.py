@@ -7,19 +7,21 @@ touching a shared module every other phase also depends on.
 """
 
 from .monkey_test_results import (
-    BlockDecomposition,
+    ExposureSegment,
+    LayoutInvariants,
     MonkeyPlacementResults,
     PlacementAlgorithm,
-    PositionBlock,
     ScoredColumns,
     ScoringProvenance,
+    SegmentDecomposition,
 )
 
 __all__ = [
-    "BlockDecomposition",
+    "ExposureSegment",
+    "LayoutInvariants",
     "MonkeyPlacementResults",
     "PlacementAlgorithm",
-    "PositionBlock",
     "ScoredColumns",
     "ScoringProvenance",
+    "SegmentDecomposition",
 ]

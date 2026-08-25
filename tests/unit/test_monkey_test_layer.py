@@ -2,9 +2,9 @@
 
 The B5-era tests that pinned the random-signal sampler (`p_hold`,
 `match_activity`, the quasi-Monte-Carlo / Dirichlet generators and their
-clamping behaviour) are GONE: D4 (revised 2026-08-21) replaced random signal
-generation with a block-re-placement null over the strategy's own trades, so
-there is no hold probability left to match or clamp.
+clamping behaviour) are GONE: D4 (revised 2026-08-24) replaced random signal
+generation with an exposure-segment re-placement null over the strategy's own
+trades, so there is no hold probability left to match or clamp.
 
 What survives from B5 is the SCOPE question — the monkey comparison must run on
 OOS bars only by default — and it is asserted here against behaviour the layer
@@ -24,7 +24,11 @@ from src.core.return_series import ReturnSeriesKind
 from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import MonkeyTestLayerConfig
 from src.core.validation.base.execution_context import LayerExecutionContext
-from src.core.validation.layers.monkey_test_layer import MonkeyTestLayer, alternative_for_metric
+from src.core.validation.layers.monkey_test_layer import (
+    RESERVED_TRAILING_FLAT_BARS,
+    MonkeyTestLayer,
+    alternative_for_metric,
+)
 from src.core.validation.results.monkey_test_results import MonkeyPlacementResults, PlacementAlgorithm
 from src.preprocessing import MetricType, OHLCData
 from src.simulation.resampling import Alternative
@@ -112,8 +116,10 @@ class TestOOSScope:
 
         result = MonkeyTestLayer()._execute_layer(context, config)
 
-        # compute_log_returns() drops the first bar of the sliced window.
-        assert result.granularity.window_bars == oos_n - 1
+        # compute_log_returns() drops the first bar of the sliced window, and
+        # RESERVED_TRAILING_FLAT_BARS more carry no layout in ANY column.
+        assert result.granularity.window_bars == oos_n - 1 - RESERVED_TRAILING_FLAT_BARS
+        assert result.layout_bars == result.granularity.window_bars
         assert result.oos_only is True
 
     def test_full_dataset_run_scores_every_bar(self):
@@ -123,10 +129,10 @@ class TestOOSScope:
 
         result = MonkeyTestLayer()._execute_layer(context, config)
 
-        assert result.granularity.window_bars == full_n - 1
+        assert result.granularity.window_bars == full_n - 1 - RESERVED_TRAILING_FLAT_BARS
         assert result.oos_only is False
         # A wider window holds strictly more trades than the OOS slice alone.
-        assert result.n_blocks > 10
+        assert result.n_segments > 10
 
 
 class TestResultSurface:
@@ -143,7 +149,7 @@ class TestResultSurface:
         assert isinstance(result, MonkeyPlacementResults)
         assert isinstance(result, MonkeyTestResults)
         assert result.recommendation in ("PASS", "FAIL", "NOT_VALIDATABLE")
-        assert result.placement_algorithm is PlacementAlgorithm.BLOCK_REPLACEMENT
+        assert result.placement_algorithm is PlacementAlgorithm.SEGMENT_REPLACEMENT
         assert result.series_kind is ReturnSeriesKind.IN_MARKET_BARS
         assert result.n_valid == 20
         assert result.n_attempted == 20
@@ -198,6 +204,18 @@ class TestReproducibility:
         second = MonkeyTestLayer()._execute_layer(_make_context(), config)
 
         assert first.null_statistics == second.null_statistics
+        assert first.p_value == second.p_value
+
+    def test_the_default_romad_configuration_is_reproducible_too(self):
+        """C2: reproducibility must hold for the DEFAULT criterion, not only
+        for the fast TOTAL_RETURN one every other test happens to use."""
+        config = MonkeyTestLayerConfig(n_monkey_strategies=25, metric=MetricType.ROMAD)
+
+        first = MonkeyTestLayer()._execute_layer(_make_context(), config)
+        second = MonkeyTestLayer()._execute_layer(_make_context(), config)
+
+        assert first.null_statistics == second.null_statistics
+        assert first.original_performance == second.original_performance
         assert first.p_value == second.p_value
 
     def test_a_different_seed_moves_the_null(self):

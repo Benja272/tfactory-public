@@ -984,3 +984,99 @@ At the fast tier's B=99 that attains 0.04, not the exact 0.05 the tier's B was c
 under `<=`. The size assertion passes either way at n_sim=200, but the strict comparison makes every
 resampling gate in the codebase slightly conservative. This is a cross-layer DG1 convention question,
 not P5's to change unilaterally — raised here for a follow-up.
+
+## Judgment-day fix round 1 — P5 (PR #12, branch `feat/p5-monkey-placement`, base HEAD `9584f12`)
+
+Dual-judge verdict on `9584f12` was BLOCK / REQUEST_CHANGES. Benjamin ratified the redesign and the
+four complements on 2026-08-24 (project notes an earlier note). Strict TDD: every finding got a captured failing
+assertion against the pre-fix code before its implementation.
+
+### The redesign — the exchangeable unit is now the EXPOSURE SEGMENT
+
+A segment is a maximal run of NON-ZERO positions carried verbatim, internal reversals included, so
+`(+1,+1,-1)` is ONE unit holding two trades and one 2-cost junction. Interior gaps are flat runs and
+therefore `>= 1` by definition; leading and trailing flats are pooled into an `end_budget` re-split
+uniformly at random between the two ends of each replicate. `F1` (merge) and `F2` (cost
+non-exchangeability) both die by construction rather than by rejection or repair.
+
+### Per-finding RED evidence, captured against `9584f12`
+
+| ID | Captured failure before the fix |
+|---|---|
+| F1 BLOCKER | `60/64` monkeys lost trades to a merge on an always-in-market long/short series: observed 8 blocks, monkeys 2-7 |
+| F2 CRITICAL | replicate transition-cost units `{4.0, 5.0, 6.0}` against an observed `6.0` — replicates were not cost-exchangeable |
+| F3 | trailing-gap-0 layouts held `{9, 10}` in-market bars against the observed `9` |
+| C2 | two runs of the same seeded null with `metric=ROMAD` returned different `null_statistics` (unseeded vince MC) |
+| W1 | `MAX_DRAWDOWN` criterion declared `IN_MARKET_BARS`, contradicting RS4's drawdown family |
+| W2 | a NaN observed statistic did NOT raise; `resampling_p_value` returns `n_better=0` → `p = 1/(B+1)`, the strongest possible rejection, from an absent statistic |
+| W4 | the shared `context.backtester_oos` matrix cache described 1 strategy column before the monkey run and 17 after |
+
+### What changed
+
+* `ExposureSegment` / `SegmentDecomposition` / `LayoutInvariants` replace `PositionBlock` /
+  `BlockDecomposition`. `PlacementAlgorithm.BLOCK_REPLACEMENT` → `SEGMENT_REPLACEMENT`; the cache
+  token bumped `block_replacement_v1` → `segment_replacement_v1` (the two nulls' statistics are not
+  comparable, so any cached value must invalidate).
+* **Production round-trip guard**: `generate_placement_null` re-extracts every generated column and
+  raises unless its `LayoutInvariants` equal the observed layout's. No silent repair — a repaired
+  replicate would break the uniformity the exactness argument rests on. Rotation is excluded and
+  documented as not structure-preserving.
+* **F3 + cost exactness**: `RESERVED_TRAILING_FLAT_BARS = 2` decided bars are forced flat for EVERY
+  column including the observed, in `build_position_matrix`. One is the bar Contract A discards; the
+  second is a RESERVED flat bar so the held series always ends flat. Without the second bar a layout
+  that spends its whole end budget on the leading side escapes one exit charge — the ratified
+  complement said "force the last decided bar flat", which fixes the lost in-market BAR but not the
+  lost exit COST. **Deviation flagged for the orchestrator**: one bar more than ratified, needed to
+  make the ratified invariant ("same transition-cost count for EVERY replicate") actually true.
+* **C2**: `calculate_performance_metrics(..., use_permutations=False)`. Verified the parameter exists
+  and threads through `calculate_romad_from_returns`. Default-ROMAD B=30 now completes in well under
+  the 10s bound the test asserts, and is byte-reproducible from the seed.
+* **W1**: `series_kind_for_metric` — `ALL_BARS` for `ROMAD`/`ROMAD_CAR`/`MAX_DRAWDOWN`,
+  `IN_MARKET_BARS` otherwise; the same kind for every column; reflected on `series_kind` and on
+  `ScoringProvenance`.
+* **W2**: a non-finite OBSERVED statistic raises `ValueError`.
+* **W4**: scoring runs on a PRIVATE `Backtester` cloned field-for-field from the pipeline's cost
+  configuration.
+* **F4**: the size study draws data and placement seeds from DISJOINT children of one `SeedSequence`,
+  and its fixture now STARTS in-market, pins one interior gap at 1, carries a direct reversal and
+  leaves a 62-bar end budget so trailing-gap-0 replicates are drawn routinely.
+* **S1**: `placement_null_cardinality` documented as counting ASSIGNMENTS, bounding distinct layouts
+  from above; asserted on a 3-identical-segment fixture where 12 assignments yield exactly 1 layout.
+* **S2**: the rotation comment now says `m_t = T`, agreeing with the returned value and with T45.
+* **S3**: `granularity.py` docstring no longer claims to be a D4 escalation trigger (doc-only).
+
+### Corrected numeric claim — flagged for the orchestrator
+
+The segment group `n_seg! * (n_seg-1)! * (end_budget+1)` is smaller than the block group
+`n! * (n+1)!` by roughly `n_seg / (end_budget+1)`. The inherited T45 phrasing — the Phipson-Smyth gap
+below one float64 ulp of a p=0.01 verdict — therefore crosses over at **13** segments rather than 12,
+and is FALSE at the 12-segment reference fixture (gap 2.3e-18 vs ulp 1.7e-18). The test asserting it
+was rewritten rather than tuned: the reportability claim now rests on the quantity that governs it —
+the gap is >12 orders of magnitude below the resampling standard error `sqrt(p(1-p)/B)` = 2.2e-2 at
+B=99 — and a second test pins the ulp crossover at its measured boundary. `design.md` D4 records
+this cost of the redesign.
+
+### Results
+
+* `tests/unit/test_monkey_structure.py` 45 passed (2.6s); `tests/unit/test_monkey_test_layer.py` 9
+  passed (2.1s); `tests/calibration/test_p5_monkey_size.py` 7 passed (10.5s); `pytest -m fast -n auto`
+  932 passed (28.8s); `ruff check` + `ruff format --check` clean.
+* N1 size study re-measured on the new fixture: n_reject **12/200**, size **0.0600**,
+  Clopper-Pearson[level=0.001] = **(0.0190, 0.1354)** contains alpha=0.05 → `Verdict.PASS`.
+  Layout: 147 bars, 8 segments, 9 trades, 1 reversal, interior gaps `(1,4,4,4,2,3,4)`, end budget 62,
+  time-in-market 0.4286, 18 transition-cost units. Granularity 99 distinct values on every replicate.
+* `tests/calibration/baselines/B0.json` untouched (verified by `git diff --numstat`, empty).
+
+### Fix-round budget — OVER
+
+| Bucket | Added | Deleted | Changed |
+|---|---|---|---|
+| Production (`src/`) | 597 | 242 | 839 |
+| Tests | 794 | 197 | 991 |
+| Docs (`openspec/`) | 14 | 14 | 28 |
+| **Total** | **1405** | **453** | **1858** |
+
+Against the ≤900-line budget for this round. The overage is the redesign itself: the null's
+representation, its guard and its whole RED battery change together, and the ratified scope named
+seven findings plus a new fixture set. Not splittable without shipping a layer whose result type,
+config enum and cache token disagree with its null. Flagged for the orchestrator to decide.

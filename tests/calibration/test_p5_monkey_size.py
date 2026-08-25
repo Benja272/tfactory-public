@@ -1,20 +1,36 @@
-"""P5 calibration study: empirical size of the block-re-placement monkey test.
+"""P5 calibration study: empirical size of the exposure-segment monkey test.
 
 Ground truth lives OUTSIDE the implementation being judged. Here it is N1 (IID
 Gaussian log returns) combined with a strategy whose position layout is fixed
 up front and never looks at the data: under that pairing the observed layout is
 independent of the returns, the returns are exchangeable by construction, and
-re-placing the layout's own blocks is therefore an EXACT permutation null. The
-test must reject at its nominal level and no more (SC2).
+re-placing the layout's own exposure segments is therefore an EXACT permutation
+null. The test must reject at its nominal level and no more (SC2).
 
-Two further properties make the exactness argument airtight for this fixture:
+The fixture is deliberately chosen to sit ON the failure class the 2026-08-21
+block formulation could not survive, rather than safely away from it:
 
-* every gap is at least 2 bars, so no block ever touches either end of the
-  window and the Contract A execution shift can never truncate an in-market
-  bar out of one replicate but not another;
-* every re-placement keeps the transition count identical, so the entry costs
-  that `IN_MARKET_BARS` includes are the same constant in every column and
-  cancel out of the comparison.
+* the layout STARTS in-market — a leading gap of 0, which the block
+  formulation could permute into the middle of the window and use to merge two
+  same-direction blocks;
+* the pooled end budget is re-split every replicate, so replicates reaching a
+  TRAILING gap of 0 are drawn routinely — the case where Contract A used to
+  cost a replicate one in-market bar and one exit charge;
+* one segment carries a DIRECT REVERSAL, so the fixture exercises the 2-unit
+  junction whose cost the block formulation moved around between replicates.
+
+Two properties keep the exactness argument airtight for this fixture, and both
+now hold BY CONSTRUCTION rather than by fixture design:
+
+* interior gaps are >= 1 by definition, so no re-placement can merge segments
+  and every replicate carries the observed n_trades and duration multiset;
+* every transition cost travels with its segment and the held series always
+  ends flat, so total cost is `2 * n_trades` in every column and cancels out of
+  the comparison.
+
+The data stream and the placement stream are drawn from DISJOINT children of
+one `SeedSequence`, so the null's randomness cannot be correlated with the
+sample it is testing.
 
 Granularity is measured on every replicate and asserted to be RECORDED on the
 result object — and never to change a verdict. The escalation ladder that once
@@ -35,7 +51,11 @@ from src.core.backtest import Backtester
 from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import MonkeyTestLayerConfig
 from src.core.validation.base.execution_context import LayerExecutionContext
-from src.core.validation.layers.monkey_test_layer import MonkeyTestLayer
+from src.core.validation.layers.monkey_test_layer import (
+    RESERVED_TRAILING_FLAT_BARS,
+    MonkeyTestLayer,
+    extract_exposure_segments,
+)
 from src.core.validation.results.monkey_test_results import MonkeyPlacementResults, PlacementAlgorithm
 from src.preprocessing import MetricType, OHLCData
 from src.simulation.calibration.assertions import assert_size_contains_alpha
@@ -50,44 +70,81 @@ _SEED = 20260823
 _WINDOW_BARS = 150
 """Inside the project's real OOS window range (60-150 bars)."""
 _WARMUP_BARS = 50
-_N_BLOCKS = 10
-_MIN_GAP = 2
+_N_SEGMENTS = 8
 _SIGMA = 0.01
 _GENERATOR_ID = "N1"
-_METHOD = "monkey_block_replacement_placement_null"
+_METHOD = "monkey_segment_replacement_placement_null"
+
+# `compute_log_returns()` drops the window's first bar; the layer then reserves
+# the trailing decided bars that carry no layout in ANY column.
+_LAYOUT_BARS = _WINDOW_BARS - 1 - RESERVED_TRAILING_FLAT_BARS
+
+# One SeedSequence, two DISJOINT children (F4): the price paths and the
+# placement null must not share a stream, or the null could inherit structure
+# from the very sample it is testing.
+_DATA_SEEDS, _PLACEMENT_SEEDS = np.random.SeedSequence(_SEED).spawn(2)
 
 
-def _fixed_layout(n_bars: int, n_blocks: int, seed: int) -> NDArray[np.float64]:
-    """A seeded random-entry position layout that never reads a price.
+def _seed_int(sequence: np.random.SeedSequence, replicate: int) -> int:
+    """A reproducible 32-bit seed for one replicate of one stream."""
+    return int(sequence.spawn(replicate + 1)[replicate].generate_state(1)[0])
 
-    Durations are drawn once; the leftover bars are spread across the
-    ``n_blocks + 1`` gaps after every gap is given ``_MIN_GAP`` bars, so the
-    window always starts and ends flat.
+
+def _fixed_layout(layout_bars: int, n_segments: int, seed: int) -> NDArray[np.float64]:
+    """A seeded exposure layout that never reads a price.
+
+    Starts IN-MARKET (leading gap 0), gives every interior gap at least one
+    bar, puts a DIRECT REVERSAL inside one segment, and leaves the remaining
+    slack as a trailing flat run — which becomes the pooled end budget the null
+    re-splits between both ends.
     """
     rng = np.random.default_rng(seed)
-    durations = rng.integers(4, 12, size=n_blocks)
-    directions = rng.choice([-1, 1], size=n_blocks)
+    durations = rng.integers(6, 14, size=n_segments)
+    directions = rng.choice([-1, 1], size=n_segments)
 
-    n_gaps = n_blocks + 1
-    slack = n_bars - int(durations.sum()) - _MIN_GAP * n_gaps
-    if slack < 0:
-        raise ValueError(f"{n_blocks} blocks do not fit in {n_bars} bars with a {_MIN_GAP}-bar minimum gap")
-    gaps = np.full(n_gaps, _MIN_GAP, dtype=int) + rng.multinomial(slack, np.full(n_gaps, 1.0 / n_gaps))
+    n_interior = n_segments - 1
+    interior_gaps = np.full(n_interior, 1, dtype=int) + rng.integers(0, 4, size=n_interior)
+    # Pin one gap to the structural lower bound of 1: that is the tightest
+    # spacing the null can ever produce, and the one a merge would consume.
+    interior_gaps[0] = 1
 
-    positions = np.zeros(n_bars, dtype=float)
-    cursor = int(gaps[0])
-    for duration, direction, gap in zip(durations, directions, gaps[1:]):
-        positions[cursor : cursor + int(duration)] = float(direction)
-        cursor += int(duration) + int(gap)
-    assert cursor == n_bars
-    return positions
+    segments: List[NDArray[np.float64]] = []
+    for index, (duration, direction) in enumerate(zip(durations, directions)):
+        values = np.full(int(duration), float(direction))
+        if index == 1:
+            # A direct reversal INSIDE the segment: one unit, two trades, one
+            # 2-cost junction that must travel with the unit.
+            values[int(duration) // 2 :] = -float(direction)
+        segments.append(values)
+
+    body = int(sum(len(segment) for segment in segments)) + int(interior_gaps.sum())
+    end_budget = layout_bars - body
+    if end_budget < 1:
+        raise ValueError(f"{n_segments} segments do not fit in {layout_bars} bars (need {body})")
+
+    pieces: List[NDArray[np.float64]] = []
+    for index, segment in enumerate(segments):
+        pieces.append(segment)
+        if index < n_interior:
+            pieces.append(np.zeros(int(interior_gaps[index])))
+    pieces.append(np.zeros(end_budget))
+    layout = np.concatenate(pieces)
+    assert layout.size == layout_bars
+    return layout
 
 
-_LAYOUT = _fixed_layout(_WINDOW_BARS, _N_BLOCKS, _SEED)
+_LAYOUT = _fixed_layout(_LAYOUT_BARS, _N_SEGMENTS, _SEED)
+_DECOMPOSITION = extract_exposure_segments(_LAYOUT)
+
+# The strategy emits positions over the whole OOS frame. Bar 0 is consumed by
+# `compute_log_returns()` and the last RESERVED_TRAILING_FLAT_BARS decided bars
+# carry no layout in any column, so the designed layout occupies bars 1.._LAYOUT_BARS.
+_POSITIONS = np.zeros(_WINDOW_BARS, dtype=float)
+_POSITIONS[1 : 1 + _LAYOUT_BARS] = _LAYOUT
 
 
 class _FixedLayoutStrategy(Strategy):
-    """Emits `_LAYOUT` verbatim — positions independent of the price path."""
+    """Emits `_POSITIONS` verbatim — positions independent of the price path."""
 
     SIGNALS_ARE_EVENTS = False
     ALLOW_LONG = True
@@ -103,7 +160,7 @@ class _FixedLayoutStrategy(Strategy):
         frame = data.data if isinstance(data, OHLCData) else data
         if len(frame) != _WINDOW_BARS:
             raise ValueError(f"fixed layout covers {_WINDOW_BARS} bars but got {len(frame)}")
-        return pd.DataFrame({"strategy_0": _LAYOUT}, index=frame.index)
+        return pd.DataFrame({"strategy_0": _POSITIONS}, index=frame.index)
 
 
 def _frame_from_log_returns(log_returns: NDArray[np.float64]) -> pd.DataFrame:
@@ -123,7 +180,7 @@ def _frame_from_log_returns(log_returns: NDArray[np.float64]) -> pd.DataFrame:
     )
 
 
-def _context_for(log_returns: NDArray[np.float64], seed: int) -> LayerExecutionContext:
+def _context_for(log_returns: NDArray[np.float64], placement_seed: int) -> LayerExecutionContext:
     frame = _frame_from_log_returns(log_returns)
     ohlc = OHLCData(frame, symbol="N1", timeframe="1d", is_log_space=False)
     memory_cache: Dict[str, Any] = {"_optimization_cache": {0: {"best_params": {}}}}
@@ -132,7 +189,7 @@ def _context_for(log_returns: NDArray[np.float64], seed: int) -> LayerExecutionC
         strategy_class=_FixedLayoutStrategy,
         optimizer=None,
         memory_cache=memory_cache,
-        random_state=seed,
+        random_state=placement_seed,
         data_boundaries={
             "insample_start": 0,
             "insample_end": _WARMUP_BARS,
@@ -153,16 +210,44 @@ def replicates() -> List[MonkeyPlacementResults]:
         metric=MetricType.TOTAL_RETURN,
         alpha=CALIBRATION_FAST.alpha,
         use_oos_only=True,
-        placement=PlacementAlgorithm.BLOCK_REPLACEMENT,
+        placement=PlacementAlgorithm.SEGMENT_REPLACEMENT,
     )
     layer = MonkeyTestLayer()
 
     results: List[MonkeyPlacementResults] = []
     for replicate in range(CALIBRATION_FAST.n_sim):
-        seed = _SEED + replicate
-        sample = generator.generate(n_obs=_WARMUP_BARS + _WINDOW_BARS, n_series=1, seed=seed)
-        results.append(layer._execute_layer(_context_for(sample.values[:, 0], seed), config))
+        sample = generator.generate(
+            n_obs=_WARMUP_BARS + _WINDOW_BARS, n_series=1, seed=_seed_int(_DATA_SEEDS, replicate)
+        )
+        context = _context_for(sample.values[:, 0], _seed_int(_PLACEMENT_SEEDS, replicate))
+        results.append(layer._execute_layer(context, config))
     return results
+
+
+def test_the_fixture_sits_on_the_failure_class_it_is_meant_to_exercise():
+    """F4: leading gap 0, a reachable trailing gap of 0, and a direct reversal.
+
+    A calibration study whose fixture avoids the failure class certifies
+    nothing. The pre-fix study used a 2-bar minimum on EVERY gap, so the
+    merge, the cost asymmetry and the Contract A truncation were all
+    structurally out of reach of its 200 replicates.
+    """
+    assert _DECOMPOSITION.n_segments == _N_SEGMENTS
+    assert _LAYOUT[0] != 0.0, "the layout must start in-market (leading gap 0)"
+    assert _DECOMPOSITION.end_budget > 0, "a zero end budget would pin every replicate to the same two ends"
+    assert min(_DECOMPOSITION.interior_gaps) == 1, "at least one interior gap must sit on its lower bound of 1"
+    assert _DECOMPOSITION.n_reversals >= 1, "the fixture must carry at least one direct reversal"
+    assert _DECOMPOSITION.n_trades > _DECOMPOSITION.n_segments, "a reversal must make trades outnumber segments"
+
+
+def test_the_data_and_placement_streams_are_disjoint():
+    """F4: the null's randomness is independent of the sample it tests."""
+    data_seeds = [_seed_int(_DATA_SEEDS, replicate) for replicate in range(CALIBRATION_FAST.n_sim)]
+    placement_seeds = [_seed_int(_PLACEMENT_SEEDS, replicate) for replicate in range(CALIBRATION_FAST.n_sim)]
+
+    assert len(set(data_seeds)) == CALIBRATION_FAST.n_sim
+    assert len(set(placement_seeds)) == CALIBRATION_FAST.n_sim
+    assert not set(data_seeds) & set(placement_seeds)
 
 
 def test_monkey_placement_null_size_contains_alpha(replicates):
@@ -194,14 +279,35 @@ def test_monkey_placement_null_size_contains_alpha(replicates):
 
 
 def test_every_replicate_is_graded_never_degraded(replicates):
-    """D4 revised: with 10 blocks, NOT_VALIDATABLE must never appear."""
+    """D4 revised: with 8 segments, NOT_VALIDATABLE must never appear."""
     verdicts = {result.recommendation for result in replicates}
     assert verdicts <= {"PASS", "FAIL"}, f"unexpected verdicts under an honest null: {verdicts}"
     assert "FAIL" in verdicts, "every replicate rejected — the non-significant branch was never exercised"
 
     for result in replicates:
-        assert result.n_blocks == _N_BLOCKS
-        assert result.placement_algorithm is PlacementAlgorithm.BLOCK_REPLACEMENT
+        assert result.n_segments == _N_SEGMENTS
+        assert result.placement_algorithm is PlacementAlgorithm.SEGMENT_REPLACEMENT
+
+
+def test_every_replicate_reports_the_observed_structure(replicates):
+    """DG11 through the PRODUCTION path: the recorded structure never moves.
+
+    `generate_placement_null` raises if any generated column re-extracts to a
+    different structure, so 200 replicates x B=99 columns completing at all is
+    itself the round-trip guard's evidence; these assertions pin the values it
+    guarded.
+    """
+    for result in replicates:
+        assert result.n_trades == _DECOMPOSITION.n_trades
+        assert result.n_reversals == _DECOMPOSITION.n_reversals
+        assert result.duration_multiset == _DECOMPOSITION.duration_multiset
+        assert result.segment_multiset == _DECOMPOSITION.segment_multiset
+        assert result.interior_gap_multiset == tuple(sorted(_DECOMPOSITION.interior_gaps))
+        assert result.end_budget == _DECOMPOSITION.end_budget
+        assert result.long_short_mix == _DECOMPOSITION.long_short_mix
+        assert result.time_in_market == pytest.approx(_DECOMPOSITION.time_in_market)
+        assert result.transition_cost_units == 2 * _DECOMPOSITION.n_trades
+        assert result.layout_bars == _LAYOUT_BARS
 
 
 def test_granularity_is_measured_and_recorded_but_never_escalates(replicates):
@@ -209,7 +315,7 @@ def test_granularity_is_measured_and_recorded_but_never_escalates(replicates):
     for index, result in enumerate(replicates):
         assert isinstance(result.granularity, GranularityResult)
         assert result.granularity.b == CALIBRATION_FAST.b
-        assert result.granularity.window_bars == _WINDOW_BARS - 1
+        assert result.granularity.window_bars == _LAYOUT_BARS
         assert result.granularity.alpha == CALIBRATION_FAST.alpha
 
         # Recomputed independently from the recorded null: the field carries the

@@ -1,17 +1,31 @@
-"""Typed result and value objects for the P5 block-re-placement monkey test.
+"""Typed result and value objects for the P5 exposure-segment monkey test.
 
 The monkey test asks one question: "is there edge in general?". D4 (revised
-2026-08-21) answers it with a null that keeps everything the strategy actually
-DID — the empirical multiset of trade blocks `(direction, duration)` and of gap
-durations — and randomizes only their ORDER and PLACEMENT. n_trades, the full
-duration multiset, the long/short mix and time in market are therefore
-preserved exactly; entry/exit timing attribution is a different question and
-deliberately out of scope.
+2026-08-24, superseding the 2026-08-21 block formulation) answers it with a
+null whose exchangeable unit is the **exposure segment**: a maximal run of
+NON-ZERO positions, carried VERBATIM including any direct reversals inside it.
+A segment such as `(+1, +1, -1)` is ONE unit holding two trades and one
+two-cost reversal junction; the null never takes it apart.
+
+Two consequences make the null exact rather than approximate:
+
+* Gaps BETWEEN segments are flat runs, hence `>= 1` bar by definition. Two
+  segments can therefore never end up adjacent, and the merge that destroyed
+  `n_trades` under the earlier block formulation is impossible **by
+  construction** rather than by rejection or repair.
+* Every transition cost the engine charges (1 unit per entry, 1 per exit, 2 per
+  reversal) travels WITH the segment. Total transition cost is `2 * n_trades`
+  in every replicate, so replicates are cost-exchangeable with the observed
+  column and the permutation p-value is exact.
+
+The leading and trailing flat runs are pooled into a single `end_budget` that
+each replicate splits uniformly at random between its two ends. That keeps the
+window length invariant while letting either end be empty.
 
 `MonkeyPlacementResults` extends the shared `MonkeyTestResults` rather than
 replacing it, so the orchestrator's `_resolve_layer_status` keeps finding
 `recommendation` where it always was, while the P5-specific evidence
-(placement algorithm, block structure, measured granularity, compound-null
+(placement algorithm, segment structure, measured granularity, compound-null
 declaration, scoring provenance) travels as TYPED fields the renderer consumes
 and never recomputes (VT1, VT3).
 """
@@ -29,90 +43,196 @@ from src.simulation.calibration.report_types import GranularityResult
 
 
 class PlacementAlgorithm(Enum):
-    """How a monkey replicate re-places the observed position blocks.
+    """How a monkey replicate re-places the observed exposure segments.
 
-    ``BLOCK_REPLACEMENT`` is the primary null (D4 revised 2026-08-21):
-    permute the order of the trade blocks and, independently, the order of the
-    gap durations, then lay them out alternately. ``CIRCULAR_ROTATION`` is an
+    ``SEGMENT_REPLACEMENT`` is the primary null (D4 revised 2026-08-24):
+    permute the order of the exposure segments, independently permute the
+    interior gap multiset among the interior slots, and split the pooled
+    end budget at random between the two ends. ``CIRCULAR_ROTATION`` is an
     OPTIONAL variant kept for comparison only — it exposes just ``T``
-    placements, so its Phipson-Smyth gap (`<= 0.5/T`) is NOT negligible and a
-    block that wraps the boundary is split in two, breaking the duration
-    multiset. It is never the default.
+    placements, so its Phipson-Smyth gap (`<= 0.5/T`) is NOT negligible, and a
+    segment that wraps the window boundary is split in two, which breaks both
+    the segment multiset and the transition-cost count. It is never the default
+    and it is NOT covered by the round-trip guard.
     """
 
-    BLOCK_REPLACEMENT = "block_replacement"
+    SEGMENT_REPLACEMENT = "segment_replacement"
     CIRCULAR_ROTATION = "circular_rotation"
 
 
 @dataclass(frozen=True)
-class PositionBlock:
-    """One maximal run of a held, non-flat position in the real position series."""
+class ExposureSegment:
+    """One maximal run of NON-ZERO positions, kept verbatim.
 
-    direction: int
-    start: int
-    duration: int
+    ``values`` is the internal position sequence exactly as the strategy held
+    it, so a segment may contain direct reversals: `(+1, +1, -1)` is a single
+    segment carrying two trades and one reversal junction. The null moves the
+    segment; it never reorders or splits what is inside it.
+    """
+
+    values: Tuple[int, ...]
 
     def __post_init__(self) -> None:
-        if self.direction not in (-1, 1):
-            raise ValueError(f"direction must be -1 or 1, got {self.direction}")
-        if self.start < 0:
-            raise ValueError(f"start must be non-negative, got {self.start}")
-        if self.duration < 1:
-            raise ValueError(f"duration must be at least 1 bar, got {self.duration}")
+        if len(self.values) < 1:
+            raise ValueError("an exposure segment must hold at least one bar")
+        if any(value not in (-1, 1) for value in self.values):
+            raise ValueError(f"an exposure segment holds only -1 or 1; got {self.values}")
+
+    @property
+    def duration(self) -> int:
+        """Number of in-market bars the segment occupies."""
+        return len(self.values)
+
+    @property
+    def n_reversals(self) -> int:
+        """Direct reversal junctions inside the segment (each costs 2 units)."""
+        return sum(1 for a, b in zip(self.values, self.values[1:]) if a != b)
+
+    @property
+    def n_trades(self) -> int:
+        """Trades the engine extracts from this segment: one per same-sign run."""
+        return self.n_reversals + 1
+
+    @property
+    def trade_durations(self) -> Tuple[int, ...]:
+        """Per-trade bar counts inside the segment, in order."""
+        durations: list[int] = []
+        run = 1
+        for previous, current in zip(self.values, self.values[1:]):
+            if current == previous:
+                run += 1
+            else:
+                durations.append(run)
+                run = 1
+        durations.append(run)
+        return tuple(durations)
+
+    @property
+    def long_short_bars(self) -> Tuple[int, int]:
+        """``(n_long_bars, n_short_bars)`` inside the segment."""
+        n_long = sum(1 for value in self.values if value == 1)
+        return n_long, self.duration - n_long
 
 
 @dataclass(frozen=True)
-class BlockDecomposition:
-    """The observed position series split into trade blocks and gap durations.
+class LayoutInvariants:
+    """Everything a valid re-placement must leave untouched.
 
-    ``gap_durations`` always has ``len(blocks) + 1`` entries: the leading flat
-    segment, then one entry after each block (the last being the trailing flat
-    segment). Entries may be 0 — a block starting at bar 0, or a direct
-    reversal with no flat bar between two blocks. Carrying the leading and
-    trailing segments explicitly is what makes total length invariant under a
-    re-placement: `sum(durations) + sum(gap_durations) == total_bars`.
+    The production round-trip guard re-extracts each generated layout and
+    compares THIS object against the observed one. Equality is the proof that
+    the replicate is exchangeable with the observed column; a mismatch raises,
+    and is never silently repaired.
     """
 
-    blocks: Tuple[PositionBlock, ...]
-    gap_durations: Tuple[int, ...]
-    total_bars: int
+    segment_multiset: Tuple[Tuple[int, ...], ...]
+    interior_gap_multiset: Tuple[int, ...]
+    end_budget: int
+    layout_bars: int
+    n_trades: int
+    trade_duration_multiset: Tuple[int, ...]
+    long_short_bars: Tuple[int, int]
+    bars_in_market: int
+    transition_cost_units: int
+
+
+@dataclass(frozen=True)
+class SegmentDecomposition:
+    """The observed layout window split into exposure segments and gaps.
+
+    ``interior_gaps`` holds the flat runs BETWEEN consecutive segments, so it
+    has ``max(n_segments - 1, 0)`` entries and every entry is at least 1 — that
+    lower bound is what makes segment merges impossible. The leading and
+    trailing flat runs are NOT stored separately: they are pooled into
+    ``end_budget``, which each replicate re-splits between its two ends.
+    """
+
+    segments: Tuple[ExposureSegment, ...]
+    interior_gaps: Tuple[int, ...]
+    end_budget: int
+    layout_bars: int
 
     def __post_init__(self) -> None:
-        if len(self.gap_durations) != len(self.blocks) + 1:
+        expected_gaps = max(len(self.segments) - 1, 0)
+        if len(self.interior_gaps) != expected_gaps:
             raise ValueError(
-                f"gap_durations must have len(blocks)+1={len(self.blocks) + 1} entries, got {len(self.gap_durations)}"
+                f"interior_gaps must have max(n_segments-1, 0)={expected_gaps} entries, got {len(self.interior_gaps)}"
             )
-        accounted = sum(block.duration for block in self.blocks) + sum(self.gap_durations)
-        if accounted != self.total_bars:
-            raise ValueError(f"blocks and gaps account for {accounted} bars but total_bars is {self.total_bars}")
+        if any(gap < 1 for gap in self.interior_gaps):
+            raise ValueError(f"interior gaps separate segments and are at least 1 bar; got {self.interior_gaps}")
+        if self.end_budget < 0:
+            raise ValueError(f"end_budget must be non-negative, got {self.end_budget}")
+        accounted = sum(segment.duration for segment in self.segments) + sum(self.interior_gaps) + self.end_budget
+        if accounted != self.layout_bars:
+            raise ValueError(f"segments and gaps account for {accounted} bars but layout_bars is {self.layout_bars}")
 
     @property
-    def n_blocks(self) -> int:
-        """Number of trades the observed run took."""
-        return len(self.blocks)
+    def n_segments(self) -> int:
+        """Number of exchangeable units the null re-places."""
+        return len(self.segments)
+
+    @property
+    def n_trades(self) -> int:
+        """Trades the engine extracts — segments plus their internal reversals."""
+        return sum(segment.n_trades for segment in self.segments)
+
+    @property
+    def n_reversals(self) -> int:
+        """Direct reversal junctions across all segments."""
+        return sum(segment.n_reversals for segment in self.segments)
 
     @property
     def duration_multiset(self) -> Tuple[int, ...]:
-        """Sorted trade durations — the multiset a re-placement must preserve."""
-        return tuple(sorted(block.duration for block in self.blocks))
+        """Sorted per-TRADE durations — the multiset a re-placement preserves."""
+        return tuple(sorted(duration for segment in self.segments for duration in segment.trade_durations))
+
+    @property
+    def segment_multiset(self) -> Tuple[Tuple[int, ...], ...]:
+        """Sorted segment value tuples — the exchangeable units themselves."""
+        return tuple(sorted(segment.values for segment in self.segments))
 
     @property
     def long_short_mix(self) -> Tuple[int, int]:
-        """``(n_long, n_short)`` blocks."""
-        n_long = sum(1 for block in self.blocks if block.direction == 1)
-        return n_long, len(self.blocks) - n_long
+        """``(n_long_bars, n_short_bars)`` across the whole layout window."""
+        n_long = sum(segment.long_short_bars[0] for segment in self.segments)
+        return n_long, self.bars_in_market - n_long
 
     @property
     def bars_in_market(self) -> int:
-        """Total non-flat bars across all blocks."""
-        return sum(block.duration for block in self.blocks)
+        """Total non-flat bars across all segments."""
+        return sum(segment.duration for segment in self.segments)
 
     @property
     def time_in_market(self) -> float:
-        """Fraction of the window spent holding a position."""
-        if self.total_bars == 0:
+        """Fraction of the layout window spent holding a position."""
+        if self.layout_bars == 0:
             return 0.0
-        return self.bars_in_market / self.total_bars
+        return self.bars_in_market / self.layout_bars
+
+    @property
+    def transition_cost_units(self) -> int:
+        """Cost units the engine charges: 1 per entry, 1 per exit, 2 per reversal.
+
+        Every segment is followed by a flat bar (interior gaps are >= 1 and the
+        layout window is followed by a reserved flat bar), so every trade pays
+        both sides and the total collapses to ``2 * n_trades``. Constant across
+        every replicate — this is the identity F2 turns on.
+        """
+        return 2 * self.n_trades
+
+    @property
+    def invariants(self) -> LayoutInvariants:
+        """The exchangeability certificate the round-trip guard compares."""
+        return LayoutInvariants(
+            segment_multiset=self.segment_multiset,
+            interior_gap_multiset=tuple(sorted(self.interior_gaps)),
+            end_budget=self.end_budget,
+            layout_bars=self.layout_bars,
+            n_trades=self.n_trades,
+            trade_duration_multiset=self.duration_multiset,
+            long_short_bars=self.long_short_mix,
+            bars_in_market=self.bars_in_market,
+            transition_cost_units=self.transition_cost_units,
+        )
 
 
 @dataclass(frozen=True)
@@ -142,20 +262,39 @@ class ScoredColumns:
 
 @dataclass
 class MonkeyPlacementResults(MonkeyTestResults):
-    """Monkey-test result carrying the P5 block-re-placement evidence.
+    """Monkey-test result carrying the P5 exposure-segment evidence.
 
     Every field below has a default only because the inherited dataclass
     already declares defaulted fields; the layer populates all of them at its
     single construction site.
     """
 
-    placement_algorithm: PlacementAlgorithm = PlacementAlgorithm.BLOCK_REPLACEMENT
-    n_blocks: int = 0
+    placement_algorithm: PlacementAlgorithm = PlacementAlgorithm.SEGMENT_REPLACEMENT
+    n_segments: int = 0
+    """Exposure segments re-placed. A segment may carry several trades."""
+    n_trades: int = 0
+    """Trades the engine extracts — segments plus their internal reversals."""
+    n_reversals: int = 0
     duration_multiset: Tuple[int, ...] = ()
+    """Sorted per-TRADE durations, preserved exactly by every replicate."""
+    segment_multiset: Tuple[Tuple[int, ...], ...] = ()
+    """The exchangeable units themselves, verbatim and sorted."""
+    interior_gap_multiset: Tuple[int, ...] = ()
+    end_budget: int = 0
+    """Leading + trailing flat bars, pooled and re-split per replicate."""
     long_short_mix: Tuple[int, int] = (0, 0)
+    """``(n_long_bars, n_short_bars)`` over the layout window."""
     time_in_market: float = 0.0
+    transition_cost_units: int = 0
+    """``2 * n_trades`` — identical in the observed column and every replicate."""
+    layout_bars: int = 0
+    """Effective window the layout occupies: total bars minus the Contract A
+    bar the engine discards, minus the reserved trailing flat bar."""
     placement_cardinality: float = 0.0
-    """Number of distinct placements the null can reach (`m_t`). Reported so the
+    """Number of ASSIGNMENTS the null can draw (`m_t`) — segment orders times
+    interior-gap orders times end splits. Distinct LAYOUTS can be fewer when
+    the multisets repeat, so this is an upper bound on distinct layouts and the
+    exact size of the group action the sampler draws from. Reported so the
     Phipson-Smyth gap bound `1/(m_t+1)` is auditable rather than asserted."""
     null_statistics: Tuple[float, ...] = ()
     granularity: Optional[GranularityResult] = None
@@ -166,6 +305,6 @@ class MonkeyPlacementResults(MonkeyTestResults):
     p_min: float = float("nan")
     n_valid: int = 0
     n_attempted: int = 0
-    block_durations_summary: Tuple[int, int, int] = field(default=(0, 0, 0))
+    trade_durations_summary: Tuple[int, int, int] = field(default=(0, 0, 0))
     """``(min, median, max)`` trade duration in bars — the compact profile P11
     renders next to the full multiset."""
