@@ -143,3 +143,19 @@ def create_default_validator(alpha: float = 0.05, method: str = "auto", **kwargs
         random_state=DEFAULT_CONFIG["random_state"],
         **kwargs,
     )
+
+
+# D3 cache-token registration (P3). Runs AFTER every submodule above has loaded, so the
+# src.core import inside these helpers can no longer re-enter a partially initialized
+# src.simulation (the cycle that poisoned sys.modules when a test imported
+# src.simulation.* first). Any import path into this package registers the P3 tokens
+# before a fingerprint can be computed, preserving the D3 stale-hit guarantee.
+from .autocorr_detection import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_autocorr_tokens_registered as _ensure_autocorr_tokens,
+)
+from .monte_carlo_engine import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_gap_permutation_token_registered as _ensure_gap_token,
+)
+
+_ensure_autocorr_tokens()
+_ensure_gap_token()

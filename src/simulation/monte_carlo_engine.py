@@ -43,10 +43,11 @@ def ensure_gap_permutation_token_registered() -> None:
     register_algo_token("gap_permutation", "v1")
 
 
-try:
-    ensure_gap_permutation_token_registered()
-except ImportError:
-    pass
+# NOTE (import-cycle fix, 2026-08-25): the module-scope call to ensure_gap_permutation_token_registered()
+# moved to src/simulation/__init__.py (after every submodule has loaded). Calling it here
+# imported src.core mid-module, and src/core/tester.py re-entered the still-partial
+# src.simulation package — the swallowed ImportError left orphaned src.core.* entries in
+# sys.modules and later imports of src.visualization failed with KeyError: 'src.core'.
 
 
 @dataclass

@@ -29,7 +29,9 @@ class TestOptimizationLayerReportThresholdPassthrough:
         ctx = self._make_context(tmp_path)
         opt_result = self._make_optimization_result()
 
-        with patch("src.core.validation.layers.optimization_layer.OptimizationReportGenerator") as mock_generator_cls:
+        with patch(
+            "src.visualization.generators.phase_generators.optimization_report_generator.OptimizationReportGenerator"
+        ) as mock_generator_cls:
             mock_generator = mock_generator_cls.return_value
             mock_generator.generate_phase_report.return_value = tmp_path / "report.html"
             (tmp_path / "report.html").touch()
@@ -51,7 +53,9 @@ class TestOptimizationLayerReportThresholdPassthrough:
         ctx = self._make_context(tmp_path)
         opt_result = self._make_optimization_result()
 
-        with patch("src.core.validation.layers.optimization_layer.OptimizationReportGenerator") as mock_generator_cls:
+        with patch(
+            "src.visualization.generators.phase_generators.optimization_report_generator.OptimizationReportGenerator"
+        ) as mock_generator_cls:
             mock_generator = mock_generator_cls.return_value
             mock_generator.generate_phase_report.return_value = tmp_path / "report.html"
             (tmp_path / "report.html").touch()
