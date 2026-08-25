@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional
 
 from ...logger_instance import validation_logger
 from ...preprocessing import OHLCData
-from ...visualization.generators.progressive_generator import LayerState, ProgressiveValidationGenerator
 from ..backtest import Backtester
 from ..cache import StrategyCache, generate_strategy_fingerprint
 from ..optimization import StrategyOptimizer
@@ -517,6 +516,13 @@ class ValidationOrchestrator:
         # Initialize progressive reporting if enabled
         progressive_generator = None
         if progressive_reporting:
+            # Deferred import: breaks the core -> visualization -> core import
+            # cycle at module-import time (same pattern as the layers).
+            from ...visualization.generators.progressive_generator import (
+                LayerState,
+                ProgressiveValidationGenerator,
+            )
+
             progressive_generator = ProgressiveValidationGenerator()
 
             # Create strategy info for the progressive report
@@ -675,6 +681,13 @@ class ValidationOrchestrator:
         # Initialize progressive reporting if enabled
         progressive_generator = None
         if progressive_reporting:
+            # Deferred import: breaks the core -> visualization -> core import
+            # cycle at module-import time (same pattern as the layers).
+            from ...visualization.generators.progressive_generator import (
+                LayerState,
+                ProgressiveValidationGenerator,
+            )
+
             progressive_generator = ProgressiveValidationGenerator()
 
             strategy_info = {

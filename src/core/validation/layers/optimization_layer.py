@@ -15,7 +15,6 @@ from src.core.optimization import compute_adaptive_min_trades
 from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
 
 from ....logger_instance import validation_logger
-from ....visualization.generators.phase_generators.optimization_report_generator import OptimizationReportGenerator
 from ..base.config_classes import OptimizationLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
@@ -183,6 +182,12 @@ class OptimizationLayer(BaseValidationLayer):
         """
         try:
             # Create report generator
+            # Deferred import: breaks the core -> visualization -> core import
+            # cycle at module-import time (same pattern as the other layers).
+            from ....visualization.generators.phase_generators.optimization_report_generator import (
+                OptimizationReportGenerator,
+            )
+
             report_generator = OptimizationReportGenerator()
 
             # Build strategy info for report — include signal legend and direction flags

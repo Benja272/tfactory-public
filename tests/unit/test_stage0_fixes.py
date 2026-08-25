@@ -268,7 +268,7 @@ class TestProgressiveReportingNonInteractive:
         dummy_result.detailed_report_path = None
 
         with patch(
-            "src.core.validation.orchestrator.ProgressiveValidationGenerator",
+            "src.visualization.generators.progressive_generator.ProgressiveValidationGenerator",
             return_value=mock_gen,
         ):
             with patch.object(orchestrator, "run_layer", return_value=dummy_result):
@@ -312,7 +312,7 @@ class TestProgressiveReportingNonInteractive:
         dummy_result.detailed_report_path = None
 
         with patch(
-            "src.core.validation.orchestrator.ProgressiveValidationGenerator"
+            "src.visualization.generators.progressive_generator.ProgressiveValidationGenerator"
         ) as MockGen:
             with patch.object(orchestrator, "run_layer", return_value=dummy_result):
                 orchestrator.run_comprehensive(

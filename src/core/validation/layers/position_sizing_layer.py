@@ -12,9 +12,6 @@ from typing import Optional
 import numpy as np
 
 from ....logger_instance import validation_logger
-from ....visualization.generators.phase_generators.position_sizing_report_generator import (
-    PositionSizingReportGenerator,
-)
 from ...metrics import calculate_performance_metrics, compute_hpr, max_drawdown
 from ...position_sizing import find_optimal_f, vince_drawdown_risk
 from ...result_types.tester_results import (
@@ -446,6 +443,12 @@ class PositionSizingLayer(BaseValidationLayer):
             Path to generated report or None if failed
         """
         try:
+            # Deferred import: breaks the core -> visualization -> core import
+            # cycle at module-import time (same pattern as the other layers).
+            from ....visualization.generators.phase_generators.position_sizing_report_generator import (
+                PositionSizingReportGenerator,
+            )
+
             report_generator = PositionSizingReportGenerator()
 
             strategy_info = {
