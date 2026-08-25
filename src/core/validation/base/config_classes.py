@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Optional, Tuple
 
 from ....preprocessing import MetricType
+from ..results.monkey_test_results import PlacementAlgorithm
 
 
 class WindowType(Enum):
@@ -163,24 +164,39 @@ class PositionSizingLayerConfig:
 
 @dataclass
 class MonkeyTestLayerConfig:
-    """Configuration for optional Monkey test layer."""
+    """Configuration for the optional Monkey test layer.
+
+    The B5-era random-signal knobs (`sampling_method`, `advanced_sampling`,
+    `match_activity`) are DELETED, not deprecated: the D4 placement null
+    re-places the strategy's own exposure segments, so there is no random-signal
+    sampler left to configure and nothing to activity-match — n_trades, the
+    duration multiset, the long/short bar mix, time in market and the
+    transition-cost count are preserved by construction.
+    """
 
     # Monkey test configuration
-    n_monkey_strategies: int = 1000
+    n_monkey_strategies: int = 999
+    """Replicates B. 999, not 1000, so the attained level is EXACT.
+
+    A permutation-style p-value is `(b+1)/(B+1)`, so a test at level `alpha`
+    can only attain `alpha` exactly when `alpha * (B+1)` is an integer. At the
+    default alpha=0.05, B=1000 gives 50.05 — the real level is not 0.05 — which
+    is why `src/simulation/calibration/tiers.py` lists 1000 in
+    `REJECTED_B_VALUES` and both calibration tiers use 99 and 999. B=999 gives
+    exactly 50 at the same order of runtime."""
     metric: MetricType = MetricType.ROMAD
     alpha: float = 0.05
 
-    # Advanced sampling configuration
-    sampling_method: str = "quasi_monte_carlo"
-    advanced_sampling: bool = True
+    # Placement null (D4, revised 2026-08-24)
+    placement: PlacementAlgorithm = PlacementAlgorithm.SEGMENT_REPLACEMENT
+    """Exposure-segment re-placement is the primary null. Circular rotation is
+    available as an explicit opt-in variant only — its permutation space has
+    just T members, so its Phipson-Smyth gap is not negligible (T45 evidence),
+    and it splits any segment that wraps the window boundary."""
 
     # OOS-only comparison (avoids in-sample contamination)
     use_oos_only: bool = True
     """Restrict the monkey test to OOS bars only, excluding IS data from the comparison."""
-
-    # Activity matching (avoids always-in-market bias)
-    match_activity: bool = True
-    """Match random strategy hold probability to the real strategy's empirical hold probability."""
 
     # Caching
     enable_cache: bool = True

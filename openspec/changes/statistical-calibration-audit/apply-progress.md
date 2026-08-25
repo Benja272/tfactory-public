@@ -872,3 +872,379 @@ reachability fact about the caller, not a defect in the correction. Recorded in 
 **within the ≤400 budget**. Nothing outside the four confirmed findings was touched;
 `src/simulation/romano_wolf.py` and `src/simulation/calibration/report_types.py` were deliberately
 left alone (outside the manifest).
+
+---
+
+## Work unit: P5 monkey test redesign — tasks 5.1-5.8
+
+Branch `feat/p5-monkey-placement` (worktree `.claude/worktrees/p5-monkey`), wave 4.1, PR 8.
+Mode: **Strict TDD**. Registry item 12 (measured 2.89x scale mismatch), D4 revised 2026-08-21.
+Tasks 5.9 (phase gate) and 5.10 (dual-judge review) remain OPEN.
+
+### What changed conceptually
+
+The monkey null is no longer "generate random signals and hope they look like the strategy". It is
+**block re-placement of the strategy's own trades**: `extract_position_blocks()` decomposes the REAL
+resolved OOS position series into `PositionBlock(direction, start, duration)` plus the `n+1` gap
+durations (leading and trailing flat segments included), and each replicate permutes the block order
+and the gap order INDEPENDENTLY and re-lays them alternately. Total length, n_trades, the full
+duration multiset, the long/short mix and time in market are preserved EXACTLY, by construction
+rather than by tuning.
+
+Observed and null statistics are now columns of ONE scored matrix. `score_position_matrix()` makes a
+single `run_backtest(..., signals_are_events=False)` call on an `(n_bars, B+1)` positions frame
+(column 0 = observed) plus one `extract_trades(range(B+1))` call, and reads every criterion from
+`ReturnSeriesProducer.from_backtest(..., IN_MARKET_BARS)`. The second scoring path is deleted.
+
+### TDD cycle evidence
+
+| Task | Test file | Layer | Safety net | RED (captured failure) | GREEN | Triangulate | Refactor |
+|---|---|---|---|---|---|---|---|
+| 5.1 | `tests/unit/test_monkey_structure.py` | Unit | 39/39 pre-existing green | `ImportError: cannot import name 'MIN_BLOCKS_FOR_PLACEMENT' from ...monkey_test_layer` | 4 tests pass | 2nd profile (5 blocks, long-only, 64% exposure) | naming/pure-function split |
+| 5.2 | same | Unit | same | same ImportError (`score_position_matrix`, `MonkeyPlacementResults` absent) | 2 tests pass | trade-count invariance across all 17 columns | provenance extracted to `ScoringProvenance` |
+| 5.5a | same | Unit | same | same ImportError (`placement_null_cardinality` absent) | 3 tests pass | rotation vs block-replacement cardinality contrast | cardinality computed in log space (170! overflows) |
+| 5.5b | same | Unit | same | same ImportError | 4 tests pass | 1-block, 0-block and coarse-2-block cases | NOT_VALIDATABLE path isolated in one method |
+| 5.3 | `tests/calibration/test_p5_monkey_size.py` | Calibration | n/a (new study) | study written against `MonkeyPlacementResults.granularity`, which did not exist | 4 tests pass, 4.2s | verdict-follows-p check + independent granularity re-derivation | fixed layout hoisted to module scope |
+
+RED was captured ONCE for the whole structural file (a single collection-time `ImportError`), because
+all four REDs reference production symbols that did not exist. The pre-fix divergence 5.2 exists to
+catch was measured directly on the old code before any edit (see below), not merely asserted.
+
+### Measured evidence
+
+| Claim | Measurement |
+|---|---|
+| R#12 two scoring paths differ | ONE fixed 250-bar position series, 12 blocks: engine path (costs, per-trade) = **-0.176652** over **12 trades**; inline monkey path (`signal*log_return`, no costs) = **-0.064484** over **96 bar-"trades"**. Absolute gap **0.112168**. |
+| Structure preserved | 64/64 monkeys: 12 trades, duration multiset `(4,5,6,7,8,9,9,9,10,10,11,12)`, mix (8 long, 4 short), time in market 0.400000 exactly. |
+| Phipson-Smyth gap (block re-placement) | `m_t = 12!·13! =` **2.983e18**; `1/(m_t+1) =` 3.35e-19 **<** `np.spacing(0.01) =` 1.73e-18 → leading term is exact in float64, no correction reported. |
+| Phipson-Smyth gap (rotation) | `m_t = T = 250`; gap bound `0.5/(m_t+1) =` 2.0e-3 ≈ **20% of p_min** at B=99 → materially non-negligible, which is why rotation is opt-in only. |
+| Empirical size (N1, B=99, n_sim=200) | n_reject = **9/200**, measured size **0.0450**, Clopper-Pearson[level=0.001] = **(0.0113, 0.1144)** contains alpha = 0.05 → `Verdict.PASS`, `asserted=True`. |
+| Granularity is recorded, never a trigger | Calibration study: 99/99 distinct criterion values in every replicate. Unit study: a 2-block run reaches only 2!·3! = **12** distinct layouts, `resolves_alpha=False`, and is still graded **FAIL** with a finite p-value. |
+
+### Work unit evidence
+
+| Evidence | Value |
+|---|---|
+| Focused test command | `venv/bin/pytest tests/unit/test_monkey_structure.py tests/unit/test_monkey_test_layer.py -q` → **22 passed** |
+| Calibration command | `venv/bin/pytest tests/calibration/test_p5_monkey_size.py -q -m calibration_fast` → **4 passed in 4.2s** (tier budget 60s) |
+| Runtime harness | `venv/bin/pytest tests/integration/test_comprehensive_robustness_pipeline.py -q -k monkey` → **1 passed** (exercises the untouched legacy `src/core/tester.monkey_test`) |
+| Regression suite | `venv/bin/pytest -m fast -n auto -q` → **900 passed** |
+| Lint/format | `venv/bin/ruff check .` clean; `venv/bin/ruff format --check .` 167 files already formatted |
+| Rollback boundary | Revert `src/core/validation/layers/monkey_test_layer.py`, `src/core/validation/results/`, the `MonkeyTestLayerConfig` and `MonkeyTestResults` field edits, and the three test files. Layer 6 is optional and last; no other layer reads these symbols. |
+
+### Files changed
+
+- `src/core/validation/layers/monkey_test_layer.py` — full rewrite. Deleted: `SimulationConfig`,
+  `_generate_random_signals_activity_matched`, `_generate_advanced_random_signals`,
+  `_calculate_random_strategy_performance`, `monkey_test()`, `_compute_empirical_hold_prob`. Added:
+  `extract_position_blocks`, `place_blocks`, `placement_null_cardinality`, `generate_placement_null`,
+  `score_position_matrix`, `build_compound_null_declaration`, `alternative_for_metric`,
+  `MIN_BLOCKS_FOR_PLACEMENT`, and the `register_algo_token("monkey_placement", "block_replacement_v1")`
+  call (task 5.8).
+- `src/core/validation/results/__init__.py`, `src/core/validation/results/monkey_test_results.py` — new
+  package. `PlacementAlgorithm`, `PositionBlock`, `BlockDecomposition`, `ScoringProvenance`,
+  `ScoredColumns`, `MonkeyPlacementResults` (extends `MonkeyTestResults`, so
+  `orchestrator._resolve_layer_status` keeps reading `recommendation` unchanged).
+- `src/core/validation/base/config_classes.py` — `MonkeyTestLayerConfig`: removed `sampling_method`,
+  `advanced_sampling`, `match_activity`; added `placement: PlacementAlgorithm`.
+- `src/core/result_types/tester_results.py` — removed the dead `empirical_hold_prob` field.
+- `tests/unit/test_monkey_structure.py` (new), `tests/calibration/test_p5_monkey_size.py` (new),
+  `tests/unit/test_monkey_test_layer.py` (B5-era sampler tests deleted; OOS-scope tests rewritten
+  against observable behaviour instead of a patched collaborator).
+
+### Deliberately NOT done
+
+- `src/core/tester.py`'s legacy module-level `monkey_test()` is untouched, per the manifest. It still
+  carries the old random-signal sampler and is still what
+  `tests/integration/test_comprehensive_robustness_pipeline.py` exercises.
+- Tasks 5.9 (phase gate incl. before/after vs B1) and 5.10 (dual-judge review) are left open.
+- `skills/tfactory-validation/SKILL.md:99` and `docs/B_FIXES_IMPLEMENTATION.md` still document the
+  retired `sampling_method` / `empirical_hold_prob` surface. Both are outside the P5 manifest.
+
+### Review budget — OVER
+
+| Bucket | Added | Deleted | Changed |
+|---|---|---|---|
+| Production (3 edited + 2 new files) | 677 | 461 | 1138 |
+| Tests (1 rewritten + 2 new files) | 910 | 525 | 1435 |
+| **Total** | **1587** | **986** | **2573** |
+
+This exceeds the 800-line review budget and the ~620-line `size:exception` granted for the phase. Two
+mitigations for the reviewer, neither of which changes the number: roughly 1000 of the deleted lines
+are pure removal of the superseded B5 random-signal sampler and its tests, and the 733 new test lines
+are the four REDs `tasks.md` mandates plus the calibration study. The unit is not splittable without
+shipping a half-migrated layer (the config-field removal, the result-type change and the single
+scoring path are one atomic contract). Flagged for the orchestrator to decide.
+
+### Open concern for the orchestrator
+
+`is_significant` uses the codebase-wide strict `p_value < alpha` (matching `permutation_layer.py`).
+At the fast tier's B=99 that attains 0.04, not the exact 0.05 the tier's B was chosen to deliver
+(`p <= alpha` would attain exactly 0.05). Measured on this study: 9 rejections under `<` versus 11
+under `<=`. The size assertion passes either way at n_sim=200, but the strict comparison makes every
+resampling gate in the codebase slightly conservative. This is a cross-layer DG1 convention question,
+not P5's to change unilaterally — raised here for a follow-up.
+
+## Judgment-day fix round 1 — P5 (PR #12, branch `feat/p5-monkey-placement`, base HEAD `9584f12`)
+
+Dual-judge verdict on `9584f12` was BLOCK / REQUEST_CHANGES. Benjamin ratified the redesign and the
+four complements on 2026-08-24 (project notes an earlier note). Strict TDD: every finding got a captured failing
+assertion against the pre-fix code before its implementation.
+
+### The redesign — the exchangeable unit is now the EXPOSURE SEGMENT
+
+A segment is a maximal run of NON-ZERO positions carried verbatim, internal reversals included, so
+`(+1,+1,-1)` is ONE unit holding two trades and one 2-cost junction. Interior gaps are flat runs and
+therefore `>= 1` by definition; leading and trailing flats are pooled into an `end_budget` re-split
+uniformly at random between the two ends of each replicate. `F1` (merge) and `F2` (cost
+non-exchangeability) both die by construction rather than by rejection or repair.
+
+### Per-finding RED evidence, captured against `9584f12`
+
+| ID | Captured failure before the fix |
+|---|---|
+| F1 BLOCKER | `60/64` monkeys lost trades to a merge on an always-in-market long/short series: observed 8 blocks, monkeys 2-7 |
+| F2 CRITICAL | replicate transition-cost units `{4.0, 5.0, 6.0}` against an observed `6.0` — replicates were not cost-exchangeable |
+| F3 | trailing-gap-0 layouts held `{9, 10}` in-market bars against the observed `9` |
+| C2 | two runs of the same seeded null with `metric=ROMAD` returned different `null_statistics` (unseeded vince MC) |
+| W1 | `MAX_DRAWDOWN` criterion declared `IN_MARKET_BARS`, contradicting RS4's drawdown family |
+| W2 | a NaN observed statistic did NOT raise; `resampling_p_value` returns `n_better=0` → `p = 1/(B+1)`, the strongest possible rejection, from an absent statistic |
+| W4 | the shared `context.backtester_oos` matrix cache described 1 strategy column before the monkey run and 17 after |
+
+### What changed
+
+* `ExposureSegment` / `SegmentDecomposition` / `LayoutInvariants` replace `PositionBlock` /
+  `BlockDecomposition`. `PlacementAlgorithm.BLOCK_REPLACEMENT` → `SEGMENT_REPLACEMENT`; the cache
+  token bumped `block_replacement_v1` → `segment_replacement_v1` (the two nulls' statistics are not
+  comparable, so any cached value must invalidate).
+* **Production round-trip guard**: `generate_placement_null` re-extracts every generated column and
+  raises unless its `LayoutInvariants` equal the observed layout's. No silent repair — a repaired
+  replicate would break the uniformity the exactness argument rests on. Rotation is excluded and
+  documented as not structure-preserving.
+* **F3 + cost exactness**: `RESERVED_TRAILING_FLAT_BARS = 2` decided bars are forced flat for EVERY
+  column including the observed, in `build_position_matrix`. One is the bar Contract A discards; the
+  second is a RESERVED flat bar so the held series always ends flat. Without the second bar a layout
+  that spends its whole end budget on the leading side escapes one exit charge — the ratified
+  complement said "force the last decided bar flat", which fixes the lost in-market BAR but not the
+  lost exit COST. **Deviation flagged for the orchestrator**: one bar more than ratified, needed to
+  make the ratified invariant ("same transition-cost count for EVERY replicate") actually true.
+* **C2**: `calculate_performance_metrics(..., use_permutations=False)`. Verified the parameter exists
+  and threads through `calculate_romad_from_returns`. Default-ROMAD B=30 now completes in well under
+  the 10s bound the test asserts, and is byte-reproducible from the seed.
+* **W1**: `series_kind_for_metric` — `ALL_BARS` for `ROMAD`/`ROMAD_CAR`/`MAX_DRAWDOWN`,
+  `IN_MARKET_BARS` otherwise; the same kind for every column; reflected on `series_kind` and on
+  `ScoringProvenance`.
+* **W2**: a non-finite OBSERVED statistic raises `ValueError`.
+* **W4**: scoring runs on a PRIVATE `Backtester` cloned field-for-field from the pipeline's cost
+  configuration.
+* **F4**: the size study draws data and placement seeds from DISJOINT children of one `SeedSequence`,
+  and its fixture now STARTS in-market, pins one interior gap at 1, carries a direct reversal and
+  leaves a 62-bar end budget so trailing-gap-0 replicates are drawn routinely.
+* **S1**: `placement_null_cardinality` documented as counting ASSIGNMENTS, bounding distinct layouts
+  from above; asserted on a 3-identical-segment fixture where 12 assignments yield exactly 1 layout.
+* **S2**: the rotation comment now says `m_t = T`, agreeing with the returned value and with T45.
+* **S3**: `granularity.py` docstring no longer claims to be a D4 escalation trigger (doc-only).
+
+### Corrected numeric claim — flagged for the orchestrator
+
+The segment group `n_seg! * (n_seg-1)! * (end_budget+1)` is smaller than the block group
+`n! * (n+1)!` by roughly `n_seg / (end_budget+1)`. *(CORRECTED in round 2 below: the factor is
+`n_seg * (n_seg+1) / (end_budget+1)`, and the gap must be computed from the DISTINCT-layout bound,
+not from the assignment count.)* The inherited T45 phrasing — the Phipson-Smyth gap
+below one float64 ulp of a p=0.01 verdict — therefore crosses over at **13** segments rather than 12,
+and is FALSE at the 12-segment reference fixture (gap 2.3e-18 vs ulp 1.7e-18). The test asserting it
+was rewritten rather than tuned: the reportability claim now rests on the quantity that governs it —
+the gap is >12 orders of magnitude below the resampling standard error `sqrt(p(1-p)/B)` = 2.2e-2 at
+B=99 — and a second test pins the ulp crossover at its measured boundary. `design.md` D4 records
+this cost of the redesign.
+
+### Results
+
+* `tests/unit/test_monkey_structure.py` 45 passed (2.6s); `tests/unit/test_monkey_test_layer.py` 9
+  passed (2.1s); `tests/calibration/test_p5_monkey_size.py` 7 passed (10.5s); `pytest -m fast -n auto`
+  932 passed (28.8s); `ruff check` + `ruff format --check` clean.
+* N1 size study re-measured on the new fixture: n_reject **12/200**, size **0.0600**,
+  Clopper-Pearson[level=0.001] = **(0.0190, 0.1354)** contains alpha=0.05 → `Verdict.PASS`.
+  Layout: 147 bars, 8 segments, 9 trades, 1 reversal, interior gaps `(1,4,4,4,2,3,4)`, end budget 62,
+  time-in-market 0.4286, 18 transition-cost units. Granularity 99 distinct values on every replicate.
+* `tests/calibration/baselines/B0.json` untouched (verified by `git diff --numstat`, empty).
+
+### Fix-round budget — OVER
+
+| Bucket | Added | Deleted | Changed |
+|---|---|---|---|
+| Production (`src/`) | 597 | 242 | 839 |
+| Tests | 794 | 197 | 991 |
+| Docs (`openspec/`) | 14 | 14 | 28 |
+| **Total** | **1405** | **453** | **1858** |
+
+Against the ≤900-line budget for this round. The overage is the redesign itself: the null's
+representation, its guard and its whole RED battery change together, and the ratified scope named
+seven findings plus a new fixture set. Not splittable without shipping a layer whose result type,
+config enum and cache token disagree with its null. Flagged for the orchestrator to decide.
+
+---
+
+## P5 — Judgment-day fix round 2 (FINAL)
+
+Branch `feat/p5-monkey-placement`, base `ecdc1ff`. Seven findings ratified by both round-2 judges and
+Benjamin (2026-08-25); project notes `#1365` carries the full synthesis. Strict TDD: each behavioural change
+captured RED first. The null's exactness argument itself SURVIVED the adversarial round — nothing in
+the group action, the cost identity or the round-trip guard changed here.
+
+### 1. CRITICAL — the calibration study's seeds were execution-order dependent
+
+`SeedSequence.spawn` is a MUTATION: it advances the parent's `n_children_spawned`, so the previous
+lazy `_seed_int(sequence, replicate) = sequence.spawn(replicate+1)[replicate]` returned a different
+seed depending on how many calls preceded it.
+
+RED, measured against the code at `ecdc1ff`:
+
+```
+full-file order  : [801747488, 1077258987, 749459156, 565071384, 2100206021]
+reordered (-k)   : [1077258987, 3747813480, 749459156, 565071384, 2100206021]
+same seeds?      : False
+helper pure?     : False   ([801747488, 3575275769] for the SAME replicate 0)
+```
+
+So a `-k` selection, an xdist shard and a full-file run each drew a different N1 sample, and
+`test_the_data_and_placement_streams_are_disjoint` certified 200 seeds no study had ever used.
+
+Fixed in `tests/calibration/test_p5_monkey_size.py`: `_spawn_seeds` is called ONCE per stream at
+module scope into `_DATA_SEEDS` / `_PLACEMENT_SEEDS`; `_seed_for` is a pure tuple lookup; the
+disjointness test asserts on those exact tuples, and `test_the_study_seeds_do_not_depend_on_execution_order`
+pins both the purity of the accessor and the mutation of `spawn` that made the fix necessary.
+
+### 2. CRITICAL — ROMAD_CAR rejected as a criterion
+
+`calculate_performance_metrics` is the ONLY dispatcher branch that does not forward
+`use_permutations` (`metrics.py:827-835`), so a ROMAD_CAR criterion re-entered the unseeded Vince
+Monte Carlo at ~9.6k paths per scored column — irreproducible from the layer seed, and unaffordable
+at B+1 columns. It also carries the still-open F7-c CAGR-horizon defect. `metrics.py` is outside
+this change's manifest, so the layer REFUSES the metric.
+
+`series_kind_for_metric` — now called before any null is generated — raises `ValueError` naming the
+reason, and `_REJECTED_CRITERION_METRICS` carries that reason as data. ROMAD_CAR is removed from
+`_DRAWDOWN_FAMILY_METRICS` with a comment recording that it belongs to that RS4 family for when
+F7-c lets it back in. RED: `test_romad_car_is_rejected_as_a_criterion_with_a_reason`.
+
+The determinism test is now parametrised over the COMPLETE set of allowed criteria — ROMAD,
+TOTAL_RETURN, MAX_DRAWDOWN, SHARPE_RATIO — so every metric that can reach the scoring path has a
+same-seed-identical-p assertion. MAX_DRAWDOWN and SHARPE_RATIO were previously uncovered.
+
+### 3. WARNING — the cardinality bound ran in the wrong direction
+
+Assignments are an UPPER bound on distinct layouts, so `1/(assignments+1)` is a LOWER bound on the
+Phipson-Smyth gap — the unsafe direction, and the direction the first draft documented.
+
+`placement_null_cardinality` is split into `placement_assignment_count` (the group the sampler draws
+from) and `placement_distinct_layout_lower_bound` (the multiplicity factorials divided out, log-space
+via `lgamma`). Both are reported on the result as `placement_assignments` and
+`placement_distinct_layouts_lower_bound`, and the reportability argument now runs on the DISTINCT
+bound in the module docstring, in `design.md` D4 and in the tests.
+
+Measured on the 12-segment / 22-bar-end-budget reference profile: **4.3976e17 assignments** but
+**7.6348e12 distinct layouts** (two segment values and two gap lengths repeat), gap **1.31e-13** =
+**11.2** orders of magnitude below the resampling standard error 2.19e-2 at B=99. Still unreportable,
+now on the honest number. The old test asserted `gap < 1e-12 * SE`, which the distinct bound fails
+(5.98e-12) — that was the RED.
+
+The `n_seg/(E+1)` factor is corrected to `n_seg·(n_seg+1)/(E+1)` in all three places
+(`monkey_test_layer.py`, `test_monkey_structure.py`, this file). The "~16 orders below SE" figure was
+an assignment-count figure for the 12-segment fixture and is replaced by the distinct-count figure.
+The ulp crossover is re-measured on fixtures whose segment durations and gap lengths are ALL DISTINCT
+(so distinct == assignments): 12 → 5.23e-17 > 1.73e-18, 13 → 3.35e-19 < 1.73e-18. It still crosses at
+**13**. The distinct bound is asserted EXACT on the repeated-multiset fixture: 12 assignments → 1
+distinct layout, and 64 sampled columns collapse to exactly 1.
+
+### 4. WARNING — a second size study on the production default
+
+The study only ever exercised TOTAL_RETURN / `IN_MARKET_BARS`, while `MonkeyTestLayerConfig.metric`
+defaults to ROMAD / `ALL_BARS`. Added `test_default_romad_criterion_size_contains_alpha` on the same
+tier and the same seed tuples: n_reject **10/200**, size **0.0500**,
+Clopper-Pearson[level=0.001] = **(0.0137, 0.1215)** contains alpha=0.05 → `Verdict.PASS`; 99 distinct
+null values, every p finite and ≥ 1/(B+1), series `all_bars`. Both studies together: **9.9s**, inside
+the 60s fast-tier budget.
+
+### 5. Default `n_monkey_strategies` 1000 → 999
+
+`tiers.REJECTED_B_VALUES` contains 1000 because `alpha*(B+1) = 50.05` is not an integer, so the
+attained level is not the nominal one. 999 gives exactly 50 at the same order of runtime. The
+docstring records why. `WalkForwardConfig.n_monkey_strategies` in `tester.py` still defaults to 1000
+and is out of this manifest — `test_tester_core.py:64` still pins it, deliberately untouched.
+
+### 6. `random_state=None` now records the seed it used
+
+The layer passed `None` to `default_rng` (a fresh OS-entropy stream) and recorded `seed=0` on the
+granularity result, so the recorded seed replayed a DIFFERENT null than the one reported. `_resolve_seed`
+now derives a concrete seed once via `np.random.SeedSequence().entropy`, uses it, and records it on
+both `granularity.seed` and the new `MonkeyPlacementResults.random_seed`. RED:
+`test_an_unseeded_context_records_the_seed_it_actually_drew` replays the recorded seed and asserts the
+null and p-value come back identical.
+
+### 7. Minors
+
+* `MIN_SEGMENTS_FOR_PLACEMENT` and the NOT_VALIDATABLE declaration no longer say "nothing to
+  re-place": a lone segment CAN slide over the end budget in `end_budget+1` ways. The honest reason is
+  that the permutation group is too small for a meaningful null — no order to permute, no interior gap
+  to move. The declaration reports that placement count; the test asserts it.
+* `time_in_market` → `time_in_market_layout` on `SegmentDecomposition` and `MonkeyPlacementResults`.
+  Its denominator is `layout_bars`; `ReturnSeries.time_in_market` divides by every aligned bar
+  (`layout_bars + RESERVED_TRAILING_FLAT_BARS`). Two different quantities were sharing one name; both
+  docstrings now name the other.
+* Failed replicates are filtered BEFORE `measure_granularity`, with `b` following the surviving count.
+  Every NaN otherwise survived de-duplication as its own value and inflated `distinct_count` — the one
+  number that describes the null's resolution. RED:
+  `test_failed_replicates_are_excluded_before_granularity_is_measured`.
+* `_distribution_stats` degrades on an empty array to the documented absent-distribution placeholder
+  instead of raising out of `np.min`. NaNs would read better but `RandomDistributionStats.__post_init__`
+  requires ordered percentiles and every NaN comparison is False; the placeholder is only reachable when
+  `n_valid` is 0, which the result reports alongside it.
+* `design.md` D4: "Block re-placement's permutation space" → exposure-segment; "fewer than 2 blocks" →
+  fewer than 2 exposure segments, with the group-too-small rationale; the corrected shrink factor and
+  the distinct-bound figures; the ROMAD_CAR rejection.
+* The "one scoring path" claim is scoped to THE LAYER in the module docstring and in `design.md`'s P5
+  row: `TesterCore.run_monkey_test` in `tester.py` is a separate legacy entry point with its own
+  scoring, out of P5's manifest and untouched.
+
+### Deliberately NOT done — the optional round-trip-guard vectorisation
+
+The ratified list allowed vectorising `extract_exposure_segments` with `np.flatnonzero(np.diff(...))`
+"ONLY if it stays clearly correct". It was implemented, pinned against a pure-Python oracle across 8
+shapes, and then **reverted**, because the measurement did not support it:
+
+```
+loop  : 0.718 s / 20k calls   (147 bars, 8 segments — the calibration fixture)
+numpy : 0.753 s / 20k calls
+```
+
+At this window size the numpy overhead exceeds the Python loop it replaces, and the calibration study
+moved 4.68s → 4.38s, within noise. Keeping it would have added ~65 lines to an already over-budget
+round in exchange for nothing, on a justification ("so the calibration study can afford B x n_sim
+re-extractions") that the benchmark contradicts. The original loop stands.
+
+### Results
+
+* `tests/unit/test_monkey_structure.py` + `tests/unit/test_monkey_test_layer.py`: **63 passed (1.8s)**.
+* `tests/calibration/test_p5_monkey_size.py -m calibration_fast`: **9 passed (10.1s)**, two size
+  studies.
+* `pytest -m fast -n auto`: **941 passed (13.4s)**.
+* `ruff check .` + `ruff format --check .`: clean (167 files).
+* `tests/calibration/baselines/B0.json` untouched — md5 `4cbbba40a4671cb7bc061a74151453d3` before and
+  after.
+
+### Fix-round budget — OVER
+
+| Bucket | Added | Deleted | Changed |
+|---|---|---|---|
+| Production (`src/`) | 239 | 69 | 308 |
+| Tests | 389 | 76 | 465 |
+| Docs (`openspec/`) | 174 | 7 | 181 |
+| **Code only** (`src/` + `tests/`) | **628** | **145** | **773** |
+| **Total incl. docs** | **802** | **152** | **954** |
+
+Against the ≤600-changed-line budget for this round; 168 of the doc lines are this report itself.
+Reverting the optional vectorisation took ~65 lines off; the remainder is irreducible without dropping
+ratified scope: two CRITICALs, a field rename that touches every construction site and both result
+paths, a whole second calibration study, and a cardinality split that required rebuilding three
+Phipson-Smyth tests on new fixtures. Flagged for the orchestrator to decide.
