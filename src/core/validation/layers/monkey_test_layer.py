@@ -37,20 +37,27 @@ Two window conventions keep every column comparable bar for bar:
   end budget on the leading side escapes one exit charge, which is exactly the
   cost asymmetry above in a different disguise.
 
-The permutation space has `n_seg! * (n_seg-1)! * (end_budget + 1)` assignments
-— astronomically large from about 8 segments on (4.7e9 at 8 segments with a
-22-bar end budget, 4.4e17 at 12). The Phipson-Smyth (2010) gap between the
-exact permutation p-value and the leading term `(b+1)/(m+1)` is bounded by
-`1/(m_t+1)`, roughly 16 orders of magnitude below the resampling standard
-error `sqrt(p(1-p)/B)` that actually limits the reported p-value, so NO
-correction term is reported (T45 evidence, DG1).
+The sampler draws from `n_seg! * (n_seg-1)! * (end_budget + 1)` ASSIGNMENTS.
+That number over-counts LAYOUTS whenever a segment value or a gap length
+repeats, so it is an upper bound on distinct layouts — and therefore
+`1/(assignments+1)` is a LOWER bound on the Phipson-Smyth (2010) gap between
+the exact permutation p-value and the leading term `(b+1)/(m+1)`. Bounding a
+gap from below proves nothing, so the reportability argument runs on the
+DISTINCT-layout count instead, with the multiplicity factorials divided out
+(`placement_distinct_layout_lower_bound`). Both numbers travel on the result.
 
-That group is smaller than the block formulation's `n! * (n+1)!` by about a
-factor `n_seg / (end_budget+1)`, so the stricter T45 phrasing — the gap below
-one float64 ulp of a p=0.01 verdict — now crosses over at 13 segments instead
+Even on the smaller, honest count the correction is unreportable: the 12-segment
+reference profile has 4.40e17 assignments but 7.63e12 distinct layouts, giving a
+gap of 1.3e-13 — about 11 orders of magnitude below the resampling standard
+error `sqrt(p(1-p)/B)` (~2.2e-2 at B=99) that actually limits the reported
+p-value. So NO correction term is reported (T45 evidence, DG1).
+
+The group is smaller than the block formulation's `n! * (n+1)!` by a factor
+`n_seg * (n_seg+1) / (end_budget+1)`, so the stricter T45 phrasing — the gap
+below one float64 ulp of a p=0.01 verdict — crosses over at 13 segments instead
 of 12. The verdict is unchanged (the correction is unreportable either way),
 but the numeric boundary moved and is asserted at its measured value. Circular
-rotation — the superseded default — exposes only `T` placements, so its gap
+rotation — the superseded default — exposes at most `T` placements, so its gap
 bound `0.5/T` is material (2e-3 at T=250) and a segment that wraps the series
 boundary is split in two. It ships as an explicit opt-in variant, is never the
 default, and is NOT structure-preserving.
@@ -59,18 +66,25 @@ There is no granularity-escalation ladder: granularity is MEASURED and RECORDED
 on the result (SC9) and never changes a verdict. `NOT_VALIDATABLE` survives
 only for degenerate inputs — fewer than `MIN_SEGMENTS_FOR_PLACEMENT` segments.
 
-Observed and null statistics are columns of ONE scored matrix: a single
-`Backtester.run_backtest()` call plus one `extract_trades()` call, with the same
-costs, alignment and return-series definition for every column. That removes the
-pre-P5 second scoring path, whose inline `signal * log_return` bar loop scored
-monkeys without costs and at bar granularity while the observed run went through
-the engine at trade granularity (registry item 12, measured 2.89x scale
-mismatch). The scoring runs on a PRIVATE `Backtester` cloned from the pipeline's
+Within THIS LAYER, observed and null statistics are columns of ONE scored
+matrix: a single `Backtester.run_backtest()` call plus one `extract_trades()`
+call, with the same costs, alignment and return-series definition for every
+column. That removes the pre-P5 second scoring path, whose inline
+`signal * log_return` bar loop scored monkeys without costs and at bar
+granularity while the observed run went through the engine at trade granularity
+(registry item 12, measured 2.89x scale mismatch). The claim is scoped to the
+layer on purpose: `TesterCore.run_monkey_test` in `tester.py` is a separate
+legacy entry point with its own scoring, out of P5's manifest and untouched
+here. The scoring runs on a PRIVATE `Backtester` cloned from the pipeline's
 cost configuration, so the shared backtester's matrix cache — which other layers
 and the report still read — is never replaced by the monkey run.
+
+`MetricType.ROMAD_CAR` is REJECTED as a criterion (Benjamin, 2026-08-25); see
+`_REJECTED_CRITERION_METRICS`.
 """
 
 import math
+from collections import Counter
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -105,9 +119,17 @@ from ..results.monkey_test_results import (
 register_algo_token("monkey_placement", "segment_replacement_v1")
 
 MIN_SEGMENTS_FOR_PLACEMENT = 2
-"""Fewer than two exposure segments leaves nothing to re-place: the only honest
-verdict is NOT_VALIDATABLE, reported together with the measured segment count.
-This is the ONLY surviving NOT_VALIDATABLE trigger (D4 revised 2026-08-21)."""
+"""Below two exposure segments the permutation group is too small for a
+meaningful null.
+
+Not "nothing to re-place": a lone segment can still slide over the pooled end
+budget, so the group has `end_budget + 1` members. But with no second segment
+there is no ORDER to permute and no interior gap to move, which is the
+selectivity the test is asking about — the group collapses to a translation,
+and a p-value read off `end_budget + 1` translations answers a different
+question. The only honest verdict is NOT_VALIDATABLE, reported together with
+the measured segment count. This is the ONLY surviving NOT_VALIDATABLE trigger
+(D4 revised 2026-08-21)."""
 
 RESERVED_TRAILING_FLAT_BARS = 2
 """Decided bars at the end of the window that carry no layout, for every column.
@@ -132,7 +154,26 @@ _LOWER_IS_BETTER_METRICS = frozenset({MetricType.MAX_DRAWDOWN})
 # series: a drawdown computed on in-market bars only would splice away the flat
 # stretches the drawdown actually ran through. Everything else here is a
 # resampling-family statistic and takes exposure time.
-_DRAWDOWN_FAMILY_METRICS = frozenset({MetricType.ROMAD, MetricType.ROMAD_CAR, MetricType.MAX_DRAWDOWN})
+#
+# ROMAD_CAR belongs to this family too and must be added back here the day it
+# becomes an allowed criterion again (see _REJECTED_CRITERION_METRICS). It is
+# left OUT while it is rejected so that no code path can obtain a series kind
+# for a metric this layer refuses to score.
+_DRAWDOWN_FAMILY_METRICS = frozenset({MetricType.ROMAD, MetricType.MAX_DRAWDOWN})
+
+_REJECTED_CRITERION_METRICS = {
+    MetricType.ROMAD_CAR: (
+        "calculate_performance_metrics does not forward use_permutations to the romad_car branch, so the criterion "
+        "re-enters the UNSEEDED Vince Monte Carlo (~9.6k simulated paths per scored column, B+1 columns per run): "
+        "the p-value is neither reproducible from the layer seed nor affordable. It also inherits the open F7-c "
+        "CAGR-horizon defect. metrics.py is outside this change's manifest, so the metric is refused rather than "
+        "silently scored"
+    )
+}
+"""Criteria the monkey test refuses, with the reason it reports (2026-08-25).
+
+Rejected here rather than in ``MonkeyTestLayerConfig`` because the config is a
+plain dataclass shared with callers that never reach this layer."""
 
 
 def alternative_for_metric(metric: MetricType) -> Alternative:
@@ -147,7 +188,19 @@ def series_kind_for_metric(metric: MetricType) -> ReturnSeriesKind:
     criteria consume ``IN_MARKET_BARS``. The choice is a pure function of the
     metric, so the observed column and every replicate are scored on the same
     series by construction.
+
+    This is also the layer's single criterion GATE: it is called before any
+    null is generated, and a rejected metric raises here rather than reaching
+    the scoring path.
+
+    Raises:
+        ValueError: if ``metric`` is in ``_REJECTED_CRITERION_METRICS``.
     """
+    if metric in _REJECTED_CRITERION_METRICS:
+        raise ValueError(
+            f"{metric.value} is not an allowed monkey-test criterion: {_REJECTED_CRITERION_METRICS[metric]}. "
+            f"Use one of {sorted(m.value for m in MetricType if m not in _REJECTED_CRITERION_METRICS)}."
+        )
     return ReturnSeriesKind.ALL_BARS if metric in _DRAWDOWN_FAMILY_METRICS else ReturnSeriesKind.IN_MARKET_BARS
 
 
@@ -247,29 +300,69 @@ def place_segments(
     return positions
 
 
-def placement_null_cardinality(decomposition: SegmentDecomposition, algorithm: PlacementAlgorithm) -> float:
-    """Number of ASSIGNMENTS the null can draw (`m_t`).
+def _exp_or_inf(log_value: float) -> float:
+    """``exp`` in float64, saturating to +inf instead of raising (170! overflows)."""
+    if log_value > math.log(np.finfo(np.float64).max):
+        return float("inf")
+    return math.exp(log_value)
+
+
+def placement_assignment_count(decomposition: SegmentDecomposition, algorithm: PlacementAlgorithm) -> float:
+    """Size of the group action the sampler draws from.
 
     Segment re-placement draws a segment order, an independent interior-gap
-    order and an end split: `n_seg! * (n_seg-1)! * (end_budget + 1)`. Distinct
-    LAYOUTS can be fewer when the segment or gap multisets repeat, so this
-    counts assignments and bounds distinct layouts from above — which is the
-    direction the Phipson-Smyth argument needs, since a smaller group would
-    only widen the `1/(m_t+1)` gap, and the count stays astronomical from about
-    8 segments on either way. Circular rotation reaches exactly `T`.
+    order and an end split: `n_seg! * (n_seg-1)! * (end_budget + 1)`. Circular
+    rotation draws one of `T` offsets.
 
-    The value is what makes the gap bound auditable instead of merely asserted
-    (T45 evidence).
+    This is what the SAMPLER sees, not what the Phipson-Smyth argument may use:
+    repeated segment values or repeated gap lengths map several assignments
+    onto ONE layout, so this is an upper bound on distinct layouts and
+    `1/(count+1)` computed from it is a LOWER bound on the gap — the unsafe
+    direction. Use ``placement_distinct_layout_lower_bound`` for that argument.
     """
     if algorithm is PlacementAlgorithm.CIRCULAR_ROTATION:
         return float(decomposition.layout_bars)
     if algorithm is PlacementAlgorithm.SEGMENT_REPLACEMENT:
         n = decomposition.n_segments
         # Computed in log space first: 170! already overflows float64.
-        log_cardinality = math.lgamma(n + 1) + math.lgamma(max(n - 1, 0) + 1) + math.log(decomposition.end_budget + 1)
-        if log_cardinality > math.log(np.finfo(np.float64).max):
-            return float("inf")
-        return math.exp(log_cardinality)
+        return _exp_or_inf(math.lgamma(n + 1) + math.lgamma(max(n - 1, 0) + 1) + math.log(decomposition.end_budget + 1))
+    raise ValueError(f"Unknown placement algorithm: {algorithm}")
+
+
+def placement_distinct_layout_lower_bound(decomposition: SegmentDecomposition, algorithm: PlacementAlgorithm) -> float:
+    """Lower bound on the number of DISTINCT layouts the null can reach (`m_t`).
+
+    This is the count the Phipson-Smyth gap bound `1/(m_t+1)` must be computed
+    from. A smaller group means a WIDER gap, so the bound has to be approached
+    from below; the assignment count approaches it from above and would flatter
+    the argument.
+
+    For segment re-placement the multiplicity factorials are divided out:
+    `n_seg!/prod(segment multiplicities)! * (n_seg-1)!/prod(gap
+    multiplicities)! * (end_budget + 1)`. Each distinct (segment sequence, gap
+    sequence, end split) triple lays out to a distinct window — interior gaps
+    are `>= 1`, so a layout decomposes back uniquely — which makes this the
+    exact distinct-layout count for this algorithm, and therefore a valid
+    lower bound.
+
+    For circular rotation the orbit of a layout under the `T` rotations has
+    size `T/k` for some `k`, and a layout invariant under a rotation of period
+    `p` repeats its cyclic run pattern `T/p` times, so `T/p <= n_seg`. Hence
+    at least `T / n_seg` distinct rotations — the honest floor for a variant
+    whose gap is material anyway.
+    """
+    if algorithm is PlacementAlgorithm.CIRCULAR_ROTATION:
+        if decomposition.n_segments == 0:
+            return 1.0
+        return float(decomposition.layout_bars) / decomposition.n_segments
+    if algorithm is PlacementAlgorithm.SEGMENT_REPLACEMENT:
+        n = decomposition.n_segments
+        segment_multiplicities = Counter(segment.values for segment in decomposition.segments)
+        gap_multiplicities = Counter(decomposition.interior_gaps)
+        log_distinct = math.lgamma(n + 1) - sum(math.lgamma(m + 1) for m in segment_multiplicities.values())
+        log_distinct += math.lgamma(max(n - 1, 0) + 1) - sum(math.lgamma(k + 1) for k in gap_multiplicities.values())
+        log_distinct += math.log(decomposition.end_budget + 1)
+        return _exp_or_inf(log_distinct)
     raise ValueError(f"Unknown placement algorithm: {algorithm}")
 
 
@@ -466,7 +559,7 @@ def build_compound_null_declaration(
         f"reversals verbatim, {n_long_bars} long and {n_short_bars} short bars — together with their "
         f"{len(decomposition.interior_gaps)} interior gaps and a {decomposition.end_budget}-bar end budget, using "
         f"{algorithm.value} over {n_monkeys} replicates. n_trades, the full trade-duration multiset, time in "
-        f"market ({decomposition.time_in_market:.1%}) and the transition-cost count "
+        f"market ({decomposition.time_in_market_layout:.1%} of the layout window) and the transition-cost count "
         f"({decomposition.transition_cost_units} units) are held fixed; only the ORDER and PLACEMENT of the "
         f"segments vary. It therefore does NOT certify entry/exit timing skill."
     )
@@ -531,6 +624,11 @@ class MonkeyTestLayer(BaseValidationLayer):
 
         print("Running monkey test with a structure-preserving exposure-segment re-placement null...")
 
+        # The criterion gate runs FIRST: a rejected metric must not cost a
+        # backtest, and it must not depend on the window being long enough.
+        series_kind = series_kind_for_metric(config.metric)
+        random_seed = self._resolve_seed(context)
+
         best_params = self._resolve_best_params(context)
         eval_data = context.get_oos_data() if config.use_oos_only else context.data
         backtester = self._private_backtester(context, config)
@@ -554,9 +652,9 @@ class MonkeyTestLayer(BaseValidationLayer):
         decomposition = extract_exposure_segments(observed_layout)
 
         if decomposition.n_segments < MIN_SEGMENTS_FOR_PLACEMENT:
-            return self._not_validatable_result(decomposition, config)
+            return self._not_validatable_result(decomposition, config, random_seed)
 
-        rng = np.random.default_rng(context.random_state)
+        rng = np.random.default_rng(random_seed)
         monkeys = generate_placement_null(
             observed_layout=observed_layout,
             decomposition=decomposition,
@@ -564,7 +662,6 @@ class MonkeyTestLayer(BaseValidationLayer):
             rng=rng,
             algorithm=config.placement,
         )
-        series_kind = series_kind_for_metric(config.metric)
         scored = score_position_matrix(
             backtester=backtester,
             positions=build_position_matrix(observed_layout, monkeys, total_bars),
@@ -591,14 +688,19 @@ class MonkeyTestLayer(BaseValidationLayer):
             n_attempted=config.n_monkey_strategies,
         )
 
+        # Failed replicates are excluded BEFORE granularity is measured: every
+        # NaN survives `measure_granularity`'s de-duplication as its own value,
+        # so an unfiltered array reports failures as achievable criterion
+        # values and inflates the very number that describes the null's
+        # resolution. `b` follows the surviving count, as DG2 requires.
         valid_null = null_statistics[np.isfinite(null_statistics)]
         granularity = measure_granularity(
-            criterion_values=null_statistics,
+            criterion_values=valid_null,
             window_bars=layout_bars,
-            b=config.n_monkey_strategies,
+            b=int(valid_null.size),
             alpha=config.alpha,
             generator_id=_GRANULARITY_GENERATOR_ID,
-            seed=int(context.random_state) if context.random_state is not None else 0,
+            seed=random_seed,
         )
 
         is_significant = bool(resampling_result.p_value < config.alpha)
@@ -622,10 +724,14 @@ class MonkeyTestLayer(BaseValidationLayer):
             interior_gap_multiset=tuple(sorted(decomposition.interior_gaps)),
             end_budget=decomposition.end_budget,
             long_short_mix=decomposition.long_short_mix,
-            time_in_market=decomposition.time_in_market,
+            time_in_market_layout=decomposition.time_in_market_layout,
             transition_cost_units=decomposition.transition_cost_units,
             layout_bars=decomposition.layout_bars,
-            placement_cardinality=placement_null_cardinality(decomposition, config.placement),
+            placement_assignments=placement_assignment_count(decomposition, config.placement),
+            placement_distinct_layouts_lower_bound=placement_distinct_layout_lower_bound(
+                decomposition, config.placement
+            ),
+            random_seed=random_seed,
             null_statistics=tuple(float(value) for value in null_statistics),
             granularity=granularity,
             compound_null_declaration=build_compound_null_declaration(
@@ -646,12 +752,27 @@ class MonkeyTestLayer(BaseValidationLayer):
         print(f"   Monkey test complete: {result.recommendation}")
         print(
             f"   Segments re-placed: {result.n_segments} ({result.n_trades} trades, "
-            f"{result.n_reversals} reversals)  |  time in market: {result.time_in_market:.1%}"
+            f"{result.n_reversals} reversals)  |  time in market: {result.time_in_market_layout:.1%}"
         )
         print(f"   P-value: {result.p_value:.4f} (p_min={result.p_min:.4f}, n_valid={result.n_valid})")
         print(f"   Null granularity: {granularity.distinct_count} distinct values (recorded, not a gate)")
 
         return result
+
+    @staticmethod
+    def _resolve_seed(context: LayerExecutionContext) -> int:
+        """The seed the null is drawn from, always a concrete number.
+
+        When the context carries no ``random_state``, one is drawn ONCE from OS
+        entropy and returned, so the seed recorded on the result is the seed
+        the run actually used. Passing ``None`` straight to
+        ``default_rng`` and recording a placeholder ``0`` alongside it — the
+        pre-fix behaviour — produced a result whose recorded seed replays a
+        DIFFERENT null than the one it reports.
+        """
+        if context.random_state is not None:
+            return int(context.random_state)
+        return int(np.random.SeedSequence().entropy)
 
     @staticmethod
     def _resolve_best_params(context: LayerExecutionContext) -> Dict:
@@ -691,7 +812,18 @@ class MonkeyTestLayer(BaseValidationLayer):
 
     @staticmethod
     def _distribution_stats(valid_null: NDArray[np.float64]) -> RandomDistributionStats:
-        """Summary statistics of the VALID null draws (failed replicates excluded)."""
+        """Summary statistics of the VALID null draws (failed replicates excluded).
+
+        An empty array — every replicate failed — degrades to the documented
+        absent-distribution placeholder instead of raising out of ``np.min``.
+        NaN would read better but ``RandomDistributionStats`` rejects it: its
+        ``__post_init__`` requires ``min <= p5 <= mean <= p95 <= max``, and
+        every NaN comparison is False. The placeholder is not mistakable for a
+        measurement because it is only reachable when ``n_valid`` is 0, which
+        the result reports alongside it.
+        """
+        if valid_null.size == 0:
+            return _empty_distribution()
         return RandomDistributionStats(
             mean=float(np.mean(valid_null)),
             std=float(np.std(valid_null)),
@@ -704,12 +836,12 @@ class MonkeyTestLayer(BaseValidationLayer):
         )
 
     def _not_validatable_result(
-        self, decomposition: SegmentDecomposition, config: MonkeyTestLayerConfig
+        self, decomposition: SegmentDecomposition, config: MonkeyTestLayerConfig, random_seed: int
     ) -> MonkeyPlacementResults:
-        """Degenerate input: fewer than two segments leaves nothing to re-place."""
+        """Degenerate input: the permutation group is too small for a null."""
         print(
             f"   Monkey test NOT_VALIDATABLE: the observed run has {decomposition.n_segments} exposure segment(s), "
-            f"fewer than the {MIN_SEGMENTS_FOR_PLACEMENT} needed to re-place anything."
+            f"fewer than the {MIN_SEGMENTS_FOR_PLACEMENT} needed for a permutation group with an order to permute."
         )
         series_kind = series_kind_for_metric(config.metric)
         return MonkeyPlacementResults(
@@ -732,14 +864,21 @@ class MonkeyTestLayer(BaseValidationLayer):
             interior_gap_multiset=tuple(sorted(decomposition.interior_gaps)),
             end_budget=decomposition.end_budget,
             long_short_mix=decomposition.long_short_mix,
-            time_in_market=decomposition.time_in_market,
+            time_in_market_layout=decomposition.time_in_market_layout,
             transition_cost_units=decomposition.transition_cost_units,
             layout_bars=decomposition.layout_bars,
-            placement_cardinality=placement_null_cardinality(decomposition, config.placement),
+            placement_assignments=placement_assignment_count(decomposition, config.placement),
+            placement_distinct_layouts_lower_bound=placement_distinct_layout_lower_bound(
+                decomposition, config.placement
+            ),
+            random_seed=random_seed,
             compound_null_declaration=(
                 f"NOT VALIDATABLE: the observed run has {decomposition.n_segments} exposure segment(s), fewer than "
-                f"the {MIN_SEGMENTS_FOR_PLACEMENT} required to build a placement null. No p-value is reported; the "
-                "compound null (edge OR non-exchangeable bars) was never tested."
+                f"the {MIN_SEGMENTS_FOR_PLACEMENT} required for a permutation group that can express selectivity. "
+                f"The permutation group is too small for a meaningful null: the segment(s) can still slide over the "
+                f"end budget in {decomposition.end_budget + 1} ways, but with no second segment there is no order to "
+                f"permute and no interior gap to move. No p-value is reported; the compound null (edge OR "
+                "non-exchangeable bars) was never tested."
             ),
             p_min=float("nan"),
             n_valid=0,

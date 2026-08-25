@@ -31,6 +31,7 @@ from src.core.validation.layers.monkey_test_layer import (
 )
 from src.core.validation.results.monkey_test_results import MonkeyPlacementResults, PlacementAlgorithm
 from src.preprocessing import MetricType, OHLCData
+from src.simulation.calibration.tiers import REJECTED_B_VALUES
 from src.simulation.resampling import Alternative
 
 _SEED = 4242
@@ -154,6 +155,23 @@ class TestResultSurface:
         assert result.n_valid == 20
         assert result.n_attempted == 20
         assert result.n_random_strategies == 20
+
+    def test_the_default_replicate_count_attains_an_exact_level(self):
+        """B=1000 is rejected outright by the calibration tiers, so it cannot
+        be the layer's default either.
+
+        A permutation-style p-value is `(b+1)/(m+1)`, so the attained level is
+        exact only when `alpha * (B+1)` is an integer. At the default
+        alpha=0.05, B=1000 gives 50.05 — the test's real level is NOT 0.05,
+        which is why `tiers.REJECTED_B_VALUES` lists it. B=999 gives exactly
+        50 and the same order of runtime.
+        """
+        config = MonkeyTestLayerConfig()
+
+        assert config.n_monkey_strategies == 999
+        assert config.n_monkey_strategies not in REJECTED_B_VALUES
+        attained = config.alpha * (config.n_monkey_strategies + 1)
+        assert attained == pytest.approx(round(attained))
 
     def test_retired_hold_probability_field_is_gone(self):
         """The activity-matched sampler was deleted, so its metadata is too."""

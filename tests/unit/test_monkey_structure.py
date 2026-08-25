@@ -43,7 +43,8 @@ from src.core.validation.layers.monkey_test_layer import (
     build_position_matrix,
     extract_exposure_segments,
     generate_placement_null,
-    placement_null_cardinality,
+    placement_assignment_count,
+    placement_distinct_layout_lower_bound,
     score_position_matrix,
     series_kind_for_metric,
 )
@@ -257,7 +258,7 @@ class TestSegmentReplacementPreservesStructure:
         assert decomposition.n_reversals == 0
         assert decomposition.duration_multiset == tuple(sorted(_PROFILE_TRADE_DURATIONS))
         assert decomposition.long_short_mix == (64, 36)
-        assert decomposition.time_in_market == pytest.approx(0.40, abs=1e-12)
+        assert decomposition.time_in_market_layout == pytest.approx(0.40, abs=1e-12)
         assert decomposition.transition_cost_units == 24
         assert all(gap >= 1 for gap in decomposition.interior_gaps)
 
@@ -326,7 +327,7 @@ class TestSegmentReplacementPreservesStructure:
         assert decomposition.n_reversals == 11
         assert decomposition.interior_gaps == ()
         assert decomposition.end_budget == 0
-        assert decomposition.time_in_market == 1.0
+        assert decomposition.time_in_market_layout == 1.0
         assert decomposition.transition_cost_units == 24
 
         # One segment is degenerate for the NULL — there is nothing to re-place —
@@ -658,15 +659,24 @@ class TestOneScoringPath:
 class TestCriterionContract:
     """The criterion is a deterministic function of the column and the seed."""
 
-    def test_default_romad_criterion_is_reproducible_from_the_seed(self):
+    @pytest.mark.parametrize(
+        "metric",
+        [MetricType.ROMAD, MetricType.TOTAL_RETURN, MetricType.MAX_DRAWDOWN, MetricType.SHARPE_RATIO],
+    )
+    def test_every_allowed_criterion_is_reproducible_from_the_seed(self, metric):
         """C2: the criterion runs with `use_permutations=False`.
 
-        The default ROMAD path otherwise estimates the drawdown with an
-        UNSEEDED Monte Carlo, so two runs of the same seeded null returned
-        different p-values and every ROMAD-configured run was irreproducible.
+        The parametrisation is the COMPLETE list of criteria the layer accepts
+        — ROMAD, TOTAL_RETURN, MAX_DRAWDOWN and SHARPE_RATIO. ROMAD_CAR is
+        rejected outright (see the test below), so every metric that can reach
+        the scoring path is covered here.
+
+        ROMAD and MAX_DRAWDOWN otherwise estimate the drawdown with an UNSEEDED
+        Monte Carlo, so two runs of the same seeded null returned different
+        p-values and every such run was irreproducible.
         """
         observed = _reference_layout()
-        config = MonkeyTestLayerConfig(n_monkey_strategies=30, metric=MetricType.ROMAD)
+        config = MonkeyTestLayerConfig(n_monkey_strategies=30, metric=metric)
 
         start = time.perf_counter()
         first = MonkeyTestLayer()._execute_layer(_make_context(observed), config)
@@ -677,22 +687,48 @@ class TestCriterionContract:
         assert first.original_performance == second.original_performance
         assert first.p_value == second.p_value
         assert elapsed < 10.0, (
-            f"the default ROMAD config took {elapsed:.1f}s at B=30; the deterministic criterion must not "
+            f"the {metric.value} config took {elapsed:.1f}s at B=30; the deterministic criterion must not "
             "re-enter the Monte Carlo drawdown path"
         )
+
+    def test_romad_car_is_rejected_as_a_criterion_with_a_reason(self):
+        """Benjamin 2026-08-25: ROMAD_CAR is not a usable monkey criterion.
+
+        `calculate_performance_metrics` is the only dispatcher branch that does
+        NOT forward `use_permutations` to its metric, so a ROMAD_CAR criterion
+        re-enters the unseeded Vince Monte Carlo — roughly 9.6k simulated
+        paths per scored column, i.e. B+1 times per run — and is irreproducible
+        on top of being unaffordable. It also carries the F7-c CAGR-horizon
+        defect that is still open. `metrics.py` is outside this change's
+        manifest, so the layer refuses the metric instead of silently scoring
+        a number nobody can reproduce.
+        """
+        observed = _reference_layout()
+        context = _make_context(observed)
+        config = MonkeyTestLayerConfig(n_monkey_strategies=8, metric=MetricType.ROMAD_CAR)
+
+        with pytest.raises(ValueError, match="romad_car"):
+            MonkeyTestLayer()._execute_layer(context, config)
+
+        with pytest.raises(ValueError, match="use_permutations"):
+            series_kind_for_metric(MetricType.ROMAD_CAR)
 
     @pytest.mark.parametrize(
         "metric, expected_kind",
         [
             (MetricType.ROMAD, ReturnSeriesKind.ALL_BARS),
-            (MetricType.ROMAD_CAR, ReturnSeriesKind.ALL_BARS),
             (MetricType.MAX_DRAWDOWN, ReturnSeriesKind.ALL_BARS),
             (MetricType.TOTAL_RETURN, ReturnSeriesKind.IN_MARKET_BARS),
             (MetricType.SHARPE_RATIO, ReturnSeriesKind.IN_MARKET_BARS),
         ],
     )
     def test_series_follows_the_rs4_family_of_the_criterion(self, metric, expected_kind):
-        """W1: drawdown/equity-curve criteria take calendar time, others exposure time."""
+        """W1: drawdown/equity-curve criteria take calendar time, others exposure time.
+
+        ROMAD_CAR is absent because it is not an allowed criterion; its RS4
+        family (ALL_BARS, it is a drawdown-family ratio) is documented on
+        `_DRAWDOWN_FAMILY_METRICS` for when F7-c lets it back in.
+        """
         assert series_kind_for_metric(metric) is expected_kind
 
     @pytest.mark.parametrize(
@@ -749,6 +785,97 @@ class TestCriterionContract:
             MonkeyTestLayer()._execute_layer(context, config)
 
 
+class TestSeedProvenanceAndDegradedNulls:
+    """Round-2 findings 6 and 7: a real seed, and honest degradation."""
+
+    def test_an_unseeded_context_records_the_seed_it_actually_drew(self):
+        """`random_state=None` must not be reported as seed 0.
+
+        The layer used to hand `np.random.default_rng(None)` a fresh OS-entropy
+        stream and then RECORD `seed=0` on the granularity result, so the
+        recorded seed reproduced a different run than the one reported. The
+        seed is now drawn ONCE from OS entropy, used for the null, and recorded
+        — and re-running with it reproduces the null exactly.
+        """
+        observed = _reference_layout()
+        config = MonkeyTestLayerConfig(n_monkey_strategies=24, metric=MetricType.TOTAL_RETURN)
+        context = _make_context(observed)
+        context.random_state = None
+
+        result = MonkeyTestLayer()._execute_layer(context, config)
+
+        assert result.random_seed != 0, "a fabricated seed=0 does not reproduce an OS-entropy run"
+        assert result.granularity is not None and result.granularity.seed == result.random_seed
+
+        replay = _make_context(observed)
+        replay.random_state = result.random_seed
+        replayed = MonkeyTestLayer()._execute_layer(replay, config)
+        assert replayed.null_statistics == result.null_statistics
+        assert replayed.p_value == result.p_value
+
+    def test_a_seeded_context_records_that_seed_verbatim(self):
+        observed = _reference_layout()
+        config = MonkeyTestLayerConfig(n_monkey_strategies=16, metric=MetricType.TOTAL_RETURN)
+
+        result = MonkeyTestLayer()._execute_layer(_make_context(observed), config)
+
+        assert result.random_seed == _SEED
+
+    def test_failed_replicates_are_excluded_before_granularity_is_measured(self, monkeypatch):
+        """A NaN replicate is a FAILURE, not a distinct achievable value.
+
+        `measure_granularity` rounds and de-duplicates its input; every NaN
+        survives de-duplication as its own value, so unfiltered failures
+        INFLATE the distinct count — the one number the result reports about
+        how finely the null can resolve alpha.
+        """
+        observed = _reference_layout()
+        context = _make_context(observed)
+        config = MonkeyTestLayerConfig(n_monkey_strategies=20, metric=MetricType.TOTAL_RETURN)
+        calls = {"n": 0}
+
+        def _fail_every_third(values, metric, return_type, use_permutations):
+            calls["n"] += 1
+            # Call 1 is the OBSERVED column and must stay finite; a non-finite
+            # observed statistic is a separate, louder failure (W2).
+            if calls["n"] > 1 and calls["n"] % 3 == 0:
+                return float("nan")
+            return float(np.sum(values))
+
+        monkeypatch.setattr(
+            "src.core.validation.layers.monkey_test_layer.calculate_performance_metrics", _fail_every_third
+        )
+        result = MonkeyTestLayer()._execute_layer(context, config)
+
+        n_failed = sum(1 for value in result.null_statistics if not np.isfinite(value))
+        assert n_failed > 0, "the fixture must actually fail some replicates"
+        assert result.n_valid == 20 - n_failed
+        assert result.granularity is not None
+        assert result.granularity.b == result.n_valid, (
+            "granularity must be measured over the VALID replicates, not over the attempted ones"
+        )
+        assert result.granularity.distinct_count <= result.n_valid
+
+    def test_distribution_stats_degrade_cleanly_when_every_replicate_failed(self):
+        """np.min on an empty array raises; the summary must not.
+
+        Every replicate failing is a real (if pathological) outcome — the
+        summary must still be constructible. It degrades to the documented
+        absent-distribution placeholder rather than NaNs, because
+        `RandomDistributionStats.__post_init__` requires its percentiles to be
+        ordered and every NaN comparison is False.
+        """
+        summary = MonkeyTestLayer._distribution_stats(np.array([], dtype=float))
+
+        for field_name in ("mean", "std", "min", "max", "p5", "p95", "skewness", "kurtosis"):
+            assert getattr(summary, field_name) == 0.0, f"{field_name} should be the absent-distribution placeholder"
+
+        # And it really is unreachable from a non-empty null, so the zeros can
+        # never be confused with a measured distribution.
+        measured = MonkeyTestLayer._distribution_stats(np.array([1.0, 2.0, 3.0]))
+        assert measured.mean == pytest.approx(2.0)
+
+
 # ---------------------------------------------------------------------------
 # 5.5a — DG1 / D4: the p-value primitive and the Phipson-Smyth gap
 # ---------------------------------------------------------------------------
@@ -774,74 +901,99 @@ class TestResamplingPrimitiveAndPhipsonSmythGap:
         assert result.p_min == 1.0 / (n_valid + 1)
         assert result.p_value >= result.p_min > 0.0
 
-    def test_segment_replacement_correction_term_is_unreportably_small(self):
-        """The documented D4/T45 rationale, as a measured inequality.
+    def test_the_gap_argument_is_driven_by_distinct_layouts_not_by_assignments(self):
+        """The direction the Phipson-Smyth bound actually needs (round-2 W3).
 
-        Phipson-Smyth's exact p-value differs from the leading term by at most
-        `1 / (m_t + 1)`. For segment re-placement m_t counts ASSIGNMENTS —
-        `n_seg! * (n_seg-1)! * (end_budget+1)` — which is ~4.4e17 for this
-        12-segment / 22-bar-end-budget fixture.
+        Assignments over-count: repeated segments or repeated gaps map several
+        assignments onto ONE layout. So the assignment count is an UPPER bound
+        on distinct layouts, hence `1/(m_t+1)` computed from it is a LOWER
+        bound on the gap — the unsafe direction. The reportability argument
+        must run on the DISTINCT-layout lower bound instead.
 
-        The quantity that decides whether a correction term is worth reporting
-        is the resampling standard error of the p-value itself, `sqrt(p(1-p)/B)`
-        — about 2.2e-2 at the fast tier's B=99. The correction sits ~16 orders
-        of magnitude below it, so reporting the leading term alone loses
-        nothing measurable.
+        For this 12-segment / 22-bar-end-budget fixture the two differ by five
+        orders of magnitude: 4.40e17 assignments against 7.63e12 distinct
+        layouts, because two segment values and two gap lengths repeat.
         """
         decomposition = extract_exposure_segments(_reference_layout())
-        m_t = placement_null_cardinality(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT)
+        assignments = placement_assignment_count(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT)
+        distinct_bound = placement_distinct_layout_lower_bound(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT)
 
         assert decomposition.n_segments == 12
-        assert m_t > 1e17, f"segment re-placement cardinality {m_t:.3e} is smaller than the documented ~4e17"
+        assert assignments == pytest.approx(4.3976e17, rel=1e-4)
+        assert distinct_bound == pytest.approx(7.6348e12, rel=1e-4)
+        assert distinct_bound < assignments, (
+            "repeated segments/gaps must make the distinct-layout count strictly smaller than the assignment count"
+        )
 
-        gap = 1.0 / (m_t + 1.0)
-        p_value = 0.05
-        resampling_standard_error = float(np.sqrt(p_value * (1.0 - p_value) / 99.0))
-        assert gap < 1e-12 * resampling_standard_error, (
-            f"Phipson-Smyth gap 1/(m_t+1)={gap:.3e} is not negligible against the resampling standard error "
+        # The quantity that decides reportability is the resampling standard
+        # error of the p-value itself, ~2.2e-2 at the fast tier's B=99. Even on
+        # the SMALLER, honest count the gap is ~11 orders of magnitude below it.
+        gap = 1.0 / (distinct_bound + 1.0)
+        resampling_standard_error = float(np.sqrt(0.05 * 0.95 / 99.0))
+        assert gap < 1e-9 * resampling_standard_error, (
+            f"Phipson-Smyth gap 1/(distinct+1)={gap:.3e} is not negligible against the resampling standard error "
             f"{resampling_standard_error:.3e} at B=99; a correction term would have to be reported"
         )
+        assert np.log10(resampling_standard_error / gap) == pytest.approx(11.2, abs=0.3)
 
     def test_the_gap_falls_below_one_float64_ulp_from_thirteen_segments_on(self):
         """Where the stricter float64 claim actually holds, measured not assumed.
 
         The 2026-08-21 BLOCK formulation had `n! * (n+1)!` assignments; the
-        segment formulation has `n! * (n-1)! * (end_budget+1)`, which is
-        roughly a factor `n_seg / (end_budget+1)` smaller. The T45 claim that
-        the gap sits below one float64 ulp of a p=0.01 verdict therefore now
-        crosses over at 13 segments rather than 12 — recorded here as the
-        measured boundary instead of an inherited assertion.
+        segment formulation has `n! * (n-1)! * (end_budget+1)`, i.e. smaller by
+        a factor `n_seg * (n_seg+1) / (end_budget+1)` — NOT the `n_seg /
+        (end_budget+1)` the first draft recorded. The T45 claim that the gap
+        sits below one float64 ulp of a p=0.01 verdict therefore crosses over
+        at 13 segments rather than 12.
+
+        Both fixtures give every segment a distinct duration and every interior
+        gap a distinct length, so the distinct-layout count equals the
+        assignment count and the crossover is a statement about the honest
+        number rather than the over-count.
         """
         p_value = 1.0 / 100.0  # the smallest p-value reachable at the fast tier's B=99
 
-        twelve = extract_exposure_segments(_lay_out([[1] * 3] * 12, [0] + [2] * 11 + [0]))
-        thirteen = extract_exposure_segments(_lay_out([[1] * 3] * 13, [0] + [2] * 12 + [0]))
-        assert twelve.n_segments == 12 and thirteen.n_segments == 13
+        def _distinct_shape(n_segments: int) -> NDArray[np.float64]:
+            segments = [[1] * duration for duration in range(1, n_segments + 1)]
+            return _lay_out(segments, [0] + list(range(1, n_segments)) + [0])
 
-        twelve_gap = 1.0 / (placement_null_cardinality(twelve, PlacementAlgorithm.SEGMENT_REPLACEMENT) + 1.0)
-        thirteen_gap = 1.0 / (placement_null_cardinality(thirteen, PlacementAlgorithm.SEGMENT_REPLACEMENT) + 1.0)
+        twelve = extract_exposure_segments(_distinct_shape(12))
+        thirteen = extract_exposure_segments(_distinct_shape(13))
+        assert twelve.n_segments == 12 and thirteen.n_segments == 13
+        for decomposition in (twelve, thirteen):
+            assert placement_distinct_layout_lower_bound(
+                decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT
+            ) == pytest.approx(placement_assignment_count(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT))
+
+        twelve_gap = 1.0 / (placement_distinct_layout_lower_bound(twelve, PlacementAlgorithm.SEGMENT_REPLACEMENT) + 1.0)
+        thirteen_gap = 1.0 / (
+            placement_distinct_layout_lower_bound(thirteen, PlacementAlgorithm.SEGMENT_REPLACEMENT) + 1.0
+        )
 
         assert twelve_gap > np.spacing(p_value), (
-            f"12 segments with no end budget give a gap of {twelve_gap:.3e}, which was expected to still exceed "
-            f"one ulp of p={p_value} ({np.spacing(p_value):.3e})"
+            f"12 distinct segments with no end budget give a gap of {twelve_gap:.3e}, which was expected to still "
+            f"exceed one ulp of p={p_value} ({np.spacing(p_value):.3e})"
         )
         assert thirteen_gap < np.spacing(p_value), (
             f"13 segments give a gap of {thirteen_gap:.3e}, which must be below one ulp of p={p_value}"
         )
 
-    def test_cardinality_counts_assignments_and_bounds_distinct_layouts(self):
-        """S1: the reported number is a group size, not a distinct-layout count.
+    def test_the_distinct_bound_is_exact_when_the_multisets_repeat(self):
+        """S1 / round-2 W3: the reported distinct bound matches the true count.
 
         Three identical segments and identical interior gaps admit 3! * 2! * 1
-        = 12 assignments but only ONE distinct layout — the count bounds
-        distinct layouts from above, which is the safe direction for the
-        Phipson-Smyth argument.
+        = 12 assignments but only ONE distinct layout. The distinct bound must
+        report that 1 — dividing by the multiplicity factorials — and the
+        sampler must be unable to produce a second layout.
         """
         observed = _lay_out([[1] * 3, [1] * 3, [1] * 3], [0, 2, 2, 0])
         decomposition = extract_exposure_segments(observed)
-        m_t = placement_null_cardinality(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT)
 
-        assert m_t == pytest.approx(12.0)
+        assert placement_assignment_count(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT) == pytest.approx(12.0)
+        assert placement_distinct_layout_lower_bound(
+            decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT
+        ) == pytest.approx(1.0)
+
         monkeys = generate_placement_null(
             observed_layout=observed,
             decomposition=decomposition,
@@ -852,18 +1004,35 @@ class TestResamplingPrimitiveAndPhipsonSmythGap:
         distinct = {tuple(monkeys[:, column]) for column in range(monkeys.shape[1])}
         assert len(distinct) == 1, "identical segments and gaps admit exactly one distinct layout"
 
+    def test_the_layer_reports_both_counts_and_the_gap_argument_uses_the_smaller(self):
+        """Both numbers are typed evidence on the result, not prose."""
+        observed = _reference_layout()
+        context = _make_context(observed)
+        config = MonkeyTestLayerConfig(n_monkey_strategies=16, metric=MetricType.TOTAL_RETURN)
+
+        result = MonkeyTestLayer()._execute_layer(context, config)
+        decomposition = extract_exposure_segments(_oos_inputs(context)[0])
+
+        assert result.placement_assignments == pytest.approx(
+            placement_assignment_count(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT)
+        )
+        assert result.placement_distinct_layouts_lower_bound == pytest.approx(
+            placement_distinct_layout_lower_bound(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT)
+        )
+        assert result.placement_distinct_layouts_lower_bound <= result.placement_assignments
+
     def test_the_end_budget_widens_the_null(self):
         """The end split is a real factor of the group, not decoration."""
         no_budget = extract_exposure_segments(_lay_out([[1] * 3, [-1] * 4], [0, 2, 0]))
         with_budget = extract_exposure_segments(_lay_out([[1] * 3, [-1] * 4], [5, 2, 0]))
 
-        assert placement_null_cardinality(no_budget, PlacementAlgorithm.SEGMENT_REPLACEMENT) == pytest.approx(2.0)
-        assert placement_null_cardinality(with_budget, PlacementAlgorithm.SEGMENT_REPLACEMENT) == pytest.approx(12.0)
+        assert placement_assignment_count(no_budget, PlacementAlgorithm.SEGMENT_REPLACEMENT) == pytest.approx(2.0)
+        assert placement_assignment_count(with_budget, PlacementAlgorithm.SEGMENT_REPLACEMENT) == pytest.approx(12.0)
 
     def test_circular_rotation_gap_is_not_negligible_which_is_why_it_is_not_default(self):
         """Rotation's null has only T members, so its gap is materially large."""
         decomposition = extract_exposure_segments(_reference_layout())
-        m_t = placement_null_cardinality(decomposition, PlacementAlgorithm.CIRCULAR_ROTATION)
+        m_t = placement_assignment_count(decomposition, PlacementAlgorithm.CIRCULAR_ROTATION)
 
         assert m_t == 250.0, "circular rotation over T=250 bars must expose exactly T placements"
         p_min = 1.0 / 100.0  # B=99
@@ -873,9 +1042,15 @@ class TestResamplingPrimitiveAndPhipsonSmythGap:
             "the D4 verdict that rotation cannot be the default rests on it being large"
         )
         # ... and it is many orders of magnitude above the segment-re-placement
-        # gap, which is the whole comparison D4 turns on.
-        segment_gap = 1.0 / (placement_null_cardinality(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT) + 1.0)
-        assert gap_bound > 1e12 * segment_gap
+        # gap, which is the whole comparison D4 turns on. Both sides use the
+        # DISTINCT-layout lower bound, so neither is flattered by an over-count.
+        segment_gap = 1.0 / (
+            placement_distinct_layout_lower_bound(decomposition, PlacementAlgorithm.SEGMENT_REPLACEMENT) + 1.0
+        )
+        rotation_gap = 1.0 / (
+            placement_distinct_layout_lower_bound(decomposition, PlacementAlgorithm.CIRCULAR_ROTATION) + 1.0
+        )
+        assert rotation_gap > 1e9 * segment_gap
 
 
 # ---------------------------------------------------------------------------
@@ -899,6 +1074,16 @@ class TestDegenerateInputsOnly:
         assert np.isnan(result.p_value)
         assert result.is_significant is False
         assert result.null_statistics == ()
+
+        # The rationale must be the honest one: a lone segment CAN still slide
+        # over the end budget, so "nothing to re-place" was wrong — the group is
+        # simply too small for a meaningful null.
+        declaration = result.compound_null_declaration
+        assert "too small" in declaration.lower(), declaration
+        assert "nothing to re-place" not in declaration.lower(), declaration
+        assert str(result.end_budget + 1) in declaration, (
+            "the declaration must say how many placements the lone segment does have"
+        )
 
     def test_zero_segments_is_not_validatable(self):
         observed = np.zeros(250)
@@ -953,6 +1138,6 @@ class TestDegenerateInputsOnly:
         assert "selectivity" in declaration.lower()
         assert "reversal" in declaration.lower()
         assert result.placement_algorithm is PlacementAlgorithm.SEGMENT_REPLACEMENT
-        assert result.time_in_market == pytest.approx(0.4, abs=0.01)
+        assert result.time_in_market_layout == pytest.approx(0.4, abs=0.01)
         assert result.duration_multiset == tuple(sorted(_PROFILE_TRADE_DURATIONS))
         assert result.transition_cost_units == 2 * result.n_trades

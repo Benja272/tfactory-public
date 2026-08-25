@@ -30,7 +30,15 @@ now hold BY CONSTRUCTION rather than by fixture design:
 
 The data stream and the placement stream are drawn from DISJOINT children of
 one `SeedSequence`, so the null's randomness cannot be correlated with the
-sample it is testing.
+sample it is testing. Every child is spawned ONCE, at module scope, into a
+fixed tuple the study indexes: `SeedSequence.spawn` MUTATES its parent's
+`n_children_spawned`, so deriving seeds lazily made the sample a function of
+how pytest happened to order the calls (full file vs `-k` selection vs xdist),
+and the disjointness test then certified 200 seeds no study had ever used.
+
+Two studies run at the same tier: one on TOTAL_RETURN (`IN_MARKET_BARS`) and
+one on the PRODUCTION default ROMAD (`ALL_BARS`). A size study that only ever
+exercises the criterion nobody configures certifies the wrong path.
 
 Granularity is measured on every replicate and asserted to be RECORDED on the
 result object — and never to change a verdict. The escalation ladder that once
@@ -40,7 +48,7 @@ of 2026-08-21 (SC9); this study is the standing evidence that it stayed deleted.
 See openspec/changes/statistical-calibration-audit/tasks.md 5.3.
 """
 
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -48,6 +56,7 @@ import pytest
 from numpy.typing import NDArray
 
 from src.core.backtest import Backtester
+from src.core.return_series import ReturnSeriesKind
 from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import MonkeyTestLayerConfig
 from src.core.validation.base.execution_context import LayerExecutionContext
@@ -79,15 +88,35 @@ _METHOD = "monkey_segment_replacement_placement_null"
 # the trailing decided bars that carry no layout in ANY column.
 _LAYOUT_BARS = _WINDOW_BARS - 1 - RESERVED_TRAILING_FLAT_BARS
 
+_N_SIM = CALIBRATION_FAST.n_sim
+
 # One SeedSequence, two DISJOINT children (F4): the price paths and the
 # placement null must not share a stream, or the null could inherit structure
 # from the very sample it is testing.
-_DATA_SEEDS, _PLACEMENT_SEEDS = np.random.SeedSequence(_SEED).spawn(2)
+_DATA_ROOT, _PLACEMENT_ROOT = np.random.SeedSequence(_SEED).spawn(2)
 
 
-def _seed_int(sequence: np.random.SeedSequence, replicate: int) -> int:
-    """A reproducible 32-bit seed for one replicate of one stream."""
-    return int(sequence.spawn(replicate + 1)[replicate].generate_state(1)[0])
+def _spawn_seeds(root: np.random.SeedSequence, n_replicates: int) -> Tuple[int, ...]:
+    """Derive every child seed of one stream in a SINGLE spawn call.
+
+    `SeedSequence.spawn` is a MUTATION: it advances the parent's
+    `n_children_spawned` counter, so the k-th child depends on how many
+    children were requested before it. Calling this function twice on the same
+    root therefore yields two DIFFERENT tuples — which is exactly why it is
+    called once, here, at module scope, and never from a test or a fixture.
+    """
+    return tuple(int(child.generate_state(1)[0]) for child in root.spawn(n_replicates))
+
+
+# Spawned exactly once. Every consumer indexes these fixed tuples, so the seed
+# a replicate uses does not depend on which tests ran, or in what order.
+_DATA_SEEDS = _spawn_seeds(_DATA_ROOT, _N_SIM)
+_PLACEMENT_SEEDS = _spawn_seeds(_PLACEMENT_ROOT, _N_SIM)
+
+
+def _seed_for(seeds: Tuple[int, ...], replicate: int) -> int:
+    """The seed one replicate of one stream uses. A pure lookup, by design."""
+    return seeds[replicate]
 
 
 def _fixed_layout(layout_bars: int, n_segments: int, seed: int) -> NDArray[np.float64]:
@@ -201,13 +230,16 @@ def _context_for(log_returns: NDArray[np.float64], placement_seed: int) -> Layer
     )
 
 
-@pytest.fixture(scope="module")
-def replicates() -> List[MonkeyPlacementResults]:
-    """Run the PRODUCTION monkey layer over n_sim fresh N1 windows."""
+def _run_study(metric: MetricType) -> List[MonkeyPlacementResults]:
+    """Run the PRODUCTION monkey layer over n_sim fresh N1 windows.
+
+    Both studies consume the SAME fixed seed tuples, so they are two criteria
+    measured on one set of N1 samples rather than two unrelated experiments.
+    """
     generator = N1IIDGaussian(sigma=_SIGMA)
     config = MonkeyTestLayerConfig(
         n_monkey_strategies=CALIBRATION_FAST.b,
-        metric=MetricType.TOTAL_RETURN,
+        metric=metric,
         alpha=CALIBRATION_FAST.alpha,
         use_oos_only=True,
         placement=PlacementAlgorithm.SEGMENT_REPLACEMENT,
@@ -215,13 +247,32 @@ def replicates() -> List[MonkeyPlacementResults]:
     layer = MonkeyTestLayer()
 
     results: List[MonkeyPlacementResults] = []
-    for replicate in range(CALIBRATION_FAST.n_sim):
+    for replicate in range(_N_SIM):
         sample = generator.generate(
-            n_obs=_WARMUP_BARS + _WINDOW_BARS, n_series=1, seed=_seed_int(_DATA_SEEDS, replicate)
+            n_obs=_WARMUP_BARS + _WINDOW_BARS, n_series=1, seed=_seed_for(_DATA_SEEDS, replicate)
         )
-        context = _context_for(sample.values[:, 0], _seed_int(_PLACEMENT_SEEDS, replicate))
+        context = _context_for(sample.values[:, 0], _seed_for(_PLACEMENT_SEEDS, replicate))
         results.append(layer._execute_layer(context, config))
     return results
+
+
+@pytest.fixture(scope="module")
+def replicates() -> List[MonkeyPlacementResults]:
+    """TOTAL_RETURN criterion — the `IN_MARKET_BARS` (exposure-time) family."""
+    return _run_study(MetricType.TOTAL_RETURN)
+
+
+@pytest.fixture(scope="module")
+def romad_replicates() -> List[MonkeyPlacementResults]:
+    """ROMAD criterion — the PRODUCTION default, on the `ALL_BARS` family.
+
+    `MonkeyTestLayerConfig.metric` defaults to ROMAD, so this is the criterion
+    real runs are graded on. It sits in a different RS4 family (calendar time,
+    not exposure time) and is a RATIO whose denominator is a max drawdown, so
+    its null distribution is nothing like TOTAL_RETURN's — the size claim has
+    to be measured on it, not inherited.
+    """
+    return _run_study(MetricType.ROMAD)
 
 
 def test_the_fixture_sits_on_the_failure_class_it_is_meant_to_exercise():
@@ -241,20 +292,46 @@ def test_the_fixture_sits_on_the_failure_class_it_is_meant_to_exercise():
 
 
 def test_the_data_and_placement_streams_are_disjoint():
-    """F4: the null's randomness is independent of the sample it tests."""
-    data_seeds = [_seed_int(_DATA_SEEDS, replicate) for replicate in range(CALIBRATION_FAST.n_sim)]
-    placement_seeds = [_seed_int(_PLACEMENT_SEEDS, replicate) for replicate in range(CALIBRATION_FAST.n_sim)]
+    """F4: the null's randomness is independent of the sample it tests.
 
-    assert len(set(data_seeds)) == CALIBRATION_FAST.n_sim
-    assert len(set(placement_seeds)) == CALIBRATION_FAST.n_sim
-    assert not set(data_seeds) & set(placement_seeds)
+    Asserted on the EXACT tuples `_run_study` indexes, not on a freshly
+    derived pair — a disjointness proof about seeds the study never uses
+    proves nothing about the study.
+    """
+    assert len(_DATA_SEEDS) == _N_SIM
+    assert len(_PLACEMENT_SEEDS) == _N_SIM
+    assert len(set(_DATA_SEEDS)) == _N_SIM
+    assert len(set(_PLACEMENT_SEEDS)) == _N_SIM
+    assert not set(_DATA_SEEDS) & set(_PLACEMENT_SEEDS)
+
+
+def test_the_study_seeds_do_not_depend_on_execution_order():
+    """The CRITICAL the round-2 judges found: `spawn` is a mutation.
+
+    Reading the seed list twice must give the same list, and the accessor must
+    be pure — otherwise running this file under `-k`, under xdist, or after a
+    different test would silently draw a DIFFERENT sample than the one the
+    size verdict was computed on.
+    """
+    first = [_seed_for(_DATA_SEEDS, replicate) for replicate in range(_N_SIM)]
+    second = [_seed_for(_DATA_SEEDS, replicate) for replicate in range(_N_SIM)]
+    assert first == second
+    assert first == list(_DATA_SEEDS)
+    assert _seed_for(_PLACEMENT_SEEDS, 7) == _seed_for(_PLACEMENT_SEEDS, 7)
+
+    # ... and the reason the derivation had to move to module scope: spawning
+    # twice from one root really does hand back different children.
+    probe = np.random.SeedSequence(_SEED)
+    assert _spawn_seeds(probe, 4) != _spawn_seeds(probe, 4), (
+        "SeedSequence.spawn is expected to advance its parent; if it stopped doing so this test is obsolete"
+    )
 
 
 def test_monkey_placement_null_size_contains_alpha(replicates):
     """SC2: nominal alpha lies inside the Clopper-Pearson interval of the
     measured rejection rate, at level 0.001, under an honest N1 null."""
     alpha = CALIBRATION_FAST.alpha
-    n_sim = CALIBRATION_FAST.n_sim
+    n_sim = _N_SIM
     n_reject = sum(1 for result in replicates if result.recommendation == "PASS")
 
     assert is_asserting_generator(_GENERATOR_ID), (
@@ -276,6 +353,39 @@ def test_monkey_placement_null_size_contains_alpha(replicates):
     assert study.n_reject == n_reject
     assert study.measured_size == pytest.approx(n_reject / n_sim)
     assert study.ci_lower <= alpha <= study.ci_upper
+
+
+def test_default_romad_criterion_size_contains_alpha(romad_replicates):
+    """SC2 on the PRODUCTION default criterion (round-2 finding 4).
+
+    `MonkeyTestLayerConfig.metric` defaults to ROMAD, so this is the path real
+    runs take. It is a different RS4 family (`ALL_BARS`) and a ratio statistic,
+    so its size has to be measured rather than inherited from the
+    TOTAL_RETURN study above.
+    """
+    alpha = CALIBRATION_FAST.alpha
+    n_reject = sum(1 for result in romad_replicates if result.recommendation == "PASS")
+
+    study = assert_size_contains_alpha(
+        n_reject=n_reject,
+        n_sim=_N_SIM,
+        alpha=alpha,
+        generator_id=_GENERATOR_ID,
+        method=f"{_METHOD}_romad",
+        seed=_SEED,
+        b=CALIBRATION_FAST.b,
+    )
+
+    assert study.verdict is Verdict.PASS
+    assert study.asserted is True
+    assert study.ci_lower <= alpha <= study.ci_upper
+    # The criterion really did run on the calendar-time series, and really did
+    # stay deterministic (`use_permutations=False`) at 200 x 100 scored columns.
+    for result in romad_replicates:
+        assert result.series_kind is ReturnSeriesKind.ALL_BARS
+        assert result.recommendation in ("PASS", "FAIL")
+        assert np.isfinite(result.p_value)
+        assert result.p_value >= 1.0 / (CALIBRATION_FAST.b + 1)
 
 
 def test_every_replicate_is_graded_never_degraded(replicates):
@@ -305,7 +415,7 @@ def test_every_replicate_reports_the_observed_structure(replicates):
         assert result.interior_gap_multiset == tuple(sorted(_DECOMPOSITION.interior_gaps))
         assert result.end_budget == _DECOMPOSITION.end_budget
         assert result.long_short_mix == _DECOMPOSITION.long_short_mix
-        assert result.time_in_market == pytest.approx(_DECOMPOSITION.time_in_market)
+        assert result.time_in_market_layout == pytest.approx(_DECOMPOSITION.time_in_market_layout)
         assert result.transition_cost_units == 2 * _DECOMPOSITION.n_trades
         assert result.layout_bars == _LAYOUT_BARS
 

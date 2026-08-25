@@ -175,7 +175,15 @@ class MonkeyTestLayerConfig:
     """
 
     # Monkey test configuration
-    n_monkey_strategies: int = 1000
+    n_monkey_strategies: int = 999
+    """Replicates B. 999, not 1000, so the attained level is EXACT.
+
+    A permutation-style p-value is `(b+1)/(B+1)`, so a test at level `alpha`
+    can only attain `alpha` exactly when `alpha * (B+1)` is an integer. At the
+    default alpha=0.05, B=1000 gives 50.05 — the real level is not 0.05 — which
+    is why `src/simulation/calibration/tiers.py` lists 1000 in
+    `REJECTED_B_VALUES` and both calibration tiers use 99 and 999. B=999 gives
+    exactly 50 at the same order of runtime."""
     metric: MetricType = MetricType.ROMAD
     alpha: float = 0.05
 

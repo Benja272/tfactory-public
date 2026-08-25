@@ -202,8 +202,15 @@ class SegmentDecomposition:
         return sum(segment.duration for segment in self.segments)
 
     @property
-    def time_in_market(self) -> float:
-        """Fraction of the layout window spent holding a position."""
+    def time_in_market_layout(self) -> float:
+        """In-market bars over ``layout_bars`` — the LAYOUT-window fraction.
+
+        Deliberately NOT the same denominator as ``ReturnSeries.time_in_market``,
+        which divides by every aligned bar the engine scored, i.e.
+        ``layout_bars + RESERVED_TRAILING_FLAT_BARS``. The two differ by the
+        reserved flat bars and are therefore never interchangeable; the suffix
+        exists so a reader can tell which one they are holding.
+        """
         if self.layout_bars == 0:
             return 0.0
         return self.bars_in_market / self.layout_bars
@@ -284,18 +291,33 @@ class MonkeyPlacementResults(MonkeyTestResults):
     """Leading + trailing flat bars, pooled and re-split per replicate."""
     long_short_mix: Tuple[int, int] = (0, 0)
     """``(n_long_bars, n_short_bars)`` over the layout window."""
-    time_in_market: float = 0.0
+    time_in_market_layout: float = 0.0
+    """In-market bars over ``layout_bars``. See
+    ``SegmentDecomposition.time_in_market_layout`` for why the denominator is
+    named — ``ReturnSeries.time_in_market`` uses a different one."""
     transition_cost_units: int = 0
     """``2 * n_trades`` — identical in the observed column and every replicate."""
     layout_bars: int = 0
     """Effective window the layout occupies: total bars minus the Contract A
     bar the engine discards, minus the reserved trailing flat bar."""
-    placement_cardinality: float = 0.0
-    """Number of ASSIGNMENTS the null can draw (`m_t`) — segment orders times
-    interior-gap orders times end splits. Distinct LAYOUTS can be fewer when
-    the multisets repeat, so this is an upper bound on distinct layouts and the
-    exact size of the group action the sampler draws from. Reported so the
-    Phipson-Smyth gap bound `1/(m_t+1)` is auditable rather than asserted."""
+    placement_assignments: float = 0.0
+    """Size of the GROUP ACTION the sampler draws from — segment orders times
+    interior-gap orders times end splits. This is what the null samples, but it
+    OVER-counts layouts whenever the segment or gap multisets repeat, so it is
+    an UPPER bound on distinct layouts and must not drive the Phipson-Smyth
+    argument (see the field below)."""
+    placement_distinct_layouts_lower_bound: float = 0.0
+    """Lower bound on the number of DISTINCT layouts the null can reach, with
+    the multiplicity factorials divided out. This is the number the
+    Phipson-Smyth gap bound `1/(m_t+1)` must be computed from: a smaller group
+    means a WIDER gap, so bounding it from below is the only safe direction.
+    Reported alongside the assignment count so the argument is auditable rather
+    than asserted."""
+    random_seed: int = 0
+    """The seed the null was actually drawn from. When the execution context
+    carries no `random_state`, one is derived ONCE from OS entropy and recorded
+    here, so a run started without a seed is still reproducible from its own
+    result — the layer never records a seed it did not use."""
     null_statistics: Tuple[float, ...] = ()
     granularity: Optional[GranularityResult] = None
     """Measured, RECORDED, never a trigger — the escalation ladder was deleted
