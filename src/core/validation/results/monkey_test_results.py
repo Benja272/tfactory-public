@@ -16,7 +16,7 @@ Two consequences make the null exact rather than approximate:
 * Every transition cost the engine charges (1 unit per entry, 1 per exit, 2 per
   reversal) travels WITH the segment. Total transition cost is `2 * n_trades`
   in every replicate, so replicates are cost-exchangeable with the observed
-  column and the permutation p-value is exact.
+  column and the permutation p-value is exact for order-invariant criteria (TOTAL_RETURN, SHARPE_RATIO) and empirically calibrated for the path-dependent drawdown family (ROMAD, MAX_DRAWDOWN) — see the default-criterion N1 size study.
 
 The leading and trailing flat runs are pooled into a single `end_budget` that
 each replicate splits uniformly at random between its two ends. That keeps the

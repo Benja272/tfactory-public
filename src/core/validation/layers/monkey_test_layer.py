@@ -21,7 +21,7 @@ Why the unit had to become the segment rather than the trade block:
 * Every transition cost travels WITH its segment: 1 unit per entry, 2 per
   internal reversal, 1 per exit. Total cost is `2 * n_trades` in the observed
   column and in every replicate alike, so the columns are cost-exchangeable and
-  the permutation p-value is exact. Under the block formulation the in-market
+  the permutation p-value is exact for order-invariant criteria (TOTAL_RETURN, SHARPE_RATIO) and empirically calibrated for the path-dependent drawdown family (ROMAD, MAX_DRAWDOWN) — see the default-criterion N1 size study. Under the block formulation the in-market
   cost depended on how many zero-length gaps happened to fall between
   same-direction blocks, which made the test direction-mix dependent
   (conservative for long-only, ANTI-conservative for reversal-heavy runs).
@@ -890,6 +890,6 @@ class MonkeyTestLayer(BaseValidationLayer):
         """Estimate computation time for caching metadata.
 
         One matrix backtest is effectively free; the cost is the O(B*n) Python
-        trade-extraction loop (~1s at B=1000, n=500).
+        trade-extraction loop (~1s at B=999, n=500).
         """
         return 1.0

@@ -1228,7 +1228,7 @@ re-extractions") that the benchmark contradicts. The original loop stands.
 * `tests/unit/test_monkey_structure.py` + `tests/unit/test_monkey_test_layer.py`: **63 passed (1.8s)**.
 * `tests/calibration/test_p5_monkey_size.py -m calibration_fast`: **9 passed (10.1s)**, two size
   studies.
-* `pytest -m fast -n auto`: **949 passed (13.4s)**.
+* `pytest -m fast -n auto`: **941 passed (13.4s)**.
 * `ruff check .` + `ruff format --check .`: clean (167 files).
 * `tests/calibration/baselines/B0.json` untouched — md5 `4cbbba40a4671cb7bc061a74151453d3` before and
   after.
