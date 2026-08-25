@@ -1,0 +1,116 @@
+"""Typed artifacts of the Layer 4 walk-forward permutation path (P4a).
+
+`OOSWindowArtifact` replaces the anonymous per-period dictionaries the layer
+used to pass between its own stages. One artifact fully describes a single
+walk-forward window: its bounds, the parameters and direction flags Layer 3
+fixed for it, its indicator warm-up, and the OBSERVED bar-return series the
+null replicates must be compared against.
+
+`observed_bar_returns` is `ALL_BARS` (RS4: equity/drawdown-family metrics live
+in calendar time) and it INCLUDES the boundary bar `oos_start`, whose return
+P1's Contract-A boundary carry recovered. It is Layer 3's cached
+`Backtester.net_bar_returns()` output verbatim (C2/D2) — never a second,
+independently maintained copy of `position * log_return - cost`.
+
+`PooledOOSPermutationResult` extends the shared `PooledPermutationResult`
+rather than replacing it, so the report generator and the orchestrator keep
+finding the fields they always read, while the P4a evidence (valid vs
+attempted replicate counts, the p-value floor, the series convention, the
+autocorrelation pre-flight decision) travels as TYPED fields.
+"""
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+import numpy as np
+from numpy.typing import NDArray
+
+from src.core.cache.algo_registry import register_algo_token
+from src.core.result_types.tester_results import PooledPermutationResult
+from src.core.return_series import ReturnSeriesKind
+from src.simulation.autocorr_detection import AutocorrLadderDecision
+from src.simulation.resampling import ResamplingPValue
+
+# EC4/D3: P4a changes the null every Layer 4 replicate is drawn from (warm-up
+# symmetry, per-window seeding, boundary basis), so any persistently cached
+# Layer 4 statistic computed under the old mechanics must invalidate.
+register_algo_token("l4_replicate_mechanics", "v1")
+
+
+@dataclass(frozen=True)
+class OOSWindowArtifact:
+    """One walk-forward OOS window, produced by Layer 3 and consumed by Layer 4."""
+
+    period: int
+    """1-based period number, as reported."""
+    train_start: int
+    train_end: int
+    oos_start: int
+    oos_end: int
+    """Window bounds, as integer offsets into `LayerExecutionContext.get_oos_data()`."""
+    warmup_bars: int
+    """Real pre-OOS bars fed to the strategy as indicator context, already
+    clamped to what the series can supply (`min(oos_start, config.warmup_bars)`)."""
+    best_params: Dict[str, float]
+    allow_long: bool
+    allow_short: bool
+    observed_bar_returns: NDArray[np.float64]
+    """ALL_BARS net bar returns over `[oos_start, oos_end)`, boundary bar included."""
+
+    @property
+    def oos_size(self) -> int:
+        return self.oos_end - self.oos_start
+
+    @property
+    def has_boundary_carry(self) -> bool:
+        """Whether a full extra decided-position bar exists before the window.
+
+        Mirrors Layer 3's own `carry_boundary` condition exactly. When it holds,
+        the permutation basis sits on the last TRAINING bar (`oos_start - 1`)
+        and the train->OOS transition is both permuted and scored. When it does
+        not — the true series origin, or warm-up disabled — there is no prior
+        information to carry and both sides fall back to the un-extended window.
+        """
+        return self.warmup_bars >= 1 and (self.oos_start - self.warmup_bars - 1) >= 0
+
+
+@dataclass(frozen=True)
+class WindowNullResult:
+    """The null distribution and verdict for ONE walk-forward window."""
+
+    artifact: OOSWindowArtifact
+    observed_statistic: float
+    null_statistics: NDArray[np.float64]
+    """One entry per ATTEMPTED replicate. Non-finite marks a replicate that
+    failed or produced an undefined statistic: EXCLUDED from the p-value and
+    from its denominator, never replaced by 0.0 (DG2)."""
+    null_total_returns: Optional[NDArray[np.float64]]
+    """Total ALL_BARS log return per replicate, kept separately when the pooled
+    statistic is TOTAL_RETURN but `config.metric` is something else."""
+    p_value: Optional[ResamplingPValue]
+    """None exactly when the autocorrelation pre-flight refused the window: a
+    test known to be illegal is never run and no p-value is ever reported."""
+    autocorr_decision: AutocorrLadderDecision
+    series_kind: ReturnSeriesKind
+    failed_replicates: int
+    """Replicates that raised during generation or scoring."""
+    degenerate_replicates: int
+    """Replicates that completed but whose statistic was not finite (e.g. ROMAD
+    on a null that never drew down). They are excluded like failures, which
+    biases the surviving null upward for ratio metrics — the count makes that
+    visible instead of hiding it behind a fabricated 0.0."""
+
+
+@dataclass
+class PooledOOSPermutationResult(PooledPermutationResult):
+    """Pooled Layer 4 result carrying the P4a evidence the shared type lacks."""
+
+    n_valid_permutations: int = 0
+    """Replicates whose pooled statistic was finite — the p-value's denominator base."""
+    n_attempted_permutations: int = 0
+    p_min: float = 1.0
+    """`1 / (n_valid + 1)`: the floor rises as replicates fail, so sparse
+    evidence is visible rather than silently accepted."""
+    series_kind: ReturnSeriesKind = ReturnSeriesKind.ALL_BARS
+    autocorr_decisions: List[AutocorrLadderDecision] = field(default_factory=list)
+    """One decision per pooled window, in period order."""
