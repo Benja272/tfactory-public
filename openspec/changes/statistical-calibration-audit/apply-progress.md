@@ -1340,14 +1340,15 @@ Layer 3's cached series (raises on mismatch, `atol=1e-10`).
   typed `WindowNullResult` and in the report dict. Populating
   `MonteCarloResult.autocorrelation` belongs to whoever constructs that object —
   currently nobody. Carry as a follow-up.
-* **Gate decision (a) is implemented as a forward-compatible bridge.** The
-  execution context has no `walk_forward_config` FIELD (`execution_context.py` is
-  out of P4a's manifest), so `_resolve_walk_forward_config` reads
-  `getattr(context, "walk_forward_config", None)` and falls back to
-  `WalkForwardLayerConfig()` — the same default instance
-  `orchestrator.py:87` constructs. The fallback is not silent: a wrong warm-up
-  makes `_verify_observed_symmetry` raise with a message naming the cause. A
-  later phase owning `execution_context.py` should promote it to a real field.
+* **Gate decision (a) was implemented as a forward-compatible bridge.**
+  ~~The execution context has no `walk_forward_config` FIELD
+  (`execution_context.py` is out of P4a's manifest), so
+  `_resolve_walk_forward_config` reads `getattr(context, "walk_forward_config",
+  None)`.~~ **SUPERSEDED 2026-08-26 by the JD round 1 manifest extension** — the
+  field is real and the orchestrator writes it. See "Judgment Day fix round 1"
+  below. The fallback to `WalkForwardLayerConfig()` survives for contexts driven
+  without the orchestrator, and it is still not silent: a wrong warm-up makes
+  `_verify_observed_symmetry` raise with a message naming the cause.
 * **The gate-approved extension of `tests/unit/test_wf_permutation_pooled.py`
   was NOT needed.** The 5 assertions that hard-code `/(B + 1)` all run with ZERO
   failed replicates, where `n_valid == B` and the two formulas agree exactly.
@@ -1389,16 +1390,33 @@ The measurement is a MIXTURE and the test says so: only the 159 PROCEED windows
 run the exact plain permutation. Counting a refused window as a non-rejection is
 what the gate actually does — a window with no p-value cannot produce a PASS.
 
+**Superseded 2026-08-26 (JD round 1, fix 3):** the mixture is now DOCUMENTED and
+the PRIMARY assertion is conditional on PROCEED. Re-measured on the same seeds:
+`n_reject = 7/159, size = 0.0440, CP[level=0.001] = (0.0086, 0.1244)`, verdict
+PASS, asserted. The 8 rejections split 7 PROCEED / 1 ESCALATE_BLOCK / 0
+NOT_VALIDATABLE — note that the ratified fix brief predicted 8/159 = 0.0503, i.e.
+all 8 in PROCEED; the measurement shows one of them came from an ESCALATE_BLOCK
+window instead. The tier split itself (159/27/14) reproduced exactly.
+
 **Finding worth carrying forward:** the escalation rate is 27/200, far above the
-~5% a nominal Ljung-Box would give on exchangeable data. The `IN_MARKET_BARS`
-series of a trend-following strategy is a NON-RANDOMLY SELECTED subsequence of
-IID returns, so it carries serial structure the underlying process does not. The
-ladder is reacting to the selection, not to the data-generating process. Related
-measured fact: with the production-default long-only configuration the same
-60-bar window leaves a median of 17 in-market bars and falls BELOW the ladder's
-15-observation minimum in 7 of 20 draws — at realistic OOS window sizes, DG8
-degrades a large fraction of windows. The study uses long/short (median 48) so it
-measures the test rather than the degradation.
+~5% a nominal Ljung-Box would give on exchangeable data. The causal attribution
+below was REWRITTEN on 2026-08-26 (Judgment Day round 1, Judge B, ratified); the
+registry item `WS.P4a-DG8` in `tasks.md` carries the authoritative version.
+
+The primary cause is the DECISION RULE: the ladder takes the MINIMUM Ljung-Box
+p-value across 10 lags with no multiplicity correction, which false-positives at
+roughly 15-25% on ANY exchangeable series. The earlier explanation — that the
+`IN_MARKET_BARS` series is a non-randomly selected subsequence and therefore
+carries serial structure the process lacks — is DEMOTED: under IID returns and
+Contract A the scored series `pos_t · r_t` is a martingale difference sequence
+with no linear autocorrelation at any lag, so selection cannot be the main
+driver. Costs contribute ~0.2σ to the lag-1 statistic: real, but minor.
+
+Related measured fact (unchanged): with the production-default long-only
+configuration the same 60-bar window leaves a median of 17 in-market bars and
+falls BELOW the ladder's 15-observation minimum in 7 of 20 draws — at realistic
+OOS window sizes, DG8 degrades a large fraction of windows. The study uses
+long/short (median 48) so it measures the test rather than the degradation.
 
 ### Evidence
 
@@ -1436,3 +1454,107 @@ measures the test rather than the degradation.
   ~350 budget and the granted ~800 `size:exception` — a real overrun, driven by
   the 640-line unit suite the 12 RED requirements needed and by the full rewrite
   of the per-window loop.
+
+### Judgment Day fix round 1 (2026-08-26)
+
+Both judges returned REQUEST_CHANGES on PR #14. Benjamin ratified a three-front
+fix round; this section records what landed. Strict TDD throughout: RED baseline
+**16 failed / 27 passed** on `tests/unit/test_l4_replicate_mechanics.py`, GREEN
+**43 passed** after.
+
+#### Front 1 — `walk_forward_config` is a real typed field (manifest extension)
+
+The gate-decision-(a) bridge had **no writer**. Nothing in the codebase ever set
+`context.walk_forward_config`, so `_resolve_walk_forward_config` always fell
+through to `WalkForwardLayerConfig()` (`warmup_bars=250`). Any supported Layer 3
+override — the documented `warmup_bars`, `allow_long`, `allow_short` — therefore
+made `_verify_observed_symmetry` abort Layer 4 with a warm-up mismatch. The only
+reason the P4a tests passed is that they attached the attribute by hand.
+
+* `src/core/validation/base/execution_context.py` — `walk_forward_config:
+  Optional[WalkForwardLayerConfig] = None`, a real dataclass field.
+* `src/core/validation/orchestrator.py` — `_execute_single_layer` publishes the
+  instance it is about to run Layer 3 with (explicit config or the default it
+  just constructed), before executing the layer.
+* `wf_permutation_layer.py` — reads `context.walk_forward_config` directly
+  instead of `getattr`. The `None` fallback survives for contexts driven without
+  the orchestrator; the `TypeError` on a foreign type survives too.
+* Circular-import check: `execution_context` -> `config_classes` adds no runtime
+  edge back into `src.core.cache`. Verified by importing in both orders
+  (cache-first and config-first) in a clean interpreter.
+
+#### Front 2 — `WS.P4a-DG8` causal attribution rewritten
+
+`tasks.md:253` now names the uncorrected minimum over 10 Ljung-Box lags as the
+PRIMARY cause of the 13.5% escalation rate and DEMOTES the selection-effect
+story (under IID + Contract A, `pos_t · r_t` is a martingale difference sequence
+with no linear autocorrelation; costs contribute ~0.2σ). All empirical facts are
+carried over unchanged. Routed to P4b, which owns the ladder. The stale
+attribution in this file's "Calibration measurement" section was corrected in
+place, and the demoted paragraph in the calibration test's docstring was
+rewritten to match. **The ladder itself was NOT touched.**
+
+#### Front 3 — nine mechanical fixes
+
+1. **Corrected p-value carried ON the window record.** `_attach_corrected_p_values`
+   writes each corrected value onto its own record (dict key
+   `corrected_p_value` + the typed `WindowNullResult.corrected_p_value`), and
+   raises if the correction and the validatable-window list ever disagree in
+   length. `_build_period_table` prefers the record and keeps the positional
+   list only as a fallback for producers that do not attach one. Verified on the
+   many-folds fixture, where window 10 is refused and window 11 follows it:
+   before, window 10 rendered window 11's corrected p and window 11 rendered its
+   own RAW p; after, window 10 renders `N/A` and window 11 renders `0.7500`.
+2. **Attrition floor.** `MAX_INVALID_REPLICATE_FRACTION = 0.5`, the Layer 2
+   analog. Above it the window returns `p_value=None` with
+   `WindowRefusalReason.REPLICATE_ATTRITION` instead of a confident p-value off
+   a null that lost most of its draws.
+3. **Calibration primary assertion is conditional on PROCEED** (see the
+   superseding note in "Calibration measurement" above). The tier mixture is
+   printed and characterized, not asserted.
+4. **`AggregateAnalysis` denominators.** `total_periods_tested` is now the
+   VALIDATABLE window count, so `significant_periods / total_periods_tested`
+   agrees with `significance_rate`; the interpretation text divides by the same
+   base and reports the refused count separately.
+5. **No-carry branch + length invariant** covered explicitly:
+   `TestNoBoundaryCarryBranch` (observed and null agree on `oos_size - 1` scored
+   bars when no basis bar exists) and
+   `test_every_artifact_produces_exactly_one_window_record`.
+6. **`MAX_DRAWDOWN` guard.** `LOWER_IS_BETTER_METRICS` + `_reject_lower_is_better`,
+   enforced on `config.metric` and on `config.pooled_statistic`. The layer scores
+   `Alternative.GREATER`; a lower-is-better metric would INVERT the test.
+7. **`use_permutations=False` on every metric evaluation in the layer.** The
+   permutation branch routes ROMAD's drawdown through `vince_drawdown_risk`,
+   which reads the unseeded global RNG (pre-existing P3 note — the RNG itself is
+   NOT touched here, only the criterion's route away from it).
+8. **`ReplicateAlignmentError`** raised by `score_frame`'s slicing invariant and
+   re-raised out of the replicate loop, so a Layer 4 bug can no longer be tallied
+   as one more failed replicate.
+9. **W6 doc note** on `_build_oos_results_from_cache` and on the embedded
+   `original_walk_forward`: its `oos_performance` values are recomputed under the
+   LAYER 4 metric, not the metric Layer 3 reported with.
+
+#### Evidence
+
+* RED: **16 failed / 27 passed** -> GREEN **43 passed**
+  (`tests/unit/test_l4_replicate_mechanics.py`).
+* Focused: `test_l4_replicate_mechanics.py` + `test_wf_permutation_pooled.py` +
+  `test_walk_forward_warmup.py` — **89 passed**.
+* Report/orchestrator regression set (`test_phase4_wf_permutation_generator.py`,
+  `_report_clarity.py`, `test_orchestrator_layer_status.py`) — passed unmodified.
+* `pytest -m fast -q -n auto` — **984 passed** in 13.4s.
+* `pytest tests/unit -q -n auto` — **989 passed**.
+* `pytest tests/calibration/test_p4a_replicate_mechanics.py` — **4 passed** in
+  100.4s; PRIMARY conditional size 7/159 = 0.0440, CP (0.0086, 0.1244).
+* `ruff check .` clean; `ruff format --check .` clean (170 files).
+
+#### Surfaced while fixing — NOT fixed, reported to the orchestrator
+
+`wf_permutation_report_generator.py` CRASHES on any Layer 4 result containing a
+window with no p-value: `_create_p_value_bar_chart` and
+`_create_p_value_distribution_chart` both compare the record's `p_value` against
+`alpha` without a `None` guard (`TypeError: '<' not supported between instances
+of 'NoneType' and 'float'`). `_generate_phase_report` swallows it, so the Phase 4
+HTML is silently never written. **Pre-existing at `c457712`** (verified against
+the committed blobs), not introduced by this round, and outside the ratified fix
+list — no ledger row added.

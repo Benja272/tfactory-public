@@ -190,55 +190,82 @@ class TestLayer4PerWindowSize:
         )
 
     def test_empirical_size_contains_alpha_under_n1(self):
-        """Size of the GATE AS SHIPPED, pre-flight ladder included.
+        """Size of the EXACT test, measured on the windows that actually run it.
 
-        The measurement is a MIXTURE, and saying so is the point. On the
-        2026-08-25 run (n_reject=8/200, size=0.0400, CP[level=0.001]=(0.0090,
-        0.1072), alpha=0.05) the 200 windows split 159 PROCEED / 27
-        ESCALATE_BLOCK / 14 NOT_VALIDATABLE. Only the PROCEED subset runs the
-        exact plain permutation; ESCALATE_BLOCK runs a block permutation, which
-        is approximate, and NOT_VALIDATABLE runs nothing and can never reject,
-        which pulls the measured size DOWN.
+        The PRIMARY assertion is CONDITIONAL ON PROCEED. Only the PROCEED
+        subset runs the plain permutation whose exactness is the claim under
+        test: ESCALATE_BLOCK runs a block permutation, which is approximate by
+        construction, and NOT_VALIDATABLE runs nothing at all and can never
+        reject. Pooling the three measures a MIXTURE whose size is pulled below
+        alpha by the two degraded branches — a conservative number that would
+        pass the assertion for the wrong reason and would hide a genuinely
+        anti-conservative plain permutation behind them.
 
-        Counting a refused window as a non-rejection is not a modelling choice
-        — it is what the gate does: a window with no p-value cannot produce a
-        PASS. The escalation rate (27/200, well above the 5% a nominal
-        Ljung-Box would give on exchangeable data) is itself a finding: the
-        IN_MARKET series of a trend-following strategy is a NON-RANDOMLY
-        SELECTED subsequence of IID returns, so it carries serial structure the
-        underlying returns do not. The ladder is reacting to the selection, not
-        to the data-generating process.
+        Re-measured 2026-08-26: the 200 windows split 159 PROCEED /
+        27 ESCALATE_BLOCK / 14 NOT_VALIDATABLE, and the 8 rejections split
+        7 PROCEED / 1 ESCALATE_BLOCK / 0 NOT_VALIDATABLE. The PRIMARY,
+        conditional size is therefore 7/159 = 0.0440, CP[level=0.001] =
+        (0.0086, 0.1244), which contains alpha = 0.05. The mixture
+        (8/200 = 0.0400) stays DOCUMENTED below, printed and characterized,
+        because it is what the gate as shipped delivers — but it is not the
+        exactness claim.
+
+        The escalation rate itself is a separate finding, registered as
+        WS.P4a-DG8: the ladder decides on the MINIMUM Ljung-Box p-value across
+        10 lags with no multiplicity correction, so it over-rejects on any
+        exchangeable series.
         """
         n_sim = CALIBRATION_FAST.n_sim
         alpha = CALIBRATION_FAST.alpha
 
         rejections = 0
         tiers: dict = {}
+        tier_rejections: dict = {}
         n_valid_seen = []
         for sim_idx in range(n_sim):
             rejected, tier, n_valid = _one_window_verdict(MetricType.TOTAL_RETURN, sim_idx)
             rejections += int(rejected)
             tiers[tier] = tiers.get(tier, 0) + 1
+            tier_rejections[tier] = tier_rejections.get(tier, 0) + int(rejected)
             if n_valid:
                 n_valid_seen.append(n_valid)
 
-        result = assert_size_contains_alpha(
-            n_reject=rejections,
-            n_sim=n_sim,
+        n_proceed = tiers.get(AutocorrTier.PROCEED, 0)
+        n_proceed_reject = tier_rejections.get(AutocorrTier.PROCEED, 0)
+        assert n_proceed > n_sim * 0.5, (
+            f"only {n_proceed}/{n_sim} windows ran the exact plain permutation — "
+            "the conditional measurement has too little support to be the primary claim"
+        )
+
+        # PRIMARY: the exact test, on the windows that ran it.
+        conditional = assert_size_contains_alpha(
+            n_reject=n_proceed_reject,
+            n_sim=n_proceed,
             alpha=alpha,
             generator_id="N1",
-            method="l4_per_window_permutation_total_return",
+            method="l4_per_window_permutation_total_return_proceed_only",
             seed=int(_DATA_SEEDS[0]),
             b=CALIBRATION_FAST.b,
         )
+        # DOCUMENTED, not asserted: the shipped gate is a tier MIXTURE, and its
+        # size is conservative by construction rather than exact.
+        mixture_size = rejections / n_sim
         print(
-            f"\n   L4 per-window size (N1, TOTAL_RETURN, B={CALIBRATION_FAST.b}, n_sim={n_sim}): "
-            f"n_reject={rejections}, size={result.measured_size:.4f}, "
-            f"CP[level=0.001]=({result.ci_lower:.4f}, {result.ci_upper:.4f}), alpha={alpha}\n"
-            f"   ladder tiers: { ({tier.value if tier else None: count for tier, count in tiers.items()}) }"
+            f"\n   L4 per-window size (N1, TOTAL_RETURN, B={CALIBRATION_FAST.b}, n_sim={n_sim})\n"
+            f"   PRIMARY  conditional on PROCEED: n_reject={n_proceed_reject}/{n_proceed}, "
+            f"size={conditional.measured_size:.4f}, "
+            f"CP[level=0.001]=({conditional.ci_lower:.4f}, {conditional.ci_upper:.4f}), alpha={alpha}\n"
+            f"   DOCUMENTED tier mixture as shipped: n_reject={rejections}/{n_sim}, size={mixture_size:.4f}\n"
+            f"   ladder tiers: { ({tier.value if tier else None: count for tier, count in tiers.items()}) }\n"
+            f"   rejections by tier: "
+            f"{ ({tier.value if tier else None: count for tier, count in tier_rejections.items()}) }"
         )
-        assert result.verdict is Verdict.PASS
-        assert result.asserted is True
+        assert conditional.verdict is Verdict.PASS
+        assert conditional.asserted is True
+        assert mixture_size <= conditional.measured_size, (
+            "the mixture is expected to be CONSERVATIVE relative to the exact subset; "
+            "a mixture above it means a degraded branch is rejecting more than the exact one"
+        )
 
         # Every replicate that ran was legal: no window was permuted after the
         # pre-flight ladder refused it, and none was silently dropped.

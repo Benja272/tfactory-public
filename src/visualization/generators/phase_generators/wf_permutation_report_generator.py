@@ -24,6 +24,11 @@ if TYPE_CHECKING:
     from src.core.result_types.tester_results import WalkForwardPermutationResults
 
 
+_NOT_CARRIED = object()
+"""Sentinel: the period record does not carry the field at all, which is
+different from carrying it as None."""
+
+
 def _get_period_field(period_obj: Any, field: str, default: Any = None) -> Any:
     """Retrieve a field from either a dataclass instance or a dict."""
     if isinstance(period_obj, dict):
@@ -145,11 +150,23 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
         permutation_results: List[Any],
         corrected_p_values: List[float],
     ) -> List[Dict[str, Any]]:
-        """Build a list of per-period dicts for template rendering."""
+        """Build a list of per-period dicts for template rendering.
+
+        `corrected_p_values` is the aggregate's list over the windows that
+        produced a p-value, so it is SHORTER than `permutation_results` as soon
+        as one window is refused, and indexing it positionally shows a window
+        its neighbour's corrected value. A record that carries its own
+        `corrected_p_value` is therefore authoritative; the positional list is
+        only the fallback for a producer that does not yet attach one.
+        """
         rows = []
         for i, period in enumerate(permutation_results):
             raw_p = _get_period_field(period, "p_value", 1.0)
-            corrected_p = corrected_p_values[i] if i < len(corrected_p_values) else raw_p
+            carried = _get_period_field(period, "corrected_p_value", _NOT_CARRIED)
+            if carried is _NOT_CARRIED:
+                corrected_p = corrected_p_values[i] if i < len(corrected_p_values) else raw_p
+            else:
+                corrected_p = carried
             significant = _get_period_field(period, "is_significant", False)
             effect = _get_period_field(period, "effect_size", 0.0)
             oos_perf = _get_period_field(period, "original_oos_performance", 0.0)

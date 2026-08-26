@@ -28,6 +28,7 @@ the observed `IN_MARKET_BARS` series (RS6) before any permutation is drawn.
 
 import traceback
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
 
@@ -58,12 +59,38 @@ from ..results.wf_permutation_results import (
     OOSWindowArtifact,
     PooledOOSPermutationResult,
     WindowNullResult,
+    WindowRefusalReason,
 )
 
 COMPOSITE_NULL_DECLARATION = "edge OR intra-window non-exchangeability"
 """What rejecting the Layer 4 null actually licenses. Permuting bar movements
 within a window breaks edge AND any serial structure the window carried, so a
 rejection is evidence for the disjunction, not for edge alone."""
+
+MAX_INVALID_REPLICATE_FRACTION = 0.5
+"""Attrition floor, the Layer 2 analog of `MAX_INVALID_PERMUTATION_FRACTION`.
+
+When more than this fraction of a window's ATTEMPTED replicates fail, the
+surviving null is too thin to place the observation in, and the window is
+reported NOT_VALIDATABLE instead of carrying a confident-looking p-value. The
+Phipson-Smyth denominator already widens `p_min` as replicates fail, but it
+cannot say that the null it widened is no longer a usable reference
+distribution — that is what this floor is for."""
+
+LOWER_IS_BETTER_METRICS = frozenset({MetricType.MAX_DRAWDOWN})
+"""Metrics whose GOOD direction is down. The Layer 4 permutation test counts
+`null >= observed` (`Alternative.GREATER`), so one of these would invert the
+test: a strategy with the deepest drawdown in the family would score the
+smallest p-value. Refused explicitly rather than silently reported inverted."""
+
+
+class ReplicateAlignmentError(RuntimeError):
+    """A window's scored slice does not match its declared shape.
+
+    This is a Layer 4 invariant violation — a bug in the slicing arithmetic,
+    never a property of the data — so it must escape the replicate loop's
+    failure accounting instead of being tallied as one more failed replicate.
+    """
 
 
 def derive_permutation_seed(random_state: int, period_idx: int, perm_idx: int) -> int:
@@ -183,6 +210,10 @@ class WFPermutationLayer(BaseValidationLayer):
             if hasattr(config, key):
                 setattr(config, key, value)
 
+        self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
+        if config.aggregation_method in ("pooled", "both"):
+            self._reject_lower_is_better(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
+
         print("Running walk-forward permutation test with cached data...")
 
         # Ensure base walk-forward has been run to populate caches
@@ -199,6 +230,13 @@ class WFPermutationLayer(BaseValidationLayer):
         observed_bar_returns_cache = {a.period - 1: a.observed_bar_returns for a in artifacts}
         oos_results = self._build_oos_results_from_cache(optimization_cache, observed_bar_returns_cache, config)
 
+        # W6: this embedded copy is a Layer 4 VIEW of Layer 3's windows, not
+        # Layer 3's own result. Its `oos_performance` values are recomputed
+        # under `WFPermutationLayerConfig.metric` — the metric this layer's
+        # p-values are about — so they will differ from the numbers Layer 3
+        # reported whenever the two layers are configured with different
+        # metrics (the defaults are ROMAD in both, so they usually agree).
+        # Comparing them across layers is only meaningful metric-for-metric.
         original_walk_forward = WalkForwardResults(
             oos_results=oos_results,
             n_periods=len(oos_results),
@@ -329,19 +367,26 @@ class WFPermutationLayer(BaseValidationLayer):
             n_significant_periods = 0
             mean_p_value = 1.0
 
-        # Overall interpretation. Windows the autocorrelation pre-flight refused
-        # carry no p-value, so they are counted as TESTED but never divide into
-        # the significance rate — a refused window is missing evidence, not
-        # evidence of non-significance.
+        # Every corrected value travels on the window it belongs to. The
+        # correction runs over the VALIDATABLE windows only, so indexing the
+        # corrected list positionally against `permutation_results` hands a
+        # refused window the next window's corrected p-value.
+        self._attach_corrected_p_values(permutation_results, corrected_p_values)
+
+        # Overall interpretation. A window that reports no p-value carries no
+        # evidence either way, so it never divides into the significance rate —
+        # counts are over the windows in each tier, and the refused ones are
+        # reported separately instead of inflating a denominator.
         total_periods = len(permutation_results)
         n_validatable = len(all_p_values)
+        n_refused = total_periods - n_validatable
         significance_rate = n_significant_periods / n_validatable if n_validatable > 0 else 0.0
 
         if n_validatable == 0 and pooled_analysis is None:
             overall_recommendation = "NOT_VALIDATABLE"
             interpretation_text = (
-                f"No OOS window could be permuted legally: all {total_periods} windows were "
-                "refused by the autocorrelation pre-flight ladder (DG8)"
+                f"No OOS window could be tested: all {total_periods} windows were refused "
+                "(autocorrelation pre-flight ladder, DG8, or replicate attrition)"
             )
         # When pooled mode is active, use pooled verdict for PASS/FAIL
         elif aggregation_method in ("pooled", "both") and pooled_analysis is not None:
@@ -360,16 +405,23 @@ class WFPermutationLayer(BaseValidationLayer):
         elif significance_rate > 0.5 and mean_p_value < config.alpha:
             overall_recommendation = "PASS"
             interpretation_text = (
-                f"Strategy shows robust performance: {n_significant_periods}/{total_periods} periods significant"
+                f"Strategy shows robust performance: {n_significant_periods}/{n_validatable} "
+                f"validatable windows significant ({n_refused} of {total_periods} windows refused, untested)"
             )
         else:
             overall_recommendation = "FAIL"
             interpretation_text = (
-                f"Strategy lacks robustness: only {n_significant_periods}/{total_periods} periods significant"
+                f"Strategy lacks robustness: only {n_significant_periods}/{n_validatable} "
+                f"validatable windows significant ({n_refused} of {total_periods} windows refused, untested)"
             )
 
         aggregate_analysis = AggregateAnalysis(
-            total_periods_tested=total_periods,
+            # Windows that actually ran the test. A refused window was never
+            # tested, so counting it here would make `significant_periods /
+            # total_periods_tested` disagree with `significance_rate`. The
+            # sentinel keeps the dataclass's positivity invariant when nothing
+            # was testable at all (the recommendation is NOT_VALIDATABLE then).
+            total_periods_tested=n_validatable if n_validatable > 0 else 1,
             significant_periods=n_significant_periods,
             significance_rate=significance_rate,
             mean_p_value=mean_p_value,
@@ -387,7 +439,7 @@ class WFPermutationLayer(BaseValidationLayer):
         )
 
         print(f"   Walk-forward permutation test complete: {overall_recommendation}")
-        print(f"   Significant periods: {n_significant_periods}/{total_periods}")
+        print(f"   Significant periods: {n_significant_periods}/{n_validatable} validatable ({n_refused} refused)")
         print(f"   Mean p-value: {mean_p_value:.4f}")
 
         result = WalkForwardPermutationResults(
@@ -419,21 +471,70 @@ class WFPermutationLayer(BaseValidationLayer):
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _reject_lower_is_better(metric: MetricType, field_name: str) -> None:
+        """Refuse a metric whose good direction is DOWN.
+
+        The window and pooled nulls are both scored with `Alternative.GREATER`.
+        Handed a lower-is-better metric, that comparison does not weaken — it
+        REVERSES, so the worst window in the family collects the smallest
+        p-value. There is no honest number to report here, only a raise.
+        """
+        if metric in LOWER_IS_BETTER_METRICS:
+            raise ValueError(
+                f"{field_name}={metric.name} is a lower-is-better metric, but the Layer 4 "
+                f"permutation test counts null >= observed (upper tail). Using it would "
+                f"INVERT the test: the deepest-drawdown window would look the most "
+                f"significant. Choose an upper-tail metric "
+                f"({', '.join(sorted(m.name for m in MetricType if m not in LOWER_IS_BETTER_METRICS))}) "
+                f"or add an explicit lower-tail path before testing {metric.name}."
+            )
+
+    @staticmethod
+    def _attach_corrected_p_values(permutation_results: list, corrected_p_values) -> None:
+        """Write each corrected p-value onto the window record it belongs to.
+
+        The multiplicity correction is computed over the windows that produced
+        a p-value, so its output is SHORTER than the window list whenever a
+        window was refused. Zipping it positionally against the full list was
+        off by one from the first refusal onwards, which showed the refused
+        window the NEXT window's corrected value and left the last window with
+        none. The record carries its own value instead, and a refused window
+        carries `None` — there is nothing to correct.
+        """
+        validatable = [res for res in permutation_results if res["p_value"] is not None]
+        corrected = [float(value) for value in corrected_p_values]
+        if corrected and len(corrected) != len(validatable):
+            raise ValueError(
+                f"multiple-testing correction returned {len(corrected)} values for "
+                f"{len(validatable)} windows carrying a p-value — the correction and the "
+                "window list have drifted apart"
+            )
+
+        for res in permutation_results:
+            res["corrected_p_value"] = None
+        for res, value in zip(validatable, corrected):
+            res["corrected_p_value"] = value
+        for res in permutation_results:
+            res["window_result"] = replace(res["window_result"], corrected_p_value=res["corrected_p_value"])
+
+    @staticmethod
     def _resolve_walk_forward_config(context: LayerExecutionContext) -> WalkForwardLayerConfig:
         """The Layer 3 configuration whose warm-up and direction flags produced
         the cached windows.
 
         `_optimization_cache` carries neither `warmup_bars` nor the direction
         flags, and `walk_forward_layer.py` is outside this phase's manifest, so
-        it cannot be made to. The execution context is therefore the carrier
-        (gate decision (a), 2026-08-25): when it exposes `walk_forward_config`,
-        that instance is authoritative; otherwise the orchestrator's own default
-        instance is reconstructed, which is exactly what a default pipeline run
-        used. `_run_window` verifies the choice by replaying the observed window
-        and comparing it against Layer 3's cache, so a wrong warm-up fails loudly
-        instead of quietly desynchronising the null from the observation.
+        it cannot be made to. `LayerExecutionContext.walk_forward_config` is
+        the carrier: the orchestrator publishes the instance it runs Layer 3
+        with, and that instance is authoritative here. It is still `None` when
+        Layer 3 was driven directly rather than through the orchestrator, and
+        the orchestrator's own default is then reconstructed — which is exactly
+        what a default pipeline run used. `_run_window` verifies the choice by
+        replaying the observed window and comparing it against Layer 3's cache,
+        so a wrong warm-up fails loudly instead of quietly desynchronising the
+        null from the observation.
         """
-        carried = getattr(context, "walk_forward_config", None)
+        carried = context.walk_forward_config
         if carried is None:
             return WalkForwardLayerConfig()
         if not isinstance(carried, WalkForwardLayerConfig):
@@ -597,7 +698,7 @@ class WFPermutationLayer(BaseValidationLayer):
         n_returns = artifact.oos_size + 1 if lead else artifact.oos_size - 1
         scored_returns = window.compute_log_returns().iloc[-n_returns:]
         if len(scored_positions) != artifact.oos_size + lead:
-            raise RuntimeError(
+            raise ReplicateAlignmentError(
                 f"Period {artifact.period}: scored {len(scored_positions)} positions, "
                 f"expected {artifact.oos_size + lead} — window slicing is out of alignment"
             )
@@ -623,11 +724,20 @@ class WFPermutationLayer(BaseValidationLayer):
         Returns None when the window carries no valid observed statistic (Layer 3
         already marked it not validatable).
         """
+        self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
         period_idx = artifact.period - 1
         n_attempted = config.n_permutations
         if artifact.observed_bar_returns.size == 0:
             return None
-        observed_statistic = float(calculate_performance_metrics(artifact.observed_bar_returns, config.metric, "log"))
+        # `use_permutations=False` on EVERY metric evaluation in this layer.
+        # The permutation-based branch routes the drawdown of ROMAD and
+        # MAX_DRAWDOWN through `vince_drawdown_risk`, which draws from the
+        # UNSEEDED global RNG: the criterion of a seeded permutation test would
+        # then be a random variable of its own, and the observed statistic and
+        # its null draws would each be scored against a different sample.
+        observed_statistic = float(
+            calculate_performance_metrics(artifact.observed_bar_returns, config.metric, "log", use_permutations=False)
+        )
         if not np.isfinite(observed_statistic):
             return None
 
@@ -665,6 +775,7 @@ class WFPermutationLayer(BaseValidationLayer):
                 series_kind=ReturnSeriesKind.ALL_BARS,
                 failed_replicates=0,
                 degenerate_replicates=0,
+                refusal_reason=WindowRefusalReason.AUTOCORRELATION_PREFLIGHT,
             )
 
         failed = 0
@@ -682,19 +793,48 @@ class WFPermutationLayer(BaseValidationLayer):
                     autocorr_decision=decision,
                 )
                 bar_returns = self.score_frame(context.strategy_class, artifact, replicate, backtester)
+            except ReplicateAlignmentError:
+                # A broken window shape is a bug in THIS layer, not a replicate
+                # the data refused. Counting it as one more failure would turn
+                # a systematic defect into a silently thinner null.
+                raise
             except Exception as error:
                 failed += 1
                 if perm_idx < 5:  # Only warn for the first few failures
                     warnings.warn(f"Permutation {perm_idx} failed for period {artifact.period}: {error}")
                 continue
 
-            statistic = float(calculate_performance_metrics(bar_returns, config.metric, "log"))
+            statistic = float(calculate_performance_metrics(bar_returns, config.metric, "log", use_permutations=False))
             if np.isfinite(statistic):
                 null_statistics[perm_idx] = statistic
             else:
                 degenerate += 1
             if null_total_returns is not None:
                 null_total_returns[perm_idx] = float(np.sum(bar_returns))
+
+        # Attrition floor (the Layer 2 analog): a null that lost more than half
+        # its draws is no longer a usable reference distribution, whatever the
+        # Phipson-Smyth denominator would print.
+        n_valid = int(np.sum(np.isfinite(null_statistics)))
+        invalid_fraction = 1.0 - (n_valid / n_attempted) if n_attempted else 1.0
+        if invalid_fraction > MAX_INVALID_REPLICATE_FRACTION:
+            print(
+                f"   Period {artifact.period}: only {n_valid}/{n_attempted} replicates survived "
+                f"({invalid_fraction:.0%} lost, floor is {MAX_INVALID_REPLICATE_FRACTION:.0%}) — "
+                f"NOT_VALIDATABLE, no p-value reported"
+            )
+            return WindowNullResult(
+                artifact=artifact,
+                observed_statistic=observed_statistic,
+                null_statistics=null_statistics,
+                null_total_returns=null_total_returns,
+                p_value=None,
+                autocorr_decision=decision,
+                series_kind=ReturnSeriesKind.ALL_BARS,
+                failed_replicates=failed,
+                degenerate_replicates=degenerate,
+                refusal_reason=WindowRefusalReason.REPLICATE_ATTRITION,
+            )
 
         p_value = resampling_p_value(observed_statistic, null_statistics, Alternative.GREATER, n_attempted=n_attempted)
         print(
@@ -757,6 +897,10 @@ class WFPermutationLayer(BaseValidationLayer):
             "permuted_std": float(np.std(valid)) if valid.size else float("nan"),
             "p_value": p_value.p_value if p_value is not None else None,
             "p_min": p_value.p_min if p_value is not None else None,
+            # Filled in by `_attach_corrected_p_values` once the family of
+            # windows is known; None for a window that reports no p-value.
+            "corrected_p_value": None,
+            "refusal_reason": window.refusal_reason,
             "effect_size": effect_size,
             "is_significant": bool(p_value is not None and p_value.p_value < config.alpha),
             "n_permutations": len(window.null_statistics),
@@ -787,6 +931,12 @@ class WFPermutationLayer(BaseValidationLayer):
         series. Layer 4 feeds it the ALL_BARS bar-return cache (C2/registry item
         20); an empty entry still means "not validatable" and yields NaN.
 
+        W6: `oos_performance` is recomputed under `WFPermutationLayerConfig`'s
+        metric, NOT under the metric Layer 3 reported with. These rows are the
+        comparison basis for THIS layer's p-values, so they must be on this
+        layer's scale; read them alongside Layer 3's own result metric-for-
+        metric rather than as the same number.
+
         Returns real ``OOSPeriodResult`` instances (NOT an anonymous ``type()``
         class). The list is embedded in ``WalkForwardResults`` which the persistent
         cache pickles; pickle serializes by class reference, so every element must
@@ -798,7 +948,9 @@ class WFPermutationLayer(BaseValidationLayer):
 
             cached_oos_returns = oos_returns_cache.get(period_idx, [])
             if len(cached_oos_returns) > 0:
-                oos_performance = calculate_performance_metrics(np.array(cached_oos_returns), config.metric, "log")
+                oos_performance = calculate_performance_metrics(
+                    np.array(cached_oos_returns), config.metric, "log", use_permutations=False
+                )
             else:
                 oos_performance = np.nan
 
@@ -860,6 +1012,7 @@ class WFPermutationLayer(BaseValidationLayer):
         if not permutation_results:
             return None
 
+        self._reject_lower_is_better(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
         B = config.n_permutations
         alpha = config.alpha
         pooled_statistic = config.pooled_statistic

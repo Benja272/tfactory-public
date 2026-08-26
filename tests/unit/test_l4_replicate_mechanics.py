@@ -20,6 +20,8 @@ The fixture runs the REAL Layer 3 first, so the caches under test
 writes — no hand-built stand-in that could drift from the producer.
 """
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -88,25 +90,6 @@ def _run_layer3(n_data: int = 600, seed: int = 0, random_state: int = 7):
         objective_metric=MetricType.TOTAL_RETURN,
         random_state=42,
     )
-    context = LayerExecutionContext(
-        data=ohlc,
-        strategy_class=MovingAverageCrossStrategy,
-        optimizer=optimizer,
-        backtester_insample=backtester_is,
-        backtester_oos=backtester_oos,
-        strategy_name="MovingAverageCrossStrategy",
-        enable_logging=False,
-        random_state=random_state,
-    )
-    total_rows = len(ohlc.data)
-    oos_start = total_rows // 2
-    context.data_boundaries = {
-        "total_rows": total_rows,
-        "insample_start": 0,
-        "insample_end": oos_start,
-        "oos_start": oos_start,
-        "oos_end": total_rows,
-    }
     wf_config = WalkForwardLayerConfig(
         train_size=90,
         step_size=OOS_WINDOW_BARS,
@@ -118,11 +101,30 @@ def _run_layer3(n_data: int = 600, seed: int = 0, random_state: int = 7):
         enable_bootstrap_test=False,
         enable_cache=False,
     )
+    context = LayerExecutionContext(
+        data=ohlc,
+        strategy_class=MovingAverageCrossStrategy,
+        optimizer=optimizer,
+        backtester_insample=backtester_is,
+        backtester_oos=backtester_oos,
+        strategy_name="MovingAverageCrossStrategy",
+        enable_logging=False,
+        random_state=random_state,
+        # Published exactly as the orchestrator publishes it, BEFORE Layer 3
+        # runs: `_optimization_cache` carries neither the warm-up nor the
+        # direction flags, so Layer 4 reads the instance itself from here.
+        walk_forward_config=wf_config,
+    )
+    total_rows = len(ohlc.data)
+    oos_start = total_rows // 2
+    context.data_boundaries = {
+        "total_rows": total_rows,
+        "insample_start": 0,
+        "insample_end": oos_start,
+        "oos_start": oos_start,
+        "oos_end": total_rows,
+    }
     WalkForwardLayer().execute(context=context, config=wf_config)
-    # Gate decision (a): the L3 configuration travels on the execution context,
-    # because `_optimization_cache` carries neither the warm-up nor the
-    # direction flags and `walk_forward_layer.py` is out of P4a's manifest.
-    context.walk_forward_config = wf_config
     return context, wf_config
 
 
@@ -638,3 +640,393 @@ def test_p4a_algo_token_is_registered():
 
     tokens = {t.name: t.version for t in registered_tokens()}
     assert tokens.get("l4_replicate_mechanics") == "v1"
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 1 — the corrected p-value travels ON its own record
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def l4_result_with_a_refused_window(l3_context_many_folds):
+    """One Layer 4 run over a fixture that MIXES ladder tiers.
+
+    The many-folds fixture contains a window the pre-flight ladder refuses that
+    is NOT the last one — the only arrangement in which a positionally indexed
+    correction is visibly wrong.
+    """
+    result, _ = _run_layer4(l3_context_many_folds, n_permutations=8, aggregation_method="fdr_bh")
+    return result
+
+
+class TestCorrectedPValueAlignment:
+    def test_the_fixture_refuses_a_window_that_is_not_the_last(self, l4_result_with_a_refused_window):
+        records = l4_result_with_a_refused_window.permutation_results
+        refused = [i for i, r in enumerate(records) if r["p_value"] is None]
+        assert refused, "fixture no longer contains a window without a p-value"
+        assert min(refused) < len(records) - 1, (
+            "every refused window is last — a positional misalignment would be invisible here"
+        )
+
+    def test_each_window_carries_its_own_corrected_p_value(self, l4_result_with_a_refused_window):
+        """FDR-BH runs over the VALIDATABLE windows only, so its output is not
+        positionally aligned with the full window list. Each corrected value
+        must therefore travel on the record it belongs to.
+        """
+        records = l4_result_with_a_refused_window.permutation_results
+        corrected = [float(p) for p in l4_result_with_a_refused_window.aggregate_analysis.corrected_p_values]
+        validatable = [r for r in records if r["p_value"] is not None]
+        assert len(corrected) == len(validatable)
+
+        for record, expected in zip(validatable, corrected):
+            assert record["corrected_p_value"] == pytest.approx(expected, abs=1e-12)
+            assert record["window_result"].corrected_p_value == pytest.approx(expected, abs=1e-12)
+        for record in records:
+            if record["p_value"] is None:
+                assert record["corrected_p_value"] is None
+                assert record["window_result"].corrected_p_value is None
+
+    def test_the_report_table_reads_the_record_not_the_position(self, l4_result_with_a_refused_window):
+        """The rendered per-period table used to show the NEXT window's
+        corrected p-value once a refused window appeared before it.
+        """
+        from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
+            WFPermutationReportGenerator,
+        )
+
+        aggregate = l4_result_with_a_refused_window.aggregate_analysis
+        records = l4_result_with_a_refused_window.permutation_results
+        rows = WFPermutationReportGenerator()._build_period_table(records, aggregate.corrected_p_values)
+
+        assert len(rows) == len(records)
+        for row, record in zip(rows, records):
+            assert row["period"] == record["period"]
+            if record["corrected_p_value"] is None:
+                assert row["corrected_p_value_fmt"] == "N/A", (
+                    f"period {record['period']} has no p-value at all, but the table shows "
+                    f"a corrected p of {row['corrected_p_value']!r} — that value belongs to another window"
+                )
+            else:
+                assert row["corrected_p_value"] == pytest.approx(record["corrected_p_value"], abs=1e-12)
+
+    def test_every_artifact_produces_exactly_one_window_record(
+        self, l4_result_with_a_refused_window, l3_context_many_folds
+    ):
+        """Length invariant: the record list covers the windows one-for-one no
+        matter which ladder tier each of them landed in.
+        """
+        artifacts = _artifacts(l3_context_many_folds)
+        records = l4_result_with_a_refused_window.permutation_results
+        assert [r["period"] for r in records] == [a.period for a in artifacts]
+        assert len({r["autocorr_tier"] for r in records}) > 1, "fixture must mix ladder tiers"
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 1 — replicate attrition floor
+# ---------------------------------------------------------------------------
+
+
+def _fail_replicates(monkeypatch, n_fail: int):
+    """Make the first `n_fail` REPLICATE scorings of every window raise.
+
+    The first `score_frame` call per window is the observed replay, which must
+    keep working — only the replicates after it fail.
+    """
+    original = WFPermutationLayer.score_frame
+    seen: dict = {}
+
+    def failing(strategy_class, artifact, window, backtester):
+        seen[artifact.period] = seen.get(artifact.period, 0) + 1
+        if 1 < seen[artifact.period] <= n_fail + 1:
+            raise RuntimeError("synthetic replicate failure")
+        return original(strategy_class, artifact, window, backtester)
+
+    monkeypatch.setattr(WFPermutationLayer, "score_frame", staticmethod(failing))
+
+
+class TestReplicateAttritionGuard:
+    def test_the_floor_matches_the_layer_2_analog(self):
+        from src.core.validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
+        from src.core.validation.layers.wf_permutation_layer import MAX_INVALID_REPLICATE_FRACTION
+
+        assert MAX_INVALID_REPLICATE_FRACTION == MAX_INVALID_PERMUTATION_FRACTION
+
+    def test_a_window_below_the_valid_floor_reports_no_p_value(self, l3_context, monkeypatch):
+        """8 of 10 replicates failing leaves a null of 2 draws. Reporting a
+        confident p-value off that is worse than reporting none.
+        """
+        from src.core.validation.results.wf_permutation_results import WindowRefusalReason
+
+        _fail_replicates(monkeypatch, n_fail=8)
+        result, _ = _run_layer4(l3_context, n_permutations=10)
+        starved = [
+            r for r in result.permutation_results if r["autocorr_decision"].tier is not AutocorrTier.NOT_VALIDATABLE
+        ]
+        assert starved, "fixture produced no window that reached the replicate loop"
+        for record in starved:
+            assert record["p_value"] is None, "a 2-draw null must not produce a p-value"
+            assert record["refusal_reason"] is WindowRefusalReason.REPLICATE_ATTRITION
+            assert record["window_result"].refusal_reason is WindowRefusalReason.REPLICATE_ATTRITION
+
+    def test_a_window_above_the_floor_still_reports_its_p_value(self, l3_context, monkeypatch):
+        """3 of 10 failing is attrition the p-value's denominator already
+        absorbs — the guard must not fire there.
+        """
+        _fail_replicates(monkeypatch, n_fail=3)
+        result, _ = _run_layer4(l3_context, n_permutations=10)
+        scored = [r for r in result.permutation_results if r["p_value"] is not None]
+        assert scored, "the guard fired at an invalid fraction of 0.3"
+        for record in scored:
+            assert record["refusal_reason"] is None
+            assert record["n_valid_permutations"] == 7
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 1 — aggregate denominators
+# ---------------------------------------------------------------------------
+
+
+class TestAggregateDenominators:
+    def test_the_interpretation_counts_over_the_validatable_windows(self, l3_context):
+        """`{n_significant}/{total}` mixed two bases: the numerator counts only
+        windows that produced a p-value, the denominator counted every window.
+        """
+        result, _ = _run_layer4(l3_context, n_permutations=4, aggregation_method="fdr_bh")
+        records = result.permutation_results
+        n_validatable = sum(1 for r in records if r["p_value"] is not None)
+        n_refused = len(records) - n_validatable
+        assert n_refused > 0, "fixture no longer contains a refused window"
+        assert result.aggregate_analysis.total_periods_tested == n_validatable, (
+            "a window that was refused before any permutation ran was never tested"
+        )
+        assert result.aggregate_analysis.significance_rate == pytest.approx(
+            result.aggregate_analysis.significant_periods / n_validatable, abs=1e-12
+        )
+
+        text = result.interpretation.interpretation
+        assert f"{result.aggregate_analysis.significant_periods}/{n_validatable}" in text, (
+            f"interpretation {text!r} does not divide by the {n_validatable} validatable windows"
+        )
+        assert str(n_refused) in text, "the refused windows are not reported anywhere in the verdict"
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 1 — the no-boundary-carry branch
+# ---------------------------------------------------------------------------
+
+
+class TestNoBoundaryCarryBranch:
+    def test_observed_and_null_score_the_same_bars_without_a_carry(self, l3_context):
+        """A window with no room for a basis bar (the default case for the
+        FIRST walk-forward window) takes the other branch of every frame
+        helper, and both sides must still agree.
+        """
+        layer = WFPermutationLayer()
+        oos_data = l3_context.get_oos_data()
+        backtester = layer.private_backtester(l3_context)
+        engine = MonteCarloEngine(use_gpu=False)
+
+        base = _artifacts(l3_context)[0]
+        art = dataclasses.replace(base, warmup_bars=base.oos_start)
+        assert not art.has_boundary_carry, "the fixture artifact must exercise the NO-carry branch"
+
+        observed_frame = layer.observed_frame(oos_data, art)
+        assert len(observed_frame.data) == art.warmup_bars + art.oos_size, (
+            "without a carry the frame is warm-up ++ window, with no basis bar spliced in"
+        )
+        observed = layer.score_frame(l3_context.strategy_class, art, observed_frame, backtester)
+
+        frame = layer.replicate_frame(oos_data, art, engine, period_idx=0, perm_idx=0, random_state=11)
+        assert len(frame.data) == len(observed_frame.data)
+        null = layer.score_frame(l3_context.strategy_class, art, frame, backtester)
+        assert len(null) == len(observed) == art.oos_size - 1, (
+            "with no prior bar to carry, bar oos_start has no decided position and is not scored"
+        )
+        assert np.all(np.isfinite(null))
+        pd.testing.assert_frame_equal(
+            frame.data.iloc[: art.warmup_bars],
+            observed_frame.data.iloc[: art.warmup_bars],
+            check_exact=False,
+            atol=1e-12,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 1 — direction of the test, and a deterministic criterion
+# ---------------------------------------------------------------------------
+
+
+class TestLowerIsBetterMetricGuard:
+    def test_max_drawdown_as_the_window_metric_is_refused(self, l3_context):
+        """Layer 4 tests the UPPER tail. A lower-is-better metric would invert
+        the test rather than measure it, so it must raise, not report.
+        """
+        with pytest.raises(ValueError, match="MAX_DRAWDOWN"):
+            _run_layer4(l3_context, n_permutations=4, metric=MetricType.MAX_DRAWDOWN)
+
+    def test_max_drawdown_as_the_pooled_statistic_is_refused(self, l3_context):
+        with pytest.raises(ValueError, match="MAX_DRAWDOWN"):
+            _run_layer4(
+                l3_context,
+                n_permutations=4,
+                aggregation_method="pooled",
+                pooled_statistic=MetricType.MAX_DRAWDOWN,
+            )
+
+
+class TestCriterionIsDeterministic:
+    def test_every_metric_evaluation_disables_permutation_based_drawdown(self, l3_context, monkeypatch):
+        """`calculate_performance_metrics(..., use_permutations=True)` routes
+        ROMAD's drawdown through `vince_drawdown_risk`, which draws from the
+        UNSEEDED global RNG — the criterion of a seeded permutation test must
+        not be a random variable of its own.
+        """
+        import src.core.validation.layers.wf_permutation_layer as module
+
+        original = module.calculate_performance_metrics
+        seen = []
+
+        def spy(returns, metric, return_type, **kwargs):
+            seen.append(kwargs.get("use_permutations"))
+            return original(returns, metric, return_type, **kwargs)
+
+        monkeypatch.setattr(module, "calculate_performance_metrics", spy)
+        _run_layer4(l3_context, n_permutations=4, metric=MetricType.ROMAD)
+        assert seen, "the layer never evaluated its metric"
+        assert all(flag is False for flag in seen), "a metric evaluation still allowed the Monte Carlo drawdown path"
+
+
+class TestReplicateFailureScope:
+    def test_a_structural_alignment_bug_is_not_swallowed_as_a_failed_replicate(self, l3_context, monkeypatch):
+        """`except Exception` around the replicate loop counted Layer 4's own
+        window-slicing invariant violation as "one more failed replicate".
+        """
+        from src.core.validation.layers.wf_permutation_layer import ReplicateAlignmentError
+
+        original = WFPermutationLayer.score_frame
+        seen: dict = {}
+
+        def failing(strategy_class, artifact, window, backtester):
+            seen[artifact.period] = seen.get(artifact.period, 0) + 1
+            if seen[artifact.period] > 1:
+                raise ReplicateAlignmentError("synthetic alignment invariant violation")
+            return original(strategy_class, artifact, window, backtester)
+
+        monkeypatch.setattr(WFPermutationLayer, "score_frame", staticmethod(failing))
+        with pytest.raises(ReplicateAlignmentError):
+            _run_layer4(l3_context, n_permutations=4)
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 1 — walk_forward_config is a real typed context field
+# ---------------------------------------------------------------------------
+
+
+def _bare_context(**kwargs) -> LayerExecutionContext:
+    ohlc = _make_ohlc_data(120)
+    backtester = Backtester(commission_type="percentage")
+    return LayerExecutionContext(
+        data=ohlc,
+        strategy_class=MovingAverageCrossStrategy,
+        optimizer=StrategyOptimizer(
+            strategy_class=MovingAverageCrossStrategy,
+            param_grid={"fast_window": [5], "slow_window": [LOOKBACK]},
+            backtester=backtester,
+            objective_metric=MetricType.TOTAL_RETURN,
+        ),
+        backtester_insample=backtester,
+        backtester_oos=backtester,
+        enable_logging=False,
+        **kwargs,
+    )
+
+
+class _RecordingLayer:
+    """Stand-in for a real layer: the orchestrator wiring is what is under test."""
+
+    def __init__(self, name: str):
+        self.layer_name = name
+        self.seen_config = None
+
+    def execute(self, context, config=None, **layer_params):
+        self.seen_config = config
+        return "executed"
+
+    def _estimate_computation_time(self) -> float:
+        return 0.0
+
+
+class TestWalkForwardConfigIsATypedContextField:
+    def test_the_context_declares_the_field_and_defaults_it_to_none(self):
+        assert "walk_forward_config" in LayerExecutionContext.__dataclass_fields__, (
+            "walk_forward_config is still a dynamically attached attribute, not a field"
+        )
+        assert _bare_context().walk_forward_config is None
+
+    def test_the_field_is_settable_through_the_constructor(self):
+        config = WalkForwardLayerConfig(warmup_bars=17)
+        assert _bare_context(walk_forward_config=config).walk_forward_config is config
+
+    def test_layer4_resolves_the_carried_config_and_rejects_a_foreign_type(self):
+        config = WalkForwardLayerConfig(warmup_bars=17)
+        context = _bare_context(walk_forward_config=config)
+        assert WFPermutationLayer._resolve_walk_forward_config(context) is config
+
+        context.walk_forward_config = "not a config"
+        with pytest.raises(TypeError, match="WalkForwardLayerConfig"):
+            WFPermutationLayer._resolve_walk_forward_config(context)
+
+    def test_a_non_default_warmup_survives_into_layer4(self):
+        """The bridge had no writer, so Layer 4 always rebuilt the DEFAULT
+        `WalkForwardLayerConfig` (`warmup_bars=250`) and any supported Layer 3
+        override made the symmetry check abort the layer.
+        """
+        context, wf_config = _run_layer3(n_data=600)
+        assert wf_config.warmup_bars != WalkForwardLayerConfig().warmup_bars, (
+            "the fixture must run Layer 3 with a NON-default warm-up"
+        )
+        assert context.walk_forward_config is wf_config
+        for artifact in _artifacts(context):
+            assert artifact.warmup_bars == min(artifact.oos_start, wf_config.warmup_bars)
+
+
+class TestOrchestratorPublishesTheLayer3Config:
+    def _orchestrator(self):
+        from src.core.validation.orchestrator import ValidationOrchestrator
+
+        ohlc = _make_ohlc_data(200)
+        backtester = Backtester(commission_type="percentage")
+        orchestrator = ValidationOrchestrator(
+            data=ohlc,
+            strategy_class=MovingAverageCrossStrategy,
+            optimizer=StrategyOptimizer(
+                strategy_class=MovingAverageCrossStrategy,
+                param_grid={"fast_window": [5], "slow_window": [LOOKBACK]},
+                backtester=backtester,
+                objective_metric=MetricType.TOTAL_RETURN,
+            ),
+            enable_persistent_cache=False,
+            random_state=3,
+        )
+        orchestrator.layers = {n: _RecordingLayer(f"Layer {n}") for n in range(1, 7)}
+        return orchestrator
+
+    def test_an_explicit_layer_3_config_lands_on_the_context(self):
+        orchestrator = self._orchestrator()
+        config = WalkForwardLayerConfig(warmup_bars=17, min_trades_per_oos_period=4)
+        orchestrator._execute_single_layer(3, config=config)
+        assert orchestrator.context.walk_forward_config is config
+
+    def test_a_default_layer_3_run_publishes_the_instance_it_actually_used(self):
+        orchestrator = self._orchestrator()
+        orchestrator._execute_single_layer(3)
+        published = orchestrator.context.walk_forward_config
+        assert isinstance(published, WalkForwardLayerConfig)
+        assert published is orchestrator.layers[3].seen_config, (
+            "the context must carry the very instance Layer 3 ran with, not a second default"
+        )
+
+    def test_running_another_layer_does_not_publish_a_walk_forward_config(self):
+        orchestrator = self._orchestrator()
+        orchestrator._execute_single_layer(2, config=None)
+        assert orchestrator.context.walk_forward_config is None

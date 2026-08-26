@@ -19,6 +19,7 @@ from .wf_permutation_results import (
     OOSWindowArtifact,
     PooledOOSPermutationResult,
     WindowNullResult,
+    WindowRefusalReason,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "ScoringProvenance",
     "SegmentDecomposition",
     "WindowNullResult",
+    "WindowRefusalReason",
 ]

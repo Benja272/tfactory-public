@@ -20,6 +20,7 @@ autocorrelation pre-flight decision) travels as TYPED fields.
 """
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -74,6 +75,21 @@ class OOSWindowArtifact:
         return self.warmup_bars >= 1 and (self.oos_start - self.warmup_bars - 1) >= 0
 
 
+class WindowRefusalReason(Enum):
+    """Why a window carries no p-value.
+
+    A window that reports nothing and a window that reports a non-significant
+    p-value are different states, and the reason a report is missing decides
+    whether the answer is "no evidence" or "not enough evidence to look".
+    """
+
+    AUTOCORRELATION_PREFLIGHT = "autocorrelation_preflight"
+    """The DG8 ladder refused the window before any permutation was drawn."""
+    REPLICATE_ATTRITION = "replicate_attrition"
+    """Too few replicates survived to support a p-value (see
+    `MAX_INVALID_REPLICATE_FRACTION`)."""
+
+
 @dataclass(frozen=True)
 class WindowNullResult:
     """The null distribution and verdict for ONE walk-forward window."""
@@ -88,8 +104,9 @@ class WindowNullResult:
     """Total ALL_BARS log return per replicate, kept separately when the pooled
     statistic is TOTAL_RETURN but `config.metric` is something else."""
     p_value: Optional[ResamplingPValue]
-    """None exactly when the autocorrelation pre-flight refused the window: a
-    test known to be illegal is never run and no p-value is ever reported."""
+    """None exactly when `refusal_reason` is set: either the autocorrelation
+    pre-flight refused the window (a test known to be illegal is never run) or
+    too few replicates survived to support one."""
     autocorr_decision: AutocorrLadderDecision
     series_kind: ReturnSeriesKind
     failed_replicates: int
@@ -99,6 +116,13 @@ class WindowNullResult:
     on a null that never drew down). They are excluded like failures, which
     biases the surviving null upward for ratio metrics — the count makes that
     visible instead of hiding it behind a fabricated 0.0."""
+    refusal_reason: Optional[WindowRefusalReason] = None
+    """Set exactly when `p_value` is None."""
+    corrected_p_value: Optional[float] = None
+    """This window's multiplicity-corrected p-value, attached once the family
+    is known. It rides on the record and NOT on a parallel list: the correction
+    runs over the validatable windows only, so a positional index into it
+    silently hands a refused window the NEXT window's corrected value."""
 
 
 @dataclass

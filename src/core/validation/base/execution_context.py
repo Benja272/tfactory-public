@@ -13,6 +13,7 @@ from src.core.optimization import BaseOptimizer
 
 from ....preprocessing import OHLCData
 from ...cache import StrategyCache, StrategyFingerprint
+from .config_classes import WalkForwardLayerConfig
 
 
 @dataclass
@@ -37,6 +38,13 @@ class LayerExecutionContext:
     # Execution settings
     random_state: Optional[int] = None
     enable_logging: bool = True
+
+    # The Layer 3 configuration that produced the cached walk-forward windows.
+    # Layer 4 rebuilds every window's null from those caches, but the caches
+    # carry neither the indicator warm-up nor the direction overrides, so the
+    # instance Layer 3 ran with has to travel here. The orchestrator publishes
+    # it when it executes Layer 3; None means no walk-forward has run yet.
+    walk_forward_config: Optional[WalkForwardLayerConfig] = None
 
     # Data boundaries (from original TesterCore)
     data_boundaries: Optional[Dict[str, int]] = None

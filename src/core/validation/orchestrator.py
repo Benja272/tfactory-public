@@ -275,6 +275,14 @@ class ValidationOrchestrator:
             config_class = self._get_layer_config_class(layer_number)
             config = config_class()
 
+        # Publish the walk-forward configuration Layer 3 is about to run with.
+        # Layer 4 rebuilds each window's null from Layer 3's caches, and those
+        # caches carry neither the indicator warm-up nor the direction
+        # overrides — without the instance itself, Layer 4 would have to guess
+        # a default and its observed-vs-null symmetry check would abort.
+        if layer_number == 3 and isinstance(config, WalkForwardLayerConfig):
+            self.context.walk_forward_config = config
+
         # Execute the layer
         print(f"   Executing Layer {layer_number}: {layer.layer_name}")
         result = layer.execute(self.context, config=config, **layer_params)
