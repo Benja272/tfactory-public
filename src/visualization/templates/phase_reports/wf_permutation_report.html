@@ -324,12 +324,24 @@
 
 <!-- FDR note -->
 <div class="fdr-note">
+    {% if correction_applied %}
     <strong>Multiple Testing Correction:</strong>
     Corrected p-values use Benjamini-Hochberg FDR procedure to control the false discovery rate at
     α = {{ "%.2f"|format(aggregate_summary.alpha_level) }}.
-    A period is significant when its <em>raw</em> p-value &lt; α (the table shows both for transparency).
+    {% else %}
+    <strong>No Multiple Testing Correction:</strong>
+    This run aggregated the windows with a single pooled permutation test, so no per-window multiplicity
+    correction was computed and the corrected column reads N/A throughout. The per-window p-values below
+    are <em>raw</em>.
+    {% endif %}
+    A period is significant when its <em>raw</em> p-value &le; α (the table shows both for transparency).
     The aggregate verdict (<em>is_robust</em>) requires:
     significance rate &gt; 50% <strong>AND</strong> mean p-value &lt; α.
+    {% if n_refused_periods %}
+    {{ n_refused_periods }} window(s) were <strong>refused</strong> before any p-value could be produced
+    (autocorrelation pre-flight, replicate attrition, or a degenerate null); they are shown as their own
+    category in the charts and never counted in the rates above.
+    {% endif %}
 </div>
 
 <!-- Charts row: p-value bar + robustness gauge -->
@@ -385,7 +397,10 @@
                     <th>Permuted Mean</th>
                     <th>Effect Size (d)</th>
                     <th>Raw p-value</th>
-                    <th>Corrected p-value <span class="corrected-tag">(BH-FDR)</span></th>
+                    <th>Corrected p-value
+                        {% if correction_applied %}<span class="corrected-tag">(BH-FDR)</span>
+                        {% else %}<span class="corrected-tag">(none applied)</span>{% endif %}
+                    </th>
                     <th>Significant?</th>
                     <th>Permutations</th>
                 </tr>
@@ -399,9 +414,15 @@
                     <td>{{ row.effect_size_fmt }}</td>
                     <td>{{ row.raw_p_value_fmt }}</td>
                     <td>{{ row.corrected_p_value_fmt }}</td>
+                    {% if row.is_refused %}
+                    <td class="sig-no" title="{{ row.refusal_reason or 'no p-value reported' }}">
+                        REFUSED
+                    </td>
+                    {% else %}
                     <td class="{{ 'sig-yes' if row.is_significant else 'sig-no' }}">
                         {{ 'YES' if row.is_significant else 'NO' }}
                     </td>
+                    {% endif %}
                     <td>{{ row.n_permutations }}
                         {% if row.failed_permutations > 0 %}
                         <span style="color:#f59e0b;font-size:0.8em;">({{ row.failed_permutations }} failed)</span>
@@ -459,7 +480,7 @@
         <strong>Strategy:</strong> {{ strategy_info.name or 'Unknown' }}
         | <strong>α:</strong> {{ "%.2f"|format(aggregate_summary.alpha_level) }}
         | <strong>Permutations per period:</strong> {{ aggregate_summary.n_permutations_per_period }}
-        | <strong>Correction:</strong> Benjamini-Hochberg FDR
+        | <strong>Correction:</strong> {{ 'Benjamini-Hochberg FDR' if correction_applied else 'none (pooled aggregation)' }}
     </p>
 </div>
 

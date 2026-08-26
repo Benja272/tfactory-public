@@ -1558,3 +1558,137 @@ of 'NoneType' and 'float'`). `_generate_phase_report` swallows it, so the Phase 
 HTML is silently never written. **Pre-existing at `c457712`** (verified against
 the committed blobs), not introduced by this round, and outside the ratified fix
 list — no ledger row added.
+
+### JD fix round 2 (2026-08-26, FINAL correction round)
+
+Ratified by Benjamin (project notes #1432) from the round-2 judge findings (#1431).
+Both judges returned REQUEST_CHANGES; both raised the Phase 4 HTML crash as a
+CRITICAL consensus finding, reclassified candidate-caused because base `main`
+always writes a float p-value, so the generator's unguarded sites are dead code
+there — THIS branch created both `None` producers (the autocorrelation
+pre-flight at `c457712`, replicate attrition at `ea61528`).
+
+#### 1. Phase 4 HTML crash (CRITICAL, both judges)
+
+Two firing sites, both in `wf_permutation_report_generator.py`. `:245` fires
+FIRST — `max()` over a list mixing `None` and `float` inside the y-axis range —
+then `:308`, `raw_p < alpha`. Roughly 40% of 7-window runs lost their HTML, and
+`_generate_phase_report` swallowed the exception, so the loss was silent.
+
+* `_build_period_table` marks the row `is_refused` and carries the typed
+  `refusal_reason`; it never coerces a missing p-value into a number.
+* `_create_p_value_bar_chart` computes the axis range over the values that
+  EXIST, leaves the refused window's bars empty, and adds a
+  `Refused (not validatable)` band in its slot with the reason on hover.
+* `_create_p_value_distribution_chart` skips the refused window (it has no y
+  coordinate that would not be invented) and names it in an annotation.
+* The template's significance column reads `REFUSED` for those rows.
+
+RED drove `generate_phase_report` END TO END, on the module-scoped
+`l4_result_with_a_refused_window` fixture (a REAL Layer 3 -> Layer 4 run) and on
+the generator's own record shapes, plus through the LAYER's report hook
+(`result.detailed_report_path is not None`) so a swallowed crash cannot pass.
+
+#### 2. `ROMAD_CAR` refused (judge B, W2)
+
+`calculate_performance_metrics` does not forward `use_permutations` to the
+`romad_car` branch, so the criterion re-enters the UNSEEDED Vince Monte Carlo
+and no p-value derived from it is reproducible from the layer's seed. The
+Monkey layer already refuses it (P5); Layer 4 accepted it unguarded AND the
+`MAX_DRAWDOWN` guard message RECOMMENDED it. `UNREPRODUCIBLE_METRICS` +
+`_reject_unreproducible_metric` now refuse it on `config.metric` and on
+`config.pooled_statistic` (unconditionally — `pooled_statistic` is consumed by
+this layer alone), and both guards render the allowed list through
+`_allowed_metric_names()`, so neither can recommend what the other rejects.
+Refused on the configuration the layer RUNS with, not in the dataclass:
+`_execute_layer` overwrites config fields from `**layer_params`, which a
+`__post_init__` guard would not see.
+
+#### 3. Rejection rule is `p <= alpha` (Benjamin decision, judge B W3)
+
+`_period_report`'s `is_significant`, the pooled `is_significant`, and the
+pooled-mode significant-period count all moved from `<` to `<=`. `tiers.py`
+certifies an exact attained level only when `alpha*(B+1)` is an integer, which
+is precisely the statement that the lattice point ON alpha rejects; under the
+strict rule B=999 attained 0.049, the calibration study (which already counted
+`<=`) described a rule the layer did not ship, and the FDR path
+(`romano_wolf.py:266`) disagreed with the per-window path. Re-measured after
+the change: the study's numbers are UNCHANGED — PRIMARY conditional-on-PROCEED
+size 7/159 = 0.0440, CP[level=0.001] = (0.0086, 0.1244), which contains
+alpha = 0.05; tiers 159 PROCEED / 27 ESCALATE_BLOCK / 14 NOT_VALIDATABLE. That
+is the point: the certificate now describes the shipped rule.
+
+#### 4. `corrected_p_value` honesty (judge A, judge B S8)
+
+`_attach_corrected_p_values` takes `correction_applied` and stamps the typed
+field only when a correction actually ran. Pooled mode (the DEFAULT) runs none —
+it reuses the raw p-values — so every window's `corrected_p_value` is `None`
+there instead of publishing a raw number under a corrected name. The template
+legend, the column tag and the footer are conditional on the same flag.
+
+#### 5. Attrition guard's variance half (judge B, W5)
+
+`MIN_NULL_STATISTIC_STD = 1e-12` completes the claimed Layer 2 analog
+(`permutation_layer.py:233`). Replicates can all survive, all be finite and
+still carry no information; `(n_better+1)/(n_valid+1)` then reports `p_min` off
+a null that could not have distinguished anything. New typed
+`WindowRefusalReason.DEGENERATE_NULL` keeps that distinct from attrition, where
+draws were actually lost. `MAX_INVALID_REPLICATE_FRACTION`'s docstring no longer
+claims full parity on its own.
+
+#### 6. Tripwire demoted (judge B, W4)
+
+`tests/calibration/test_p4a_replicate_mechanics.py:265`'s
+`mixture_size <= conditional.measured_size` is a seed coincidence, not an
+invariant: the ESCALATE_BLOCK branch is approximate rather than provably
+conservative, and P(violation) under reseed is ~0.39. Now a printed diagnostic
+stating its seed-conditionality.
+
+#### 7. Minors
+
+* `score_frame` raises `ReplicateAlignmentError` when `n_returns <= 0`
+  (`lead == 0` and `oos_size == 1`); `iloc[-0:]` is the WHOLE series, so the
+  warm-up prefix would have been scored as the window.
+* `tasks.md` `WS.P4a-DG8`: the ~15-25% range brackets the ladder's TOTAL
+  significance rate, (27+14)/200 = 20.5%, not the 13.5% escalation rate alone —
+  escalations are a strict subset of the rule's rejections. Noted that 20.5% is
+  an upper bound, since some refusals are series below Ljung-Box's testable
+  minimum where the test never ran.
+* The no-boundary-carry branch is now exercised through a REAL Layer 3 run at
+  production-like defaults (`train_size=150`, `warmup_bars=250`, so windows 1-2
+  clamp to `warmup_bars = oos_start` and lose the carry, while later windows
+  keep it). `_verify_observed_symmetry` aborts the WHOLE layer on drift and had
+  only ever been checked on that branch against a hand-modified artifact.
+
+#### Cache token
+
+`l4_replicate_mechanics` bumped `v1 -> v2`. The registry's contract is "bump
+whenever the algorithm's cached OUTPUT would change for the same inputs": the
+p-values are unchanged, but the VERDICTS derived from them are not (inclusive
+rule, degenerate-null refusal, no corrected p-value in pooled mode), and a cache
+hit would replay the old ones.
+
+#### Evidence
+
+* RED: **15 failed / 99 passed** -> GREEN **114 passed** across
+  `test_l4_replicate_mechanics.py`, `test_phase4_wf_permutation_generator.py`,
+  `test_wf_permutation_pooled.py`. Every RED failure was the defect itself:
+  `TypeError: '>' not supported between instances of 'NoneType' and 'float'`
+  at `:245` (the bar chart, firing before `:308`), `KeyError: 'is_refused'`,
+  `DID NOT RAISE ValueError` for both ROMAD_CAR fields, the guard message
+  recommending ROMAD_CAR, `p == alpha` scored not-significant at both the
+  window and the pooled verdict, no `DEGENERATE_NULL` refusal, and no
+  `ReplicateAlignmentError` on the one-bar no-carry window.
+* `pytest -m fast -q -n auto` — **1002 passed** in 13.6s.
+* `pytest tests/calibration/test_p4a_replicate_mechanics.py` — **4 passed** in
+  100.5s; numbers above.
+* `ruff check .` clean; `ruff format --check .` clean (170 files).
+
+#### Registered as a P4b follow-up, NOT fixed here
+
+Judge A's attrition/pooled scope mismatch: the attrition floor counts invalid
+replicates on `config.metric` while the pooled test is scored on
+`pooled_statistic`, so a window can be excluded from the pooled family on
+evidence about a different statistic. Ratified as a P4b follow-up — it narrows
+evidence but produces no wrong number, since the observed side and the null side
+exclude the same windows.

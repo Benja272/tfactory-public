@@ -35,7 +35,14 @@ from src.simulation.resampling import ResamplingPValue
 # EC4/D3: P4a changes the null every Layer 4 replicate is drawn from (warm-up
 # symmetry, per-window seeding, boundary basis), so any persistently cached
 # Layer 4 statistic computed under the old mechanics must invalidate.
-register_algo_token("l4_replicate_mechanics", "v1")
+#
+# v2 (Judgment Day round 2): the CACHED OUTPUT changes again for unchanged
+# inputs — the rejection rule became `p <= alpha` at both the per-window and
+# the pooled verdict, a zero-spread null now refuses its window, and pooled
+# mode no longer stamps `corrected_p_value`. The p-values themselves are
+# unchanged; the verdicts derived from them are not, and those are what a
+# cache hit would replay.
+register_algo_token("l4_replicate_mechanics", "v2")
 
 
 @dataclass(frozen=True)
@@ -88,6 +95,11 @@ class WindowRefusalReason(Enum):
     REPLICATE_ATTRITION = "replicate_attrition"
     """Too few replicates survived to support a p-value (see
     `MAX_INVALID_REPLICATE_FRACTION`)."""
+    DEGENERATE_NULL = "degenerate_null"
+    """Enough replicates survived, but they carry no spread at all (see
+    `MIN_NULL_STATISTIC_STD`). Distinct from attrition: nothing was lost, the
+    null simply cannot distinguish anything, so `(n_better+1)/(n_valid+1)`
+    would report a confident-looking p-value off zero information."""
 
 
 @dataclass(frozen=True)

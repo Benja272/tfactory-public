@@ -36,6 +36,23 @@ def _get_period_field(period_obj: Any, field: str, default: Any = None) -> Any:
     return getattr(period_obj, field, default)
 
 
+REFUSED_LABEL = "Refused (not validatable)"
+"""How a window that carries no p-value is named everywhere in the report.
+
+A refused window and a non-significant one are different states — the first
+was never tested — so it gets its own category rather than being dropped from
+the charts or given a placeholder p-value."""
+
+
+def _refusal_label(period_obj: Any) -> Optional[str]:
+    """Human-readable refusal reason, when the producer recorded one."""
+    reason = _get_period_field(period_obj, "refusal_reason", None)
+    if reason is None:
+        return None
+    value = getattr(reason, "value", reason)
+    return str(value).replace("_", " ")
+
+
 def _fmt4(value: Any) -> str:
     """Format a value to 4 decimals, guarding non-finite values (NaN, +/-inf).
 
@@ -126,12 +143,21 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             "confidence_level": interpretation.confidence_level,
         }
 
+        # Pooled aggregation runs NO multiplicity correction, so no window carries
+        # a corrected value. The legend must not promise Benjamini-Hochberg over a
+        # column of raw p-values.
+        correction_applied = any(row["corrected_p_value"] is not None for row in period_table)
+
         context.update(
             {
                 "aggregate_summary": aggregate_summary,
                 "interpretation_summary": interpretation_summary,
                 "period_table": period_table,
-                "p_value_chart": self._create_p_value_bar_chart(period_table, aggregate.alpha_level),
+                "correction_applied": correction_applied,
+                "n_refused_periods": sum(1 for row in period_table if row["is_refused"]),
+                "p_value_chart": self._create_p_value_bar_chart(
+                    period_table, aggregate.alpha_level, correction_applied
+                ),
                 "robustness_chart": self._create_robustness_gauge(aggregate.significance_rate),
                 "distribution_chart": self._create_p_value_distribution_chart(
                     permutation_results, aggregate.corrected_p_values, aggregate.alpha_level
@@ -167,6 +193,11 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
                 corrected_p = corrected_p_values[i] if i < len(corrected_p_values) else raw_p
             else:
                 corrected_p = carried
+            # A refused window (autocorrelation pre-flight, replicate attrition,
+            # degenerate null) carries NO p-value. That is a different state from
+            # "tested and not significant", so it travels as its own flag instead
+            # of being coerced into a number the charts would then plot.
+            is_refused = raw_p is None
             significant = _get_period_field(period, "is_significant", False)
             effect = _get_period_field(period, "effect_size", 0.0)
             oos_perf = _get_period_field(period, "original_oos_performance", 0.0)
@@ -182,6 +213,8 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
                     "raw_p_value_fmt": _fmt4(raw_p),
                     "corrected_p_value": corrected_p,
                     "corrected_p_value_fmt": _fmt4(corrected_p),
+                    "is_refused": is_refused,
+                    "refusal_reason": _refusal_label(period),
                     "is_significant": significant,
                     "effect_size": effect,
                     "effect_size_fmt": _fmt4(effect),
@@ -200,15 +233,32 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
     # ------------------------------------------------------------------
 
     def _create_p_value_bar_chart(
-        self, period_table: List[Dict[str, Any]], alpha: float
+        self, period_table: List[Dict[str, Any]], alpha: float, correction_applied: bool = True
     ) -> str:
-        """Create grouped bar chart: raw p-values vs corrected p-values per period."""
+        """Create grouped bar chart: raw p-values vs corrected p-values per period.
+
+        A refused window has no p-value at all. Its bars are left empty (Plotly
+        renders `None` as an absent bar, not as zero) and it gets its own
+        full-height band instead, so the slot reads as "this window was never
+        tested" rather than disappearing from the axis.
+
+        `correction_applied` is False in pooled mode, where no multiplicity
+        correction runs. The corrected series is empty there, and naming it
+        after Benjamini-Hochberg would promise a procedure nothing was put
+        through.
+        """
         if not period_table:
             return self._create_empty_chart("No period data available")
 
         periods = [f"Period {row['period']}" for row in period_table]
-        raw_p = [row["raw_p_value"] for row in period_table]
-        corrected_p = [row["corrected_p_value"] for row in period_table]
+        raw_p = [None if row["is_refused"] else row["raw_p_value"] for row in period_table]
+        corrected_p = [None if row["is_refused"] else row["corrected_p_value"] for row in period_table]
+        refused = [row for row in period_table if row["is_refused"]]
+
+        # `max()` over a list mixing None and float raises. The axis range is a
+        # property of the values that EXIST, so only finite entries feed it.
+        plotted = [value for value in raw_p + corrected_p if value is not None and math.isfinite(value)]
+        y_top = min(1.05, max(plotted) * 1.2) if plotted else 1.05
 
         fig = go.Figure()
         fig.add_trace(
@@ -220,15 +270,28 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
                 opacity=0.85,
             )
         )
-        fig.add_trace(
-            go.Bar(
-                name="Corrected p-value (BH-FDR)",
-                x=periods,
-                y=corrected_p,
-                marker_color="#E87040",
-                opacity=0.85,
+        if correction_applied:
+            fig.add_trace(
+                go.Bar(
+                    name="Corrected p-value (BH-FDR)",
+                    x=periods,
+                    y=corrected_p,
+                    marker_color="#E87040",
+                    opacity=0.85,
+                )
             )
-        )
+        if refused:
+            fig.add_trace(
+                go.Bar(
+                    name=REFUSED_LABEL,
+                    x=[f"Period {row['period']}" for row in refused],
+                    y=[y_top] * len(refused),
+                    marker_color="#B0B6BE",
+                    opacity=0.35,
+                    hovertext=[row["refusal_reason"] or "no p-value reported" for row in refused],
+                    hovertemplate="%{x}<br>refused: %{hovertext}<extra></extra>",
+                )
+            )
         # Alpha threshold line
         fig.add_hline(
             y=alpha,
@@ -239,10 +302,14 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
         )
 
         fig.update_layout(
-            title="Per-Period p-Values: Raw vs. FDR-Corrected (Benjamini-Hochberg)",
+            title=(
+                "Per-Period p-Values: Raw vs. FDR-Corrected (Benjamini-Hochberg)"
+                if correction_applied
+                else "Per-Period Raw p-Values (no multiplicity correction applied)"
+            ),
             xaxis_title="Walk-Forward Period",
             yaxis_title="p-value",
-            yaxis=dict(range=[0, min(1.05, max(max(raw_p), max(corrected_p)) * 1.2)]),
+            yaxis=dict(range=[0, y_top]),
             barmode="group",
             template="plotly_white",
             width=ChartFactory.DEFAULT_CONFIG["width"],
@@ -290,12 +357,18 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
         corrected_p_values: List[float],
         alpha: float,
     ) -> str:
-        """Create scatter plot: effect size vs raw p-value per period, colored by significance."""
+        """Create scatter plot: effect size vs raw p-value per period, colored by significance.
+
+        A refused window has no p-value, so it has no y coordinate to plot —
+        inventing one would put a number in the reader's eye that the layer
+        deliberately refused to report. It is named in an annotation instead.
+        """
         if not permutation_results:
             return self._create_empty_chart("No permutation data available")
 
         periods_sig = []
         periods_nonsig = []
+        periods_refused = []
         p_sig = []
         p_nonsig = []
         eff_sig = []
@@ -305,7 +378,13 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             raw_p = _get_period_field(period, "p_value", 1.0)
             effect = _get_period_field(period, "effect_size", 0.0)
             period_num = _get_period_field(period, "period", i + 1)
-            significant = raw_p < alpha
+            if raw_p is None:
+                periods_refused.append(f"P{period_num}")
+                continue
+            # `p <= alpha` is the rejection rule the layer itself ships: the
+            # attained level of a `(b+1)/(B+1)` p-value is only exact when the
+            # lattice point sitting ON alpha rejects.
+            significant = raw_p <= alpha
 
             if significant:
                 periods_sig.append(f"P{period_num}")
@@ -349,6 +428,16 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             line_color="red",
             annotation_text=f"α = {alpha}",
         )
+        if periods_refused:
+            fig.add_annotation(
+                text=f"{REFUSED_LABEL}, no p-value to plot: {', '.join(periods_refused)}",
+                xref="paper",
+                yref="paper",
+                x=0.5,
+                y=-0.22,
+                showarrow=False,
+                font=dict(size=12, color="#6B7280"),
+            )
         fig.update_layout(
             title="Effect Size vs. p-Value per Period",
             xaxis_title="Effect Size (Cohen's d)",

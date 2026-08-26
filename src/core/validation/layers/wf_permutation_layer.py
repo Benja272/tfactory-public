@@ -68,7 +68,10 @@ within a window breaks edge AND any serial structure the window carried, so a
 rejection is evidence for the disjunction, not for edge alone."""
 
 MAX_INVALID_REPLICATE_FRACTION = 0.5
-"""Attrition floor, the Layer 2 analog of `MAX_INVALID_PERMUTATION_FRACTION`.
+"""Attrition floor: ONE half of the Layer 2 analog of
+`MAX_INVALID_PERMUTATION_FRACTION` (the other is `MIN_NULL_STATISTIC_STD`,
+Layer 2's zero-variance half — a null can lose no draws at all and still be
+unusable).
 
 When more than this fraction of a window's ATTEMPTED replicates fail, the
 surviving null is too thin to place the observation in, and the window is
@@ -77,11 +80,38 @@ Phipson-Smyth denominator already widens `p_min` as replicates fail, but it
 cannot say that the null it widened is no longer a usable reference
 distribution — that is what this floor is for."""
 
+MIN_NULL_STATISTIC_STD = 1e-12
+"""Degenerate-null tolerance, the other half of the Layer 2 analog.
+
+`permutation_layer.py` refuses a null whose replicate statistics have
+effectively no spread, because `p = (n_better + 1) / (n_valid + 1)` then looks
+arbitrarily significant for ANY observed value while the null carries no
+information at all. An exact `== 0` test would miss floating-point noise like
+1e-15, so the comparison is against this tolerance."""
+
 LOWER_IS_BETTER_METRICS = frozenset({MetricType.MAX_DRAWDOWN})
 """Metrics whose GOOD direction is down. The Layer 4 permutation test counts
 `null >= observed` (`Alternative.GREATER`), so one of these would invert the
 test: a strategy with the deepest drawdown in the family would score the
 smallest p-value. Refused explicitly rather than silently reported inverted."""
+
+UNREPRODUCIBLE_METRICS = {
+    MetricType.ROMAD_CAR: (
+        "calculate_performance_metrics does not forward use_permutations to the romad_car branch, so the metric "
+        "re-enters the UNSEEDED Vince Monte Carlo drawdown: the observed statistic and every replicate would each "
+        "be scored against a different random sample, and no p-value derived from them is reproducible from this "
+        "layer's seed. It also inherits the open F7-c CAGR-horizon defect. metrics.py is outside this change's "
+        "manifest, so the metric is refused rather than silently scored"
+    )
+}
+"""Metrics this layer refuses because scoring them is not reproducible.
+
+Rejected here, on the CONFIGURATION the layer runs with, rather than in
+`WFPermutationLayerConfig` itself: the config is a plain dataclass whose fields
+`_execute_layer` also overwrites from `**layer_params`, so a `__post_init__`
+guard would be bypassed by exactly the path a caller is most likely to use.
+The Monkey layer refuses the same metric for the same reason (P5, Benjamin
+2026-08-25); this is that precedent applied to Layer 4."""
 
 
 class ReplicateAlignmentError(RuntimeError):
@@ -91,6 +121,14 @@ class ReplicateAlignmentError(RuntimeError):
     never a property of the data — so it must escape the replicate loop's
     failure accounting instead of being tallied as one more failed replicate.
     """
+
+
+def _allowed_metric_names() -> List[str]:
+    """Metric names a Layer 4 guard may legitimately recommend.
+
+    Both refusals print this list, so neither can suggest a metric the other
+    one rejects — the lower-is-better guard used to recommend ROMAD_CAR."""
+    return sorted(m.name for m in MetricType if m not in LOWER_IS_BETTER_METRICS and m not in UNREPRODUCIBLE_METRICS)
 
 
 def derive_permutation_seed(random_state: int, period_idx: int, perm_idx: int) -> int:
@@ -210,6 +248,8 @@ class WFPermutationLayer(BaseValidationLayer):
             if hasattr(config, key):
                 setattr(config, key, value)
 
+        self._reject_unreproducible_metric(config.metric, "WFPermutationLayerConfig.metric")
+        self._reject_unreproducible_metric(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
         self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
         if config.aggregation_method in ("pooled", "both"):
             self._reject_lower_is_better(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
@@ -345,6 +385,10 @@ class WFPermutationLayer(BaseValidationLayer):
 
         # Multiple testing correction (FDR-BH per-period path)
         # Always compute for 'fdr_bh' and 'both'; skip for 'pooled'-only mode
+        # Whether a multiplicity correction was actually RUN. Only the FDR-BH
+        # path applies one; the pooled path reuses the raw p-values under a
+        # variable that merely happens to be named `corrected_p_values`.
+        correction_applied = False
         if aggregation_method in ("fdr_bh", "both") and all_p_values:
             rejected, corrected_p_values, _, _ = multipletests(
                 all_p_values,
@@ -353,10 +397,11 @@ class WFPermutationLayer(BaseValidationLayer):
             )
             n_significant_periods = sum(rejected)
             mean_p_value = float(np.mean(all_p_values))
+            correction_applied = True
         elif aggregation_method == "pooled" and all_p_values:
             # pooled-only: compute raw stats but do NOT run FDR-BH multipletests
             corrected_p_values = all_p_values  # uncorrected — FDR not applied
-            n_significant_periods = sum(1 for p in all_p_values if p < config.alpha)
+            n_significant_periods = sum(1 for p in all_p_values if p <= config.alpha)
             mean_p_value = float(np.mean(all_p_values))
         elif all_p_values:
             corrected_p_values = []
@@ -371,7 +416,7 @@ class WFPermutationLayer(BaseValidationLayer):
         # correction runs over the VALIDATABLE windows only, so indexing the
         # corrected list positionally against `permutation_results` hands a
         # refused window the next window's corrected p-value.
-        self._attach_corrected_p_values(permutation_results, corrected_p_values)
+        self._attach_corrected_p_values(permutation_results, corrected_p_values, correction_applied)
 
         # Overall interpretation. A window that reports no p-value carries no
         # evidence either way, so it never divides into the significance rate —
@@ -485,12 +530,33 @@ class WFPermutationLayer(BaseValidationLayer):
                 f"permutation test counts null >= observed (upper tail). Using it would "
                 f"INVERT the test: the deepest-drawdown window would look the most "
                 f"significant. Choose an upper-tail metric "
-                f"({', '.join(sorted(m.name for m in MetricType if m not in LOWER_IS_BETTER_METRICS))}) "
+                f"({', '.join(_allowed_metric_names())}) "
                 f"or add an explicit lower-tail path before testing {metric.name}."
             )
 
     @staticmethod
-    def _attach_corrected_p_values(permutation_results: list, corrected_p_values) -> None:
+    def _reject_unreproducible_metric(metric: MetricType, field_name: str) -> None:
+        """Refuse a metric whose value is not reproducible from the layer's seed.
+
+        A permutation test's whole claim is that the observed statistic and its
+        null draws were scored the same way. A criterion that re-enters an
+        unseeded Monte Carlo breaks that at the root: rerunning the layer with
+        the identical seed produces a different p-value.
+
+        Both configured metrics are checked, whatever `aggregation_method` is
+        set to. `pooled_statistic` is consumed by this layer alone, so a value
+        that could only ever produce an irreproducible number is refused at
+        configuration time rather than when the aggregation mode happens to
+        reach it.
+        """
+        if metric in UNREPRODUCIBLE_METRICS:
+            raise ValueError(
+                f"{field_name}={metric.name} ({metric.value}) is not an allowed Layer 4 metric: "
+                f"{UNREPRODUCIBLE_METRICS[metric]}. Use one of {_allowed_metric_names()}."
+            )
+
+    @staticmethod
+    def _attach_corrected_p_values(permutation_results: list, corrected_p_values, correction_applied: bool) -> None:
         """Write each corrected p-value onto the window record it belongs to.
 
         The multiplicity correction is computed over the windows that produced
@@ -500,7 +566,20 @@ class WFPermutationLayer(BaseValidationLayer):
         window the NEXT window's corrected value and left the last window with
         none. The record carries its own value instead, and a refused window
         carries `None` — there is nothing to correct.
+
+        `correction_applied` decides whether ANYTHING is stamped at all.
+        `WindowNullResult.corrected_p_value` documents itself as the
+        multiplicity-corrected p-value, and in pooled mode no correction is
+        run: the layer reuses the raw values, so publishing them on that field
+        would put an uncorrected number under a corrected name. Pooled mode
+        leaves every window's field `None`.
         """
+        if not correction_applied:
+            for res in permutation_results:
+                res["corrected_p_value"] = None
+                res["window_result"] = replace(res["window_result"], corrected_p_value=None)
+            return
+
         validatable = [res for res in permutation_results if res["p_value"] is not None]
         corrected = [float(value) for value in corrected_p_values]
         if corrected and len(corrected) != len(validatable):
@@ -696,6 +775,16 @@ class WFPermutationLayer(BaseValidationLayer):
         scored_positions = positions.iloc[artifact.warmup_bars - lead :]
 
         n_returns = artifact.oos_size + 1 if lead else artifact.oos_size - 1
+        if n_returns <= 0:
+            # `iloc[-0:]` is the WHOLE series, not an empty one, so a one-bar
+            # window with no boundary carry would silently score its warm-up
+            # prefix as if it were the window. There is no scorable bar here:
+            # without a carry, bar `oos_start` has no decided position, which
+            # leaves nothing at all in a one-bar window.
+            raise ReplicateAlignmentError(
+                f"Period {artifact.period}: oos_size={artifact.oos_size} with no boundary carry leaves "
+                f"{n_returns} scorable bars — the window is too short to score on either side"
+            )
         scored_returns = window.compute_log_returns().iloc[-n_returns:]
         if len(scored_positions) != artifact.oos_size + lead:
             raise ReplicateAlignmentError(
@@ -724,6 +813,7 @@ class WFPermutationLayer(BaseValidationLayer):
         Returns None when the window carries no valid observed statistic (Layer 3
         already marked it not validatable).
         """
+        self._reject_unreproducible_metric(config.metric, "WFPermutationLayerConfig.metric")
         self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
         period_idx = artifact.period - 1
         n_attempted = config.n_permutations
@@ -836,6 +926,32 @@ class WFPermutationLayer(BaseValidationLayer):
                 refusal_reason=WindowRefusalReason.REPLICATE_ATTRITION,
             )
 
+        # The OTHER half of the Layer 2 analog (`permutation_layer.py`'s
+        # `degenerate_null`): replicates can all survive, all be finite, and
+        # still carry no information — every one of them landing on the same
+        # value. `p = (n_better + 1) / (n_valid + 1)` then reports `p_min` for
+        # any observation above that value, which reads as a strong rejection
+        # off a null that could not have distinguished anything.
+        null_std = float(np.std(null_statistics[np.isfinite(null_statistics)])) if n_valid else 0.0
+        if null_std < MIN_NULL_STATISTIC_STD:
+            print(
+                f"   Period {artifact.period}: the {n_valid} surviving replicates have no spread "
+                f"(std={null_std:.3e} < {MIN_NULL_STATISTIC_STD:.0e}) — the null carries no information, "
+                f"NOT_VALIDATABLE, no p-value reported"
+            )
+            return WindowNullResult(
+                artifact=artifact,
+                observed_statistic=observed_statistic,
+                null_statistics=null_statistics,
+                null_total_returns=null_total_returns,
+                p_value=None,
+                autocorr_decision=decision,
+                series_kind=ReturnSeriesKind.ALL_BARS,
+                failed_replicates=failed,
+                degenerate_replicates=degenerate,
+                refusal_reason=WindowRefusalReason.DEGENERATE_NULL,
+            )
+
         p_value = resampling_p_value(observed_statistic, null_statistics, Alternative.GREATER, n_attempted=n_attempted)
         print(
             f"   Period {artifact.period}: p-value = {p_value.p_value:.4f} "
@@ -902,7 +1018,13 @@ class WFPermutationLayer(BaseValidationLayer):
             "corrected_p_value": None,
             "refusal_reason": window.refusal_reason,
             "effect_size": effect_size,
-            "is_significant": bool(p_value is not None and p_value.p_value < config.alpha),
+            # `p <= alpha`, not `<`. A `(b+1)/(B+1)` p-value lives on a lattice,
+            # and `src/simulation/calibration/tiers.py` certifies an EXACT attained
+            # level only when `alpha*(B+1)` is an integer — i.e. only when the
+            # lattice point sitting ON alpha rejects. Discarding it attained one
+            # step below nominal and disagreed with the FDR path, which already
+            # rejects at `<=` (`romano_wolf.py`).
+            "is_significant": bool(p_value is not None and p_value.p_value <= config.alpha),
             "n_permutations": len(window.null_statistics),
             "n_valid_permutations": p_value.n_valid if p_value is not None else 0,
             "failed_permutations": window.failed_replicates,
@@ -1012,6 +1134,7 @@ class WFPermutationLayer(BaseValidationLayer):
         if not permutation_results:
             return None
 
+        self._reject_unreproducible_metric(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
         self._reject_lower_is_better(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
         B = config.n_permutations
         alpha = config.alpha
@@ -1137,7 +1260,8 @@ class WFPermutationLayer(BaseValidationLayer):
             pooled_statistic_name=pooled_statistic.value,
             window_weighting=window_weighting,
             n_windows=n_windows,
-            is_significant=pooled.p_value < alpha,
+            # Same inclusive rule as the per-window verdict (see `_period_report`).
+            is_significant=pooled.p_value <= alpha,
             null_statistics=null_statistics,
             n_valid_permutations=pooled.n_valid,
             n_attempted_permutations=pooled.n_attempted,

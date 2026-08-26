@@ -21,6 +21,7 @@ writes — no hand-built stand-in that could drift from the producer.
 """
 
 import dataclasses
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -639,7 +640,10 @@ def test_p4a_algo_token_is_registered():
     from src.core.cache.algo_registry import registered_tokens
 
     tokens = {t.name: t.version for t in registered_tokens()}
-    assert tokens.get("l4_replicate_mechanics") == "v1"
+    # v2: the round-2 verdict changes (inclusive rejection rule, degenerate-null
+    # refusal, no corrected p-value in pooled mode) alter the CACHED OUTPUT for
+    # unchanged inputs, which is exactly what the token exists to invalidate.
+    assert tokens.get("l4_replicate_mechanics") == "v2"
 
 
 # ---------------------------------------------------------------------------
@@ -1030,3 +1034,279 @@ class TestOrchestratorPublishesTheLayer3Config:
         orchestrator = self._orchestrator()
         orchestrator._execute_single_layer(2, config=None)
         assert orchestrator.context.walk_forward_config is None
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 2 — the Phase 4 report survives a refused window
+# ---------------------------------------------------------------------------
+
+
+class TestPhase4ReportSurvivesARefusedWindow:
+    def test_the_report_is_written_end_to_end_when_a_window_carries_no_p_value(
+        self, l4_result_with_a_refused_window, tmp_path
+    ):
+        """A refused window carries `p_value=None`, and BOTH chart builders met
+        that None before the HTML was ever written: the bar chart's axis-range
+        `max()` compared None against a float, and the scatter compared
+        `None < alpha`. `_generate_phase_report` swallows the exception, so the
+        run lost its Phase 4 report without failing.
+        """
+        from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
+            WFPermutationReportGenerator,
+        )
+
+        records = l4_result_with_a_refused_window.permutation_results
+        assert any(r["p_value"] is None for r in records), "fixture no longer contains a refused window"
+
+        generated = WFPermutationReportGenerator().generate_phase_report(
+            wf_permutation_results=l4_result_with_a_refused_window,
+            output_path=tmp_path / "phase4_wf_permutation.html",
+            strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+        )
+
+        assert generated.exists(), "no Phase 4 HTML was produced for a run containing a refused window"
+        html = generated.read_text()
+        assert len(html) > 0
+        assert "Refused (not validatable)" in html, (
+            "the refused window was dropped silently — it must be rendered as its own labelled category"
+        )
+
+    def test_the_layer_publishes_the_report_path_on_a_run_with_a_refused_window(self, l3_context_many_folds, tmp_path):
+        """The layer's own report hook, not just the generator: `_generate_phase_report`
+        catches every exception, so a crash there shows up ONLY as a missing path.
+        """
+        context = l3_context_many_folds
+        original_output_dir = context.output_dir
+        original_flag = context.enable_phase_reports
+        context.output_dir = tmp_path
+        context.enable_phase_reports = True
+        try:
+            result, _ = _run_layer4(context, n_permutations=4, aggregation_method="fdr_bh")
+        finally:
+            context.output_dir = original_output_dir
+            context.enable_phase_reports = original_flag
+
+        assert any(r["p_value"] is None for r in result.permutation_results), (
+            "fixture no longer contains a refused window"
+        )
+        assert result.detailed_report_path is not None, "Phase 4 report generation failed and was swallowed"
+        assert Path(result.detailed_report_path).exists()
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 2 — ROMAD_CAR is not a reproducible Layer 4 criterion
+# ---------------------------------------------------------------------------
+
+
+class TestRomadCarIsRefused:
+    def test_romad_car_as_the_window_metric_is_refused(self, l3_context):
+        """`calculate_performance_metrics` is the one dispatcher branch that does
+        NOT forward `use_permutations` to its metric, so a ROMAD_CAR criterion
+        re-enters the UNSEEDED Vince Monte Carlo: the p-value is not reproducible
+        from the layer's seed. The Monkey layer already refuses it (P5); Layer 4
+        accepted it unguarded.
+        """
+        with pytest.raises(ValueError, match="romad_car"):
+            _run_layer4(l3_context, n_permutations=4, metric=MetricType.ROMAD_CAR)
+
+    def test_romad_car_as_the_pooled_statistic_is_refused(self, l3_context):
+        with pytest.raises(ValueError, match="romad_car"):
+            _run_layer4(
+                l3_context,
+                n_permutations=4,
+                aggregation_method="pooled",
+                pooled_statistic=MetricType.ROMAD_CAR,
+            )
+
+    def test_the_lower_is_better_guard_does_not_recommend_a_refused_metric(self, l3_context):
+        """The MAX_DRAWDOWN refusal prints the metrics that ARE allowed. It
+        listed ROMAD_CAR among them while another guard refuses it.
+        """
+        with pytest.raises(ValueError, match="MAX_DRAWDOWN") as excinfo:
+            _run_layer4(l3_context, n_permutations=4, metric=MetricType.MAX_DRAWDOWN)
+        assert "ROMAD_CAR" not in str(excinfo.value), (
+            "the guard recommends ROMAD_CAR, which the unreproducible-criterion guard refuses"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 2 — the rejection rule is p <= alpha
+# ---------------------------------------------------------------------------
+
+
+class TestRejectionRuleIsInclusive:
+    def test_a_window_whose_p_value_equals_alpha_is_significant(self, l3_context):
+        """`(b+1)/(B+1)` is a lattice, and `tiers.py` only guarantees an EXACT
+        attained level when `alpha*(B+1)` is an integer — i.e. when the p-value
+        that lands exactly ON alpha rejects. Under the strict rule B=999 attains
+        0.049, not 0.05, and the calibration study (which counts `<=`) was
+        describing a rule the layer did not ship.
+        """
+        result, config = _run_layer4(l3_context, n_permutations=8)
+        scored = [r["window_result"] for r in result.permutation_results if r["p_value"] is not None]
+        assert scored, "fixture produced no window carrying a p-value"
+
+        at_alpha = dataclasses.replace(scored[0], p_value=dataclasses.replace(scored[0].p_value, p_value=config.alpha))
+        report = WFPermutationLayer._period_report(at_alpha, config)
+        assert report["is_significant"] is True, (
+            f"p == alpha ({config.alpha}) was not counted as a rejection — the attained level is below nominal"
+        )
+
+        just_above = dataclasses.replace(
+            scored[0], p_value=dataclasses.replace(scored[0].p_value, p_value=config.alpha + 1e-12)
+        )
+        assert WFPermutationLayer._period_report(just_above, config)["is_significant"] is False
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 2 — the attrition guard's variance half
+# ---------------------------------------------------------------------------
+
+
+def _zero_replicates(monkeypatch):
+    """Every REPLICATE scores an all-zero bar-return series.
+
+    The first `score_frame` call per window is the observed replay and stays
+    real — only the replicates after it are flattened, so the null carries
+    exactly zero information while the observation does not.
+    """
+    original = WFPermutationLayer.score_frame
+    seen: dict = {}
+
+    def flattened(strategy_class, artifact, window, backtester):
+        seen[artifact.period] = seen.get(artifact.period, 0) + 1
+        real = original(strategy_class, artifact, window, backtester)
+        return real if seen[artifact.period] == 1 else np.zeros_like(real)
+
+    monkeypatch.setattr(WFPermutationLayer, "score_frame", staticmethod(flattened))
+
+
+class TestDegenerateNullGuard:
+    def test_a_zero_variance_null_refuses_the_window(self, l3_context, monkeypatch):
+        """Every replicate finite and identical passes the invalid-fraction
+        floor untouched, so the window reported `p = 1/(n_valid+1)` — an
+        arbitrarily "significant" number off a null with no information in it.
+        Layer 2 has both halves of this guard (`permuted_std < 1e-12`); Layer 4
+        claimed the analog while shipping only the attrition half.
+        """
+        from src.core.validation.results.wf_permutation_results import WindowRefusalReason
+
+        _zero_replicates(monkeypatch)
+        result, _ = _run_layer4(l3_context, n_permutations=8, metric=MetricType.TOTAL_RETURN)
+        reached = [
+            r for r in result.permutation_results if r["autocorr_decision"].tier is not AutocorrTier.NOT_VALIDATABLE
+        ]
+        assert reached, "fixture produced no window that reached the replicate loop"
+        for record in reached:
+            assert record["p_value"] is None, "a zero-variance null must not produce a p-value"
+            assert record["refusal_reason"] is WindowRefusalReason.DEGENERATE_NULL
+            assert record["window_result"].refusal_reason is WindowRefusalReason.DEGENERATE_NULL
+
+    def test_the_tolerance_matches_the_layer_2_analog(self):
+        from src.core.validation.layers.wf_permutation_layer import MIN_NULL_STATISTIC_STD
+
+        assert MIN_NULL_STATISTIC_STD == 1e-12
+
+
+# ---------------------------------------------------------------------------
+# Judgment Day round 2 — degenerate window shapes and the real no-carry path
+# ---------------------------------------------------------------------------
+
+
+class TestDegenerateWindowShape:
+    def test_a_single_bar_window_without_a_carry_raises_instead_of_scoring_the_prefix(self, l3_context):
+        """`n_returns = oos_size - 1` is 0 for a one-bar window with no carry,
+        and `iloc[-0:]` is the WHOLE series — the warm-up prefix would be scored
+        as if it were the window.
+        """
+        from src.core.validation.layers.wf_permutation_layer import ReplicateAlignmentError
+
+        layer = WFPermutationLayer()
+        oos_data = l3_context.get_oos_data()
+        backtester = layer.private_backtester(l3_context)
+
+        base = _artifacts(l3_context)[0]
+        art = dataclasses.replace(base, warmup_bars=base.oos_start, oos_end=base.oos_start + 1)
+        assert not art.has_boundary_carry and art.oos_size == 1
+
+        with pytest.raises(ReplicateAlignmentError):
+            layer.score_frame(l3_context.strategy_class, art, layer.observed_frame(oos_data, art), backtester)
+
+
+@pytest.fixture(scope="module")
+def l3_context_non_carry():
+    """A real Layer 3 run whose FIRST windows take the no-boundary-carry branch.
+
+    Production defaults put `warmup_bars` (250) far above the first windows'
+    `oos_start`, so `min(oos_start, warmup_bars)` clamps to `oos_start` and
+    there is no prior bar left to carry. That is the branch every default
+    pipeline run takes for its first windows, and it had never been exercised
+    through a real Layer 3 -> Layer 4 run.
+    """
+    ohlc = _make_ohlc_data(900, seed=5)
+    backtester_is = Backtester(commission_type="percentage")
+    backtester_oos = Backtester(commission_type="percentage")
+    optimizer = StrategyOptimizer(
+        strategy_class=MovingAverageCrossStrategy,
+        param_grid={"fast_window": [5], "slow_window": [LOOKBACK]},
+        backtester=backtester_is,
+        objective_metric=MetricType.TOTAL_RETURN,
+        random_state=42,
+    )
+    wf_config = WalkForwardLayerConfig(
+        train_size=150,
+        step_size=OOS_WINDOW_BARS,
+        min_oos_size=OOS_WINDOW_BARS,
+        window_type=WindowType.INCREMENTAL,
+        warmup_bars=250,
+        min_trades_per_oos_period=1,
+        cache_oos_bar_returns=True,
+        enable_bootstrap_test=False,
+        enable_cache=False,
+    )
+    context = LayerExecutionContext(
+        data=ohlc,
+        strategy_class=MovingAverageCrossStrategy,
+        optimizer=optimizer,
+        backtester_insample=backtester_is,
+        backtester_oos=backtester_oos,
+        strategy_name="MovingAverageCrossStrategy",
+        enable_logging=False,
+        random_state=7,
+        walk_forward_config=wf_config,
+    )
+    total_rows = len(ohlc.data)
+    oos_start = total_rows // 2
+    context.data_boundaries = {
+        "total_rows": total_rows,
+        "insample_start": 0,
+        "insample_end": oos_start,
+        "oos_start": oos_start,
+        "oos_end": total_rows,
+    }
+    WalkForwardLayer().execute(context=context, config=wf_config)
+    return context
+
+
+class TestNoBoundaryCarryThroughARealRun:
+    def test_production_like_defaults_put_the_first_windows_on_the_no_carry_branch(self, l3_context_non_carry):
+        artifacts = _artifacts(l3_context_non_carry)
+        assert len(artifacts) >= 3, "fixture must produce enough windows to mix both branches"
+        assert not artifacts[0].has_boundary_carry and not artifacts[1].has_boundary_carry, (
+            "windows 1-2 no longer take the no-carry branch — the fixture stopped covering it"
+        )
+        assert any(a.has_boundary_carry for a in artifacts), "fixture must also cover the carry branch"
+
+    def test_the_observed_symmetry_check_holds_on_the_no_carry_branch(self, l3_context_non_carry):
+        """`_verify_observed_symmetry` aborts the WHOLE layer when the replicate
+        scoring path does not reproduce Layer 3's cached series. On the no-carry
+        branch that had only ever been checked against a hand-modified artifact,
+        never against the cache a real Layer 3 run wrote.
+        """
+        result, _ = _run_layer4(l3_context_non_carry, n_permutations=4, aggregation_method="fdr_bh")
+        artifacts = _artifacts(l3_context_non_carry)
+        assert [r["period"] for r in result.permutation_results] == [a.period for a in artifacts]
+
+        non_carry = {a.period for a in artifacts if not a.has_boundary_carry}
+        scored = [r for r in result.permutation_results if r["period"] in non_carry and r["p_value"] is not None]
+        assert scored, "no no-carry window produced a p-value — the branch is still untested end to end"

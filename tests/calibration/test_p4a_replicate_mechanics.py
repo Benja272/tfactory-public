@@ -262,9 +262,18 @@ class TestLayer4PerWindowSize:
         )
         assert conditional.verdict is Verdict.PASS
         assert conditional.asserted is True
-        assert mixture_size <= conditional.measured_size, (
-            "the mixture is expected to be CONSERVATIVE relative to the exact subset; "
-            "a mixture above it means a degraded branch is rejecting more than the exact one"
+        # `mixture_size <= conditional.measured_size` is NOT asserted. It holds
+        # on this seed, but it is a seed coincidence rather than an invariant:
+        # the ESCALATE_BLOCK branch is approximate, not provably conservative,
+        # so under a reseed it can reject often enough to lift the mixture above
+        # the exact subset (with 27 escalated windows at a nominal 0.05, the
+        # probability of 2 or more escalated rejections — which is what it takes
+        # here — is roughly 0.39). Asserting it would make the study fail for a
+        # reason that says nothing about calibration.
+        print(
+            f"   DIAGNOSTIC (seed-conditional, not asserted): mixture {mixture_size:.4f} "
+            f"{'<=' if mixture_size <= conditional.measured_size else '>'} "
+            f"conditional {conditional.measured_size:.4f}"
         )
 
         # Every replicate that ran was legal: no window was permuted after the
