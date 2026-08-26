@@ -141,19 +141,18 @@ class StrategyValidator:
         else:
             raise ValueError(f"Unknown hypothesis family: {hypothesis_family}")
 
-        # For returns_vs_zero hypothesis, center data around zero to implement null hypothesis (mean = 0)
-        centered_returns_matrix = returns_matrix.copy()
-        if hypothesis_family == "returns_vs_zero":
-            means = np.mean(returns_matrix, axis=0)
-            centered_returns_matrix = returns_matrix - means[np.newaxis, :]
-
         # One shared-index null panel for every problem size (D6, registry item
         # 15.1). The former `n_strategies * n_bootstrap > 5000` branch switched to
         # per-column resampling, which silently manufactured independence between
         # strategies and made the same portfolio get a different answer depending
         # on how many strategies were passed.
+        #
+        # The RAW matrix goes in. The generator owns the null: it imposes mean = 0
+        # itself, at the studentization step. Centering here as well subtracted the
+        # mean twice and left the panel's whole observed side at 0, which is the
+        # side P7b's step-down needs.
         self.last_null_panel = self.null_generator.generate_null_panel(
-            returns_matrix=centered_returns_matrix,
+            returns_matrix=returns_matrix,
             hypothesis_family=family,
             n_bootstrap=self.n_bootstrap,
             method="residual_bootstrap",

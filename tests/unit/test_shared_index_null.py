@@ -32,6 +32,13 @@ pytestmark = pytest.mark.fast
 
 METHODS = ("permutation", "residual_bootstrap", "block_bootstrap")
 
+# The variants whose null actually MOVES. `permutation` is order-invariant for a
+# studentized mean, so every replicate returns the null value exactly (see
+# test_permutation_null_is_degenerate_for_mean_based_families); an arm that
+# compares its statistics to a scipy oracle compares ~1e-16 to ~1e-16 and cannot
+# fail, which is no assertion at all.
+RESAMPLING_METHODS = ("residual_bootstrap", "block_bootstrap")
+
 
 def _correlated_panel(n_obs: int, n_strategies: int, rho: float, seed: int) -> np.ndarray:
     """Equicorrelated log-return panel: one common factor plus idiosyncratic noise."""
@@ -40,6 +47,17 @@ def _correlated_panel(n_obs: int, n_strategies: int, rho: float, seed: int) -> n
     idio = rng.normal(0.0, 1.0, size=(n_obs, n_strategies))
     values = np.sqrt(rho) * common[:, None] + np.sqrt(1.0 - rho) * idio
     return 0.01 * values + 0.0005
+
+
+def _strong_mean_panel(n_obs: int, n_strategies: int, t_target: float, seed: int) -> np.ndarray:
+    """A panel whose columns sit `t_target` standard errors away from zero.
+
+    A null that is mislocated by the observed effect lands at +/- t_target, so the
+    location assertions below only bite when the observed side is far from zero.
+    """
+    rng = np.random.default_rng(seed)
+    values = 0.01 * rng.normal(0.0, 1.0, size=(n_obs, n_strategies))
+    return values + t_target * 0.01 / np.sqrt(n_obs)
 
 
 def _expected_block_size(n_obs: int) -> int:
@@ -85,23 +103,9 @@ def _expected_row_index(root_seed: int, replicate: int, n_obs: int, method: str)
     raise ValueError(f"unknown method {method!r}")
 
 
-def _expected_source_matrix(returns_matrix: np.ndarray, method: str) -> np.ndarray:
-    """The matrix each variant resamples FROM (centering is per-variant, unchanged)."""
-    means = np.mean(returns_matrix, axis=0)
-    if method == "permutation":
-        return returns_matrix - means[np.newaxis, :]
-    if method == "residual_bootstrap":
-        if np.allclose(means, 0, atol=1e-10):
-            return returns_matrix
-        return returns_matrix - means[np.newaxis, :]
-    if method == "block_bootstrap":
-        return returns_matrix
-    raise ValueError(f"unknown method {method!r}")
-
-
-def _scipy_t_stats(matrix: np.ndarray) -> np.ndarray:
-    """Per-column one-sample t against zero, via scipy (independent of production)."""
-    return np.array([scipy_stats.ttest_1samp(matrix[:, s], 0.0).statistic for s in range(matrix.shape[1])])
+def _scipy_t_stats(matrix: np.ndarray, popmeans: np.ndarray) -> np.ndarray:
+    """Per-column one-sample t against `popmeans`, via scipy (independent of production)."""
+    return np.array([scipy_stats.ttest_1samp(matrix[:, s], popmeans[s]).statistic for s in range(matrix.shape[1])])
 
 
 def assert_one_index_per_replicate_explains_every_column(
@@ -112,14 +116,19 @@ def assert_one_index_per_replicate_explains_every_column(
     For every replicate, the SINGLE emitted row index must reproduce the statistic
     of EVERY column. A per-column re-draw breaks this for all columns but the one
     whose index happened to be emitted.
+
+    The source is the RAW matrix and the null is imposed by centering each
+    resampled column on the observed estimate of that column, which is the one
+    convention the generator implements (see `SharedIndexNullPanel`).
     """
     n_replicates = row_indices.shape[0]
     assert n_replicates > 0, "no replicates emitted — nothing was asserted"
+    observed_means = source.mean(axis=0)
     for b in range(n_replicates):
         resampled = source[row_indices[b], :]
         np.testing.assert_allclose(
             null_statistics[b, :],
-            _scipy_t_stats(resampled),
+            _scipy_t_stats(resampled, observed_means),
             rtol=1e-10,
             atol=1e-12,
             err_msg=(
@@ -141,17 +150,17 @@ def _legacy_per_column_panel(returns_matrix: np.ndarray, root_seed: int, n_boots
     That emitted-as-shared claim is exactly what the seam assertion must refute.
     """
     n_obs, n_strategies = returns_matrix.shape
-    source = _expected_source_matrix(returns_matrix, method)
+    observed_means = returns_matrix.mean(axis=0)
     emitted_indices = np.empty((n_bootstrap, n_obs), dtype=np.int64)
     stats_out = np.empty((n_bootstrap, n_strategies))
     for b in range(n_bootstrap):
-        resampled = np.empty_like(source)
+        resampled = np.empty_like(returns_matrix)
         for s in range(n_strategies):
             index = _expected_row_index(root_seed + 1_000 * s, b, n_obs, method)
             if s == 0:
                 emitted_indices[b, :] = index
-            resampled[:, s] = source[index, s]
-        stats_out[b, :] = _scipy_t_stats(resampled)
+            resampled[:, s] = returns_matrix[index, s]
+        stats_out[b, :] = _scipy_t_stats(resampled, observed_means)
     return emitted_indices, stats_out
 
 
@@ -224,7 +233,7 @@ class TestSharedRowIndexIsEmitted:
 class TestSharedIndexAppliedToEveryColumn:
     """7a.1a: THE null seam — the same row index reaches every column."""
 
-    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
     def test_one_index_explains_every_column(self, method: str) -> None:
         returns = _correlated_panel(n_obs=140, n_strategies=8, rho=0.85, seed=201)
         family = _family_for(returns, method)
@@ -234,11 +243,9 @@ class TestSharedIndexAppliedToEveryColumn:
             returns_matrix=returns, hypothesis_family=family, n_bootstrap=20, method=method
         )
 
-        assert_one_index_per_replicate_explains_every_column(
-            _expected_source_matrix(returns, method), panel.shared_row_indices, panel.null_statistics
-        )
+        assert_one_index_per_replicate_explains_every_column(returns, panel.shared_row_indices, panel.null_statistics)
 
-    @pytest.mark.parametrize("method", ("residual_bootstrap", "block_bootstrap"))
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
     def test_per_column_redraw_fails_the_seam_assertion(self, method: str) -> None:
         # The guard must be falsifiable: the pre-P7a per-column construction MUST
         # fail the very assertion the shared-index panel passes. `permutation` is
@@ -250,9 +257,7 @@ class TestSharedIndexAppliedToEveryColumn:
         emitted_indices, legacy_stats = _legacy_per_column_panel(returns, root_seed=31337, n_bootstrap=5, method=method)
 
         with pytest.raises(AssertionError, match="does not explain every column"):
-            assert_one_index_per_replicate_explains_every_column(
-                _expected_source_matrix(returns, method), emitted_indices, legacy_stats
-            )
+            assert_one_index_per_replicate_explains_every_column(returns, emitted_indices, legacy_stats)
 
     @pytest.mark.parametrize("method", METHODS)
     def test_shared_index_contract_is_not_vacuous(self, method: str) -> None:
@@ -279,10 +284,10 @@ class TestSharedIndexAppliedToEveryColumn:
 
     def test_permutation_null_is_degenerate_for_mean_based_families(self) -> None:
         # CHARACTERIZATION of the property the degeneracy guard exists to prevent:
-        # the `permutation` variant centers each column and then reorders rows, and
-        # a mean-based t-statistic is invariant under reordering — so every
-        # replicate returns exactly 0 and the null is a point mass. This held for
-        # the pre-P7a per-column code too (it centered per column as well). The
+        # the `permutation` variant only reorders rows, and a mean-based
+        # t-statistic is invariant under reordering — so every replicate
+        # reproduces the observed estimate, Eq. 5 subtracts it, and the null is a
+        # point mass at exactly 0. This held for the pre-P7a per-column code too. The
         # factory family now refuses the variant outright; reaching the degenerate
         # state at all requires the order-sensitive declaration, and this is what a
         # family that declares it wrongly would get. `residual_bootstrap`, which
@@ -404,34 +409,62 @@ class TestEq5NullStatistics:
         expected = (panel.null_estimates - panel.observed_estimates[np.newaxis, :]) / panel.null_scales
         np.testing.assert_allclose(panel.studentized_null_statistics, expected, rtol=1e-12)
 
-    def test_uncentered_input_makes_eq5_differ_from_the_raw_statistic(self) -> None:
-        # Triangulation: with a real mean in the data the Eq-5 centering shifts the
-        # whole null, which is the entire point of Eq-5. With already-centered data
-        # (what StrategyValidator passes) the two coincide.
-        returns = _correlated_panel(n_obs=200, n_strategies=5, rho=0.5, seed=403) + 0.004
+    def test_the_two_statistic_fields_coincide_because_every_null_value_is_zero(self) -> None:
+        # The single Eq-5 convention: the null is imposed by subtracting the
+        # observed estimate, and the null distribution of a studentized statistic
+        # does not depend on the hypothesised value. So for every family currently
+        # supported (all of which test against 0) the raw and the Eq-5 field are
+        # the SAME numbers. They are kept apart because only the second stays
+        # correct once a non-zero null value is supported (P7b).
+        returns = _correlated_panel(n_obs=200, n_strategies=5, rho=0.5, seed=406) + 0.004
         family = HypothesisFamilies.returns_vs_zero(returns)
-        generator = BootstrapNullGenerator(random_state=13, use_gpu=False)
-
-        uncentered = generator.generate_null_panel(
+        panel = BootstrapNullGenerator(random_state=15, use_gpu=False).generate_null_panel(
             returns_matrix=returns, hypothesis_family=family, n_bootstrap=30, method="residual_bootstrap"
         )
-        centered = generator.generate_null_panel(
-            returns_matrix=returns - returns.mean(axis=0)[np.newaxis, :],
-            hypothesis_family=family,
+
+        np.testing.assert_array_equal(panel.null_statistics, panel.studentized_null_statistics)
+
+    def test_a_constant_shift_moves_the_observed_side_and_leaves_the_null_alone(self) -> None:
+        # Triangulation on the whole contract. Adding a constant to SOME columns
+        # changes the hypothesis being asked about for those columns — their
+        # observed t moves by ~4 — while the null distribution of the studentized
+        # statistic is location-free and must not move at all, in any column. This
+        # is what makes the panel robust to the input convention, and it is what
+        # licenses injecting an effect and reusing one null panel in
+        # tests/calibration/test_p7a_fwer_power.py.
+        base = _correlated_panel(n_obs=200, n_strategies=5, rho=0.5, seed=403)
+        shifted = base.copy()
+        shifted[:, :2] += 0.004
+        generator = BootstrapNullGenerator(random_state=13, use_gpu=False)
+
+        base_panel = generator.generate_null_panel(
+            returns_matrix=base,
+            hypothesis_family=HypothesisFamilies.returns_vs_zero(base),
+            n_bootstrap=30,
+            method="residual_bootstrap",
+        )
+        shifted_panel = generator.generate_null_panel(
+            returns_matrix=shifted,
+            hypothesis_family=HypothesisFamilies.returns_vs_zero(shifted),
             n_bootstrap=30,
             method="residual_bootstrap",
         )
 
-        raw_gap = np.abs(uncentered.studentized_null_statistics - uncentered.null_statistics)
-        assert float(np.mean(raw_gap)) > 1.0, (
-            f"Eq-5 centering barely moved the statistic (mean shift {float(np.mean(raw_gap)):.3f}) — "
-            "the null is not being centered on the original estimate"
-        )
         np.testing.assert_allclose(
-            centered.studentized_null_statistics, centered.null_statistics, rtol=1e-10, atol=1e-12
+            shifted_panel.null_statistics,
+            base_panel.null_statistics,
+            rtol=1e-8,
+            atol=1e-8,
+            err_msg="the null distribution moved with a constant shift — it is not location-free",
         )
+        observed_gap = np.abs(shifted_panel.observed_statistics - base_panel.observed_statistics)
+        assert float(np.min(observed_gap[:2])) > 1.0, (
+            f"the shifted columns' observed statistics barely moved (min shift {float(np.min(observed_gap[:2])):.3f}) "
+            "— the observed side is not being read from the matrix that was passed in"
+        )
+        np.testing.assert_allclose(observed_gap[2:], 0.0, atol=1e-12)
 
-    @pytest.mark.parametrize("method", METHODS)
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
     def test_vectorized_statistics_match_scipy_ttest(self, method: str) -> None:
         # The per-column scipy loop is gone; the array-wise formula must still
         # reproduce scipy exactly at critical precision.
@@ -441,11 +474,11 @@ class TestEq5NullStatistics:
             returns_matrix=returns, hypothesis_family=family, n_bootstrap=12, method=method
         )
 
-        source = _expected_source_matrix(returns, method)
+        observed_means = returns.mean(axis=0)
         for b in range(12):
             np.testing.assert_allclose(
                 panel.null_statistics[b, :],
-                _scipy_t_stats(source[panel.shared_row_indices[b], :]),
+                _scipy_t_stats(returns[panel.shared_row_indices[b], :], observed_means),
                 rtol=1e-12,
                 atol=1e-12,
             )
@@ -462,6 +495,189 @@ class TestEq5NullStatistics:
         assert panel.root_seed == 8888
         assert panel.n_attempted == 6
         assert panel.method == "block_bootstrap"
+
+
+class TestNullLocationPerVariant:
+    """Where each variant's null actually SITS. This is the class whose absence let
+    two mislocated nulls ship.
+
+    The failure mode is not noise, it is a whole-distribution shift by the observed
+    effect: a null built by resampling data that still carries the effect sits at
+    +t_obs (nothing ever rejects), and a null that subtracts the observed estimate
+    from an already-centered resample sits at -t_obs (everything rejects, and a
+    step-down consumer loses all power). Both are invisible on centered data, so
+    the probe carries a deliberate t_obs ~ 6.
+    """
+
+    # Measured bias of the null's mean, over 1500 replicates (MC standard error
+    # ~0.026). `residual_bootstrap` is unbiased by construction. The moving-block
+    # scheme draws block starts uniformly on [0, n - block_size], so rows near the
+    # two edges are covered by fewer blocks than interior rows and the resample
+    # mean is a slightly re-weighted mean rather than theta-hat: a residual
+    # location bias of ~0.2 t-units that no amount of replicates removes. It is
+    # two orders below the t_obs ~ 6 mislocation this test exists to catch;
+    # removing it needs the circular block bootstrap (Politis & Romano 1992),
+    # which changes the emitted index stream and is a follow-up, not this fix.
+    LOCATION_TOLERANCE = {"residual_bootstrap": 0.15, "block_bootstrap": 0.50}
+
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
+    def test_the_null_sits_at_zero_and_not_at_plus_or_minus_the_observed_effect(self, method: str) -> None:
+        returns = _strong_mean_panel(n_obs=200, n_strategies=4, t_target=6.0, seed=701)
+        family = HypothesisFamilies.returns_vs_zero(returns)
+        panel = BootstrapNullGenerator(random_state=71, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=1500, method=method
+        )
+
+        assert float(np.min(np.abs(panel.observed_statistics))) > 4.0, (
+            "the probe data no longer carries a strong effect — a mislocated null would pass unnoticed"
+        )
+
+        tolerance = self.LOCATION_TOLERANCE[method]
+        for field_name in ("null_statistics", "studentized_null_statistics"):
+            location = np.mean(getattr(panel, field_name), axis=0)
+            assert float(np.max(np.abs(location))) < tolerance, (
+                f"'{method}' {field_name} is centered at {np.round(location, 3).tolist()} instead of 0 "
+                f"(observed t = {np.round(panel.observed_statistics, 2).tolist()}) — the null carries the "
+                "observed effect, so the whole decision is shifted"
+            )
+
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
+    def test_the_observed_side_is_the_scipy_t_of_the_matrix_that_was_passed_in(self, method: str) -> None:
+        returns = _strong_mean_panel(n_obs=200, n_strategies=4, t_target=6.0, seed=702)
+        family = HypothesisFamilies.returns_vs_zero(returns)
+        panel = BootstrapNullGenerator(random_state=72, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=20, method=method
+        )
+
+        np.testing.assert_allclose(
+            panel.observed_statistics, _scipy_t_stats(returns, np.zeros(4)), rtol=1e-10, atol=1e-12
+        )
+        np.testing.assert_allclose(panel.observed_estimates, returns.mean(axis=0), rtol=1e-12)
+
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
+    def test_the_null_spread_is_a_real_t_distribution(self, method: str) -> None:
+        # Triangulation on the location assertion: a null crushed to a point mass
+        # would also have mean ~0 and assert nothing.
+        returns = _strong_mean_panel(n_obs=200, n_strategies=4, t_target=6.0, seed=703)
+        panel = BootstrapNullGenerator(random_state=73, use_gpu=False).generate_null_panel(
+            returns_matrix=returns,
+            hypothesis_family=HypothesisFamilies.returns_vs_zero(returns),
+            n_bootstrap=1500,
+            method=method,
+        )
+
+        spread = np.std(panel.studentized_null_statistics, axis=0)
+        assert float(np.min(spread)) > 0.7, f"'{method}' null has collapsed (per-column sd {np.round(spread, 3)})"
+        assert float(np.max(spread)) < 1.5, f"'{method}' null is over-dispersed (per-column sd {np.round(spread, 3)})"
+
+
+class TestTheGeneratorOwnsTheCentering:
+    """One input convention: the RAW matrix the family was built from.
+
+    The generator imposes the null itself. A caller that centers first destroys the
+    observed means the Eq-5 comparison needs, and nothing downstream can recover
+    them — so the panel refuses the input instead of returning a truthful-looking
+    panel whose observed side is 0.
+    """
+
+    def test_a_pre_centered_matrix_is_refused(self) -> None:
+        returns = _correlated_panel(n_obs=150, n_strategies=4, rho=0.5, seed=801) + 0.004
+        family = HypothesisFamilies.returns_vs_zero(returns)
+        generator = BootstrapNullGenerator(random_state=81, use_gpu=False)
+
+        with pytest.raises(ValueError) as excinfo:
+            generator.generate_null_panel(
+                returns_matrix=returns - returns.mean(axis=0)[np.newaxis, :],
+                hypothesis_family=family,
+                n_bootstrap=10,
+                method="residual_bootstrap",
+            )
+
+        message = str(excinfo.value)
+        assert "test_statistics" in message, f"the error does not name the disagreement it found: {message}"
+        assert "raw" in message.lower(), f"the error does not state the required input convention: {message}"
+
+    def test_the_raw_matrix_the_family_was_built_from_is_accepted(self) -> None:
+        # The guard must not be a blanket refusal: the documented convention works.
+        returns = _correlated_panel(n_obs=150, n_strategies=4, rho=0.5, seed=802) + 0.004
+        family = HypothesisFamilies.returns_vs_zero(returns)
+
+        panel = BootstrapNullGenerator(random_state=82, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=10, method="residual_bootstrap"
+        )
+
+        np.testing.assert_allclose(panel.observed_statistics, family.test_statistics, rtol=1e-10)
+
+    def test_a_non_zero_null_mean_is_refused_instead_of_being_ignored(self) -> None:
+        # The panel derives every hypothesis's null value from the family NAME and
+        # hardcodes 0 for returns-vs-zero, so a family built against a non-zero
+        # null mean would silently get a panel that answers a different question.
+        returns = _correlated_panel(n_obs=150, n_strategies=4, rho=0.5, seed=803)
+        family = HypothesisFamilies.returns_vs_zero(returns, null_mean=0.002)
+        generator = BootstrapNullGenerator(random_state=83, use_gpu=False)
+
+        with pytest.raises(ValueError, match="P7b"):
+            generator.generate_null_panel(
+                returns_matrix=returns, hypothesis_family=family, n_bootstrap=10, method="residual_bootstrap"
+            )
+
+    def test_the_significance_levels_family_keeps_its_thresholds(self) -> None:
+        # Triangulation on the guard: a family whose null values are genuinely
+        # non-zero is NOT refused, because the panel reconstructs its layout
+        # exactly. Its null is location-free like every other family's, so the
+        # thresholds only ever enter the observed side.
+        returns = _correlated_panel(n_obs=150, n_strategies=3, rho=0.4, seed=804)
+        family = HypothesisFamilies.significance_levels(returns)
+
+        panel = BootstrapNullGenerator(random_state=84, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=400, method="residual_bootstrap"
+        )
+
+        np.testing.assert_allclose(panel.observed_statistics, family.test_statistics, rtol=1e-10)
+        assert float(np.max(np.abs(np.mean(panel.studentized_null_statistics, axis=0)))) < 0.15, (
+            "the significance-levels null is not located at 0 — it still carries the thresholds"
+        )
+
+
+class TestProductionPanelContract:
+    """`StrategyValidator.last_null_panel` — the panel P7b will consume.
+
+    Asserted through the production entry point, because the defect this covers
+    lived in the CALL, not in the generator: the validator used to center the
+    matrix before handing it over, which zeroed the panel's whole observed side.
+    """
+
+    def test_the_validator_panel_carries_the_real_observed_side(self) -> None:
+        returns = _strong_mean_panel(n_obs=200, n_strategies=5, t_target=5.0, seed=901)
+        validator = StrategyValidator(alpha=0.05, method="fdr_bh", n_bootstrap=200, use_gpu=False, random_state=9)
+
+        validator.validate_strategy_returns(returns_matrix=returns)
+        panel = validator.last_null_panel
+
+        np.testing.assert_allclose(panel.observed_estimates, returns.mean(axis=0), rtol=1e-12)
+        np.testing.assert_allclose(panel.observed_statistics, _scipy_t_stats(returns, np.zeros(5)), rtol=1e-10)
+        assert float(np.min(np.abs(panel.observed_statistics))) > 3.0, (
+            "the panel's observed statistics collapsed toward 0 — the validator centered the matrix "
+            "before handing it to the generator and destroyed the observed side"
+        )
+
+    def test_the_validator_panel_null_is_still_located_at_zero(self) -> None:
+        returns = _strong_mean_panel(n_obs=200, n_strategies=5, t_target=5.0, seed=902)
+        validator = StrategyValidator(alpha=0.05, method="fdr_bh", n_bootstrap=1000, use_gpu=False, random_state=9)
+
+        validator.validate_strategy_returns(returns_matrix=returns)
+        location = np.mean(validator.last_null_panel.studentized_null_statistics, axis=0)
+
+        assert float(np.max(np.abs(location))) < 0.15, (
+            f"the production null is centered at {np.round(location, 3).tolist()} instead of 0"
+        )
+
+    def test_the_validator_refuses_a_non_zero_null_mean(self) -> None:
+        returns = _correlated_panel(n_obs=150, n_strategies=4, rho=0.5, seed=903)
+        validator = StrategyValidator(alpha=0.05, method="fdr_bh", n_bootstrap=50, use_gpu=False, random_state=9)
+
+        with pytest.raises(ValueError, match="P7b"):
+            validator.validate_strategy_returns(returns_matrix=returns, null_mean=0.002)
 
 
 class TestOneCodePathForEveryProblemSize:
@@ -605,9 +821,9 @@ class TestDefaultNullMethod:
 class TestPermutationDegeneracyGuard:
     """`permutation` is refused for order-invariant statistics, and only for those.
 
-    Centering a column and then reordering its rows cannot move a mean or a ddof=1
-    standard deviation, so a studentized-mean family gets exactly its null value on
-    every replicate: a point mass at 0 that rejects nothing at any alpha. The
+    Reordering a column's rows cannot move a mean or a ddof=1 standard deviation, so
+    a studentized-mean family reproduces its observed estimate on every replicate
+    and Eq. 5 sends it to exactly 0: a point mass that rejects nothing at any alpha. The
     variant is refused rather than silently repaired because the caller asked for a
     specific resampling scheme.
     """

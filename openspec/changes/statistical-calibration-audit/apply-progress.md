@@ -1372,3 +1372,134 @@ Revert the `HypothesisFamily` field, the two `method=` defaults and the guard bl
 - 7a.9 adversarial dual-judge review — not run here.
 - Findings 2-3 in `tasks.md` (orphaned `parallel_bootstrap_resampling`; the superseded-but-passing
   `test_romano_wolf_fwer_control.py:573`). Finding 1 is CLOSED by task 7a.10 above.
+
+### JD fix round 1 — 2026-08-26 (dual-judge round 1, both REQUEST_CHANGES; ratified by Benjamin)
+
+Judge findings in project notes an earlier note, ratification in #1429. One bounded correction transaction on top of
+`56cc619`.
+
+#### The redesign — the generator owns the centering, and there is ONE input convention
+
+The panel had two centering steps that could not both be right. The caller centered the matrix
+(`multiple_testing.py`), and the generator centered its resampling source again per variant — so
+`observed_estimates` came back as ~0 (nothing downstream could recover the real means), and the Eq. 5 field
+subtracted an observed estimate from an already-centered resample, parking the `residual_bootstrap` null at
+**−t_observed**. `block_bootstrap`, which centered nowhere, parked its null at **+t_observed**.
+
+The fix is one rule: **`generate_null_panel` takes the RAW matrix the family was built from, resamples it
+untouched, and imposes the null exactly once — by subtracting the observed estimate at the studentization
+step (Eq. 5).** No variant centers its source any more; `_null_source_matrix` is deleted. Two consequences,
+both now asserted:
+
+- the null distribution of a studentized statistic is free of the hypothesised value, so `null_statistics`
+  and `studentized_null_statistics` are the same array for every family here (all test against 0). They stay
+  separate fields because only the second survives a non-zero null value; the hypothesised value enters
+  `observed_statistics` alone.
+- the null is invariant to a constant shift of any column, so the panel gives the same answer whether the
+  input was centered or not — only the observed side moves. That invariance is what lets the calibration
+  study inject an effect and reuse one panel.
+
+The convention is *enforced*, not documented: `_reject_inconsistent_input` recomputes the family's declared
+`test_statistics` from the matrix that was actually handed over and raises `ValueError` when they disagree.
+That single guard catches a pre-centered matrix (observed side collapses to 0) **and** a non-zero `null_mean`
+(which the panel still hardcodes to 0 — the real fix is P7b), and it is checked before any work is done.
+
+#### Per-finding RED evidence, captured against `56cc619`
+
+| Finding | RED (measured, `t_observed ≈ 6.8`) |
+|---|---|
+| B.C1 — `residual_bootstrap` studentized null double-centered | `'residual_bootstrap' studentized_null_statistics is centered at [-6.826, -5.833, -6.749, -6.925] instead of 0` |
+| A.M2 = B.M3 — `block_bootstrap` null uncentered | `'block_bootstrap' null_statistics is centered at [6.715, 6.037, 6.771, 7.099] instead of 0` |
+| A.M1 = B.C2 — production observed side ≈ 0 | `test_the_validator_panel_carries_the_real_observed_side` — `Mismatched elements: 5 / 5` between `panel.observed_estimates` and `returns.mean(axis=0)` |
+| null_mean silently ignored | `DID NOT RAISE <class 'ValueError'>` (both the generator and the validator entry point) |
+| pre-centered input accepted silently | `DID NOT RAISE <class 'ValueError'>` |
+| significance-levels null carries the thresholds | `the significance-levels null is not located at 0` |
+
+10 failed / 46 passed at RED; 56 → 68 tests after.
+
+#### What changed
+
+| File | What |
+|---|---|
+| `src/simulation/multiple_testing.py` | `validate_strategy_returns` stops pre-centering; the RAW matrix goes to `generate_null_panel` |
+| `src/simulation/hypothesis_families.py` | `_null_source_matrix` deleted (no variant centers its source); `null_statistics` and `studentized_null_statistics` both computed as Eq. 5 once; `_reject_inconsistent_input` guard; `NULL_METHODS` constant + explicit method validation; `SharedIndexNullPanel` docstring states the convention; `NULL_PANEL_WORKING_SET_BYTES` comment corrected (it bounds the transient gather, not the retained panel); `studentize` NaN rationale now names its real consumer (`romano_wolf`'s max/quantile propagate NaN, so one zero-variance column suppresses every rejection — pre-existing, unchanged); degeneracy guard message no longer implies `block_bootstrap` is the safer choice |
+| `tests/unit/test_shared_index_null.py` | `TestNullLocationPerVariant` (6), `TestTheGeneratorOwnsTheCentering` (4), `TestProductionPanelContract` (3, the first coverage `last_null_panel` has ever had); `test_uncentered_input_makes_eq5_differ_from_the_raw_statistic` (which asserted the double-centering bug as correct) replaced by the shift-invariance contract test; vacuous `permutation` arms dropped from the two scipy-oracle tests |
+| `tests/calibration/test_p7a_fwer_power.py` | FWER arm at `FWER_N_SIM = 1000`; detection threshold documented; raw matrices; the alternative arm reuses the shift-invariant panel |
+
+#### N6 FWER gate — what it can actually detect
+
+The one-sided Clopper-Pearson bound at level 0.0005 fires only above a threshold set by `n_sim` alone. At the
+tier's 200 replicates it needed a measured FWER above **0.1100** — about 35% power against a doubled FWER,
+while `CALIBRATION_FAST.detects_inflation_factor` advertises 2.0. The size arm now runs at 1000 replicates
+(fires above 0.0750, **99.7%** power against FWER = 0.10); the power arm stays on the tier's 200, because its
+claim is a comparison on shared draws, not a binomial detection problem.
+
+| ρ | FWER (n_sim=1000) | Power maxT | Power Bonferroni |
+|---|---|---|---|
+| 0.0 | 0.0620 (62/1000) | 0.5162 | 0.5138 |
+| 0.5 | 0.0550 (55/1000) | 0.5437 | 0.5012 |
+| 0.9 | 0.0620 (62/1000) | 0.6887 | 0.5088 |
+
+The ρ=0.9 point that read 0.0700 (14/200) is 0.0620 at five times the replicates — Monte Carlo noise, as judge
+B suspected, and it clears the new 0.0750 firing threshold. Power numbers are unchanged to four decimals,
+which is the redesign's own regression check: the production null is numerically the same object, because the
+mean that used to be subtracted by the caller is now subtracted by Eq. 5.
+
+#### New observation for the orchestrator — `block_bootstrap` has a residual location bias
+
+Measured over 1500 replicates (MC standard error 0.026), with the null now correctly located:
+`residual_bootstrap` sits at **−0.02** (unbiased), `block_bootstrap` at **+0.20**. Cause: the moving-block
+scheme draws starts uniformly on `[0, n − block_size]`, so edge rows are covered by fewer blocks than interior
+rows and the resample mean is a re-weighted mean rather than θ̂. It is two orders below the ±6.8 mislocation
+this round removed, it is bounded and documented (`LOCATION_TOLERANCE`), and no production path uses the
+variant. Removing it needs the circular block bootstrap (Politis & Romano 1992), which changes the emitted
+index stream — a follow-up, not this transaction.
+
+#### Deviation from the ratified list — significance_levels is NOT guarded
+
+Ratified item 3.2 asked for a `ValueError` on the `significance_levels` family, on the premise that its null
+sat at `−threshold/se`. That premise was true only because the source was centered while the null values were
+the thresholds; with the null imposed by subtracting the observed estimate, the null is threshold-free and
+sits at 0 like every other family's, and the observed side keeps the thresholds. Verified: the panel
+reproduces every declared `test_statistic` of the family to 7e-15, and the null's mean is within 0.15 of 0
+(the same check passes for all seven factory family configurations). Blocking it
+would have been a functional regression, so the general consistency guard covers it instead — if the family's
+fragile string-parsed layout ever stops reproducing its own statistics, the panel refuses the call. Asserted
+by `test_the_significance_levels_family_keeps_its_thresholds`.
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` | **65 passed** in 1.92 s (was 53+9) |
+| `venv/bin/pytest -m fast -q -n auto` | **997 passed** in 13.09 s (was 985) |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q` | **4 passed** in 36.47 s (was 21.65 s at n_sim=200) |
+| `venv/bin/pytest -q -n auto` (whole suite) | **1133 passed, 6 failed** in 683 s |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+Whole-suite comparison against `56cc619` in a detached worktree: **5 failed / 1122 passed** there vs **6 failed
+/ 1133 passed** here (+12 new tests). Five of the six failures are identical to the base run
+(`test_comprehensive_robustness_pipeline.py` x2, `test_persistent_cache_integration.py` x3) and are
+pre-existing. The sixth,
+`test_lsm_position_sizing_validation.py::TestEdgeCasesAndErrorHandling::test_statistical_significance_validation`,
+appeared only under `-n auto` and **passes in isolation on this branch** (588 s) and on the base (592 s).
+
+What is measured: the change cannot reach the code under test. It exercises `find_optimal_f`, whose module
+(`src/core/position_sizing.py`) imports neither changed module, and the test module never touches
+`StrategyValidator`. It also passes `random_state=None`, so `position_sizing.py:792` never reseeds and the
+pygad GA plus its `KMeans` run off whatever global state their worker inherited.
+
+What is NOT established: the mechanism. The obvious candidate — the unseeded `random` module carrying state
+across tests within an xdist worker — was probed on the base tree by seeding `random` to 999 before the same
+single test, and it **still passed** (565 s). So the global-`random` route is not the trigger, and the
+remaining candidate (nondeterministic reductions in threaded `KMeans`/pygad under 8-way load) is untested.
+Recorded as an unexplained parallel-execution flake in a test whose assertions are boundary inequalities
+(`alt_ghpr >= null_ghpr * 0.8`) over an unseeded optimizer — not as a regression from this transaction, and
+not as a solved problem. Giving that call site a `random_state` is the obvious follow-up.
+
+#### Rollback boundary
+
+Independent of every other P7a delta. Revert `_reject_inconsistent_input` + the Eq. 5 assignment +
+`_null_source_matrix` in `hypothesis_families.py`, the one call-site line in `multiple_testing.py`, the three
+new test classes, and `FWER_N_SIM` in the calibration file. No other work unit reads the panel yet — P7b is
+the first consumer.

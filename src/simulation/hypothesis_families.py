@@ -17,9 +17,16 @@ import scipy.stats as stats
 from .gpu_backend import ArrayLike, cp, gpu_device_available
 
 # Cap on the working set of one chunk's (chunk, n_obs, n_columns) float64 gather.
-# The chunk size is derived from this budget, so memory stays bounded at every
-# problem size and there is never a reason to branch on the problem size (D6).
+# The chunk size is derived from this budget, so the TRANSIENT gather stays bounded
+# at every problem size and there is never a reason to branch on the problem size
+# (D6). The panel it builds is not bounded by it: shared_row_indices is a full
+# (n_bootstrap, n_obs) int64 array and the estimate/scale arrays are full
+# (n_bootstrap, n_hypotheses), all retained for the caller.
 NULL_PANEL_WORKING_SET_BYTES = 128 * 1024 * 1024
+
+# The three resampling variants. `permutation` is admissible only for a family
+# whose statistic genuinely depends on row order (see generate_null_panel).
+NULL_METHODS = ("permutation", "residual_bootstrap", "block_bootstrap")
 
 
 def ensure_shared_index_null_token_registered() -> None:
@@ -41,8 +48,8 @@ class HypothesisFamily:
     """Definition of a hypothesis family for multiple testing.
 
     ``order_invariant_statistic`` declares whether the family's test statistic is
-    invariant under a reordering of the rows of a centered column. Every family
-    built here studentizes a mean, so it is, and the ``permutation`` null variant
+    invariant under a reordering of a column's rows. Every family built here
+    studentizes a mean, so it is, and the ``permutation`` null variant
     is inadmissible for it (see ``BootstrapNullGenerator.generate_null_panel``).
     The default is the invariant case so an undeclared family fails closed.
     """
@@ -329,24 +336,45 @@ class HypothesisFamilies:
 class SharedIndexNullPanel:
     """One resampled null panel, with the row indices that produced it.
 
-    The panel is the P7a → P7b contract. It carries both the legacy raw statistic
-    matrix every current caller consumes and the Clarke-Romano-Wolf Eq. 5
-    ingredients (``null_estimates``, ``null_scales``, ``observed_estimates``) so a
-    step-down procedure never has to fork its own null.
+    The panel is the P7a → P7b contract. It carries both the raw statistic matrix
+    every current caller consumes and the Clarke-Romano-Wolf Eq. 5 ingredients
+    (``null_estimates``, ``null_scales``, ``observed_estimates``) so a step-down
+    procedure never has to fork its own null.
+
+    ONE centering convention, and the generator owns it. ``generate_null_panel``
+    takes the RAW matrix the family was built from, resamples that matrix
+    untouched, and imposes the null exactly once, by subtracting the observed
+    estimate at the studentization step: Eq. 5, ``(theta* - theta) / sigma*``. A
+    caller must never center first — see the guard in ``generate_null_panel``.
+
+    Two consequences worth stating, because both are load-bearing:
+
+    - The null distribution of a studentized statistic does not depend on the
+      value being hypothesised, so ``null_statistics`` and
+      ``studentized_null_statistics`` are the same numbers for every family this
+      module supports (all of which test against 0). They stay separate fields
+      because only the second one remains correct once a non-zero null value is
+      supported; the hypothesised value enters ``observed_statistics`` alone.
+    - Because the null subtracts the observed estimate, it is invariant to a
+      constant shift of the input columns. The observed side is not, which is why
+      the input convention is enforced rather than merely documented.
 
     Shapes, with B replicates, S hypotheses and n observations:
 
     - ``shared_row_indices`` (B, n): the ONE row index drawn per replicate. Every
       column of the replicate is indexed by this exact vector, which is what keeps
       cross-strategy dependence alive under the null.
-    - ``null_estimates`` (B, S): the per-replicate point estimate theta-hat-star.
+    - ``null_estimates`` (B, S): the per-replicate point estimate theta-hat-star,
+      on the RAW scale (not yet null-imposed).
     - ``null_scales`` (B, S): its standard error sigma-hat-star.
-    - ``null_statistics`` (B, S): the raw studentized statistic against the
-      hypothesis's own null value, identical to ``scipy.stats.ttest_1samp``.
+    - ``null_statistics`` (B, S): the null distribution of the test statistic,
+      ``(theta* - theta) / sigma*``, located at 0.
     - ``observed_estimates`` (S,): theta-hat on the matrix handed to the generator.
     - ``observed_scales`` (S,): its standard error sigma-hat.
-    - ``observed_statistics`` (S,): ``theta-hat / sigma-hat``, so a step-down
-      procedure never recomputes the observed side of the comparison.
+    - ``observed_statistics`` (S,): ``(theta-hat - null value) / sigma-hat``, so a
+      step-down procedure never recomputes the observed side of the comparison.
+      Equal to ``scipy.stats.ttest_1samp`` and to the family's own
+      ``test_statistics``, which the generator verifies before doing any work.
     - ``studentized_null_statistics`` (B, S): Eq. 5, ``(theta* - theta) / sigma*``.
     """
 
@@ -396,7 +424,7 @@ def draw_shared_row_index(rng: np.random.Generator, n_obs: int, method: str, blo
         n_blocks = int(np.ceil(n_obs / block_size))
         starts = rng.integers(0, n_obs - block_size + 1, size=n_blocks)
         return (starts[:, None] + np.arange(block_size)[None, :]).ravel()[:n_obs]
-    raise ValueError("method must be 'permutation', 'residual_bootstrap', or 'block_bootstrap'")
+    raise ValueError(f"method must be one of {NULL_METHODS}, got {method!r}")
 
 
 def null_panel_chunk_size(n_obs: int, n_columns: int, n_bootstrap: int) -> int:
@@ -421,9 +449,16 @@ def batch_estimates(series_batch: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 def studentize(estimates: np.ndarray, scales: np.ndarray, centers: np.ndarray) -> np.ndarray:
     """``(estimate - center) / scale``, NaN where the scale degenerates to zero.
 
-    A zero-variance series has no defined t-statistic; NaN is what
-    ``scipy.stats.ttest_1samp`` reports and what the P2 resampling primitive
-    already knows to drop.
+    A zero-variance series has no defined t-statistic, and NaN is what
+    ``scipy.stats.ttest_1samp`` reports for it.
+
+    The NaN is NOT dropped downstream, and the consequence is worth stating: the
+    step-down consumer (``romano_wolf.StepdownProcedure.control_error_rate``) takes
+    ``np.max`` over the remaining columns and then ``np.quantile`` of that maximum,
+    and both propagate NaN — so a single zero-variance column produces a NaN
+    critical value and suppresses every rejection in the family. That behaviour
+    predates this panel and is left alone here; a degenerate column is a data
+    problem the caller has to notice.
     """
     return np.divide(
         estimates - centers,
@@ -512,9 +547,12 @@ class BootstrapNullGenerator:
         through exactly the same code (D6, registry item 15.1).
 
         Args:
-            returns_matrix: Returns data (N x S). ``observed_estimates`` are taken
-                from this matrix, so pass the ORIGINAL returns when the Eq. 5
-                centering is going to be used.
+            returns_matrix: Returns data (N x S), RAW — the exact matrix
+                ``hypothesis_family`` was built from. The generator imposes the
+                null itself (Eq. 5) and refuses a matrix it cannot reconcile with
+                the family's own ``test_statistics``, because a caller that centers
+                first destroys the observed means and nothing downstream can
+                recover them.
             hypothesis_family: Hypothesis family to generate nulls for
             n_bootstrap: Number of replicates
             method: 'residual_bootstrap' (default), 'block_bootstrap', or
@@ -523,29 +561,33 @@ class BootstrapNullGenerator:
             block_size: Block length for 'block_bootstrap' (default O(n^{1/3}))
 
         Returns:
-            SharedIndexNullPanel with the emitted row indices, the raw statistics
-            and the Eq. 5 studentized centered statistics.
+            SharedIndexNullPanel with the emitted row indices, the null statistics
+            and the Eq. 5 studentized statistics.
 
         Raises:
-            ValueError: if 'permutation' is requested for an order-invariant family.
+            ValueError: if 'permutation' is requested for an order-invariant
+                family, or if the panel cannot reproduce the family's declared
+                test statistics from ``returns_matrix``.
         """
         returns_matrix = self._to_cpu(returns_matrix)
         if returns_matrix.ndim != 2:
             raise ValueError("returns_matrix must be 2-dimensional (N x S)")
         if n_bootstrap < 1:
             raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
+        if method not in NULL_METHODS:
+            raise ValueError(f"method must be one of {NULL_METHODS}, got {method!r}")
         if method == "permutation" and hypothesis_family.order_invariant_statistic:
             raise ValueError(
                 f"method='permutation' is inadmissible for hypothesis family '{hypothesis_family.name}': its "
-                "test statistic is order-invariant. The permutation variant centers each column and then reorders "
-                "its rows, and neither a mean nor a ddof=1 standard deviation moves under a reordering, so every "
-                "replicate returns the null value exactly and the null collapses to a point mass that rejects "
-                "nothing at any alpha. Use 'residual_bootstrap' or 'block_bootstrap', or declare "
-                "order_invariant_statistic=False on a family whose statistic genuinely depends on row order."
+                "test statistic is order-invariant. The permutation variant only reorders the rows of a column, "
+                "and neither a mean nor a ddof=1 standard deviation moves under a reordering, so every replicate "
+                "reproduces the observed estimate exactly and the null collapses to a point mass at 0 that "
+                "rejects nothing at any alpha. Use 'residual_bootstrap' (the default), or 'block_bootstrap' when "
+                "the rows are serially dependent, or declare order_invariant_statistic=False on a family whose "
+                "statistic genuinely depends on row order."
             )
 
         n_obs, n_strategies = returns_matrix.shape
-        source = self._null_source_matrix(returns_matrix, method)
 
         if block_size is None:
             block_size = default_block_size(n_obs)
@@ -558,6 +600,8 @@ class BootstrapNullGenerator:
             self._family_hypothesis_series(returns_matrix, hypothesis_family)[np.newaxis, ...]
         )
         observed_estimates, observed_scales = observed_batch[0][0], observed_batch[1][0]
+        observed_statistics = studentize(observed_estimates, observed_scales, null_values)
+        self._reject_inconsistent_input(hypothesis_family, observed_statistics)
 
         # returns_vs_zero needs no per-hypothesis series construction: the resampled
         # panel IS the series batch, so the whole chunk is one array-wise reduction.
@@ -577,7 +621,10 @@ class BootstrapNullGenerator:
                     replicate_rng(self.root_seed, b), n_obs, method, block_size
                 )
 
-            resampled = source[shared_row_indices[start:stop], :]
+            # The RAW matrix is what gets resampled, in every variant. Imposing the
+            # null by pre-centering the source here as well would subtract the mean
+            # twice (Eq. 5 subtracts it below) and park the null at -t_observed.
+            resampled = returns_matrix[shared_row_indices[start:stop], :]
             if resampled_is_the_series:
                 series_batch = resampled
             else:
@@ -585,6 +632,12 @@ class BootstrapNullGenerator:
                     [self._family_hypothesis_series(replicate, hypothesis_family) for replicate in resampled]
                 )
             null_estimates[start:stop], null_scales[start:stop] = batch_estimates(series_batch)
+
+        # Eq. 5, computed once. The null distribution of a studentized statistic is
+        # free of the value being hypothesised, so the raw and the Eq. 5 field are
+        # the same array here; they diverge only for a non-zero null value, which
+        # this generator refuses above.
+        null_statistics = studentize(null_estimates, null_scales, observed_estimates[np.newaxis, :])
 
         return SharedIndexNullPanel(
             method=method,
@@ -595,26 +648,38 @@ class BootstrapNullGenerator:
             shared_row_indices=shared_row_indices,
             null_estimates=null_estimates,
             null_scales=null_scales,
-            null_statistics=studentize(null_estimates, null_scales, null_values[np.newaxis, :]),
+            null_statistics=null_statistics,
             observed_estimates=observed_estimates,
             observed_scales=observed_scales,
-            observed_statistics=studentize(observed_estimates, observed_scales, null_values),
-            studentized_null_statistics=studentize(null_estimates, null_scales, observed_estimates[np.newaxis, :]),
+            observed_statistics=observed_statistics,
+            studentized_null_statistics=null_statistics,
         )
 
-    def _null_source_matrix(self, returns_matrix: np.ndarray, method: str) -> np.ndarray:
-        """The matrix a variant resamples FROM, centered to impose the null."""
-        means = np.mean(returns_matrix, axis=0)
-        if method == "permutation":
-            return returns_matrix - means[np.newaxis, :]
-        if method == "residual_bootstrap":
-            # Already-centered input is used as-is; otherwise center on the mean.
-            if np.allclose(means, 0, atol=1e-10):
-                return returns_matrix
-            return returns_matrix - means[np.newaxis, :]
-        if method == "block_bootstrap":
-            return returns_matrix
-        raise ValueError("method must be 'permutation', 'residual_bootstrap', or 'block_bootstrap'")
+    def _reject_inconsistent_input(self, hypothesis_family: HypothesisFamily, observed_statistics: np.ndarray) -> None:
+        """Refuse a matrix the panel cannot reconcile with the family's own statistics.
+
+        The single input convention is only worth stating if it is enforced. This
+        recomputes the family's declared ``test_statistics`` from the matrix that
+        was actually handed over and refuses the call when the two disagree, which
+        catches both ways the convention gets broken: a pre-centered matrix (whose
+        observed side collapses to 0) and a null value the panel does not derive.
+        """
+        declared = np.asarray(hypothesis_family.test_statistics, dtype=float)
+        if np.allclose(observed_statistics, declared, rtol=1e-6, atol=1e-8, equal_nan=True):
+            return
+
+        gap = np.abs(observed_statistics - declared)
+        worst = int(np.argmax(np.where(np.isnan(gap), np.inf, gap)))
+        raise ValueError(
+            f"the null panel cannot reproduce the test_statistics of hypothesis family "
+            f"'{hypothesis_family.name}' from returns_matrix: hypothesis {worst} "
+            f"('{hypothesis_family.hypotheses[worst]}') has a declared statistic of {declared[worst]:.6g} but "
+            f"the matrix that was passed in gives {observed_statistics[worst]:.6g}. generate_null_panel takes "
+            "the RAW matrix the family was built from and imposes the null itself, so a matrix that was "
+            "centered before the call is refused instead of yielding a panel whose observed side is 0. The "
+            "other cause is a null value this generator does not derive: a non-zero null_mean is currently "
+            "hardcoded to 0 for the returns-vs-zero family and is a follow-up (P7b)."
+        )
 
     def _family_null_values(self, hypothesis_family: HypothesisFamily, n_strategies: int) -> np.ndarray:
         """Null value each hypothesis is tested against, in family order."""
