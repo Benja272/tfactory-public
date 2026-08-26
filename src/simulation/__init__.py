@@ -153,9 +153,13 @@ def create_default_validator(alpha: float = 0.05, method: str = "auto", **kwargs
 from .autocorr_detection import (  # noqa: E402  (must run after every submodule has loaded)
     ensure_autocorr_tokens_registered as _ensure_autocorr_tokens,
 )
+from .hypothesis_families import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_shared_index_null_token_registered as _ensure_shared_index_null_token,
+)
 from .monte_carlo_engine import (  # noqa: E402  (must run after every submodule has loaded)
     ensure_gap_permutation_token_registered as _ensure_gap_token,
 )
 
 _ensure_autocorr_tokens()
 _ensure_gap_token()
+_ensure_shared_index_null_token()

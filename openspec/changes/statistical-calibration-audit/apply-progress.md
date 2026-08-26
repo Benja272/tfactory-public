@@ -1248,3 +1248,127 @@ Reverting the optional vectorisation took ~65 lines off; the remainder is irredu
 ratified scope: two CRITICALs, a field rename that touches every construction site and both result
 paths, a whole second calibration study, and a cardinality split that required rebuilding three
 Phipson-Smyth tests on new fixtures. Flagged for the orchestrator to decide.
+
+---
+
+## Work unit: P7a — shared-index null generator (tasks 7a.1-7a.8)
+
+**Branch** `feat/p7a-shared-index-null`, worktree `.claude/worktrees/p7a`, base `2e7af5a`. NOT committed.
+Mode: **Strict TDD**. Delivery: stacked-to-main, `size:exception` (~800-line budget) granted for the phase.
+
+### What changed
+
+| File | Action | What |
+|---|---|---|
+| `src/simulation/hypothesis_families.py` | Modified | `SharedIndexNullPanel` (frozen); `generate_null_panel`; one shared row index per replicate for all three variants; pure `SeedSequence(root, spawn_key=(b,))` RNG plumbing; memory-derived chunking; the four per-family scipy stat loops replaced by series builders + one array-wise reduction; `ensure_shared_index_null_token_registered()` |
+| `src/simulation/multiple_testing.py` | Modified | Dual path deleted; single `generate_null_panel` call; panel retained on `last_null_panel`; `parallel_engine` kept only for `auto_optimize_for_problem_size` |
+| `src/simulation/__init__.py` | Modified (manifest extension, 4 lines) | P7a token registration call site, per the P3 convention |
+| `tests/unit/test_shared_index_null.py` | Created (550 lines) | 36 tests: index emission, the null seam, one-code-path, determinism, Eq-5 panel, token |
+| `tests/calibration/test_p7a_fwer_power.py` | Created (219 lines) | N6 FWER/power study at ρ ∈ {0, 0.5, 0.9} + the per-column contrast arm |
+
+### TDD cycle evidence
+
+| Task | Test file | Layer | Safety net | RED (captured failure) | GREEN | TRIANGULATE | REFACTOR |
+|---|---|---|---|---|---|---|---|
+| 7a.1 | `test_shared_index_null.py` | Unit | 100/100 pre-existing | `ImportError: cannot import name 'SharedIndexNullPanel'` | 19/20 then 23/23 | 3 variants + permutation-vs-bootstrap index contrast | Series/estimate helpers extracted |
+| 7a.1a | same | Unit | (same) | `DID NOT RAISE` on the permutation falsification probe — instrument corrected, production unchanged | 23/23 | per-column redraw fails (2 variants) + non-vacuity (3 variants) + dependence survival | — |
+| 7a.4 | same | Unit | (same) | shared with 7a.1 | 23/23 | 3 variants | `draw_shared_row_index` is a pure module function |
+| 7a.6 | same | Unit | (same) | `AttributeError: 'SharedIndexNullPanel' object has no attribute 'observed_scales'` | 30/30 | centered vs uncentered input; scipy equality per variant | `studentize` extracted (NaN on zero scale) |
+| 7a.2 / 7a.5 | same | Unit + caller | (same) | monkeypatched `parallel_bootstrap_resampling` raised at S=120; source guard found the branch | 36/36 | 4-vs-400 columns; chunk=1 vs default; chunk-size derivation | comment-stripped source guard |
+| 7a.3 | `test_p7a_fwer_power.py` | Calibration | N/A (new) | see deviation note | 4/4 in 21.4 s | 3 ρ values + per-column contrast arm | shared `_run_study` |
+| 7a.7 | `test_shared_index_null.py` | Unit | (same) | see deviation note | passes | — | — |
+
+**TDD deviations, reported not hidden.** (a) 7a.7's registration was written while fixing the import cycle that
+blocked 7a.1's GREEN, so its test was added afterwards and passed on first run — no RED captured. (b) 7a.3's
+production dependency already existed when the study was written, so its RED is not structural; the falsification
+is carried by the contrast arm instead (the per-column null demonstrably loses the power the shared-index null
+recovers). (c) 7a.1a's first RED was a genuine failure of the TEST INSTRUMENT, not of production: a per-column
+re-draw is unobservable through a mean-based statistic under `permutation`. The instrument was narrowed and the
+reason recorded as finding 1 in tasks.md; no production code was changed to make a test pass.
+
+### N6 FWER / power table (7a.8 gate)
+
+`calibration_fast`: B=99, n_sim=200, S=20, n_obs=250, 4 injected alternatives at noncentrality 3.0, α=0.05.
+
+| ρ | FWER (shared index) | Power maxT | Power Bonferroni | Verdict |
+|---|---|---|---|---|
+| 0.0 | 0.0450 (9/200) | 0.5162 | 0.5138 | size PASS; power parity as expected under independence |
+| 0.5 | 0.0500 (10/200) | 0.5437 | 0.5012 | size PASS; power PASS (strictly greater) |
+| 0.9 | 0.0700 (14/200) | 0.6887 | 0.5088 | size PASS (one-sided CP); power PASS |
+
+Before/after on the same draws at ρ=0.9: **per-column (pre-P7a) power 0.4875, FWER 0.0300** vs **shared-index
+power 0.6887, FWER 0.0700**. The per-column null is conservative and falls below even Bonferroni — the T2 brief
+§E.1 finding (joint cutoff 2.44 vs per-column 2.86 ≈ Bonferroni 2.83) reproduced end to end.
+
+Out-of-band depth check on the ρ=0.9 point estimate above α: n_sim=1000 at B=99 → FWER 0.0620, CP999
+(0.0397, 0.0910) which contains α; n_sim=400 at B=999 → FWER 0.0375. The fast-tier excess is finite-B
+resampling error, not a control failure. `calibration_deep` is therefore not required for this phase.
+
+### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_advanced_methods.py tests/unit/test_cupy_optional.py tests/unit/test_sojourn_null.py -q` | **129 passed** in 2.33 s (was 100 passed in 15.72 s before P7a — the vectorized null is ~7x faster) |
+| `venv/bin/python -m pytest tests/unit/ -q` | **982 passed** in 32.5 s |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q -m "calibration_fast or calibration_deep"` | **4 passed** in 21.4 s |
+| `venv/bin/pytest tests/integration/test_romano_wolf_fwer_control.py -q` | **13 passed** in 17.9 s (no change needed) |
+| `venv/bin/pytest -m fast -n auto -q` | **977 passed** in 13.3 s |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+`tests/calibration/baselines/B0.json` and `B1.json` untouched (`git diff --stat` on that directory is empty).
+
+### Rollback boundary
+
+Revert the three `src/simulation/` files and delete the two new test files. Nothing outside
+`src/simulation/` is touched; `romano_wolf.py`, `westfall_young.py`, `advanced_optimization.py`,
+`wf_permutation_layer.py` and `statistical_validation.py` are untouched, and
+`control_error_rate`'s `p_values=`-only path plus the `rejected_hypotheses: List[int]` contract are unchanged
+(P8's `test_sojourn_null.py` and the BH path stay green).
+
+### Append 2026-08-26 — task 7a.10, permutation degeneracy decision applied (closes finding 1)
+
+Benjamin's decision: **restrict to order-sensitive statistics**; do not repair (sign-flip / wild bootstrap) and
+do not remove the variant.
+
+| File | Action | What |
+|---|---|---|
+| `src/simulation/hypothesis_families.py` | Modified | `HypothesisFamily.order_invariant_statistic: bool = True` (fail-closed default, documented on the dataclass); `method` default of `generate_null_panel` and `generate_null_distribution` moved `"permutation"` → `"residual_bootstrap"`; `generate_null_panel` raises `ValueError` when `"permutation"` is explicitly requested for a family declaring the property |
+| `tests/unit/test_shared_index_null.py` | Modified (550 → 693 lines, 36 → 44 tests) | `TestDefaultNullMethod` (2) and `TestPermutationDegeneracyGuard` (6); helpers `_permutation_admissible_family` / `_family_for`; the 10 pre-existing permutation cases rerouted through a family declaring `order_invariant_statistic=False` |
+| `src/simulation/multiple_testing.py` | **Unchanged** | It already passed `method="residual_bootstrap"` explicitly, so there was no default to forward |
+
+The guard reads the declared property, never the family name — asserted by
+`test_permutation_stays_available_for_an_order_sensitive_family`, which drives a real permutation through the
+generator (every emitted index sorts to `arange(n)`) on a family whose only difference is the declaration.
+
+#### TDD cycle evidence
+
+| Task | Test file | Layer | Safety net | RED (captured failure) | GREEN | TRIANGULATE | REFACTOR |
+|---|---|---|---|---|---|---|---|
+| 7a.10 (default) | `test_shared_index_null.py` | Unit | 45/45 (`test_shared_index_null.py` + `test_cupy_optional.py`) | `AssertionError: assert 'permutation' == 'residual_bootstrap'` | 8/8 selected | both entry points; defaulted panel asserted bit-identical to the explicit call AND non-degenerate (std > 0.5) | ➖ none needed |
+| 7a.10 (guard) | same | Unit | (same) | `AttributeError: 'HypothesisFamily' object has no attribute 'order_invariant_statistic'`; `Failed: DID NOT RAISE <class 'ValueError'>` on both entry points; `TypeError: HypothesisFamily.__init__() got an unexpected keyword argument 'order_invariant_statistic'` | 8/8 selected | all 4 factory families declare the property; guard refuses no variant other than `permutation` (2 cases); order-sensitive family still admitted | ➖ none needed |
+
+RED was 6 failed / 2 passed of the 8 new tests. The 2 that passed at RED are the
+`test_the_guard_refuses_no_variant_other_than_permutation` pair — they are the over-rejection control, so
+passing before the guard exists is their correct RED state.
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` (safety net, before) | **45 passed** in 2.73 s |
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` (after) | **53 passed** in 1.77 s |
+| `venv/bin/pytest -m fast -q -n auto` | **985 passed** in 13.29 s (was 977) |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q` | **4 passed** in 21.35 s (unchanged — it passes `residual_bootstrap` explicitly) |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+#### Rollback boundary
+
+Revert the `HypothesisFamily` field, the two `method=` defaults and the guard block in
+`src/simulation/hypothesis_families.py`, and the two new test classes plus the two helpers in
+`tests/unit/test_shared_index_null.py`. Nothing else in P7a depends on this delta.
+
+### Open
+
+- 7a.9 adversarial dual-judge review — not run here.
+- Findings 2-3 in `tasks.md` (orphaned `parallel_bootstrap_resampling`; the superseded-but-passing
+  `test_romano_wolf_fwer_control.py:573`). Finding 1 is CLOSED by task 7a.10 above.

@@ -14,7 +14,7 @@ import numpy as np
 
 from .advanced_optimization import OptimizationConfig, ParallelBootstrapEngine, auto_optimize_config
 from .bootstrap_engine import BootstrapEngine
-from .hypothesis_families import BootstrapNullGenerator, HypothesisFamilies
+from .hypothesis_families import BootstrapNullGenerator, HypothesisFamilies, SharedIndexNullPanel
 from .romano_wolf import MultipleTestingController, MultipleTestingResult
 
 
@@ -68,7 +68,12 @@ class StrategyValidator:
 
         self.null_generator = BootstrapNullGenerator(random_state=random_state, use_gpu=use_gpu)
 
-        # Optimization engine for large-scale problems
+        # Last null panel produced by validate_strategy_returns: the Eq-5
+        # ingredients a step-down procedure consumes instead of forking its own null.
+        self.last_null_panel: Optional[SharedIndexNullPanel] = None
+
+        # Optimization engine, kept for auto_optimize_for_problem_size only. Null
+        # generation never routes through it (see validate_strategy_returns).
         self.optimization_config = OptimizationConfig(use_gpu=use_gpu, random_state=random_state)
         self.parallel_engine = ParallelBootstrapEngine(self.optimization_config)
 
@@ -142,24 +147,22 @@ class StrategyValidator:
             means = np.mean(returns_matrix, axis=0)
             centered_returns_matrix = returns_matrix - means[np.newaxis, :]
 
-        # Use optimized bootstrap for large problems
-        if n_strategies * self.n_bootstrap > 5000:
-            bootstrap_nulls = self.parallel_engine.parallel_bootstrap_resampling(
-                centered_returns_matrix, self.n_bootstrap
-            )
-        else:
-            # Generate bootstrap null distributions
-            bootstrap_nulls = self.null_generator.generate_null_distribution(
-                returns_matrix=centered_returns_matrix,
-                hypothesis_family=family,
-                n_bootstrap=self.n_bootstrap,
-                method="residual_bootstrap",
-            )
+        # One shared-index null panel for every problem size (D6, registry item
+        # 15.1). The former `n_strategies * n_bootstrap > 5000` branch switched to
+        # per-column resampling, which silently manufactured independence between
+        # strategies and made the same portfolio get a different answer depending
+        # on how many strategies were passed.
+        self.last_null_panel = self.null_generator.generate_null_panel(
+            returns_matrix=centered_returns_matrix,
+            hypothesis_family=family,
+            n_bootstrap=self.n_bootstrap,
+            method="residual_bootstrap",
+        )
 
         # Apply multiple testing correction
         result = self.controller.control_error_rate(
             test_statistics=family.test_statistics,
-            bootstrap_null_distributions=bootstrap_nulls,
+            bootstrap_null_distributions=self.last_null_panel.null_statistics,
             hypothesis_descriptions=family.descriptions,
             alternative="two-sided",
         )

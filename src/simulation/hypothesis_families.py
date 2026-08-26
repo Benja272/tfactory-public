@@ -9,23 +9,50 @@ and best vs rest comparisons.
 import re
 from dataclasses import dataclass
 from itertools import combinations
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 import scipy.stats as stats
 
 from .gpu_backend import ArrayLike, cp, gpu_device_available
 
+# Cap on the working set of one chunk's (chunk, n_obs, n_columns) float64 gather.
+# The chunk size is derived from this budget, so memory stays bounded at every
+# problem size and there is never a reason to branch on the problem size (D6).
+NULL_PANEL_WORKING_SET_BYTES = 128 * 1024 * 1024
+
+
+def ensure_shared_index_null_token_registered() -> None:
+    """Idempotently register the P7a cache token (`shared_index_null`).
+
+    The import lives inside the function and the call site is
+    `src/simulation/__init__.py` (after every submodule has loaded), following the
+    P3 convention: importing `src.core` at this module's scope re-enters a
+    partially initialized `src.simulation` through `src/core/tester.py` and
+    poisons `sys.modules`.
+    """
+    from src.core.cache.algo_registry import register_algo_token
+
+    register_algo_token("shared_index_null", "v1")
+
 
 @dataclass
 class HypothesisFamily:
-    """Definition of a hypothesis family for multiple testing."""
+    """Definition of a hypothesis family for multiple testing.
+
+    ``order_invariant_statistic`` declares whether the family's test statistic is
+    invariant under a reordering of the rows of a centered column. Every family
+    built here studentizes a mean, so it is, and the ``permutation`` null variant
+    is inadmissible for it (see ``BootstrapNullGenerator.generate_null_panel``).
+    The default is the invariant case so an undeclared family fails closed.
+    """
 
     name: str
     hypotheses: List[str]
     test_statistics: np.ndarray
     descriptions: List[str]
     null_hypotheses: List[str]
+    order_invariant_statistic: bool = True
 
 
 class HypothesisFamilies:
@@ -298,12 +325,121 @@ class HypothesisFamilies:
         )
 
 
+@dataclass(frozen=True)
+class SharedIndexNullPanel:
+    """One resampled null panel, with the row indices that produced it.
+
+    The panel is the P7a → P7b contract. It carries both the legacy raw statistic
+    matrix every current caller consumes and the Clarke-Romano-Wolf Eq. 5
+    ingredients (``null_estimates``, ``null_scales``, ``observed_estimates``) so a
+    step-down procedure never has to fork its own null.
+
+    Shapes, with B replicates, S hypotheses and n observations:
+
+    - ``shared_row_indices`` (B, n): the ONE row index drawn per replicate. Every
+      column of the replicate is indexed by this exact vector, which is what keeps
+      cross-strategy dependence alive under the null.
+    - ``null_estimates`` (B, S): the per-replicate point estimate theta-hat-star.
+    - ``null_scales`` (B, S): its standard error sigma-hat-star.
+    - ``null_statistics`` (B, S): the raw studentized statistic against the
+      hypothesis's own null value, identical to ``scipy.stats.ttest_1samp``.
+    - ``observed_estimates`` (S,): theta-hat on the matrix handed to the generator.
+    - ``observed_scales`` (S,): its standard error sigma-hat.
+    - ``observed_statistics`` (S,): ``theta-hat / sigma-hat``, so a step-down
+      procedure never recomputes the observed side of the comparison.
+    - ``studentized_null_statistics`` (B, S): Eq. 5, ``(theta* - theta) / sigma*``.
+    """
+
+    method: str
+    generator: str
+    generator_version: str
+    root_seed: int
+    n_attempted: int
+    shared_row_indices: np.ndarray
+    null_estimates: np.ndarray
+    null_scales: np.ndarray
+    null_statistics: np.ndarray
+    observed_estimates: np.ndarray
+    observed_scales: np.ndarray
+    observed_statistics: np.ndarray
+    studentized_null_statistics: np.ndarray
+
+
+def replicate_rng(root_seed: int, replicate: int) -> np.random.Generator:
+    """Generator for one replicate, a PURE function of (root_seed, replicate).
+
+    ``spawn_key`` derives the child sequence without mutating anything, so
+    replicate ``b`` is reproducible on its own and chunk boundaries cannot shift
+    the stream. ``SeedSequence.spawn()`` would advance shared state and make the
+    draw depend on how the work was batched.
+    """
+    return np.random.default_rng(np.random.SeedSequence(entropy=root_seed, spawn_key=(replicate,)))
+
+
+def default_block_size(n_obs: int) -> int:
+    """Block length for the block-bootstrap variant: O(n^{1/3})."""
+    return max(1, int(2.0 * (n_obs ** (1 / 3))))
+
+
+def draw_shared_row_index(rng: np.random.Generator, n_obs: int, method: str, block_size: int) -> np.ndarray:
+    """Draw the single row index vector a replicate applies to EVERY column.
+
+    Row-level resampling is what makes the null exact for a panel: the
+    exchangeable unit is the row, so reusing one index across columns preserves
+    the cross-sectional dependence (Anderson 2001; White 2000; Hansen 2005).
+    """
+    if method == "permutation":
+        return rng.permutation(n_obs)
+    if method == "residual_bootstrap":
+        return rng.integers(0, n_obs, size=n_obs)
+    if method == "block_bootstrap":
+        n_blocks = int(np.ceil(n_obs / block_size))
+        starts = rng.integers(0, n_obs - block_size + 1, size=n_blocks)
+        return (starts[:, None] + np.arange(block_size)[None, :]).ravel()[:n_obs]
+    raise ValueError("method must be 'permutation', 'residual_bootstrap', or 'block_bootstrap'")
+
+
+def null_panel_chunk_size(n_obs: int, n_columns: int, n_bootstrap: int) -> int:
+    """Replicates per chunk, derived from the memory budget, never from a threshold."""
+    per_replicate_bytes = max(1, n_obs * n_columns * 8)
+    return max(1, min(n_bootstrap, NULL_PANEL_WORKING_SET_BYTES // per_replicate_bytes))
+
+
+def batch_estimates(series_batch: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Point estimates and standard errors for a (C, n, S) batch of series.
+
+    Fully array-wise: mean and ddof=1 standard deviation over the observation
+    axis. This is the same arithmetic ``scipy.stats.ttest_1samp`` performs, with
+    no per-column scipy call.
+    """
+    n_obs = series_batch.shape[1]
+    estimates = series_batch.mean(axis=1)
+    scales = series_batch.std(axis=1, ddof=1) / np.sqrt(n_obs)
+    return estimates, scales
+
+
+def studentize(estimates: np.ndarray, scales: np.ndarray, centers: np.ndarray) -> np.ndarray:
+    """``(estimate - center) / scale``, NaN where the scale degenerates to zero.
+
+    A zero-variance series has no defined t-statistic; NaN is what
+    ``scipy.stats.ttest_1samp`` reports and what the P2 resampling primitive
+    already knows to drop.
+    """
+    return np.divide(
+        estimates - centers,
+        scales,
+        out=np.full(np.broadcast(estimates, scales).shape, np.nan),
+        where=scales > 0,
+    )
+
+
 class BootstrapNullGenerator:
     """
-    Generate bootstrap null distributions for hypothesis families.
+    Generate shared-index bootstrap null panels for hypothesis families.
 
-    This class creates null distributions by resampling the original data
-    under the null hypothesis assumption for different types of comparisons.
+    Every replicate draws ONE row index and applies it to every column, so the
+    joint law of the panel survives resampling. Generation is chunked with a
+    memory-derived chunk size: one code path for every problem size.
     """
 
     def __init__(self, random_state: Optional[int] = None, use_gpu: bool = True):
@@ -311,17 +447,14 @@ class BootstrapNullGenerator:
         Initialize bootstrap null generator.
 
         Args:
-            random_state: Random seed for reproducibility
+            random_state: Root seed. Panels are an exact function of it; the
+                global ``np.random`` state is never read or written.
             use_gpu: Whether to use GPU acceleration
         """
         self.random_state = random_state
         # GPU only if requested AND a real CUDA device is present; otherwise CPU (numpy).
         self.use_gpu = use_gpu and gpu_device_available()
-
-        if random_state is not None:
-            np.random.seed(random_state)
-            if self.use_gpu:
-                cp.random.seed(random_state)
+        self.root_seed = int(random_state) if random_state is not None else int(np.random.SeedSequence().entropy)
 
     def _to_device(self, array: np.ndarray) -> ArrayLike:
         """Move array to appropriate device."""
@@ -340,128 +473,179 @@ class BootstrapNullGenerator:
         returns_matrix: ArrayLike,
         hypothesis_family: HypothesisFamily,
         n_bootstrap: int = 5000,
-        method: str = "permutation",
+        method: str = "residual_bootstrap",
     ) -> np.ndarray:
         """
-        Generate bootstrap null distribution for a hypothesis family.
+        Raw null statistics (n_bootstrap x n_hypotheses) from a shared-index panel.
 
         Args:
             returns_matrix: Original returns data
             hypothesis_family: Hypothesis family to generate nulls for
             n_bootstrap: Number of bootstrap samples
-            method: 'permutation', 'residual_bootstrap', or 'block_bootstrap'
+            method: 'residual_bootstrap' (default), 'block_bootstrap', or
+                'permutation' (rejected for order-invariant families)
 
         Returns:
             Bootstrap null distributions (n_bootstrap x n_hypotheses)
         """
-        # Convert to numpy for processing
+        return self.generate_null_panel(
+            returns_matrix=returns_matrix,
+            hypothesis_family=hypothesis_family,
+            n_bootstrap=n_bootstrap,
+            method=method,
+        ).null_statistics
+
+    def generate_null_panel(
+        self,
+        returns_matrix: ArrayLike,
+        hypothesis_family: HypothesisFamily,
+        n_bootstrap: int = 5000,
+        method: str = "residual_bootstrap",
+        block_size: Optional[int] = None,
+    ) -> SharedIndexNullPanel:
+        """
+        Generate a shared-index null panel for a hypothesis family.
+
+        One row index is drawn per replicate and applied to every column, in all
+        three variants. Replicates are processed in chunks whose size comes from
+        the memory budget, so a 4-strategy problem and a 400-strategy problem run
+        through exactly the same code (D6, registry item 15.1).
+
+        Args:
+            returns_matrix: Returns data (N x S). ``observed_estimates`` are taken
+                from this matrix, so pass the ORIGINAL returns when the Eq. 5
+                centering is going to be used.
+            hypothesis_family: Hypothesis family to generate nulls for
+            n_bootstrap: Number of replicates
+            method: 'residual_bootstrap' (default), 'block_bootstrap', or
+                'permutation'. The last is rejected for a family declaring
+                ``order_invariant_statistic``, because it yields a point-mass null.
+            block_size: Block length for 'block_bootstrap' (default O(n^{1/3}))
+
+        Returns:
+            SharedIndexNullPanel with the emitted row indices, the raw statistics
+            and the Eq. 5 studentized centered statistics.
+
+        Raises:
+            ValueError: if 'permutation' is requested for an order-invariant family.
+        """
         returns_matrix = self._to_cpu(returns_matrix)
-        n_hypotheses = len(hypothesis_family.test_statistics)
-        null_distributions = np.zeros((n_bootstrap, n_hypotheses))
+        if returns_matrix.ndim != 2:
+            raise ValueError("returns_matrix must be 2-dimensional (N x S)")
+        if n_bootstrap < 1:
+            raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
+        if method == "permutation" and hypothesis_family.order_invariant_statistic:
+            raise ValueError(
+                f"method='permutation' is inadmissible for hypothesis family '{hypothesis_family.name}': its "
+                "test statistic is order-invariant. The permutation variant centers each column and then reorders "
+                "its rows, and neither a mean nor a ddof=1 standard deviation moves under a reordering, so every "
+                "replicate returns the null value exactly and the null collapses to a point mass that rejects "
+                "nothing at any alpha. Use 'residual_bootstrap' or 'block_bootstrap', or declare "
+                "order_invariant_statistic=False on a family whose statistic genuinely depends on row order."
+            )
 
-        family_name = hypothesis_family.name.lower()
-
-        for b in range(n_bootstrap):
-            if method == "permutation":
-                null_returns = self._permute_returns(returns_matrix)
-            elif method == "residual_bootstrap":
-                null_returns = self._residual_bootstrap(returns_matrix)
-            elif method == "block_bootstrap":
-                null_returns = self._block_bootstrap(returns_matrix)
-            else:
-                raise ValueError("method must be 'permutation', 'residual_bootstrap', or 'block_bootstrap'")
-
-            # Compute test statistics under null
-            if "returns vs zero" in family_name:
-                null_stats = self._compute_returns_vs_zero_stats(null_returns)
-            elif "pairwise" in family_name:
-                null_stats = self._compute_pairwise_stats(null_returns, hypothesis_family)
-            elif "best vs rest" in family_name:
-                null_stats = self._compute_best_vs_rest_stats(null_returns, hypothesis_family)
-            elif "significance levels" in family_name:
-                null_stats = self._compute_significance_levels_stats(null_returns, hypothesis_family)
-            else:
-                raise ValueError(f"Unknown hypothesis family: {hypothesis_family.name}")
-
-            null_distributions[b, :] = null_stats
-
-        return null_distributions
-
-    def _permute_returns(self, returns_matrix: np.ndarray) -> np.ndarray:
-        """Permute returns for each strategy independently under null hypothesis."""
         n_obs, n_strategies = returns_matrix.shape
-        permuted = np.zeros_like(returns_matrix)
-
-        # Center returns around 0 for null hypothesis (mean = 0)
-        means = np.mean(returns_matrix, axis=0)
-        centered_returns = returns_matrix - means[np.newaxis, :]
-
-        for i in range(n_strategies):
-            permuted[:, i] = np.random.permutation(centered_returns[:, i])
-
-        return permuted
-
-    def _residual_bootstrap(self, returns_matrix: np.ndarray) -> np.ndarray:
-        """Bootstrap residuals around mean."""
-        n_obs, n_strategies = returns_matrix.shape
-
-        # If data is already centered (mean ≈ 0), use it directly
-        # Otherwise, center it around the mean
-        means = np.mean(returns_matrix, axis=0)
-        if np.allclose(means, 0, atol=1e-10):
-            # Data is already centered
-            residuals = returns_matrix
-        else:
-            # Center around mean
-            residuals = returns_matrix - means[np.newaxis, :]
-
-        bootstrap_returns = np.zeros_like(returns_matrix)
-        for i in range(n_strategies):
-            bootstrap_indices = np.random.choice(n_obs, size=n_obs, replace=True)
-            bootstrap_returns[:, i] = residuals[bootstrap_indices, i]
-
-        return bootstrap_returns
-
-    def _block_bootstrap(self, returns_matrix: np.ndarray, block_size: Optional[int] = None) -> np.ndarray:
-        """Block bootstrap for time series data."""
-        n_obs, n_strategies = returns_matrix.shape
+        source = self._null_source_matrix(returns_matrix, method)
 
         if block_size is None:
-            # Use optimal block size: O(n^{1/3})
-            block_size = max(1, int(2.0 * (n_obs ** (1 / 3))))
+            block_size = default_block_size(n_obs)
+        if not 1 <= block_size <= n_obs:
+            raise ValueError(f"block_size must be in [1, {n_obs}], got {block_size}")
 
-        bootstrap_returns = np.zeros_like(returns_matrix)
+        null_values = self._family_null_values(hypothesis_family, n_strategies)
+        n_hypotheses = len(null_values)
+        observed_batch = batch_estimates(
+            self._family_hypothesis_series(returns_matrix, hypothesis_family)[np.newaxis, ...]
+        )
+        observed_estimates, observed_scales = observed_batch[0][0], observed_batch[1][0]
 
-        for i in range(n_strategies):
-            strategy_returns = returns_matrix[:, i]
-            n_blocks = int(np.ceil(n_obs / block_size))
+        # returns_vs_zero needs no per-hypothesis series construction: the resampled
+        # panel IS the series batch, so the whole chunk is one array-wise reduction.
+        # The other three families build their difference series per replicate
+        # inside the chunk; only that construction is looped, never the statistics.
+        resampled_is_the_series = "returns vs zero" in hypothesis_family.name.lower()
 
-            bootstrap_series = []
-            for _ in range(n_blocks):
-                start_idx = np.random.randint(0, n_obs - block_size + 1)
-                block = strategy_returns[start_idx : start_idx + block_size]
-                bootstrap_series.extend(block)
+        shared_row_indices = np.empty((n_bootstrap, n_obs), dtype=np.int64)
+        null_estimates = np.empty((n_bootstrap, n_hypotheses))
+        null_scales = np.empty((n_bootstrap, n_hypotheses))
 
-            bootstrap_returns[:, i] = bootstrap_series[:n_obs]
+        chunk = null_panel_chunk_size(n_obs, max(n_strategies, n_hypotheses), n_bootstrap)
+        for start in range(0, n_bootstrap, chunk):
+            stop = min(start + chunk, n_bootstrap)
+            for b in range(start, stop):
+                shared_row_indices[b, :] = draw_shared_row_index(
+                    replicate_rng(self.root_seed, b), n_obs, method, block_size
+                )
 
-        return bootstrap_returns
+            resampled = source[shared_row_indices[start:stop], :]
+            if resampled_is_the_series:
+                series_batch = resampled
+            else:
+                series_batch = np.stack(
+                    [self._family_hypothesis_series(replicate, hypothesis_family) for replicate in resampled]
+                )
+            null_estimates[start:stop], null_scales[start:stop] = batch_estimates(series_batch)
 
-    def _compute_returns_vs_zero_stats(self, returns_matrix: np.ndarray) -> np.ndarray:
-        """Compute t-statistics for returns vs zero using scipy."""
-        n_obs, n_strategies = returns_matrix.shape
-        stats_array = np.zeros(n_strategies)
+        return SharedIndexNullPanel(
+            method=method,
+            generator="shared_index_null",
+            generator_version="v1",
+            root_seed=self.root_seed,
+            n_attempted=n_bootstrap,
+            shared_row_indices=shared_row_indices,
+            null_estimates=null_estimates,
+            null_scales=null_scales,
+            null_statistics=studentize(null_estimates, null_scales, null_values[np.newaxis, :]),
+            observed_estimates=observed_estimates,
+            observed_scales=observed_scales,
+            observed_statistics=studentize(observed_estimates, observed_scales, null_values),
+            studentized_null_statistics=studentize(null_estimates, null_scales, observed_estimates[np.newaxis, :]),
+        )
 
-        for i in range(n_strategies):
-            strategy_returns = returns_matrix[:, i]
-            t_stat = stats.ttest_1samp(strategy_returns, 0.0)
-            stats_array[i] = t_stat.__getattribute__("statistic")
+    def _null_source_matrix(self, returns_matrix: np.ndarray, method: str) -> np.ndarray:
+        """The matrix a variant resamples FROM, centered to impose the null."""
+        means = np.mean(returns_matrix, axis=0)
+        if method == "permutation":
+            return returns_matrix - means[np.newaxis, :]
+        if method == "residual_bootstrap":
+            # Already-centered input is used as-is; otherwise center on the mean.
+            if np.allclose(means, 0, atol=1e-10):
+                return returns_matrix
+            return returns_matrix - means[np.newaxis, :]
+        if method == "block_bootstrap":
+            return returns_matrix
+        raise ValueError("method must be 'permutation', 'residual_bootstrap', or 'block_bootstrap'")
 
-        return stats_array
+    def _family_null_values(self, hypothesis_family: HypothesisFamily, n_strategies: int) -> np.ndarray:
+        """Null value each hypothesis is tested against, in family order."""
+        family_name = hypothesis_family.name.lower()
+        if "returns vs zero" in family_name:
+            return np.zeros(n_strategies)
+        if "pairwise" in family_name or "best vs rest" in family_name:
+            return np.zeros(len(hypothesis_family.test_statistics))
+        if "significance levels" in family_name:
+            layout = self._significance_levels_layout(hypothesis_family, n_strategies)
+            return np.array([threshold for _, threshold in layout])
+        raise ValueError(f"Unknown hypothesis family: {hypothesis_family.name}")
 
-    def _compute_pairwise_stats(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
-        """Compute t-statistics for pairwise comparisons using scipy."""
+    def _family_hypothesis_series(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
+        """The (n_obs, n_hypotheses) series each hypothesis's estimate is taken from."""
+        family_name = hypothesis_family.name.lower()
+        if "returns vs zero" in family_name:
+            return returns_matrix
+        if "pairwise" in family_name:
+            return self._pairwise_series(returns_matrix, hypothesis_family)
+        if "best vs rest" in family_name:
+            return self._best_vs_rest_series(returns_matrix, hypothesis_family)
+        if "significance levels" in family_name:
+            layout = self._significance_levels_layout(hypothesis_family, returns_matrix.shape[1])
+            return np.column_stack([returns_matrix[:, strategy_idx] for strategy_idx, _ in layout])
+        raise ValueError(f"Unknown hypothesis family: {hypothesis_family.name}")
+
+    def _pairwise_series(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
+        """Difference series for pairwise comparisons."""
         n_strategies = returns_matrix.shape[1]
-        stats_list = []
+        columns = []
 
         # Determine comparison type from family name
         family_name = hypothesis_family.name.lower()
@@ -470,17 +654,13 @@ class BootstrapNullGenerator:
             # All pairwise comparisons - use combinations to ensure correct order
             for i in range(n_strategies):
                 for j in range(i + 1, n_strategies):
-                    diff = returns_matrix[:, i] - returns_matrix[:, j]
-                    t_stat = stats.ttest_1samp(diff, 0.0)
-                    stats_list.append(t_stat)
+                    columns.append(returns_matrix[:, i] - returns_matrix[:, j])
 
         elif "vs_first" in family_name:
             # Compare all strategies vs the first one
             baseline_returns = returns_matrix[:, 0]
             for i in range(1, n_strategies):
-                diff = returns_matrix[:, i] - baseline_returns
-                t_stat = stats.ttest_1samp(diff, 0.0)
-                stats_list.append(t_stat)
+                columns.append(returns_matrix[:, i] - baseline_returns)
 
         else:
             # Try to infer from the number of hypotheses
@@ -492,36 +672,28 @@ class BootstrapNullGenerator:
                 # All pairwise comparisons
                 for i in range(n_strategies):
                     for j in range(i + 1, n_strategies):
-                        diff = returns_matrix[:, i] - returns_matrix[:, j]
-                        t_stat = stats.ttest_1samp(diff, 0.0)
-                        stats_list.append(t_stat)
+                        columns.append(returns_matrix[:, i] - returns_matrix[:, j])
 
             elif n_hypotheses == n_strategies - 1:
                 # Likely vs_first comparison
                 baseline_returns = returns_matrix[:, 0]
                 for i in range(1, n_strategies):
-                    diff = returns_matrix[:, i] - baseline_returns
-                    t_stat = stats.ttest_1samp(diff, 0.0)
-                    stats_list.append(t_stat)
+                    columns.append(returns_matrix[:, i] - baseline_returns)
 
             else:
                 # Fallback: assume all pairs if we can't determine
                 for i in range(n_strategies):
                     for j in range(i + 1, n_strategies):
-                        diff = returns_matrix[:, i] - returns_matrix[:, j]
-                        t_stat = stats.ttest_1samp(diff, 0.0)
-                        stats_list.append(t_stat)
-                        if len(stats_list) >= n_hypotheses:
+                        columns.append(returns_matrix[:, i] - returns_matrix[:, j])
+                        if len(columns) >= n_hypotheses:
                             break
-                    if len(stats_list) >= n_hypotheses:
+                    if len(columns) >= n_hypotheses:
                         break
 
-        return np.array(stats_list)
+        return np.column_stack(columns)
 
-    def _compute_best_vs_rest_stats(
-        self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily
-    ) -> np.ndarray:
-        """Compute t-statistics for best vs rest comparisons using scipy."""
+    def _best_vs_rest_series(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
+        """Difference series of the best strategy against every other one."""
         # Extract metric from hypothesis family name
         family_name = hypothesis_family.name.lower()
         if "mean" in family_name:
@@ -550,25 +722,13 @@ class BootstrapNullGenerator:
         best_idx = np.argmax(strategy_scores)
         best_returns = returns_matrix[:, best_idx]
 
-        stats_list = []
-        for i in range(returns_matrix.shape[1]):
-            if i == best_idx:
-                continue
+        columns = [best_returns - returns_matrix[:, i] for i in range(returns_matrix.shape[1]) if i != best_idx]
+        return np.column_stack(columns)
 
-            diff = best_returns - returns_matrix[:, i]
-            t_stat = stats.ttest_1samp(diff, 0.0)
-            stats_list.append(t_stat)
-
-        return np.array(stats_list)
-
-    def _compute_significance_levels_stats(
-        self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily
-    ) -> np.ndarray:
-        """Compute t-statistics for significance level tests using scipy."""
-        # Extract thresholds from hypothesis descriptions
-        n_strategies = returns_matrix.shape[1]
-        stats_list = []
-
+    def _significance_levels_layout(
+        self, hypothesis_family: HypothesisFamily, n_strategies: int
+    ) -> List[Tuple[int, float]]:
+        """(strategy index, threshold) pairs in the family's hypothesis order."""
         # Parse thresholds from hypothesis descriptions
         # Format: "H_i_threshold: μ_Strategy_i > threshold"
         thresholds_per_strategy = {}
@@ -598,21 +758,18 @@ class BootstrapNullGenerator:
                         thresholds_per_strategy[strategy_idx] = []
                     thresholds_per_strategy[strategy_idx].append(threshold)
 
+        layout: List[Tuple[int, float]] = []
+
         # If parsing failed completely, fall back to standard thresholds
         if not thresholds_per_strategy:
-            thresholds = [0.01, 0.02, 0.03]
             for i in range(n_strategies):
-                strategy_returns = returns_matrix[:, i]
-                for threshold in thresholds:
-                    t_stat = stats.ttest_1samp(strategy_returns, threshold)
-                    stats_list.append(t_stat)
+                for threshold in (0.01, 0.02, 0.03):
+                    layout.append((i, threshold))
         else:
             # Use extracted thresholds
             for strategy_idx in sorted(thresholds_per_strategy.keys()):
                 if strategy_idx < n_strategies:
-                    strategy_returns = returns_matrix[:, strategy_idx]
                     for threshold in sorted(thresholds_per_strategy[strategy_idx]):
-                        t_stat = stats.ttest_1samp(strategy_returns, threshold)
-                        stats_list.append(t_stat)
+                        layout.append((strategy_idx, threshold))
 
-        return np.array(stats_list)
+        return layout
