@@ -208,6 +208,21 @@ class HypothesisFamilies:
         """
         Test the best performing strategy against all others.
 
+        The "best" column is chosen by looking at the same data the hypotheses are
+        then tested on, and this family does NOT account for that selection. Each
+        hypothesis is a fixed pairwise contrast conditional on the winner, so the
+        null it is tested against is the null of THAT contrast, not the null of
+        "the best of S strategies beats the rest". The p-values are therefore
+        optimistic by the winner's curse, and the size of that optimism grows with
+        the number of strategies.
+
+        A test that does account for the selection is a different construction
+        (White's Reality Check / Hansen's SPA: impose the null in the resampling,
+        re-select the argmax on every replicate, and compare ONE max-advantage
+        statistic against that null, with no Eq. 5 subtraction). It is registered
+        as a P7b follow-up and is deliberately not blended into this one — the two
+        cannot share a null.
+
         Args:
             returns_matrix: Returns data (N x S) where N=observations, S=strategies
             strategy_names: Optional names for strategies
@@ -350,11 +365,15 @@ class SharedIndexNullPanel:
     Two consequences worth stating, because both are load-bearing:
 
     - The null distribution of a studentized statistic does not depend on the
-      value being hypothesised, so ``null_statistics`` and
-      ``studentized_null_statistics`` are the same numbers for every family this
-      module supports (all of which test against 0). They stay separate fields
-      because only the second one remains correct once a non-zero null value is
-      supported; the hypothesised value enters ``observed_statistics`` alone.
+      value being hypothesised, so for every family this module supports (all of
+      which test against 0) there is only ONE array to compute.
+      ``studentized_null_statistics`` is therefore a read-only view of
+      ``null_statistics`` rather than a second field: the two names are kept
+      because only the Eq. 5 one stays correct once a non-zero null value is
+      supported, and that is where they will diverge. Emitting the same buffer
+      under two field names instead would let an in-place write to one rewrite
+      the other. Every array this panel emits is read-only for the same reason —
+      ``frozen=True`` freezes the attribute bindings, not the buffers.
     - Because the null subtracts the observed estimate, it is invariant to a
       constant shift of the input columns. The observed side is not, which is why
       the input convention is enforced rather than merely documented.
@@ -390,7 +409,16 @@ class SharedIndexNullPanel:
     observed_estimates: np.ndarray
     observed_scales: np.ndarray
     observed_statistics: np.ndarray
-    studentized_null_statistics: np.ndarray
+
+    @property
+    def studentized_null_statistics(self) -> np.ndarray:
+        """Eq. 5, ``(theta* - theta) / sigma*`` — a read-only view of ``null_statistics``.
+
+        The two carry the same numbers for every family currently supported, for
+        the reason given above. A separate object, so neither name can be used to
+        write through to the other.
+        """
+        return self.null_statistics.view()
 
 
 def replicate_rng(root_seed: int, replicate: int) -> np.random.Generator:
@@ -447,25 +475,31 @@ def batch_estimates(series_batch: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def studentize(estimates: np.ndarray, scales: np.ndarray, centers: np.ndarray) -> np.ndarray:
-    """``(estimate - center) / scale``, NaN where the scale degenerates to zero.
+    """``(estimate - center) / scale``, reporting a degenerate scale as scipy does.
 
-    A zero-variance series has no defined t-statistic, and NaN is what
-    ``scipy.stats.ttest_1samp`` reports for it.
+    A zero-variance series has no finite t-statistic, and there are two cases,
+    which ``scipy.stats.ttest_1samp`` distinguishes and this function must too,
+    because ``BootstrapNullGenerator._reject_inconsistent_input`` compares the two
+    element by element: a non-zero numerator over a zero scale is +/-inf, and only
+    0/0 is NaN. Collapsing both to NaN made the guard refuse a legitimate matrix —
+    two strategies differing by an exact constant — with an error blaming
+    pre-centering.
 
-    The NaN is NOT dropped downstream, and the consequence is worth stating: the
-    step-down consumer (``romano_wolf.StepdownProcedure.control_error_rate``) takes
-    ``np.max`` over the remaining columns and then ``np.quantile`` of that maximum,
-    and both propagate NaN — so a single zero-variance column produces a NaN
-    critical value and suppresses every rejection in the family. That behaviour
-    predates this panel and is left alone here; a degenerate column is a data
-    problem the caller has to notice.
+    Neither value is dropped downstream, and the consequence is worth stating: the
+    step-down consumer (``RomanoWolfProcedure.stepdown_procedure``, reached through
+    ``MultipleTestingController.control_error_rate``) takes ``np.max`` over the
+    remaining columns and then ``np.quantile`` of that maximum, and both propagate
+    NaN — so a single 0/0 column produces a NaN critical value and suppresses every
+    rejection in the family. That behaviour predates this panel and is left alone
+    here; a degenerate column is a data problem the caller has to notice.
     """
-    return np.divide(
-        estimates - centers,
-        scales,
-        out=np.full(np.broadcast(estimates, scales).shape, np.nan),
-        where=scales > 0,
-    )
+    shape = np.broadcast(estimates, scales).shape
+    numerators = np.broadcast_to(np.asarray(estimates - centers, dtype=float), shape)
+    denominators = np.broadcast_to(np.asarray(scales, dtype=float), shape)
+    statistics = np.divide(numerators, denominators, out=np.full(shape, np.nan), where=denominators > 0)
+    degenerate = (denominators == 0) & (numerators != 0)
+    statistics[degenerate] = np.copysign(np.inf, numerators[degenerate])
+    return statistics
 
 
 class BootstrapNullGenerator:
@@ -596,8 +630,18 @@ class BootstrapNullGenerator:
 
         null_values = self._family_null_values(hypothesis_family, n_strategies)
         n_hypotheses = len(null_values)
+
+        # The best-vs-rest selection is part of the hypothesis being tested, so it
+        # is made ONCE, here, on the observed matrix, and every replicate scores
+        # that same set of contrasts — fixed contrasts, exactly like `pairwise`.
+        best_index = (
+            self._best_vs_rest_index(returns_matrix, hypothesis_family)
+            if "best vs rest" in hypothesis_family.name.lower()
+            else None
+        )
+
         observed_batch = batch_estimates(
-            self._family_hypothesis_series(returns_matrix, hypothesis_family)[np.newaxis, ...]
+            self._family_hypothesis_series(returns_matrix, hypothesis_family, best_index)[np.newaxis, ...]
         )
         observed_estimates, observed_scales = observed_batch[0][0], observed_batch[1][0]
         observed_statistics = studentize(observed_estimates, observed_scales, null_values)
@@ -629,15 +673,29 @@ class BootstrapNullGenerator:
                 series_batch = resampled
             else:
                 series_batch = np.stack(
-                    [self._family_hypothesis_series(replicate, hypothesis_family) for replicate in resampled]
+                    [
+                        self._family_hypothesis_series(replicate, hypothesis_family, best_index)
+                        for replicate in resampled
+                    ]
                 )
             null_estimates[start:stop], null_scales[start:stop] = batch_estimates(series_batch)
 
         # Eq. 5, computed once. The null distribution of a studentized statistic is
-        # free of the value being hypothesised, so the raw and the Eq. 5 field are
-        # the same array here; they diverge only for a non-zero null value, which
+        # free of the value being hypothesised, so this one array is both the raw
+        # and the Eq. 5 quantity; they diverge only for a non-zero null value, which
         # this generator refuses above.
         null_statistics = studentize(null_estimates, null_scales, observed_estimates[np.newaxis, :])
+
+        for emitted in (
+            shared_row_indices,
+            null_estimates,
+            null_scales,
+            null_statistics,
+            observed_estimates,
+            observed_scales,
+            observed_statistics,
+        ):
+            emitted.setflags(write=False)
 
         return SharedIndexNullPanel(
             method=method,
@@ -652,7 +710,6 @@ class BootstrapNullGenerator:
             observed_estimates=observed_estimates,
             observed_scales=observed_scales,
             observed_statistics=observed_statistics,
-            studentized_null_statistics=null_statistics,
         )
 
     def _reject_inconsistent_input(self, hypothesis_family: HypothesisFamily, observed_statistics: np.ndarray) -> None:
@@ -665,6 +722,13 @@ class BootstrapNullGenerator:
         observed side collapses to 0) and a null value the panel does not derive.
         """
         declared = np.asarray(hypothesis_family.test_statistics, dtype=float)
+        if observed_statistics.shape != declared.shape:
+            raise ValueError(
+                f"the null panel reconstructed {observed_statistics.size} hypotheses for hypothesis family "
+                f"'{hypothesis_family.name}' but the family declares {declared.size}. The panel derives each "
+                "hypothesis's series and null value from the family's own layout, so a returns_matrix with a "
+                "different number of strategies than the family was built from cannot be reconciled with it."
+            )
         if np.allclose(observed_statistics, declared, rtol=1e-6, atol=1e-8, equal_nan=True):
             return
 
@@ -693,15 +757,27 @@ class BootstrapNullGenerator:
             return np.array([threshold for _, threshold in layout])
         raise ValueError(f"Unknown hypothesis family: {hypothesis_family.name}")
 
-    def _family_hypothesis_series(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
-        """The (n_obs, n_hypotheses) series each hypothesis's estimate is taken from."""
+    def _family_hypothesis_series(
+        self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily, best_index: Optional[int] = None
+    ) -> np.ndarray:
+        """The (n_obs, n_hypotheses) series each hypothesis's estimate is taken from.
+
+        ``best_index`` carries the best-vs-rest selection made on the observed
+        matrix into every replicate. It is required for that family and ignored by
+        the others.
+        """
         family_name = hypothesis_family.name.lower()
         if "returns vs zero" in family_name:
             return returns_matrix
         if "pairwise" in family_name:
             return self._pairwise_series(returns_matrix, hypothesis_family)
         if "best vs rest" in family_name:
-            return self._best_vs_rest_series(returns_matrix, hypothesis_family)
+            if best_index is None:
+                raise ValueError(
+                    f"hypothesis family '{hypothesis_family.name}' needs the selected column, which must be "
+                    "resolved once from the observed matrix and reused by every replicate"
+                )
+            return self._best_vs_rest_series(returns_matrix, hypothesis_family, best_index)
         if "significance levels" in family_name:
             layout = self._significance_levels_layout(hypothesis_family, returns_matrix.shape[1])
             return np.column_stack([returns_matrix[:, strategy_idx] for strategy_idx, _ in layout])
@@ -757,9 +833,8 @@ class BootstrapNullGenerator:
 
         return np.column_stack(columns)
 
-    def _best_vs_rest_series(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> np.ndarray:
-        """Difference series of the best strategy against every other one."""
-        # Extract metric from hypothesis family name
+    def _best_vs_rest_index(self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily) -> int:
+        """The selected column, scored the way ``HypothesisFamilies.best_vs_rest`` scores it."""
         family_name = hypothesis_family.name.lower()
         if "mean" in family_name:
             metric = "mean"
@@ -771,10 +846,7 @@ class BootstrapNullGenerator:
             # Default to mean if not specified
             metric = "mean"
 
-        # Determine best strategy using the same logic as HypothesisFamilies.best_vs_rest
-        if metric == "mean":
-            strategy_scores = np.mean(returns_matrix, axis=0)
-        elif metric == "sharpe":
+        if metric == "sharpe":
             means = np.mean(returns_matrix, axis=0)
             stds = np.std(returns_matrix, axis=0, ddof=1)
             strategy_scores = np.where(stds > 0, means / stds, 0)
@@ -783,11 +855,25 @@ class BootstrapNullGenerator:
             downside_returns = np.minimum(returns_matrix, 0)
             downside_stds = np.std(downside_returns, axis=0, ddof=1)
             strategy_scores = np.where(downside_stds > 0, means / downside_stds, 0)
+        else:
+            strategy_scores = np.mean(returns_matrix, axis=0)
 
-        best_idx = np.argmax(strategy_scores)
-        best_returns = returns_matrix[:, best_idx]
+        return int(np.argmax(strategy_scores))
 
-        columns = [best_returns - returns_matrix[:, i] for i in range(returns_matrix.shape[1]) if i != best_idx]
+    def _best_vs_rest_series(
+        self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily, best_index: int
+    ) -> np.ndarray:
+        """Difference series of the SELECTED strategy against every other one.
+
+        ``best_index`` is resolved once, on the observed matrix, and every
+        replicate scores that same set of contrasts. Re-running the argmax on the
+        resampled matrix would make each replicate answer whichever comparison it
+        happened to win, and Eq. 5 would then subtract the observed estimate from
+        a maximum: a null folded around zero, floored at ``-t_observed`` and
+        located near +0.8 t-units instead of at 0.
+        """
+        best_returns = returns_matrix[:, best_index]
+        columns = [best_returns - returns_matrix[:, i] for i in range(returns_matrix.shape[1]) if i != best_index]
         return np.column_stack(columns)
 
     def _significance_levels_layout(
@@ -831,10 +917,13 @@ class BootstrapNullGenerator:
                 for threshold in (0.01, 0.02, 0.03):
                     layout.append((i, threshold))
         else:
-            # Use extracted thresholds
-            for strategy_idx in sorted(thresholds_per_strategy.keys()):
+            # The family emits its hypotheses in the caller's threshold order, and a
+            # list of thresholds is not required to be sorted. Sorting here paired
+            # each hypothesis with a different threshold's null value, which the
+            # input guard then reported as an inconsistent matrix.
+            for strategy_idx, thresholds in thresholds_per_strategy.items():
                 if strategy_idx < n_strategies:
-                    for threshold in sorted(thresholds_per_strategy[strategy_idx]):
+                    for threshold in thresholds:
                         layout.append((strategy_idx, threshold))
 
         return layout

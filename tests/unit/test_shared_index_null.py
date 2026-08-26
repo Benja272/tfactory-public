@@ -60,8 +60,75 @@ def _strong_mean_panel(n_obs: int, n_strategies: int, t_target: float, seed: int
     return values + t_target * 0.01 / np.sqrt(n_obs)
 
 
+def _staggered_mean_panel(n_obs: int, n_strategies: int, t_step: float, seed: int) -> np.ndarray:
+    """A panel whose column means climb by `t_step` standard errors per column.
+
+    The difference families take a DIFFERENCE of two columns, so a panel whose
+    columns share one mean puts every one of their hypotheses at t_obs ~ 0 and a
+    mislocated null would hide inside the noise. Staggering the means is what
+    gives those families an observed side far from zero.
+    """
+    rng = np.random.default_rng(seed)
+    values = 0.01 * rng.normal(0.0, 1.0, size=(n_obs, n_strategies))
+    offsets = t_step * np.arange(n_strategies) * 0.01 / np.sqrt(n_obs)
+    return values + offsets[np.newaxis, :]
+
+
+def _exact_constant_offset_panel(n_obs: int, offset: float, seed: int) -> np.ndarray:
+    """Two columns whose difference is EXACTLY a non-zero constant.
+
+    `x + c - x` is only exactly `c` when no rounding happens, so the values are
+    dyadic multiples of 2**-16 and the offset is one too: their sum is
+    representable and the subtraction is exact. Drawing plain normals instead
+    would leave a ~1e-19 residual standard deviation, and the difference column
+    would studentize to a huge finite number rather than the infinity a genuinely
+    zero-variance column produces.
+    """
+    rng = np.random.default_rng(seed)
+    base = rng.integers(-1000, 1000, size=n_obs) * 2.0**-16
+    return np.column_stack([base, base + offset])
+
+
+def _best_vs_rest_columns(matrix: np.ndarray, best_index: int) -> np.ndarray:
+    """The best-vs-rest difference series for a GIVEN selection, in family order."""
+    return np.column_stack([matrix[:, best_index] - matrix[:, i] for i in range(matrix.shape[1]) if i != best_index])
+
+
 def _expected_block_size(n_obs: int) -> int:
     return max(1, int(2.0 * (n_obs ** (1 / 3))))
+
+
+def _block_displacement_sd(n_obs: int) -> float:
+    """Standard deviation of the moving-block scheme's displacement of the null's mean.
+
+    Block starts are drawn uniformly on [0, n - b], so the first and last b rows
+    are covered by fewer blocks than interior rows: a replicate's mean is a
+    slightly RE-WEIGHTED sample mean rather than theta-hat, and the null's mean
+    sits a little away from 0. The displacement is MEAN-ZERO over datasets — the
+    edge weighting does not favour large or small values, it just happens to
+    catch whatever sits at the edges of THIS sample — with a standard deviation
+    of sqrt(2b/3n) in t-units: 0.198 at n=200, 0.372 at the n=30 floor. It is
+    therefore a data-dependent displacement, not a fixed "+0.20 bias", and no
+    number of replicates removes it. Removing it needs the circular block
+    bootstrap (Politis & Romano 1992), which changes the emitted index stream and
+    is a follow-up (P7b), not this fix.
+    """
+    return float(np.sqrt(2.0 * _expected_block_size(n_obs) / (3.0 * n_obs)))
+
+
+def _location_tolerance(method: str, n_obs: int, n_bootstrap: int) -> float:
+    """How far a null's mean may sit from 0 before it counts as mislocated.
+
+    Two error sources, both derived rather than guessed: Monte Carlo noise on the
+    mean of ~n_bootstrap draws of a unit-scale statistic, and — for the moving
+    block scheme only — the edge-weighting displacement above, allowed 4 of its
+    standard deviations so the bound holds at every n instead of only at the n
+    that happened to be measured.
+    """
+    monte_carlo = 5.0 / np.sqrt(n_bootstrap)
+    if method == "block_bootstrap":
+        return monte_carlo + 4.0 * _block_displacement_sd(n_obs)
+    return max(0.15, monte_carlo)
 
 
 def _permutation_admissible_family(returns_matrix: np.ndarray) -> HypothesisFamily:
@@ -356,15 +423,22 @@ class TestGeneratorDeterminism:
         returns = _correlated_panel(n_obs=100, n_strategies=5, rho=0.4, seed=302)
         family = _permutation_admissible_family(returns)
 
-        np.random.seed(1)
-        first = BootstrapNullGenerator(random_state=2026, use_gpu=False).generate_null_panel(
-            returns_matrix=returns, hypothesis_family=family, n_bootstrap=12, method="permutation"
-        )
-        np.random.seed(99)
-        np.random.normal(size=5000)
-        second = BootstrapNullGenerator(random_state=2026, use_gpu=False).generate_null_panel(
-            returns_matrix=returns, hypothesis_family=family, n_bootstrap=12, method="permutation"
-        )
+        # The global state this test deliberately clobbers is process-wide: leaving
+        # it reseeded would couple every later test — and, under xdist, every later
+        # test on this worker — to the seeds chosen here. Restore it unconditionally.
+        entry_state = np.random.get_state()
+        try:
+            np.random.seed(1)
+            first = BootstrapNullGenerator(random_state=2026, use_gpu=False).generate_null_panel(
+                returns_matrix=returns, hypothesis_family=family, n_bootstrap=12, method="permutation"
+            )
+            np.random.seed(99)
+            np.random.normal(size=5000)
+            second = BootstrapNullGenerator(random_state=2026, use_gpu=False).generate_null_panel(
+                returns_matrix=returns, hypothesis_family=family, n_bootstrap=12, method="permutation"
+            )
+        finally:
+            np.random.set_state(entry_state)
 
         np.testing.assert_array_equal(first.shared_row_indices, second.shared_row_indices)
 
@@ -416,13 +490,49 @@ class TestEq5NullStatistics:
         # supported (all of which test against 0) the raw and the Eq-5 field are
         # the SAME numbers. They are kept apart because only the second stays
         # correct once a non-zero null value is supported (P7b).
+        #
+        # Both are therefore checked against Eq. 5 recomputed from the panel's own
+        # ingredients. Asserting the two fields against EACH OTHER would be an
+        # object-identity check that no defect can fail, since one is a view of
+        # the other.
         returns = _correlated_panel(n_obs=200, n_strategies=5, rho=0.5, seed=406) + 0.004
         family = HypothesisFamilies.returns_vs_zero(returns)
         panel = BootstrapNullGenerator(random_state=15, use_gpu=False).generate_null_panel(
             returns_matrix=returns, hypothesis_family=family, n_bootstrap=30, method="residual_bootstrap"
         )
 
-        np.testing.assert_array_equal(panel.null_statistics, panel.studentized_null_statistics)
+        eq5 = (panel.null_estimates - panel.observed_estimates[np.newaxis, :]) / panel.null_scales
+        np.testing.assert_allclose(panel.null_statistics, eq5, rtol=1e-12)
+        np.testing.assert_allclose(panel.studentized_null_statistics, eq5, rtol=1e-12)
+        assert panel.studentized_null_statistics is not panel.null_statistics, (
+            "the two statistic fields are the SAME object — an in-place write to one silently rewrites the other"
+        )
+
+    def test_every_emitted_panel_array_is_read_only(self) -> None:
+        # The panel is the P7a -> P7b contract and `frozen=True` only freezes the
+        # attribute bindings, not the arrays behind them. A consumer that writes
+        # into one would corrupt the panel every other consumer holds.
+        returns = _correlated_panel(n_obs=120, n_strategies=4, rho=0.5, seed=407)
+        family = HypothesisFamilies.returns_vs_zero(returns)
+        panel = BootstrapNullGenerator(random_state=16, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=10, method="residual_bootstrap"
+        )
+
+        array_fields = (
+            "shared_row_indices",
+            "null_estimates",
+            "null_scales",
+            "null_statistics",
+            "observed_estimates",
+            "observed_scales",
+            "observed_statistics",
+            "studentized_null_statistics",
+        )
+        for field_name in array_fields:
+            emitted = getattr(panel, field_name)
+            assert not emitted.flags.writeable, f"'{field_name}' is writeable — a consumer can mutate the panel"
+            with pytest.raises(ValueError):
+                emitted[...] = 0.0
 
     def test_a_constant_shift_moves_the_observed_side_and_leaves_the_null_alone(self) -> None:
         # Triangulation on the whole contract. Adding a constant to SOME columns
@@ -509,16 +619,13 @@ class TestNullLocationPerVariant:
     the probe carries a deliberate t_obs ~ 6.
     """
 
-    # Measured bias of the null's mean, over 1500 replicates (MC standard error
-    # ~0.026). `residual_bootstrap` is unbiased by construction. The moving-block
-    # scheme draws block starts uniformly on [0, n - block_size], so rows near the
-    # two edges are covered by fewer blocks than interior rows and the resample
-    # mean is a slightly re-weighted mean rather than theta-hat: a residual
-    # location bias of ~0.2 t-units that no amount of replicates removes. It is
-    # two orders below the t_obs ~ 6 mislocation this test exists to catch;
-    # removing it needs the circular block bootstrap (Politis & Romano 1992),
-    # which changes the emitted index stream and is a follow-up, not this fix.
-    LOCATION_TOLERANCE = {"residual_bootstrap": 0.15, "block_bootstrap": 0.50}
+    # `residual_bootstrap` is unbiased by construction (E[theta*] = theta-hat
+    # exactly), so only Monte Carlo noise separates its null from 0. The
+    # moving-block scheme adds the edge-weighting displacement documented on
+    # `_block_displacement_sd`: mean-zero over datasets, sd sqrt(2b/3n), which is
+    # two orders below the t_obs ~ 6 mislocation this test exists to catch. Both
+    # bounds come from `_location_tolerance`, so they track n and n_bootstrap
+    # instead of freezing one measurement as a constant.
 
     @pytest.mark.parametrize("method", RESAMPLING_METHODS)
     def test_the_null_sits_at_zero_and_not_at_plus_or_minus_the_observed_effect(self, method: str) -> None:
@@ -532,7 +639,7 @@ class TestNullLocationPerVariant:
             "the probe data no longer carries a strong effect — a mislocated null would pass unnoticed"
         )
 
-        tolerance = self.LOCATION_TOLERANCE[method]
+        tolerance = _location_tolerance(method, n_obs=200, n_bootstrap=1500)
         for field_name in ("null_statistics", "studentized_null_statistics"):
             location = np.mean(getattr(panel, field_name), axis=0)
             assert float(np.max(np.abs(location))) < tolerance, (
@@ -569,6 +676,199 @@ class TestNullLocationPerVariant:
         spread = np.std(panel.studentized_null_statistics, axis=0)
         assert float(np.min(spread)) > 0.7, f"'{method}' null has collapsed (per-column sd {np.round(spread, 3)})"
         assert float(np.max(spread)) < 1.5, f"'{method}' null is over-dispersed (per-column sd {np.round(spread, 3)})"
+
+
+class TestDifferenceFamilyPanels:
+    """`pairwise` and `best_vs_rest` reach `generate_null_panel`, and their nulls sit at 0.
+
+    Neither family had a single passing panel test before: every assertion that
+    touched them stopped at the factory or at a guard that raised. That gap is
+    what let `best_vs_rest` resample a null whose columns answered a DIFFERENT
+    question in every replicate, folded around zero and located at ~+0.8 t-units,
+    while the panel's own docstring claimed it was located at 0.
+    """
+
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
+    def test_the_pairwise_null_sits_at_zero_on_data_with_strong_differences(self, method: str) -> None:
+        returns = _staggered_mean_panel(n_obs=200, n_strategies=4, t_step=6.0, seed=1001)
+        family = HypothesisFamilies.pairwise_comparisons(returns)
+        panel = BootstrapNullGenerator(random_state=1101, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=1500, method=method
+        )
+
+        assert float(np.max(np.abs(panel.observed_statistics))) > 4.0, (
+            "the probe's columns no longer differ — a null carrying the observed difference would pass unnoticed"
+        )
+        location = np.mean(panel.null_statistics, axis=0)
+        assert float(np.max(np.abs(location))) < _location_tolerance(method, n_obs=200, n_bootstrap=1500), (
+            f"'{method}' pairwise null is centered at {np.round(location, 3).tolist()} instead of 0 "
+            f"(observed t = {np.round(panel.observed_statistics, 2).tolist()})"
+        )
+
+    @pytest.mark.parametrize("method", RESAMPLING_METHODS)
+    def test_the_best_vs_rest_null_sits_at_zero_on_data_with_strong_differences(self, method: str) -> None:
+        returns = _staggered_mean_panel(n_obs=200, n_strategies=4, t_step=6.0, seed=1002)
+        family = HypothesisFamilies.best_vs_rest(returns)
+        panel = BootstrapNullGenerator(random_state=1102, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=1500, method=method
+        )
+
+        assert float(np.max(np.abs(panel.observed_statistics))) > 4.0, (
+            "the probe's best column no longer dominates — a mislocated null would pass unnoticed"
+        )
+        location = np.mean(panel.null_statistics, axis=0)
+        assert float(np.max(np.abs(location))) < _location_tolerance(method, n_obs=200, n_bootstrap=1500), (
+            f"'{method}' best-vs-rest null is centered at {np.round(location, 3).tolist()} instead of 0 "
+            f"(observed t = {np.round(panel.observed_statistics, 2).tolist()})"
+        )
+
+    def test_the_best_vs_rest_null_is_not_folded_when_the_columns_are_comparable(self) -> None:
+        # THE fold probe. With comparable columns the observed argmax is decided by
+        # noise, so a null that re-runs the argmax on every replicate always scores
+        # whichever column won THAT replicate against the others — a maximum, not
+        # the frozen contrast — and Eq. 5 then subtracts the observed estimate from
+        # it. The result is |Z + t_obs| - t_obs, a folded law with a hard floor at
+        # -t_obs and a mean around +0.8 t-units at t_obs ~ 0: never located at 0,
+        # and under-rejecting in every direction that matters.
+        returns = _correlated_panel(n_obs=200, n_strategies=5, rho=0.3, seed=1003)
+        family = HypothesisFamilies.best_vs_rest(returns)
+        panel = BootstrapNullGenerator(random_state=1103, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=1500, method="residual_bootstrap"
+        )
+
+        location = np.mean(panel.null_statistics, axis=0)
+        assert float(np.max(np.abs(location))) < _location_tolerance("residual_bootstrap", 200, 1500), (
+            f"the best-vs-rest null is centered at {np.round(location, 3).tolist()} instead of 0 — the selection "
+            "is being re-run per replicate, so the null is a folded maximum rather than the frozen contrast"
+        )
+        floor = float(np.min(panel.null_statistics))
+        assert floor < -1.0, (
+            f"the null never goes below {floor:.3f} — it is bounded from below, which is the signature of a "
+            "maximum that was folded around the observed estimate rather than a two-sided null"
+        )
+
+    def test_every_best_vs_rest_replicate_scores_the_selection_made_on_the_observed_data(self) -> None:
+        # The selection is part of the hypothesis: "H_i: mu_best > mu_i" names ONE
+        # column of the observed data. A replicate that re-selects answers a
+        # different hypothesis under the same column label, so the panel's columns
+        # stop being comparable across replicates.
+        returns = _correlated_panel(n_obs=150, n_strategies=5, rho=0.3, seed=1004)
+        family = HypothesisFamilies.best_vs_rest(returns)
+        panel = BootstrapNullGenerator(random_state=1104, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=60, method="residual_bootstrap"
+        )
+
+        best_index = int(np.argmax(returns.mean(axis=0)))
+        frozen_columns = _best_vs_rest_columns(returns, best_index)
+        observed_means = frozen_columns.mean(axis=0)
+
+        reselections = 0
+        for b in range(60):
+            resampled = returns[panel.shared_row_indices[b], :]
+            if int(np.argmax(resampled.mean(axis=0))) != best_index:
+                reselections += 1
+            np.testing.assert_allclose(
+                panel.null_statistics[b, :],
+                _scipy_t_stats(_best_vs_rest_columns(resampled, best_index), observed_means),
+                rtol=1e-10,
+                atol=1e-12,
+                err_msg=(
+                    f"replicate {b} did not score the observed selection (column {best_index}) — the argmax was "
+                    "recomputed on the resampled matrix, so this replicate answered a different hypothesis"
+                ),
+            )
+
+        assert reselections > 0, (
+            "no replicate would have re-selected a different best column, so this probe cannot tell a frozen "
+            "selection from a re-run one — the probe data needs columns that are closer together"
+        )
+
+    def test_the_difference_families_observed_side_matches_their_own_test_statistics(self) -> None:
+        returns = _staggered_mean_panel(n_obs=180, n_strategies=4, t_step=5.0, seed=1005)
+        generator = BootstrapNullGenerator(random_state=1105, use_gpu=False)
+
+        for family in (HypothesisFamilies.pairwise_comparisons(returns), HypothesisFamilies.best_vs_rest(returns)):
+            panel = generator.generate_null_panel(
+                returns_matrix=returns, hypothesis_family=family, n_bootstrap=20, method="residual_bootstrap"
+            )
+
+            np.testing.assert_allclose(
+                panel.observed_statistics,
+                family.test_statistics,
+                rtol=1e-10,
+                err_msg=f"'{family.name}' observed side is not the family's own statistic",
+            )
+            assert panel.null_statistics.shape == (20, len(family.test_statistics))
+
+
+class TestDegenerateColumnsAreTheCallersProblemNotAnAbort:
+    """A zero-variance column is a data problem, and the module says so.
+
+    `studentize` documents that a degenerate column propagates NaN downstream and
+    that the caller has to notice. The input guard must agree with that policy:
+    refusing to build the panel at all turns a documented data problem into an
+    error message that blames pre-centering, which is not what happened.
+    """
+
+    def test_two_strategies_differing_by_an_exact_constant_still_build_a_panel(self) -> None:
+        returns = _exact_constant_offset_panel(n_obs=120, offset=2.0**-9, seed=1201)
+        family = HypothesisFamilies.pairwise_comparisons(returns)
+
+        panel = BootstrapNullGenerator(random_state=1206, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=10, method="residual_bootstrap"
+        )
+
+        assert np.isneginf(family.test_statistics[0]), (
+            "the probe's difference column is no longer an exact non-zero constant"
+        )
+        np.testing.assert_array_equal(panel.observed_statistics, family.test_statistics)
+
+    def test_a_constant_column_studentizes_the_way_scipy_does(self) -> None:
+        # The guard compares `studentize` against the family's scipy statistics, so
+        # the two have to report a degenerate scale identically: +/-inf when the
+        # numerator is non-zero, NaN only for 0/0.
+        constants = (2.0**-9, -(2.0**-9), 0.0)
+        estimates = np.array(constants)
+        scales = np.zeros(3)
+
+        studentized = hypothesis_families.studentize(estimates, scales, np.zeros(3))
+
+        expected = np.array([scipy_stats.ttest_1samp(np.full(120, value), 0.0).statistic for value in constants])
+        np.testing.assert_array_equal(studentized, expected)
+        np.testing.assert_array_equal(studentized, np.array([np.inf, -np.inf, np.nan]))
+
+
+class TestSignificanceLevelsLayoutFollowsTheFamily:
+    """The panel reconstructs the family's hypothesis order, it does not impose one."""
+
+    def test_unsorted_thresholds_are_kept_in_the_order_the_caller_gave(self) -> None:
+        # A list of thresholds is not required to be sorted, and the family emits
+        # its hypotheses in the caller's order. A layout that sorts them pairs each
+        # hypothesis with the wrong null value.
+        returns = _correlated_panel(n_obs=150, n_strategies=3, rho=0.4, seed=1301)
+        family = HypothesisFamilies.significance_levels(returns, significance_thresholds=[0.03, 0.01, 0.02])
+
+        panel = BootstrapNullGenerator(random_state=1302, use_gpu=False).generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=200, method="residual_bootstrap"
+        )
+
+        np.testing.assert_allclose(panel.observed_statistics, family.test_statistics, rtol=1e-10)
+
+    def test_a_layout_that_does_not_match_the_family_says_so(self) -> None:
+        # A family built from three strategies handed a two-strategy matrix yields
+        # six hypotheses against nine declared ones. That is a real caller error and
+        # it must be named, not surface as a numpy broadcasting failure.
+        returns = _correlated_panel(n_obs=150, n_strategies=3, rho=0.4, seed=1303)
+        family = HypothesisFamilies.significance_levels(returns)
+
+        with pytest.raises(ValueError) as excinfo:
+            BootstrapNullGenerator(random_state=1304, use_gpu=False).generate_null_panel(
+                returns_matrix=returns[:, :2], hypothesis_family=family, n_bootstrap=10, method="residual_bootstrap"
+            )
+
+        message = str(excinfo.value)
+        assert "broadcast" not in message, f"the mismatch surfaced as a numpy shape error: {message}"
+        assert "9" in message and "6" in message, f"the error does not report both hypothesis counts: {message}"
 
 
 class TestTheGeneratorOwnsTheCentering:

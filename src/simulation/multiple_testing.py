@@ -151,7 +151,7 @@ class StrategyValidator:
         # itself, at the studentization step. Centering here as well subtracted the
         # mean twice and left the panel's whole observed side at 0, which is the
         # side P7b's step-down needs.
-        self.last_null_panel = self.null_generator.generate_null_panel(
+        null_panel = self.null_generator.generate_null_panel(
             returns_matrix=returns_matrix,
             hypothesis_family=family,
             n_bootstrap=self.n_bootstrap,
@@ -161,10 +161,15 @@ class StrategyValidator:
         # Apply multiple testing correction
         result = self.controller.control_error_rate(
             test_statistics=family.test_statistics,
-            bootstrap_null_distributions=self.last_null_panel.null_statistics,
+            bootstrap_null_distributions=null_panel.null_statistics,
             hypothesis_descriptions=family.descriptions,
             alternative="two-sided",
         )
+
+        # Published only once the correction it fed has succeeded: a caller that
+        # reads `last_null_panel` after a failed run must not find the panel of the
+        # run that raised and take it for the current one.
+        self.last_null_panel = null_panel
 
         # Analyze results
         if hypothesis_family == "returns_vs_zero":

@@ -1447,6 +1447,10 @@ mean that used to be subtracted by the caller is now subtracted by Eq. 5.
 
 #### New observation for the orchestrator — `block_bootstrap` has a residual location bias
 
+**SUPERSEDED by "JD fix round 2" below.** The "+0.20 bias" reading of this measurement is wrong: the
+displacement is mean-zero over datasets with sd `sqrt(2b/3n)`, and +0.20 is simply what one dataset at n=200
+drew. The paragraph is kept as the record of what was believed at the time.
+
 Measured over 1500 replicates (MC standard error 0.026), with the null now correctly located:
 `residual_bootstrap` sits at **−0.02** (unbiased), `block_bootstrap` at **+0.20**. Cause: the moving-block
 scheme draws starts uniformly on `[0, n − block_size]`, so edge rows are covered by fewer blocks than interior
@@ -1503,3 +1507,81 @@ Independent of every other P7a delta. Revert `_reject_inconsistent_input` + the 
 `_null_source_matrix` in `hypothesis_families.py`, the one call-site line in `multiple_testing.py`, the three
 new test classes, and `FWER_N_SIM` in the calibration file. No other work unit reads the panel yet — P7b is
 the first consumer.
+
+### JD fix round 2 — 2026-08-26 (dual-judge round 2: A REQUEST_CHANGES, B APPROVE; ratified by Benjamin, FINAL round)
+
+Round 1 fixed WHERE the null sits for `returns_vs_zero`. Round 2 fixes WHAT the null is asking, for the two
+families that had never once reached `generate_null_panel` on a passing path.
+
+#### The headline — `best_vs_rest` was scoring a different hypothesis in every replicate
+
+`_best_vs_rest_series` recomputed `np.argmax` on whatever matrix it was handed, and the replicate loop hands it
+the RESAMPLED matrix. So each replicate scored whichever column won THAT replicate, against the others, while
+Eq. 5 subtracted the estimate of the column selected on the OBSERVED data. That is `|Z + t_obs| − t_obs`: a
+folded law with a hard floor at `−t_obs`, never location-free, under-rejecting in every direction that matters.
+Measured on comparable columns (n=200, S=5, 1500 replicates, `residual_bootstrap`): mean null per column
+**+0.805, +0.720, +0.803, +0.840** — the judges' derivation gave +0.798 at `t_obs = 0`.
+
+Benjamin's remedy: **freeze the observed selection**. `BootstrapNullGenerator._best_vs_rest_index` resolves the
+winner ONCE, from the observed matrix, in `generate_null_panel`; that index is threaded through
+`_family_hypothesis_series` into every replicate, so the family scores fixed contrasts exactly like `pairwise`
+(which judge B verified clean). Same probe after the fix: **−0.021, +0.012, +0.023, +0.009**, per-column sd
+1.00-1.02, range −3.63 to +3.65 — no floor, no fold.
+
+What this does NOT do is account for having selected the best before testing, and the factory docstring now
+says so in those words. The construction that does account for it (Reality Check / SPA) needs its own code
+path and is registered as task **7b.10a**; the pre-P7a code was an invalid hybrid of the two.
+
+#### Per-finding RED evidence, captured against `fe47921`
+
+| Ratified item | RED |
+|---|---|
+| 1 best_vs_rest fold | `test_the_best_vs_rest_null_is_not_folded_when_the_columns_are_comparable`: `0.8398 < 0.15` false. `test_every_best_vs_rest_replicate_scores_the_selection_made_on_the_observed_data`: replicate 5 re-selected column 2, max abs difference 1.044 |
+| 2 constant non-zero column | `test_two_strategies_differing_by_an_exact_constant_still_build_a_panel`: `ValueError: ... declared statistic of -inf but the matrix that was passed in gives nan`. `test_a_constant_column_studentizes_the_way_scipy_does`: `ACTUAL [nan, nan, nan]` vs scipy `[inf, -inf, nan]` |
+| 3 aliased statistic fields | `test_the_two_statistic_fields_coincide...`: `studentized_null_statistics is not null_statistics` false. `test_every_emitted_panel_array_is_read_only`: `'shared_row_indices' is writeable` |
+| 4 panel coverage | four new location/identity tests over `pairwise` and `best_vs_rest`, the two families with zero passing panel coverage before |
+| 6 threshold order | `test_unsorted_thresholds_are_kept_in_the_order_the_caller_gave`: thresholds `[0.03, 0.01, 0.02]` aborted with declared −36.19 vs computed −11.11. `test_a_layout_that_does_not_match_the_family_says_so`: `operands could not be broadcast together with shapes (6,) (9,)` |
+
+#### What changed
+
+| File | Change |
+|---|---|
+| `src/simulation/hypothesis_families.py` | `_best_vs_rest_index` added; `_best_vs_rest_series` takes the frozen index; `_family_hypothesis_series` threads `best_index` and fails closed without it; `generate_null_panel` resolves it once and freezes every emitted array; `studentize` reports ±inf for a non-zero numerator over a zero scale; `_reject_inconsistent_input` names a layout-length mismatch instead of raising a numpy broadcast error; `_significance_levels_layout` keeps the caller's threshold order; `studentized_null_statistics` became a read-only-view property; winner's-curse caveat on the `best_vs_rest` factory; `studentize` docstring names the real consumer (`RomanoWolfProcedure.stepdown_procedure` via `MultipleTestingController.control_error_rate`) |
+| `src/simulation/multiple_testing.py` | `last_null_panel` published only after `control_error_rate` returns, so a failed run leaves no stale panel readable |
+| `tests/unit/test_shared_index_null.py` | `TestDifferenceFamilyPanels`, `TestDegenerateColumnsAreTheCallersProblemNotAnAbort`, `TestSignificanceLevelsLayoutFollowsTheFamily` (12 tests); de-alias + read-only assertions; `LOCATION_TOLERANCE` constant replaced by `_location_tolerance(method, n_obs, n_bootstrap)`; global-`np.random` state restored in `try/finally` |
+
+#### `block_bootstrap` displacement — re-characterized, and the tolerance now follows from it
+
+The round-1 note called this a "+0.20 bias". It is not a bias: it is a **mean-zero, data-dependent
+displacement** with standard deviation `sqrt(2b/3n)`. Measured at 4000 replicates on fresh data per n:
+
+| n | b | closed-form sd | measured location (3 columns) |
+|---|---|---|---|
+| 30 | 6 | 0.365 | −0.802, −0.406, +0.092 |
+| 60 | 7 | 0.279 | +0.493, +0.048, −0.180 |
+| 200 | 11 | 0.191 | +0.081, +0.026, +0.046 |
+| 1000 | 19 | 0.113 | +0.021, −0.147, −0.007 |
+
+Signs go both ways and magnitudes track the closed form, which is what "mean-zero displacement" predicts and
+what a fixed bias would not produce. The flat `LOCATION_TOLERANCE = 0.50` was only 1.3 sd at the n=30 floor;
+`_location_tolerance` now returns Monte-Carlo noise plus 4 sd of the closed form, so the bound holds at every n
+rather than at the one n that happened to be measured. Circular block bootstrap registered as task **7b.10b**.
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` | **77 passed** in 2.36 s (was 65; +12) |
+| `venv/bin/pytest -m fast -q -n auto` | **1009 passed** in 13.77 s |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q` | **4 passed** in 37.25 s |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+The only surviving warning in the focused run is scipy's own `Precision loss occurred in moment calculation`
+on the deliberately constant column — that warning IS the probe working.
+
+#### Rollback boundary
+
+Independent of round 1 and of every other P7a delta. Revert `_best_vs_rest_index` + the `best_index` thread,
+the `studentize` degenerate-scale branch, the `studentized_null_statistics` property + `setflags`, the layout
+order and length guard in `hypothesis_families.py`, the assignment move in `multiple_testing.py`, and the
+three new test classes. Round 1's Eq. 5 redesign stands on its own underneath.
