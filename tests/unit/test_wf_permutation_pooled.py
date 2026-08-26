@@ -12,6 +12,8 @@ Design contract (from sdd/B2_CAPA4_POOLED/design):
   - pooled null does NOT assume per-period independence; NO FDR-BH on per-period p-values.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -927,3 +929,98 @@ class TestComputePooledAnalysisIntegration:
         result = layer._compute_pooled_analysis(period_results, oos_cache, cfg)
         # All windows skipped because cache is empty
         assert result is None
+
+
+class TestPooledRejectionRuleIsInclusive:
+    """Judgment Day round 2: the pooled verdict rejects at `p <= alpha`.
+
+    `(b+1)/(B+1)` takes values on a lattice, and `tiers.py` only certifies an
+    EXACT attained level when `alpha * (B+1)` is an integer — which is another
+    way of saying the p-value landing exactly ON alpha must reject. Under the
+    strict rule the lattice point at alpha was thrown away and the pooled test
+    attained one lattice step below nominal.
+    """
+
+    def test_a_pooled_p_value_exactly_equal_to_alpha_rejects(self):
+        B = 9
+        # One replicate at or above the observed T_pool -> p = (1+1)/(9+1) = 0.2.
+        perm = [0.9] + [0.0] * (B - 1)
+        oos_cache = {0: [0.2, 0.3]}  # observed T_pool = 0.5
+        period_results = [_build_period_result(1, 0.5, perm, oos_size=60)]
+
+        cfg = WFPermutationLayerConfig(
+            n_permutations=B,
+            alpha=0.2,
+            aggregation_method="pooled",
+            pooled_statistic=MetricType.TOTAL_RETURN,
+            metric=MetricType.TOTAL_RETURN,
+        )
+        result = WFPermutationLayer()._compute_pooled_analysis(period_results, oos_cache, cfg)
+
+        assert result is not None
+        assert result.pooled_p_value == pytest.approx(0.2, abs=1e-12)
+        assert result.is_significant is True, (
+            "p_pool == alpha was not counted as a rejection — the pooled test attains one lattice step below nominal"
+        )
+
+    def test_a_pooled_p_value_just_above_alpha_does_not_reject(self):
+        B = 9
+        perm = [0.9, 0.8] + [0.0] * (B - 2)  # p = (2+1)/10 = 0.3
+        oos_cache = {0: [0.2, 0.3]}
+        period_results = [_build_period_result(1, 0.5, perm, oos_size=60)]
+
+        cfg = WFPermutationLayerConfig(
+            n_permutations=B,
+            alpha=0.2,
+            aggregation_method="pooled",
+            pooled_statistic=MetricType.TOTAL_RETURN,
+            metric=MetricType.TOTAL_RETURN,
+        )
+        result = WFPermutationLayer()._compute_pooled_analysis(period_results, oos_cache, cfg)
+
+        assert result is not None
+        assert result.pooled_p_value == pytest.approx(0.3, abs=1e-12)
+        assert result.is_significant is False
+
+
+class TestCorrectedPValueIsOnlyStampedWhenCorrected:
+    """Judgment Day round 2: `WindowNullResult.corrected_p_value` documents
+    itself as the MULTIPLICITY-CORRECTED p-value.
+
+    In pooled mode the layer runs no correction at all — it assigns the raw
+    p-values to `corrected_p_values` — so stamping them onto that typed field
+    published an uncorrected number under a corrected name.
+    """
+
+    def _records(self) -> list:
+        records = [
+            _build_period_result(1, 0.5, [0.4, 0.3, 0.6], oos_size=60),
+            _build_period_result(2, 0.4, [0.1, 0.2, 0.9], oos_size=60),
+        ]
+        for record in records:
+            record["window_result"] = _WindowResultStub()
+        return records
+
+    def test_pooled_mode_leaves_the_typed_field_none(self):
+        records = self._records()
+        raw = [record["p_value"] for record in records]
+        WFPermutationLayer._attach_corrected_p_values(records, raw, correction_applied=False)
+        for record in records:
+            assert record["corrected_p_value"] is None
+            assert record["window_result"].corrected_p_value is None
+
+    def test_an_applied_correction_is_still_stamped(self):
+        records = self._records()
+        corrected = [0.02, 0.03]
+        WFPermutationLayer._attach_corrected_p_values(records, corrected, correction_applied=True)
+        for record, expected in zip(records, corrected):
+            assert record["corrected_p_value"] == pytest.approx(expected, abs=1e-12)
+            assert record["window_result"].corrected_p_value == pytest.approx(expected, abs=1e-12)
+
+
+@dataclasses.dataclass(frozen=True)
+class _WindowResultStub:
+    """Minimal stand-in carrying only the field under test — `_attach_corrected_p_values`
+    rebuilds the record with `dataclasses.replace`."""
+
+    corrected_p_value: float = None

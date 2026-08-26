@@ -390,3 +390,159 @@ class TestWFPermutationReportGenerator:
             # significant_periods=2, total=3 → "2" and "3" appear
             assert "2" in content
             assert "3" in content
+
+    # ------------------------------------------------------------------
+    # 10. Refused windows (Judgment Day round 2) — a window with NO p-value
+    # ------------------------------------------------------------------
+
+    def test_report_is_produced_when_a_window_carries_no_p_value(self):
+        """Layer 4 refuses a window (autocorrelation pre-flight, replicate
+        attrition, degenerate null) by reporting `p_value=None`. Both chart
+        builders met that None unguarded — the bar chart's axis range compared
+        None against a float inside `max()`, and the scatter compared
+        `None < alpha` — so the whole report was lost for that run.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir) / "report_refused.html"
+            result_path = self.generator.generate_phase_report(
+                wf_permutation_results=_make_results_with_a_refused_window(),
+                output_path=out,
+                strategy_info=self.strategy_info,
+            )
+            assert result_path.exists(), "no HTML was produced for a run containing a refused window"
+            content = out.read_text(encoding="utf-8")
+            assert len(content) > 500
+
+    def test_a_refused_window_is_rendered_as_its_own_category(self):
+        """Not silently dropped: the reader has to be able to tell a window that
+        was never tested from one that was tested and came out non-significant.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir) / "report_refused.html"
+            self.generator.generate_phase_report(
+                wf_permutation_results=_make_results_with_a_refused_window(),
+                output_path=out,
+                strategy_info=self.strategy_info,
+            )
+            content = out.read_text(encoding="utf-8")
+            assert "Refused (not validatable)" in content
+
+    # ------------------------------------------------------------------
+    # 11. The correction legend tells the truth (Judgment Day round 2)
+    # ------------------------------------------------------------------
+
+    def test_pooled_mode_does_not_promise_benjamini_hochberg(self):
+        """In pooled aggregation the layer runs NO multiplicity correction, so
+        every window carries `corrected_p_value=None`. The report claimed
+        Benjamini-Hochberg unconditionally — in the legend, in the column tag
+        and in the footer.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir) / "report_pooled.html"
+            self.generator.generate_phase_report(
+                wf_permutation_results=_make_pooled_mode_results(),
+                output_path=out,
+                strategy_info=self.strategy_info,
+            )
+            content = out.read_text(encoding="utf-8")
+            assert "No Multiple Testing Correction" in content
+            assert "Benjamini-Hochberg" not in content, (
+                "the report still promises a correction procedure that was never run"
+            )
+
+    def test_fdr_mode_still_names_the_procedure(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir) / "report_fdr.html"
+            self.generator.generate_phase_report(
+                wf_permutation_results=_make_results_with_a_refused_window(),
+                output_path=out,
+                strategy_info=self.strategy_info,
+            )
+            content = out.read_text(encoding="utf-8")
+            assert "Benjamini-Hochberg" in content
+
+    def test_the_refused_window_keeps_its_row_in_the_period_table(self):
+        rows = self.generator._build_period_table(_refused_and_scored_records(), [0.03, 0.06])
+        assert [row["period"] for row in rows] == [1, 2, 3]
+        refused = rows[1]
+        assert refused["is_refused"] is True
+        assert refused["raw_p_value_fmt"] == "N/A"
+        assert refused["corrected_p_value_fmt"] == "N/A"
+        assert rows[0]["is_refused"] is False
+
+
+def _refused_and_scored_records() -> list:
+    """Three windows in the shape Layer 4 actually produces, the middle one
+    refused (it carries `p_value=None` and no corrected value at all)."""
+    np.random.seed(11)
+    permuted = list(np.random.normal(0.02, 0.05, 20))
+    scored = {
+        "original_oos_performance": 0.08,
+        "permuted_performances": permuted,
+        "permuted_mean": float(np.mean(permuted)),
+        "permuted_std": float(np.std(permuted)),
+        "effect_size": 1.2,
+        "n_permutations": 20,
+        "failed_permutations": 0,
+    }
+    return [
+        {"period": 1, "p_value": 0.03, "corrected_p_value": 0.03, "is_significant": True, **scored},
+        {
+            "period": 2,
+            "p_value": None,
+            "corrected_p_value": None,
+            "is_significant": False,
+            "original_oos_performance": 0.01,
+            "permuted_performances": [float("nan")] * 20,
+            "permuted_mean": float("nan"),
+            "permuted_std": float("nan"),
+            "effect_size": 0.0,
+            "n_permutations": 20,
+            "failed_permutations": 0,
+        },
+        {"period": 3, "p_value": 0.06, "corrected_p_value": 0.06, "is_significant": False, **scored},
+    ]
+
+
+def _make_pooled_mode_results() -> WalkForwardPermutationResults:
+    """What pooled aggregation produces: raw p-values, and `corrected_p_value`
+    left None on every window because no correction was ever computed."""
+    records = [record for record in _refused_and_scored_records() if record["p_value"] is not None]
+    for record in records:
+        record["corrected_p_value"] = None
+    aggregate = AggregateAnalysis(
+        total_periods_tested=len(records),
+        significant_periods=1,
+        significance_rate=0.5,
+        mean_p_value=0.045,
+        corrected_p_values=[record["p_value"] for record in records],
+        recommendation="PASS",
+        alpha_level=0.05,
+        n_permutations_per_period=20,
+    )
+    return WalkForwardPermutationResults(
+        original_walk_forward=_make_wf_results(len(records)),
+        permutation_results=records,
+        aggregate_analysis=aggregate,
+        interpretation=_make_interpretation(True),
+    )
+
+
+def _make_results_with_a_refused_window() -> WalkForwardPermutationResults:
+    records = _refused_and_scored_records()
+    aggregate = AggregateAnalysis(
+        total_periods_tested=2,
+        significant_periods=1,
+        significance_rate=0.5,
+        mean_p_value=0.045,
+        corrected_p_values=[0.03, 0.06],
+        recommendation="FAIL",
+        alpha_level=0.05,
+        n_permutations_per_period=20,
+    )
+    return WalkForwardPermutationResults(
+        original_walk_forward=_make_wf_results(3),
+        permutation_results=records,
+        aggregate_analysis=aggregate,
+        interpretation=_make_interpretation(False),
+    )
