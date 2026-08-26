@@ -1692,3 +1692,340 @@ replicates on `config.metric` while the pooled test is scored on
 evidence about a different statistic. Ratified as a P4b follow-up — it narrows
 evidence but produces no wrong number, since the observed side and the null side
 exclude the same windows.
+
+---
+
+## Work unit: P7a — shared-index null generator (tasks 7a.1-7a.8)
+
+**Branch** `feat/p7a-shared-index-null`, worktree `.claude/worktrees/p7a`, base `2e7af5a`. NOT committed.
+Mode: **Strict TDD**. Delivery: stacked-to-main, `size:exception` (~800-line budget) granted for the phase.
+
+### What changed
+
+| File | Action | What |
+|---|---|---|
+| `src/simulation/hypothesis_families.py` | Modified | `SharedIndexNullPanel` (frozen); `generate_null_panel`; one shared row index per replicate for all three variants; pure `SeedSequence(root, spawn_key=(b,))` RNG plumbing; memory-derived chunking; the four per-family scipy stat loops replaced by series builders + one array-wise reduction; `ensure_shared_index_null_token_registered()` |
+| `src/simulation/multiple_testing.py` | Modified | Dual path deleted; single `generate_null_panel` call; panel retained on `last_null_panel`; `parallel_engine` kept only for `auto_optimize_for_problem_size` |
+| `src/simulation/__init__.py` | Modified (manifest extension, 4 lines) | P7a token registration call site, per the P3 convention |
+| `tests/unit/test_shared_index_null.py` | Created (550 lines) | 36 tests: index emission, the null seam, one-code-path, determinism, Eq-5 panel, token |
+| `tests/calibration/test_p7a_fwer_power.py` | Created (219 lines) | N6 FWER/power study at ρ ∈ {0, 0.5, 0.9} + the per-column contrast arm |
+
+### TDD cycle evidence
+
+| Task | Test file | Layer | Safety net | RED (captured failure) | GREEN | TRIANGULATE | REFACTOR |
+|---|---|---|---|---|---|---|---|
+| 7a.1 | `test_shared_index_null.py` | Unit | 100/100 pre-existing | `ImportError: cannot import name 'SharedIndexNullPanel'` | 19/20 then 23/23 | 3 variants + permutation-vs-bootstrap index contrast | Series/estimate helpers extracted |
+| 7a.1a | same | Unit | (same) | `DID NOT RAISE` on the permutation falsification probe — instrument corrected, production unchanged | 23/23 | per-column redraw fails (2 variants) + non-vacuity (3 variants) + dependence survival | — |
+| 7a.4 | same | Unit | (same) | shared with 7a.1 | 23/23 | 3 variants | `draw_shared_row_index` is a pure module function |
+| 7a.6 | same | Unit | (same) | `AttributeError: 'SharedIndexNullPanel' object has no attribute 'observed_scales'` | 30/30 | centered vs uncentered input; scipy equality per variant | `studentize` extracted (NaN on zero scale) |
+| 7a.2 / 7a.5 | same | Unit + caller | (same) | monkeypatched `parallel_bootstrap_resampling` raised at S=120; source guard found the branch | 36/36 | 4-vs-400 columns; chunk=1 vs default; chunk-size derivation | comment-stripped source guard |
+| 7a.3 | `test_p7a_fwer_power.py` | Calibration | N/A (new) | see deviation note | 4/4 in 21.4 s | 3 ρ values + per-column contrast arm | shared `_run_study` |
+| 7a.7 | `test_shared_index_null.py` | Unit | (same) | see deviation note | passes | — | — |
+
+**TDD deviations, reported not hidden.** (a) 7a.7's registration was written while fixing the import cycle that
+blocked 7a.1's GREEN, so its test was added afterwards and passed on first run — no RED captured. (b) 7a.3's
+production dependency already existed when the study was written, so its RED is not structural; the falsification
+is carried by the contrast arm instead (the per-column null demonstrably loses the power the shared-index null
+recovers). (c) 7a.1a's first RED was a genuine failure of the TEST INSTRUMENT, not of production: a per-column
+re-draw is unobservable through a mean-based statistic under `permutation`. The instrument was narrowed and the
+reason recorded as finding 1 in tasks.md; no production code was changed to make a test pass.
+
+### N6 FWER / power table (7a.8 gate)
+
+`calibration_fast`: B=99, n_sim=200, S=20, n_obs=250, 4 injected alternatives at noncentrality 3.0, α=0.05.
+
+| ρ | FWER (shared index) | Power maxT | Power Bonferroni | Verdict |
+|---|---|---|---|---|
+| 0.0 | 0.0450 (9/200) | 0.5162 | 0.5138 | size PASS; power parity as expected under independence |
+| 0.5 | 0.0500 (10/200) | 0.5437 | 0.5012 | size PASS; power PASS (strictly greater) |
+| 0.9 | 0.0700 (14/200) | 0.6887 | 0.5088 | size PASS (one-sided CP); power PASS |
+
+Before/after on the same draws at ρ=0.9: **per-column (pre-P7a) power 0.4875, FWER 0.0300** vs **shared-index
+power 0.6887, FWER 0.0700**. The per-column null is conservative and falls below even Bonferroni — the T2 brief
+§E.1 finding (joint cutoff 2.44 vs per-column 2.86 ≈ Bonferroni 2.83) reproduced end to end.
+
+Out-of-band depth check on the ρ=0.9 point estimate above α: n_sim=1000 at B=99 → FWER 0.0620, CP999
+(0.0397, 0.0910) which contains α; n_sim=400 at B=999 → FWER 0.0375. The fast-tier excess is finite-B
+resampling error, not a control failure. `calibration_deep` is therefore not required for this phase.
+
+### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_advanced_methods.py tests/unit/test_cupy_optional.py tests/unit/test_sojourn_null.py -q` | **129 passed** in 2.33 s (was 100 passed in 15.72 s before P7a — the vectorized null is ~7x faster) |
+| `venv/bin/python -m pytest tests/unit/ -q` | **982 passed** in 32.5 s |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q -m "calibration_fast or calibration_deep"` | **4 passed** in 21.4 s |
+| `venv/bin/pytest tests/integration/test_romano_wolf_fwer_control.py -q` | **13 passed** in 17.9 s (no change needed) |
+| `venv/bin/pytest -m fast -n auto -q` | **977 passed** in 13.3 s |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+`tests/calibration/baselines/B0.json` and `B1.json` untouched (`git diff --stat` on that directory is empty).
+
+### Rollback boundary
+
+Revert the three `src/simulation/` files and delete the two new test files. Nothing outside
+`src/simulation/` is touched; `romano_wolf.py`, `westfall_young.py`, `advanced_optimization.py`,
+`wf_permutation_layer.py` and `statistical_validation.py` are untouched, and
+`control_error_rate`'s `p_values=`-only path plus the `rejected_hypotheses: List[int]` contract are unchanged
+(P8's `test_sojourn_null.py` and the BH path stay green).
+
+### Append 2026-08-26 — task 7a.10, permutation degeneracy decision applied (closes finding 1)
+
+Benjamin's decision: **restrict to order-sensitive statistics**; do not repair (sign-flip / wild bootstrap) and
+do not remove the variant.
+
+| File | Action | What |
+|---|---|---|
+| `src/simulation/hypothesis_families.py` | Modified | `HypothesisFamily.order_invariant_statistic: bool = True` (fail-closed default, documented on the dataclass); `method` default of `generate_null_panel` and `generate_null_distribution` moved `"permutation"` → `"residual_bootstrap"`; `generate_null_panel` raises `ValueError` when `"permutation"` is explicitly requested for a family declaring the property |
+| `tests/unit/test_shared_index_null.py` | Modified (550 → 693 lines, 36 → 44 tests) | `TestDefaultNullMethod` (2) and `TestPermutationDegeneracyGuard` (6); helpers `_permutation_admissible_family` / `_family_for`; the 10 pre-existing permutation cases rerouted through a family declaring `order_invariant_statistic=False` |
+| `src/simulation/multiple_testing.py` | **Unchanged** | It already passed `method="residual_bootstrap"` explicitly, so there was no default to forward |
+
+The guard reads the declared property, never the family name — asserted by
+`test_permutation_stays_available_for_an_order_sensitive_family`, which drives a real permutation through the
+generator (every emitted index sorts to `arange(n)`) on a family whose only difference is the declaration.
+
+#### TDD cycle evidence
+
+| Task | Test file | Layer | Safety net | RED (captured failure) | GREEN | TRIANGULATE | REFACTOR |
+|---|---|---|---|---|---|---|---|
+| 7a.10 (default) | `test_shared_index_null.py` | Unit | 45/45 (`test_shared_index_null.py` + `test_cupy_optional.py`) | `AssertionError: assert 'permutation' == 'residual_bootstrap'` | 8/8 selected | both entry points; defaulted panel asserted bit-identical to the explicit call AND non-degenerate (std > 0.5) | ➖ none needed |
+| 7a.10 (guard) | same | Unit | (same) | `AttributeError: 'HypothesisFamily' object has no attribute 'order_invariant_statistic'`; `Failed: DID NOT RAISE <class 'ValueError'>` on both entry points; `TypeError: HypothesisFamily.__init__() got an unexpected keyword argument 'order_invariant_statistic'` | 8/8 selected | all 4 factory families declare the property; guard refuses no variant other than `permutation` (2 cases); order-sensitive family still admitted | ➖ none needed |
+
+RED was 6 failed / 2 passed of the 8 new tests. The 2 that passed at RED are the
+`test_the_guard_refuses_no_variant_other_than_permutation` pair — they are the over-rejection control, so
+passing before the guard exists is their correct RED state.
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` (safety net, before) | **45 passed** in 2.73 s |
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` (after) | **53 passed** in 1.77 s |
+| `venv/bin/pytest -m fast -q -n auto` | **985 passed** in 13.29 s (was 977) |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q` | **4 passed** in 21.35 s (unchanged — it passes `residual_bootstrap` explicitly) |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+#### Rollback boundary
+
+Revert the `HypothesisFamily` field, the two `method=` defaults and the guard block in
+`src/simulation/hypothesis_families.py`, and the two new test classes plus the two helpers in
+`tests/unit/test_shared_index_null.py`. Nothing else in P7a depends on this delta.
+
+### Open
+
+- 7a.9 adversarial dual-judge review — not run here.
+- Findings 2-3 in `tasks.md` (orphaned `parallel_bootstrap_resampling`; the superseded-but-passing
+  `test_romano_wolf_fwer_control.py:573`). Finding 1 is CLOSED by task 7a.10 above.
+
+### JD fix round 1 — 2026-08-26 (dual-judge round 1, both REQUEST_CHANGES; ratified by Benjamin)
+
+Judge findings in project notes an earlier note, ratification in #1429. One bounded correction transaction on top of
+`56cc619`.
+
+#### The redesign — the generator owns the centering, and there is ONE input convention
+
+The panel had two centering steps that could not both be right. The caller centered the matrix
+(`multiple_testing.py`), and the generator centered its resampling source again per variant — so
+`observed_estimates` came back as ~0 (nothing downstream could recover the real means), and the Eq. 5 field
+subtracted an observed estimate from an already-centered resample, parking the `residual_bootstrap` null at
+**−t_observed**. `block_bootstrap`, which centered nowhere, parked its null at **+t_observed**.
+
+The fix is one rule: **`generate_null_panel` takes the RAW matrix the family was built from, resamples it
+untouched, and imposes the null exactly once — by subtracting the observed estimate at the studentization
+step (Eq. 5).** No variant centers its source any more; `_null_source_matrix` is deleted. Two consequences,
+both now asserted:
+
+- the null distribution of a studentized statistic is free of the hypothesised value, so `null_statistics`
+  and `studentized_null_statistics` are the same array for every family here (all test against 0). They stay
+  separate fields because only the second survives a non-zero null value; the hypothesised value enters
+  `observed_statistics` alone.
+- the null is invariant to a constant shift of any column, so the panel gives the same answer whether the
+  input was centered or not — only the observed side moves. That invariance is what lets the calibration
+  study inject an effect and reuse one panel.
+
+The convention is *enforced*, not documented: `_reject_inconsistent_input` recomputes the family's declared
+`test_statistics` from the matrix that was actually handed over and raises `ValueError` when they disagree.
+That single guard catches a pre-centered matrix (observed side collapses to 0) **and** a non-zero `null_mean`
+(which the panel still hardcodes to 0 — the real fix is P7b), and it is checked before any work is done.
+
+#### Per-finding RED evidence, captured against `56cc619`
+
+| Finding | RED (measured, `t_observed ≈ 6.8`) |
+|---|---|
+| B.C1 — `residual_bootstrap` studentized null double-centered | `'residual_bootstrap' studentized_null_statistics is centered at [-6.826, -5.833, -6.749, -6.925] instead of 0` |
+| A.M2 = B.M3 — `block_bootstrap` null uncentered | `'block_bootstrap' null_statistics is centered at [6.715, 6.037, 6.771, 7.099] instead of 0` |
+| A.M1 = B.C2 — production observed side ≈ 0 | `test_the_validator_panel_carries_the_real_observed_side` — `Mismatched elements: 5 / 5` between `panel.observed_estimates` and `returns.mean(axis=0)` |
+| null_mean silently ignored | `DID NOT RAISE <class 'ValueError'>` (both the generator and the validator entry point) |
+| pre-centered input accepted silently | `DID NOT RAISE <class 'ValueError'>` |
+| significance-levels null carries the thresholds | `the significance-levels null is not located at 0` |
+
+10 failed / 46 passed at RED; 56 → 68 tests after.
+
+#### What changed
+
+| File | What |
+|---|---|
+| `src/simulation/multiple_testing.py` | `validate_strategy_returns` stops pre-centering; the RAW matrix goes to `generate_null_panel` |
+| `src/simulation/hypothesis_families.py` | `_null_source_matrix` deleted (no variant centers its source); `null_statistics` and `studentized_null_statistics` both computed as Eq. 5 once; `_reject_inconsistent_input` guard; `NULL_METHODS` constant + explicit method validation; `SharedIndexNullPanel` docstring states the convention; `NULL_PANEL_WORKING_SET_BYTES` comment corrected (it bounds the transient gather, not the retained panel); `studentize` NaN rationale now names its real consumer (`romano_wolf`'s max/quantile propagate NaN, so one zero-variance column suppresses every rejection — pre-existing, unchanged); degeneracy guard message no longer implies `block_bootstrap` is the safer choice |
+| `tests/unit/test_shared_index_null.py` | `TestNullLocationPerVariant` (6), `TestTheGeneratorOwnsTheCentering` (4), `TestProductionPanelContract` (3, the first coverage `last_null_panel` has ever had); `test_uncentered_input_makes_eq5_differ_from_the_raw_statistic` (which asserted the double-centering bug as correct) replaced by the shift-invariance contract test; vacuous `permutation` arms dropped from the two scipy-oracle tests |
+| `tests/calibration/test_p7a_fwer_power.py` | FWER arm at `FWER_N_SIM = 1000`; detection threshold documented; raw matrices; the alternative arm reuses the shift-invariant panel |
+
+#### N6 FWER gate — what it can actually detect
+
+The one-sided Clopper-Pearson bound at level 0.0005 fires only above a threshold set by `n_sim` alone. At the
+tier's 200 replicates it needed a measured FWER above **0.1100** — about 35% power against a doubled FWER,
+while `CALIBRATION_FAST.detects_inflation_factor` advertises 2.0. The size arm now runs at 1000 replicates
+(fires above 0.0750, **99.7%** power against FWER = 0.10); the power arm stays on the tier's 200, because its
+claim is a comparison on shared draws, not a binomial detection problem.
+
+| ρ | FWER (n_sim=1000) | Power maxT | Power Bonferroni |
+|---|---|---|---|
+| 0.0 | 0.0620 (62/1000) | 0.5162 | 0.5138 |
+| 0.5 | 0.0550 (55/1000) | 0.5437 | 0.5012 |
+| 0.9 | 0.0620 (62/1000) | 0.6887 | 0.5088 |
+
+The ρ=0.9 point that read 0.0700 (14/200) is 0.0620 at five times the replicates — Monte Carlo noise, as judge
+B suspected, and it clears the new 0.0750 firing threshold. Power numbers are unchanged to four decimals,
+which is the redesign's own regression check: the production null is numerically the same object, because the
+mean that used to be subtracted by the caller is now subtracted by Eq. 5.
+
+#### New observation for the orchestrator — `block_bootstrap` has a residual location bias
+
+**SUPERSEDED by "JD fix round 2" below.** The "+0.20 bias" reading of this measurement is wrong: the
+displacement is mean-zero over datasets with sd `sqrt(2b/3n)`, and +0.20 is simply what one dataset at n=200
+drew. The paragraph is kept as the record of what was believed at the time.
+
+Measured over 1500 replicates (MC standard error 0.026), with the null now correctly located:
+`residual_bootstrap` sits at **−0.02** (unbiased), `block_bootstrap` at **+0.20**. Cause: the moving-block
+scheme draws starts uniformly on `[0, n − block_size]`, so edge rows are covered by fewer blocks than interior
+rows and the resample mean is a re-weighted mean rather than θ̂. It is two orders below the ±6.8 mislocation
+this round removed, it is bounded and documented (`LOCATION_TOLERANCE`), and no production path uses the
+variant. Removing it needs the circular block bootstrap (Politis & Romano 1992), which changes the emitted
+index stream — a follow-up, not this transaction.
+
+#### Deviation from the ratified list — significance_levels is NOT guarded
+
+Ratified item 3.2 asked for a `ValueError` on the `significance_levels` family, on the premise that its null
+sat at `−threshold/se`. That premise was true only because the source was centered while the null values were
+the thresholds; with the null imposed by subtracting the observed estimate, the null is threshold-free and
+sits at 0 like every other family's, and the observed side keeps the thresholds. Verified: the panel
+reproduces every declared `test_statistic` of the family to 7e-15, and the null's mean is within 0.15 of 0
+(the same check passes for all seven factory family configurations). Blocking it
+would have been a functional regression, so the general consistency guard covers it instead — if the family's
+fragile string-parsed layout ever stops reproducing its own statistics, the panel refuses the call. Asserted
+by `test_the_significance_levels_family_keeps_its_thresholds`.
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` | **65 passed** in 1.92 s (was 53+9) |
+| `venv/bin/pytest -m fast -q -n auto` | **997 passed** in 13.09 s (was 985) |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q` | **4 passed** in 36.47 s (was 21.65 s at n_sim=200) |
+| `venv/bin/pytest -q -n auto` (whole suite) | **1133 passed, 6 failed** in 683 s |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+Whole-suite comparison against `56cc619` in a detached worktree: **5 failed / 1122 passed** there vs **6 failed
+/ 1133 passed** here (+12 new tests). Five of the six failures are identical to the base run
+(`test_comprehensive_robustness_pipeline.py` x2, `test_persistent_cache_integration.py` x3) and are
+pre-existing. The sixth,
+`test_lsm_position_sizing_validation.py::TestEdgeCasesAndErrorHandling::test_statistical_significance_validation`,
+appeared only under `-n auto` and **passes in isolation on this branch** (588 s) and on the base (592 s).
+
+What is measured: the change cannot reach the code under test. It exercises `find_optimal_f`, whose module
+(`src/core/position_sizing.py`) imports neither changed module, and the test module never touches
+`StrategyValidator`. It also passes `random_state=None`, so `position_sizing.py:792` never reseeds and the
+pygad GA plus its `KMeans` run off whatever global state their worker inherited.
+
+What is NOT established: the mechanism. The obvious candidate — the unseeded `random` module carrying state
+across tests within an xdist worker — was probed on the base tree by seeding `random` to 999 before the same
+single test, and it **still passed** (565 s). So the global-`random` route is not the trigger, and the
+remaining candidate (nondeterministic reductions in threaded `KMeans`/pygad under 8-way load) is untested.
+Recorded as an unexplained parallel-execution flake in a test whose assertions are boundary inequalities
+(`alt_ghpr >= null_ghpr * 0.8`) over an unseeded optimizer — not as a regression from this transaction, and
+not as a solved problem. Giving that call site a `random_state` is the obvious follow-up.
+
+#### Rollback boundary
+
+Independent of every other P7a delta. Revert `_reject_inconsistent_input` + the Eq. 5 assignment +
+`_null_source_matrix` in `hypothesis_families.py`, the one call-site line in `multiple_testing.py`, the three
+new test classes, and `FWER_N_SIM` in the calibration file. No other work unit reads the panel yet — P7b is
+the first consumer.
+
+### JD fix round 2 — 2026-08-26 (dual-judge round 2: A REQUEST_CHANGES, B APPROVE; ratified by Benjamin, FINAL round)
+
+Round 1 fixed WHERE the null sits for `returns_vs_zero`. Round 2 fixes WHAT the null is asking, for the two
+families that had never once reached `generate_null_panel` on a passing path.
+
+#### The headline — `best_vs_rest` was scoring a different hypothesis in every replicate
+
+`_best_vs_rest_series` recomputed `np.argmax` on whatever matrix it was handed, and the replicate loop hands it
+the RESAMPLED matrix. So each replicate scored whichever column won THAT replicate, against the others, while
+Eq. 5 subtracted the estimate of the column selected on the OBSERVED data. That is `|Z + t_obs| − t_obs`: a
+folded law with a hard floor at `−t_obs`, never location-free, under-rejecting in every direction that matters.
+Measured on comparable columns (n=200, S=5, 1500 replicates, `residual_bootstrap`): mean null per column
+**+0.805, +0.720, +0.803, +0.840** — the judges' derivation gave +0.798 at `t_obs = 0`.
+
+Benjamin's remedy: **freeze the observed selection**. `BootstrapNullGenerator._best_vs_rest_index` resolves the
+winner ONCE, from the observed matrix, in `generate_null_panel`; that index is threaded through
+`_family_hypothesis_series` into every replicate, so the family scores fixed contrasts exactly like `pairwise`
+(which judge B verified clean). Same probe after the fix: **−0.021, +0.012, +0.023, +0.009**, per-column sd
+1.00-1.02, range −3.63 to +3.65 — no floor, no fold.
+
+What this does NOT do is account for having selected the best before testing, and the factory docstring now
+says so in those words. The construction that does account for it (Reality Check / SPA) needs its own code
+path and is registered as task **7b.10a**; the pre-P7a code was an invalid hybrid of the two.
+
+#### Per-finding RED evidence, captured against `fe47921`
+
+| Ratified item | RED |
+|---|---|
+| 1 best_vs_rest fold | `test_the_best_vs_rest_null_is_not_folded_when_the_columns_are_comparable`: `0.8398 < 0.15` false. `test_every_best_vs_rest_replicate_scores_the_selection_made_on_the_observed_data`: replicate 5 re-selected column 2, max abs difference 1.044 |
+| 2 constant non-zero column | `test_two_strategies_differing_by_an_exact_constant_still_build_a_panel`: `ValueError: ... declared statistic of -inf but the matrix that was passed in gives nan`. `test_a_constant_column_studentizes_the_way_scipy_does`: `ACTUAL [nan, nan, nan]` vs scipy `[inf, -inf, nan]` |
+| 3 aliased statistic fields | `test_the_two_statistic_fields_coincide...`: `studentized_null_statistics is not null_statistics` false. `test_every_emitted_panel_array_is_read_only`: `'shared_row_indices' is writeable` |
+| 4 panel coverage | four new location/identity tests over `pairwise` and `best_vs_rest`, the two families with zero passing panel coverage before |
+| 6 threshold order | `test_unsorted_thresholds_are_kept_in_the_order_the_caller_gave`: thresholds `[0.03, 0.01, 0.02]` aborted with declared −36.19 vs computed −11.11. `test_a_layout_that_does_not_match_the_family_says_so`: `operands could not be broadcast together with shapes (6,) (9,)` |
+
+#### What changed
+
+| File | Change |
+|---|---|
+| `src/simulation/hypothesis_families.py` | `_best_vs_rest_index` added; `_best_vs_rest_series` takes the frozen index; `_family_hypothesis_series` threads `best_index` and fails closed without it; `generate_null_panel` resolves it once and freezes every emitted array; `studentize` reports ±inf for a non-zero numerator over a zero scale; `_reject_inconsistent_input` names a layout-length mismatch instead of raising a numpy broadcast error; `_significance_levels_layout` keeps the caller's threshold order; `studentized_null_statistics` became a read-only-view property; winner's-curse caveat on the `best_vs_rest` factory; `studentize` docstring names the real consumer (`RomanoWolfProcedure.stepdown_procedure` via `MultipleTestingController.control_error_rate`) |
+| `src/simulation/multiple_testing.py` | `last_null_panel` published only after `control_error_rate` returns, so a failed run leaves no stale panel readable |
+| `tests/unit/test_shared_index_null.py` | `TestDifferenceFamilyPanels`, `TestDegenerateColumnsAreTheCallersProblemNotAnAbort`, `TestSignificanceLevelsLayoutFollowsTheFamily` (12 tests); de-alias + read-only assertions; `LOCATION_TOLERANCE` constant replaced by `_location_tolerance(method, n_obs, n_bootstrap)`; global-`np.random` state restored in `try/finally` |
+
+#### `block_bootstrap` displacement — re-characterized, and the tolerance now follows from it
+
+The round-1 note called this a "+0.20 bias". It is not a bias: it is a **mean-zero, data-dependent
+displacement** with standard deviation `sqrt(2b/3n)`. Measured at 4000 replicates on fresh data per n:
+
+| n | b | closed-form sd | measured location (3 columns) |
+|---|---|---|---|
+| 30 | 6 | 0.365 | −0.802, −0.406, +0.092 |
+| 60 | 7 | 0.279 | +0.493, +0.048, −0.180 |
+| 200 | 11 | 0.191 | +0.081, +0.026, +0.046 |
+| 1000 | 19 | 0.113 | +0.021, −0.147, −0.007 |
+
+Signs go both ways and magnitudes track the closed form, which is what "mean-zero displacement" predicts and
+what a fixed bias would not produce. The flat `LOCATION_TOLERANCE = 0.50` was only 1.3 sd at the n=30 floor;
+`_location_tolerance` now returns Monte-Carlo noise plus 4 sd of the closed form, so the bound holds at every n
+rather than at the one n that happened to be measured. Circular block bootstrap registered as task **7b.10b**.
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_shared_index_null.py tests/unit/test_cupy_optional.py -q` | **77 passed** in 2.36 s (was 65; +12) |
+| `venv/bin/pytest -m fast -q -n auto` | **1009 passed** in 13.77 s |
+| `venv/bin/pytest tests/calibration/test_p7a_fwer_power.py -q` | **4 passed** in 37.25 s |
+| `venv/bin/ruff check . && venv/bin/ruff format --check .` | clean, 169 files |
+
+The only surviving warning in the focused run is scipy's own `Precision loss occurred in moment calculation`
+on the deliberately constant column — that warning IS the probe working.
+
+#### Rollback boundary
+
+Independent of round 1 and of every other P7a delta. Revert `_best_vs_rest_index` + the `best_index` thread,
+the `studentize` degenerate-scale branch, the `studentized_null_statistics` property + `setflags`, the layout
+order and length guard in `hypothesis_families.py`, the assignment move in `multiple_testing.py`, and the
+three new test classes. Round 1's Eq. 5 redesign stands on its own underneath.
