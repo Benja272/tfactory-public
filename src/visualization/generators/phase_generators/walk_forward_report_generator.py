@@ -87,7 +87,11 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
                 "cumulative_chart": self._create_cumulative_oos_chart(phase_results),
                 "stability_analysis": self._build_stability_analysis(phase_results),
                 "statistical_tests": self._build_statistical_tests(phase_results),
+                "consistency_panel": self._build_consistency_panel(phase_results),
                 "verdict": phase_results.recommendation,
+                # Layer 3 has no PASS to report (P4b/`DG7`); the flag stays only
+                # so the shared header styling has something to key on, and it
+                # is False for the descriptive status the layer now carries.
                 "verdict_pass": phase_results.recommendation == "PASS",
                 "signal_legend": strategy_info.get("signal_legend", {}),
                 "allow_long": strategy_info.get("allow_long", True),
@@ -276,19 +280,38 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
     # Statistical tests
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _build_consistency_panel(results: "WalkForwardResults") -> Optional[Dict[str, Any]]:
+        """The four descriptive Layer 3 indicators, flattened for the template.
+
+        `None` on the legacy `tester.py` walk-forward path, which builds a
+        `WalkForwardResults` without a panel; the template then skips the
+        section rather than rendering four empty cells.
+        """
+        panel = results.consistency_panel
+        if panel is None:
+            return None
+        return {
+            "n_windows": panel.n_windows,
+            "metric_name": panel.metric_name,
+            "fraction_positive_windows": panel.fraction_positive_windows,
+            "worst_window_performance": panel.worst_window_performance,
+            "worst_window_period": panel.worst_window_period,
+            "dispersion": panel.dispersion,
+            "sign_test_n_positive": panel.sign_test_n_positive,
+            "sign_test_p_value": panel.sign_test_p_value,
+            "indicators": list(panel.INDICATORS),
+        }
+
     def _build_statistical_tests(self, results: "WalkForwardResults") -> Dict[str, Any]:
-        """Build statistical test results for template rendering."""
+        """Build statistical test results for template rendering.
+
+        The one-sample consistency t-test is NOT rendered any more: Layer 3 no
+        longer runs it (P4b/`DG7`), and the `ConsistencyPanel` answers the
+        descriptive question it was standing in for.
+        """
         tests = results.statistical_tests
         output: Dict[str, Any] = {}
-
-        if tests.consistency_test is not None:
-            ct = tests.consistency_test
-            output["consistency"] = {
-                "statistic": ct.statistic,
-                "p_value": ct.p_value,
-                "is_significant": ct.is_significant,
-                "interpretation": ct.interpretation,
-            }
 
         if tests.stability_test is not None:
             st = tests.stability_test

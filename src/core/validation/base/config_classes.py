@@ -116,18 +116,22 @@ class WFPermutationLayerConfig:
 
     # Statistical testing
     metric: MetricType = MetricType.ROMAD
+    """DISPLAY metric for the per-window descriptive panel only.
+
+    Layer 4's verdict is computed on `POOLED_STATISTIC` (TOTAL_RETURN), never
+    on this. It selects what the report's per-window observed-vs-null panel is
+    drawn in, which is why it is still validated against the lower-is-better
+    and irreproducible-metric guards: a panel drawn in an inverted or
+    unreproducible criterion misleads a reader exactly as a test would.
+    """
     alpha: float = 0.05
 
-    # Pooled analysis configuration
-    aggregation_method: str = "pooled"
-    """How to aggregate window results: 'pooled' (treat all OOS bars as one series),
-    'fdr_bh' (per-window p-values with Benjamini-Hochberg FDR correction), or
-    'both' (run pooled and FDR-BH together)."""
-    pooled_statistic: MetricType = MetricType.TOTAL_RETURN
-    """Metric used to compute the pooled observed statistic across all OOS windows."""
-    window_weighting: str = "oos_length"
-    """How to weight per-window contributions: 'oos_length' (proportional to OOS bar count)
-    or 'equal' (uniform weight per window)."""
+    # P4b deleted `aggregation_method`, `pooled_statistic` and
+    # `window_weighting`. There is one aggregation now (the pooled OOS stream),
+    # its statistic is fixed at TOTAL_RETURN, and log-return additivity means a
+    # concatenated stream needs no weighting scheme — each window contributes
+    # in proportion to its own bars because its bars are literally in the sum.
+    # The FDR-BH branch those switches selected between is gone with them.
 
     # Caching
     enable_cache: bool = True

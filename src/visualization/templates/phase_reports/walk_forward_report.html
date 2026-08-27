@@ -250,6 +250,11 @@
     <h1>{{ title }}</h1>
     <p>{{ strategy_info.description or 'Out-of-sample walk-forward validation across multiple time periods' }}</p>
     <div class="verdict-badge">{{ verdict }}</div>
+    <p style="margin:12px 0 0; font-size:0.95em;">
+        Layer 3 carries <strong>no PASS/FAIL verdict</strong> and contributes no gate to the overall
+        outcome. The pipeline runs <strong>4 formal gates + 1 descriptive consistency panel</strong>
+        (Layers 1, 2, 4 and 5 are the gates; this layer is the panel).
+    </p>
 </div>
 
 {# ─── Overview Stats ─── #}
@@ -362,6 +367,50 @@
 </div>
 {% endif %}
 
+{# ─── Consistency panel (descriptive, no verdict) ─── #}
+{% if consistency_panel %}
+<div class="chart-section">
+    <div class="section-header">
+        <h2>Consistency Panel</h2>
+        <p style="margin:4px 0 0; color:#555; font-size:0.9em;">
+            Layer 3 <strong>describes</strong> how the out-of-sample edge is spread across the
+            walk-forward windows. It reports <strong>no PASS/FAIL verdict</strong> and contributes
+            no gate to the overall outcome: the pipeline runs
+            <strong>4 formal gates + 1 descriptive consistency panel</strong>, and this is the panel.
+            The one-sample t-test and the Levene variance test that used to sit here were removed —
+            the windows share training data and abut in time, so neither attained the level it was
+            compared against, and Layer 4 tests the same OOS bars anyway.
+        </p>
+    </div>
+    <div class="section-content">
+        <div class="stability-grid">
+            <div class="stability-item">
+                <div class="stability-value">{{ "%.1f"|format(consistency_panel.fraction_positive_windows * 100) }}%</div>
+                <div class="stability-label">
+                    Positive windows
+                    ({{ consistency_panel.sign_test_n_positive }}/{{ consistency_panel.n_windows }})
+                </div>
+            </div>
+            <div class="stability-item">
+                <div class="stability-value">{{ "%.4f"|format(consistency_panel.worst_window_performance) }}</div>
+                <div class="stability-label">
+                    Worst window ({{ consistency_panel.metric_name }}, period
+                    {{ consistency_panel.worst_window_period }})
+                </div>
+            </div>
+            <div class="stability-item">
+                <div class="stability-value">{{ "%.4f"|format(consistency_panel.dispersion) }}</div>
+                <div class="stability-label">Dispersion across windows (sd)</div>
+            </div>
+            <div class="stability-item">
+                <div class="stability-value">{{ "%.4f"|format(consistency_panel.sign_test_p_value) }}</div>
+                <div class="stability-label">Sign test p &mdash; DESCRIPTIVE, not a gate</div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
 {# ─── Statistical Tests ─── #}
 {% if statistical_tests %}
 <div class="chart-section">
@@ -369,32 +418,10 @@
         <h2>Statistical Test Results</h2>
         <p style="margin:4px 0 0; color:#555; font-size:0.9em;">
             Significance level: α = {{ "%.2f"|format(statistical_tests.alpha) }} &mdash;
-            the PASS/FAIL verdict above is driven by the Consistency Test only;
-            Stability and Trend tests are informational.
+            these are informational diagnostics. Layer 3 carries no PASS/FAIL verdict.
         </p>
     </div>
     <div class="section-content">
-
-        {% if statistical_tests.consistency is defined %}
-        {% set ct = statistical_tests.consistency %}
-        <div class="test-card {{ 'significant' if ct.is_significant else 'not-significant' }}">
-            <div class="test-title">Consistency Test (H₀: Mean OOS return ≤ 0) — drives the verdict</div>
-            <p style="color:#555; font-size:0.9em;">{{ ct.interpretation }}</p>
-            <div class="test-metrics">
-                <span><strong>Statistic:</strong>
-                    {% if ct.statistic is not none %}{{ "%.4f"|format(ct.statistic) }}{% else %}N/A{% endif %}
-                </span>
-                <span><strong>P-value:</strong>
-                    {% if ct.p_value is not none %}{{ "%.4f"|format(ct.p_value) }}{% else %}N/A{% endif %}
-                </span>
-                <span>
-                    <span class="badge-sig {{ 'yes' if ct.is_significant else 'no' }}">
-                        {{ 'Significant' if ct.is_significant else 'Not Significant' }}
-                    </span>
-                </span>
-            </div>
-        </div>
-        {% endif %}
 
         {% if statistical_tests.stability is defined %}
         {% set st = statistical_tests.stability %}
@@ -438,7 +465,7 @@
         </div>
         {% endif %}
 
-        {% if not statistical_tests.consistency is defined and not statistical_tests.stability is defined and not statistical_tests.trend is defined %}
+        {% if not statistical_tests.stability is defined and not statistical_tests.trend is defined %}
         <p style="color:#666;">No statistical tests were run (insufficient data — need at least 2 valid OOS periods).</p>
         {% endif %}
 

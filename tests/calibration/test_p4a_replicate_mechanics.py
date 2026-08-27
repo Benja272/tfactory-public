@@ -43,7 +43,7 @@ from src.core.strategies import MovingAverageCrossStrategy
 from src.core.validation.base.config_classes import WFPermutationLayerConfig
 from src.core.validation.base.execution_context import LayerExecutionContext
 from src.core.validation.layers.wf_permutation_layer import WFPermutationLayer
-from src.core.validation.results.wf_permutation_results import OOSWindowArtifact
+from src.core.validation.results.wf_permutation_results import OOSWindowArtifact, PooledVerdict
 from src.preprocessing import MetricType, OHLCData
 from src.simulation.autocorr_detection import AutocorrTier
 from src.simulation.calibration.assertions import assert_size_contains_alpha
@@ -126,7 +126,15 @@ def _build_context(oos_data: OHLCData) -> LayerExecutionContext:
 
 def _one_window_verdict(metric: MetricType, sim_idx: int) -> tuple:
     """One replicate of the study: draw a null window, run the real Layer 4
-    per-window path, and return `(rejected, tier, n_valid)`.
+    path over it, and return `(rejected, tier, n_valid)`.
+
+    RE-POSED BY P4b. The per-window verdict this study was written against no
+    longer exists — Layer 4 emits one pooled verdict — so the study now drives
+    `_run_window` followed by `_pooled_verdict` over that ONE window. At K = 1
+    the pooled statistic IS the window's total return, so the measurement is
+    the same exactness claim on the same fixture, and it complements
+    `tests/calibration/test_p4b_pooled_level.py`, which measures K = 3: if
+    concatenating windows distorted the level, the two would disagree.
     """
     generator = N1IIDGaussian(sigma=_SIGMA)
     n_obs = _LEAD_BARS + _OOS_BARS
@@ -140,7 +148,6 @@ def _one_window_verdict(metric: MetricType, sim_idx: int) -> tuple:
         n_permutations=CALIBRATION_FAST.b,
         metric=metric,
         alpha=CALIBRATION_FAST.alpha,
-        aggregation_method="fdr_bh",
         enable_cache=False,
     )
 
@@ -173,15 +180,16 @@ def _one_window_verdict(metric: MetricType, sim_idx: int) -> tuple:
         backtester=backtester,
         engine=MonteCarloEngine(use_gpu=False),
         root_seed=_PERM_SEEDS[sim_idx],
-        needs_separate_total_return=False,
     )
-    if result is None or result.p_value is None:
-        return False, result.autocorr_decision.tier if result else None, 0
-    return result.p_value.p_value <= CALIBRATION_FAST.alpha, result.autocorr_decision.tier, result.p_value.n_valid
+    if result is None:
+        return False, None, 0
+    verdict = layer._pooled_verdict([result], config)
+    rejected = verdict.verdict is PooledVerdict.PASS
+    return rejected, result.autocorr_decision.tier, verdict.n_valid_replicates
 
 
 class TestLayer4PerWindowSize:
-    """SC2: the per-window verdict rejects at its nominal level under N1."""
+    """SC2: the verdict over a SINGLE window rejects at its nominal level under N1."""
 
     def test_seed_streams_are_disjoint(self):
         assert not (set(_DATA_SEEDS) & set(_PERM_SEEDS)), (

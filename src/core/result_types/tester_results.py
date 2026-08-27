@@ -6,13 +6,21 @@ from tester functions, providing type safety and clear interfaces.
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
 from ..return_series import ReturnSeriesKind
 from .optimization_results import OptimizationLayerResult
+
+if TYPE_CHECKING:
+    # `src.core.validation.results` imports THIS module (PooledPermutationResult),
+    # so a runtime import here would close the cycle. Same TYPE_CHECKING +
+    # string-annotation treatment `cache/fingerprint.py` already uses for the
+    # config classes; dataclasses never resolve their annotations at runtime.
+    from ..validation.results.walk_forward_results import ConsistencyPanel
+    from ..validation.results.wf_permutation_results import PooledOOSVerdict, WindowNullResult
 
 # =============================================================================
 # VALIDATION VISUALIZATION DATA OBJECTS
@@ -292,9 +300,9 @@ class PooledPermutationResult:
     n_permutations: int
     """Number of permutation resamples performed."""
     pooled_statistic_name: str
-    """Name of the pooled statistic (e.g. 'total_return', 'romad')."""
-    window_weighting: str
-    """Weighting scheme used: 'oos_length' or 'equal'."""
+    """Name of the pooled statistic. Always 'total_return' from the validation
+    layer (P4b fixed it); the field stays because the report prints it and a
+    silent scale is worse than a redundant one."""
     n_windows: int
     """Number of walk-forward windows included in the pooled test."""
     is_significant: bool
@@ -384,6 +392,10 @@ class WalkForwardResults:
     """Significance threshold used by the layer's statistical tests (config.alpha). Default
     0.05 is only for legacy pickles created before this field existed; the layer always
     populates it."""
+    consistency_panel: Optional["ConsistencyPanel"] = None
+    """The four descriptive Layer 3 indicators (P4b/`DG7`). `None` only on the
+    legacy `tester.py` walk-forward path, which builds this object without a
+    panel; `WalkForwardLayer` always populates it."""
 
     def get_period_comparison_table(self) -> pd.DataFrame:
         """Get detailed IS vs OOS comparison table."""
@@ -885,12 +897,21 @@ class WalkForwardPermutationResults:
 
     original_walk_forward: WalkForwardResults
     permutation_results: List[PermutationPeriodResult]
-    aggregate_analysis: AggregateAnalysis
+    aggregate_analysis: Optional[AggregateAnalysis]
+    """`None` from the validation layer (P4b): `AggregateAnalysis` carried the
+    deleted `significance_rate > 0.5 AND mean_p < alpha` composite gate and the
+    FDR-corrected p-value list, and Layer 4 produces neither. Still populated by
+    `tester.py`'s legacy walk-forward permutation entry point, which owns the
+    type and is re-posed in P11."""
     interpretation: PermutationInterpretation
 
     # Pooled permutation analysis (new in scaffold)
     pooled_analysis: Optional[PooledPermutationResult] = None
-    """Pooled permutation result across all OOS windows (None when aggregation_method != 'pooled')."""
+    """Pooled permutation result across all OOS windows. `None` only when no
+    window survived the pre-flight ladder."""
+    window_results: List["WindowNullResult"] = field(default_factory=list)
+    """The typed per-window DESCRIPTIVE records behind `permutation_results`
+    (P4b). Empty on the legacy `tester.py` path."""
 
     # RS3/VT1 (P2): populated by tester.py's run_walk_forward_permutation, whose
     # original_oos_performance (tester.py:796/1160) and permuted_performance
@@ -900,6 +921,15 @@ class WalkForwardPermutationResults:
     series_kind: Optional[ReturnSeriesKind] = None
     # RS5 (P2): scale-sensitive label for reporting. P11 renders it.
     series_label: Optional[str] = None
+
+    @property
+    def pooled_verdict(self) -> Optional["PooledOOSVerdict"]:
+        """The single Layer 4 verdict (P4b), or `None` on the legacy path.
+
+        A property rather than a field: the verdict lives on
+        `pooled_analysis` and a second copy could drift from it.
+        """
+        return getattr(self.pooled_analysis, "verdict", None)
 
 
 @dataclass

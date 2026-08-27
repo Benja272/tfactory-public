@@ -149,18 +149,22 @@ class TestNotValidatableConsoleStatus:
 
 class TestValidationSummaryNotValidatableCounting:
     """FIX 4: NOT_VALIDATABLE layers must not be silently dropped from the
-    layers_passed + layers_failed accounting."""
+    gate accounting.
 
-    def test_not_validatable_layer_counted_separately(self):
+    P4b renamed the counters from `layers_*` to `gates_*` because the tally is
+    now over the FORMAL GATES only — Layer 3 is a descriptive panel and has no
+    verdict to count (`DG7`)."""
+
+    def test_not_validatable_gate_counted_separately(self):
         orchestrator = _make_orchestrator()
         orchestrator.layers = {}
         results = {2: _make_not_validatable_permutation_result()}
 
         summary = orchestrator._create_validation_summary(results)
 
-        assert summary["layers_passed"] == 0
-        assert summary["layers_failed"] == 0
-        assert summary["layers_not_validatable"] == 1
+        assert summary["gates_passed"] == 0
+        assert summary["gates_failed"] == 0
+        assert summary["gates_not_validatable"] == 1
 
     def test_pass_and_fail_still_counted_normally(self):
         orchestrator = _make_orchestrator()
@@ -173,6 +177,30 @@ class TestValidationSummaryNotValidatableCounting:
 
         summary = orchestrator._create_validation_summary(results)
 
-        assert summary["layers_passed"] == 1
-        assert summary["layers_failed"] == 1
-        assert summary["layers_not_validatable"] == 0
+        assert summary["gates_passed"] == 1
+        assert summary["gates_failed"] == 1
+        assert summary["gates_not_validatable"] == 0
+
+    def test_the_descriptive_panel_is_excluded_from_every_tally(self):
+        """Layer 3's status must not land in any of the three counters.
+
+        Counting it as a failed gate would reintroduce the DG7 gate through the
+        summary; counting it as a passing one would be worse.
+        """
+        from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS
+
+        orchestrator = _make_orchestrator()
+        orchestrator.layers = {}
+        panel = MagicMock()
+        panel.recommendation = L3_PANEL_STATUS
+        gate = MagicMock()
+        gate.recommendation = "PASS"
+
+        summary = orchestrator._create_validation_summary({3: panel, 4: gate})
+
+        assert summary["formal_gates_executed"] == 1
+        assert summary["descriptive_panels_executed"] == 1
+        assert summary["gates_passed"] == 1
+        assert summary["gates_failed"] == 0
+        assert summary["gates_not_validatable"] == 0
+        assert summary["success_rate"] == 1.0

@@ -2029,3 +2029,257 @@ Independent of round 1 and of every other P7a delta. Revert `_best_vs_rest_index
 the `studentize` degenerate-scale branch, the `studentized_null_statistics` property + `setflags`, the layout
 order and length guard in `hypothesis_families.py`, the assignment move in `multiple_testing.py`, and the
 three new test classes. Round 1's Eq. 5 redesign stands on its own underneath.
+
+---
+
+## Work unit: P4b — Layer 3/4 re-posing (wave 4.2)
+
+Branch `feat/p4b-pooled-verdict`, worktree `.claude/worktrees/p4b`, base `main` 375a3e0 (includes all of P4a
+and P7a). Tasks 4b.1-4b.13 plus the NEW 4b.6b; 4b.14 (dual-judge) is not this unit's work.
+
+### What the layer answers now
+
+Layer 4 used to answer a K-window walk-forward with K p-values, then decide by
+`significance_rate > 0.5 AND mean_p < alpha`, optionally after a Benjamini-Hochberg pass. Three multiplicity
+problems in one rule: a hypothesis family that grew with the fold count, a combination criterion that is not a
+statistic and has no null distribution, and an FDR correction controlling a false-DISCOVERY rate over windows
+— which answers "which windows had edge", a question the layer never asks.
+
+P4b replaces all of it with ONE null. Each window is permuted with the P4a mechanics, the windows are
+concatenated in period order into `T_pool*_b`, and the observed `T_pool` is placed in that distribution.
+One statistic (`POOLED_STATISTIC = TOTAL_RETURN`, decided 2026-08-18 — log returns are additive, so pooling is
+a sum and needs no weighting scheme, i.e. no aggregation knob sitting between the data and the verdict), one
+p-value via `resampling_p_value(..., GREATER)`, one verdict, one level a calibration study can measure.
+
+Layer 3 stops deciding anything. `ttest_1samp` and `levene` are deleted, not disabled, and `ConsistencyPanel`
+reports four purely descriptive indicators with no threshold anywhere in it (`__post_init__` raises on a bool
+field, so a badge cannot be added back by accident).
+
+### Calibration evidence — before/after vs B1 (DoD item 3)
+
+| Gate | Before (B1) | After (P4b) |
+|---|---|---|
+| `layer_4_wf_permutation_composite` (deleted rule) | 0.11, n=100, B=39, CP[0.999] = (0.0332, 0.2469) | — the rule no longer exists |
+| `l4_pooled_oos_total_return` (the replacement) | — did not exist | **0.0450, n_reject 9/200, B=99, CP[0.999] = (0.0113, 0.1144) ∋ α = 0.05** |
+| `layer_3_consistency_ttest` (deleted gate) | 0.03, n=100, CP[0.999] = (0.0015, 0.1319) | — Layer 3 emits no verdict, so it has no level |
+
+Study conditions: N1 IID Gaussian rendered into OHLC bars whose only degree of freedom is the bar's own log
+return (`Open[i] == Close[i-1]`, so permuting the relative movements IS permuting the bar returns), K = 3
+consecutive 60-bar windows, each with 20 real warm-up bars plus a basis bar so every window exercises the
+boundary carry. All three windows proceeded on the plain permutation in 166 of the 200 runs; no run was
+refused at the pooled level. Wall clock 310 s.
+
+Granularity (SC9), measured on the run's own pooled replicates at B = 99, α = 0.05:
+
+| Window size | Distinct pooled values | Resolves α |
+|---|---|---|
+| 60 bars | 99 | yes |
+| 90 bars | 99 | yes |
+| 120 bars | 99 | yes |
+| 150 bars | 99 | yes |
+
+The pooled statistic is a sum over K windows of a continuous total log return, so its null is effectively
+continuous and the granularity concern SC9 was written for does not bite here. Measured anyway — "we assumed
+it was fine" is what the audit exists to stop. The degradation the verdict DOES apply is `p_min > alpha`
+→ `NOT_VALIDATABLE` with no p-value published, verified on the real path at B = 9.
+
+**DEEP tier is NOT in this evidence.** `CALIBRATION_DEEP` is B = 999, n_sim = 1420, which is
+(999/99) × (1420/200) = 71.6× the 310 s study — roughly SIX HOURS on one core, because a pooled simulation
+costs `K × B` window backtests rather than `B`. It was launched during implementation and did not finish.
+Task 4b.13 stays open until it does.
+
+### DG8 ladder multiplicity fix (task 4b.6b — Benjamin's gate approval, project notes #1456)
+
+`AutocorrelationGate.evaluate` decided on the MINIMUM Ljung-Box p-value across the 10 cumulative lags
+`acorr_ljungbox` returns. That is a maximum-selection rule with no multiplicity correction, and P4a's
+calibration study had already caught it escalating 27 of 200 exchangeable windows (WS.P4a-DG8).
+
+Fix: ONE Ljung-Box test at the prespecified lag `m = min(10, n // 5)`. LB at lag `m` is already the joint test
+of "no autocorrelation at lags 1..m", so the minimum was multiplicity piled on a question one statistic
+answers. Bonferroni over the ten was rejected as over-conservative — they are strongly positively correlated
+by construction, each containing the previous one.
+
+| | Escalation rate on 400 IID-Gaussian series, n_obs = 120, α = 0.05 |
+|---|---|
+| RED (min over 10 lags) | **0.1700** (68/400) |
+| GREEN (single test at m = 10) | **0.0500** (20/400) |
+
+Power is unchanged on the case the ladder exists for: a ρ = 0.85 AR(1) is still refused
+(`is_significant is True`). `MIN_TESTABLE_LENGTH = 15` is intact and deliberately not widened — the
+prespecified-lag rule would make shorter series testable, but a Ljung-Box test on a dozen bars has no
+asymptotic justification at any lag, and widening scope is not part of a multiplicity fix.
+
+The fix is visible in the P4a calibration study too, on the same 200 windows and the same seeds:
+
+| Ladder tier | P4a (min over 10 lags) | P4b (single test at m) |
+|---|---|---|
+| PROCEED | 159 | **176** |
+| ESCALATE_BLOCK | 27 | **11** |
+| NOT_VALIDATABLE | 14 | 13 |
+
+17 windows that were being pushed onto the approximate block permutation now run the exact plain one, which
+is where a size study wants them. That study's own measurement, re-posed onto the single-window pooled verdict
+(K = 1, where the pooled statistic IS the window's total return): n_reject 7/176 conditional on PROCEED,
+size 0.0398, CP[0.999] = (0.0078, 0.1129) ∋ α = 0.05.
+
+### RED evidence, per new test file
+
+| File | RED captured |
+|---|---|
+| `tests/unit/test_autocorr_ladder_multiplicity.py` | 4 of 5 failed: escalation rate 17.0% vs the 12.5% bound; `AutocorrLadderDecision` had no `ljung_box_lag`; `AutocorrelationGate` had no `prespecified_lag` |
+| `tests/unit/test_pooled_oos_verdict.py` | collection `ImportError`: `POOLED_STATISTIC`, `PooledOOSVerdict`, `PooledVerdict`, `PooledRefusalReason` did not exist |
+| `tests/unit/test_consistency_panel.py` | collection `ModuleNotFoundError`: `src.core.validation.results.walk_forward_results` did not exist |
+| `tests/calibration/test_p4b_pooled_level.py` | same import failure as above (it drives `_pooled_verdict`) |
+| `tests/unit/test_p4b_pooled_report_e2e.py` | same; then one further RED on the legend assertion before the template was re-posed |
+
+### Guard scope (pre-ratified follow-up, project notes #1439 item 2)
+
+`MAX_INVALID_REPLICATE_FRACTION` and `MIN_NULL_STATISTIC_STD` now count invalidity on the POOLED replicate
+series — the series the verdict is computed from. The P4a versions inspected each window's `config.metric`
+statistics, which can pass while the deciding series has almost nothing left in it. Ordering is forced, as in
+P4a: `n_valid == 0` makes the invalid fraction 1.0, so attrition always fires before `np.std([])` is reachable.
+
+`WindowRefusalReason` keeps only `AUTOCORRELATION_PREFLIGHT`, which is a LEGALITY reason. `REPLICATE_ATTRITION`
+and `DEGENERATE_NULL` moved to a new `PooledRefusalReason`, joined by `INSUFFICIENT_GRANULARITY` (`p_min > α`)
+and `NO_TESTABLE_WINDOWS` (Layer 3 produced no validatable window at all — distinct from "the ladder refused
+every one", because a reader chasing an autocorrelation problem that does not exist is a reader we misled).
+
+### Files changed
+
+Production:
+
+- `src/core/validation/layers/wf_permutation_layer.py` — pooled path, pooled guards, `_period_report` stripped
+  of the gate fields; `multipletests`, `_attach_corrected_p_values` and `_compute_pooled_analysis` deleted
+- `src/core/validation/results/wf_permutation_results.py` — `PooledOOSVerdict`, `PooledVerdict`,
+  `PooledRefusalReason`, `POOLED_STATISTIC`, `NARROW_NULL_SCOPE`; `WindowNullResult` re-posed as descriptive
+- `src/core/validation/results/walk_forward_results.py` — **new**: `ConsistencyPanel`, `L3_PANEL_STATUS`
+- `src/core/validation/layers/walk_forward_layer.py` — gate removal + panel, C2-confined
+- `src/core/validation/orchestrator.py` — `FORMAL_GATE_LAYERS` / `DESCRIPTIVE_PANEL_LAYERS`,
+  `GATE_COMPOSITION_SUMMARY`, gate-only tallies
+- `src/core/validation/base/config_classes.py` — `aggregation_method`, `pooled_statistic`, `window_weighting` deleted
+- `src/core/result_types/tester_results.py` — `aggregate_analysis` optional, `window_results`,
+  `pooled_verdict` property, `consistency_panel`, `window_weighting` removed
+- `src/simulation/autocorr_detection.py` — the 4b.6b ladder fix
+- `src/visualization/generators/phase_generators/{wf_permutation,walk_forward}_report_generator.py` and their
+  two templates — pooled verdict + descriptive panels replace the p-value tables
+
+Tests: `tests/unit/{test_pooled_oos_verdict,test_consistency_panel,test_autocorr_ladder_multiplicity,test_p4b_pooled_report_e2e,conftest}.py`
+and `tests/calibration/test_p4b_pooled_level.py` created; `tests/unit/test_wf_permutation_pooled.py` DELETED
+(1026 lines — every one of its subjects is gone: `_compute_pooled_analysis`, the FDR/both modes, the weighting
+switches, the per-window corrected-p alignment, and a `TestBackwardCompatibility` class the project's own rules
+forbid); `test_l4_replicate_mechanics.py`, `test_phase4_wf_permutation_generator.py`,
+`test_phase4_wf_permutation_report_clarity.py`, `test_walk_forward_bootstrap.py`,
+`test_walk_forward_{warmup,degenerate_window}.py`, `test_orchestrator_layer_status.py`,
+`test_phase3_walk_forward_report_clarity.py` rerouted.
+
+### Size (reported honestly, against the ~1200-line `size:exception`)
+
+| | Added | Deleted |
+|---|---|---|
+| `src/` (incl. 2 HTML templates), modified files | 1112 | 1066 |
+| `src/core/validation/results/walk_forward_results.py` (new) | 152 | 0 |
+| `tests/`, modified files | 667 | 1841 |
+| 7 new test files | 1466 | 0 |
+| `openspec/` | ~110 | 16 |
+| **Total** | **~3507** | **2923** |
+
+Production plus templates is **1264 added**, essentially on the approved budget. Tests are **2133 added**
+against 1841 deleted — a net of +292 test lines, but 2133 authored ones, which is where the overrun is. The
+driver is that the pooled re-posing invalidated the subject of most of the existing Layer 4 test surface, so
+the choice was reroute-or-delete on roughly 3000 lines rather than extend.
+
+### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_autocorr_ladder_multiplicity.py -q` | 5 passed (RED: 4 failed) |
+| `venv/bin/pytest tests/unit/test_pooled_oos_verdict.py -q` | 21 passed (RED: collection error) |
+| `venv/bin/pytest tests/unit/test_consistency_panel.py -q` | 13 passed (RED: collection error) |
+| `venv/bin/pytest tests/unit/test_p4b_pooled_report_e2e.py -q` | 5 passed |
+| `venv/bin/pytest tests/unit/test_l4_replicate_mechanics.py -q` | 50 passed |
+| `venv/bin/pytest tests/unit/test_p4b_result_types_picklable.py -q` | 6 passed |
+| `venv/bin/pytest -m fast -q -n auto` | **1088 passed, 0 failed**, 15.0 s |
+| `venv/bin/pytest "tests/calibration/test_p4b_pooled_level.py::TestPooledLevelCheap" -q` | 3 passed |
+| `venv/bin/pytest -m calibration_deep tests/calibration/test_p4b_pooled_level.py -q` (fast-tier resolution) | 4 passed, 317 s |
+| `venv/bin/ruff check src/ tests/ && venv/bin/ruff format --check src/ tests/` | clean, 174 files |
+
+### Rollback boundary
+
+Two independent deltas. The DG8 ladder fix (`autocorr_detection.py` + `test_autocorr_ladder_multiplicity.py` +
+the `autocorr_ladder` v2 token) reverts on its own; every other phase consuming the ladder keeps working under
+either rule. The pooled re-posing is the rest, and reverting it means restoring `_compute_pooled_analysis`,
+the FDR branch, `WindowNullResult.p_value`, the three config switches, and `test_wf_permutation_pooled.py`.
+
+### Integration-suite triage (none of it is P4b)
+
+The integration suite is not clean, in this worktree or on `main` 375a3e0. Every failure was checked against
+the base rather than assumed:
+
+| Failure | Verdict |
+|---|---|
+| `test_persistent_cache_integration.py` x 3 (`assert nan == nan`) | **Pre-existing on main** — reproduced at 375a3e0 |
+| `test_comprehensive_robustness_pipeline::test_tester_bar_permutation_functionality` (`p_value nan`) | **Pre-existing on main** — reproduced at 375a3e0 |
+| `test_lsm_position_sizing_validation::TestEdgeCasesAndErrorHandling::test_statistical_significance_validation` | **Pre-existing FLAKE**, proven below |
+| `test_comprehensive_robustness_pipeline::test_comprehensive_robustness_pipeline` (`Expected 5 total layers`) | Fails on main (got 4), **passes here** |
+
+The LSM one needed proof rather than an assumption, because it passed on `main` in isolation and failed here
+in isolation. `find_optimal_f`'s genetic path builds `pygad.GA(...)` with **no `random_seed`**
+(`src/core/position_sizing.py:1287`), so `np.random.seed(777)` in the test does not pin it. Runs in ONE
+process, each re-seeding with 777 before regenerating the identical matrices:
+
+| Run | `null_f_sum` | `alt_f_sum` | ratio | test would |
+|---|---|---|---|---|
+| 0 | 1.000000 | 0.826720 | 0.8267 | PASS |
+| 1 | 1.000000 | 0.690484 | 0.6905 | FAIL |
+
+Same seed, same input, opposite verdicts, and neither run exercises any P4b code path beyond having the
+modules imported. The assertion `alt_f_sum >= null_f_sum * 0.7` sits right on top of that spread. Registered
+as a follow-up, not fixed here: `position_sizing.py` is outside this phase's manifest, and the fix (passing
+`random_seed` into `pygad.GA`) moves every LSM result, which is P6 territory.
+
+### Self-review catch: failed replicates were inflating the granularity count
+
+Found by reviewing P4b's own new code after the phase was otherwise green, and fixed RED-first.
+
+`measure_granularity` counts distinct achievable values with `set(np.round(values, 10).tolist())`. Every
+non-finite entry is a SEPARATE set member — `nan != nan`, and each one is its own object — so passing it the
+NaN-preserving pooled null array added **one phantom "achievable value" per failed replicate**. The first
+version of `_pooled_verdict` did exactly that, under a comment saying it must not.
+
+Measured directly on the primitive: 10 replicates, 4 identical finite values and 6 failures, reported
+`distinct_count = 7` where the truth is 1. Through the layer: a run with 16 valid of 19 attempted reported
+`GranularityResult(b=19, distinct_count=19)`.
+
+The direction is the bad one — the measure claimed the null had MORE resolution exactly when the evidence was
+thinnest, which is the opposite of what SC9 exists to surface.
+
+Fix: only the finite draws are passed, and `b` is their count. `PooledOOSVerdict.granularity.b` is therefore
+`n_valid_replicates`, not `n_attempted_replicates`, and the field documents why. Regression test:
+`test_failed_replicates_do_not_inflate_the_granularity_count` in `tests/unit/test_pooled_oos_verdict.py`.
+
+The recorded calibration numbers are UNAFFECTED — that study lost no replicates (99/99 valid at every window
+size), so the counts stand at 99 distinct values with `resolves_alpha=True` throughout. Re-run after the fix
+to confirm rather than assumed.
+
+**P5 already knew.** `monkey_test_layer.py:691-700` filters non-finite entries before calling
+`measure_granularity`, with a comment making the same argument. P4b's first version regressed a lesson the
+codebase had already learned, which is the strongest argument for fixing it in the primitive rather than in
+each caller: `src/simulation/calibration/granularity.py` will happily count NaNs for anyone. Hardening it
+there — filtering non-finite entries, or raising — is out of P4b's manifest and registered rather than done
+(P0/P5 own that module). The two call sites are now consistent.
+
+**Separate inconsistency spotted next door, NOT fixed** (P5 territory): `monkey_test_layer.py:706` rejects on
+`p_value < config.alpha`, strictly. P4a's Judgment Day established `<=` as the correct rule — a
+`(b+1)/(B+1)` p-value lives on a lattice and `tiers.py` certifies an exact attained level only when the point
+sitting ON alpha rejects — and Layers 2 and 4 both ship `<=`. The monkey test therefore attains one lattice
+step below its nominal level. Registered as a follow-up.
+
+### Persistent-cache pickle coverage
+
+`StrategyCache` pickles whole phase results and pickle serialises by class reference, so P4b's four new types
+(`PooledOOSVerdict`, `PooledVerdict`, `PooledRefusalReason`, `ConsistencyPanel`) plus the new
+`window_results` list all have to survive the round trip. `enable_persistent_cache` is opt-in, so a failure
+here would only appear on the runs that turned it on. Covered by
+`tests/unit/test_p4b_result_types_picklable.py` (6 tests, green), including enum identity (`is` comparisons
+would silently break if only equality survived), a refused verdict keeping `p_value is None`, and both whole
+layer results produced by the real layers.

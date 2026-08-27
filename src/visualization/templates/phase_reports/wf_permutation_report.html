@@ -273,120 +273,122 @@
     <h1>{{ title }}</h1>
     <p>{{ strategy_info.description or 'Statistical significance of walk-forward out-of-sample results' }}</p>
     <div class="verdict-banner">
-        <span class="verdict-badge {{ 'verdict-pass' if aggregate_summary.is_robust else 'verdict-fail' }}">
-            {{ 'ROBUST' if aggregate_summary.is_robust else 'NOT ROBUST' }}
+        <span class="verdict-badge {{ 'verdict-pass' if verdict_summary.verdict == 'PASS' else 'verdict-fail' }}">
+            {{ verdict_summary.verdict or 'UNAVAILABLE' }}
         </span>
         <span style="font-size:1.1em;">
-            {{ aggregate_summary.significant_periods }}/{{ aggregate_summary.total_periods_tested }} periods significant
-            &mdash; Recommendation: <strong>{{ aggregate_summary.recommendation }}</strong>
+            One pooled out-of-sample verdict over
+            {{ verdict_summary.n_windows_pooled }} window(s), {{ verdict_summary.pooled_bars }} bars
+            &mdash; p<sub>pool</sub> = <strong>{{ verdict_summary.p_value_fmt }}</strong>
         </span>
     </div>
 </div>
 
-<!-- Aggregate stats overview -->
+<!-- Pooled verdict overview -->
 <div class="stats-overview">
     <div class="stat-card">
-        <div class="stat-number {{ 'stat-robust' if aggregate_summary.is_robust else 'stat-norobust' }}">
-            {{ aggregate_summary.significant_periods }}/{{ aggregate_summary.total_periods_tested }}
+        <div class="stat-number {{ 'stat-robust' if verdict_summary.verdict == 'PASS' else 'stat-norobust' }}">
+            {{ verdict_summary.p_value_fmt }}
         </div>
-        <div class="stat-label">Significant Periods</div>
+        <div class="stat-label">Pooled p-value</div>
     </div>
 
     <div class="stat-card">
-        <div class="stat-number">{{ aggregate_summary.significance_rate_pct }}%</div>
-        <div class="stat-label">Significance Rate</div>
+        <div class="stat-number">{{ verdict_summary.observed_statistic_fmt }}</div>
+        <div class="stat-label">Observed {{ verdict_summary.statistic_name }}</div>
     </div>
 
     <div class="stat-card">
-        <div class="stat-number {{ 'positive' if aggregate_summary.mean_p_value < aggregate_summary.alpha_level else 'negative' }}">
-            {{ "%.4f"|format(aggregate_summary.mean_p_value) }}
-        </div>
-        <div class="stat-label">Mean p-value</div>
+        <div class="stat-number neutral">{{ verdict_summary.p_min_fmt }}</div>
+        <div class="stat-label">Smallest attainable p (p<sub>min</sub>)</div>
     </div>
 
     <div class="stat-card">
-        <div class="stat-number neutral">{{ "%.2f"|format(aggregate_summary.alpha_level) }}</div>
+        <div class="stat-number neutral">{{ "%.2f"|format(verdict_summary.alpha) }}</div>
         <div class="stat-label">Alpha Level (α)</div>
     </div>
 
     <div class="stat-card">
-        <div class="stat-number">{{ aggregate_summary.n_permutations_per_period }}</div>
-        <div class="stat-label">Permutations / Period</div>
+        <div class="stat-number">
+            {{ verdict_summary.n_valid_replicates }}/{{ verdict_summary.n_attempted_replicates }}
+        </div>
+        <div class="stat-label">Valid pooled replicates</div>
     </div>
 
     <div class="stat-card">
-        <div class="stat-number {{ 'stat-robust' if aggregate_summary.is_robust else 'stat-norobust' }}">
-            {{ 'ROBUST' if aggregate_summary.is_robust else 'FRAGILE' }}
+        <div class="stat-number {{ 'stat-robust' if verdict_summary.verdict == 'PASS' else 'stat-norobust' }}">
+            {{ verdict_summary.verdict }}
         </div>
-        <div class="stat-label">Aggregate Verdict</div>
+        <div class="stat-label">Layer 4 verdict</div>
     </div>
 </div>
 
-<!-- FDR note -->
+<!-- What the test is, and what it is not -->
 <div class="fdr-note">
-    {% if correction_applied %}
-    <strong>Multiple Testing Correction:</strong>
-    Corrected p-values use Benjamini-Hochberg FDR procedure to control the false discovery rate at
-    α = {{ "%.2f"|format(aggregate_summary.alpha_level) }}.
-    {% else %}
-    <strong>No Multiple Testing Correction:</strong>
-    This run aggregated the windows with a single pooled permutation test, so no per-window multiplicity
-    correction was computed and the corrected column reads N/A throughout. The per-window p-values below
-    are <em>raw</em>.
+    <strong>One test, one verdict.</strong>
+    Each window's bar movements are permuted with its parameters held fixed, the windows are
+    concatenated in period order, and the observed pooled
+    {{ verdict_summary.statistic_name }} is placed in the resulting null. There are
+    <strong>no per-window p-values</strong>, no significance rate and no Benjamini-Hochberg
+    correction: the layer asks one question, so it reports one answer, on one measurable level.
+    Rejection rule: p<sub>pool</sub> &le; α.
+    {% if verdict_summary.refusal_reason %}
+    <br><br>
+    <strong>NOT_VALIDATABLE ({{ verdict_summary.refusal_reason }}):</strong>
+    no p-value is reported. A test that could not be run is not a test that failed.
     {% endif %}
-    A period is significant when its <em>raw</em> p-value &le; α (the table shows both for transparency).
-    The aggregate verdict (<em>is_robust</em>) requires:
-    significance rate &gt; 50% <strong>AND</strong> mean p-value &lt; α.
+    <br><br>
+    <strong>What the null says:</strong> {{ verdict_summary.composite_null_declaration }}.
+    Rejecting it is evidence for that disjunction, not for edge alone.
+    <br>
+    <strong>Scope of a rejection:</strong> {{ verdict_summary.null_scope }}
+    <br><br>
+    <strong>Descriptive companions</strong> (they drive no verdict):
+    pooled Sharpe = {{ verdict_summary.descriptive_sharpe_fmt }},
+    pooled bar-level profit factor = {{ verdict_summary.descriptive_profit_factor_fmt }}.
+    Null granularity: {{ verdict_summary.granularity_distinct }} distinct achievable values
+    ({{ 'resolves' if verdict_summary.granularity_resolves_alpha else 'does NOT resolve' }} α).
     {% if n_refused_periods %}
-    {{ n_refused_periods }} window(s) were <strong>refused</strong> before any p-value could be produced
-    (autocorrelation pre-flight, replicate attrition, or a degenerate null); they are shown as their own
-    category in the charts and never counted in the rates above.
+    <br><br>
+    {{ n_refused_periods }} window(s) were <strong>refused by the autocorrelation pre-flight ladder</strong>
+    and kept out of the pooled stream entirely — no legal null exists for them. They contribute nothing to
+    the statistic and are shown as their own category in the charts.
     {% endif %}
 </div>
 
-<!-- Charts row: p-value bar + robustness gauge -->
-<div class="chart-grid">
-    {% if p_value_chart %}
-    <div class="chart-section">
-        <div class="chart-header">
-            <h3 class="chart-title">Raw vs. Corrected p-Values per Period</h3>
-        </div>
-        <div class="chart-content">
-            {{ p_value_chart|safe }}
-        </div>
-    </div>
-    {% endif %}
-
-    {% if robustness_chart %}
-    <div class="chart-section">
-        <div class="chart-header">
-            <h3 class="chart-title">Significance Rate Gauge</h3>
-        </div>
-        <div class="chart-content" style="display:flex;justify-content:center;">
-            {{ robustness_chart|safe }}
-        </div>
-    </div>
-    {% endif %}
-</div>
-
-<!-- Effect size vs p-value scatter -->
-{% if distribution_chart %}
+<!-- The pooled null with the observed statistic in it -->
+{% if pooled_null_chart %}
 <div class="chart-section" style="margin-bottom:30px;">
     <div class="chart-header">
-        <h3 class="chart-title">Effect Size vs. p-Value (per period)</h3>
+        <h3 class="chart-title">Pooled OOS Null Distribution</h3>
     </div>
     <div class="chart-content">
-        {{ distribution_chart|safe }}
+        {{ pooled_null_chart|safe }}
     </div>
 </div>
 {% endif %}
 
-<!-- Per-period detail table -->
+<!-- Per-window contributions (descriptive) -->
+{% if window_contribution_chart %}
+<div class="chart-section" style="margin-bottom:30px;">
+    <div class="chart-header">
+        <h3 class="chart-title">Per-Window Contribution to the Pooled Total</h3>
+    </div>
+    <div class="chart-content">
+        {{ window_contribution_chart|safe }}
+    </div>
+</div>
+{% endif %}
+
+<!-- Per-period descriptive panel -->
 {% if period_table %}
 <div class="section-card">
     <div class="section-header">
-        <h2>Per-Period Permutation Test Results</h2>
-        <p>Detailed statistics for each walk-forward OOS period</p>
+        <h2>Per-Window Descriptive Panel</h2>
+        <p>
+            How each walk-forward OOS window behaved. These rows describe the pooled stream;
+            <strong>none of them is a verdict</strong> and none of them carries a p-value.
+        </p>
     </div>
     <div class="section-body">
         <table class="period-table">
@@ -395,14 +397,11 @@
                     <th>Period</th>
                     <th>OOS Performance</th>
                     <th>Permuted Mean</th>
+                    <th>Permuted SD</th>
                     <th>Effect Size (d)</th>
-                    <th>Raw p-value</th>
-                    <th>Corrected p-value
-                        {% if correction_applied %}<span class="corrected-tag">(BH-FDR)</span>
-                        {% else %}<span class="corrected-tag">(none applied)</span>{% endif %}
-                    </th>
-                    <th>Significant?</th>
-                    <th>Permutations</th>
+                    <th>Contribution to pooled total</th>
+                    <th>Pre-flight ladder</th>
+                    <th>Replicates</th>
                 </tr>
             </thead>
             <tbody>
@@ -411,19 +410,16 @@
                     <td><strong>{{ row.period }}</strong></td>
                     <td>{{ row.oos_perf_fmt }}</td>
                     <td>{{ row.permuted_mean_fmt }}</td>
+                    <td>{{ row.permuted_std_fmt }}</td>
                     <td>{{ row.effect_size_fmt }}</td>
-                    <td>{{ row.raw_p_value_fmt }}</td>
-                    <td>{{ row.corrected_p_value_fmt }}</td>
                     {% if row.is_refused %}
-                    <td class="sig-no" title="{{ row.refusal_reason or 'no p-value reported' }}">
-                        REFUSED
-                    </td>
+                    <td class="sig-no" title="{{ row.refusal_reason or 'no legal null' }}">&mdash;</td>
+                    <td class="sig-no">REFUSED</td>
                     {% else %}
-                    <td class="{{ 'sig-yes' if row.is_significant else 'sig-no' }}">
-                        {{ 'YES' if row.is_significant else 'NO' }}
-                    </td>
+                    <td>{{ row.contribution_fmt }}</td>
+                    <td>{{ row.autocorr_tier }}</td>
                     {% endif %}
-                    <td>{{ row.n_permutations }}
+                    <td>{{ row.n_valid_permutations }}/{{ row.n_permutations }}
                         {% if row.failed_permutations > 0 %}
                         <span style="color:#f59e0b;font-size:0.8em;">({{ row.failed_permutations }} failed)</span>
                         {% endif %}
@@ -478,9 +474,10 @@
     <p>Phase 4 Walk-Forward Permutation Report generated: {{ generated_at.strftime('%Y-%m-%d %H:%M:%S') }}</p>
     <p>
         <strong>Strategy:</strong> {{ strategy_info.name or 'Unknown' }}
-        | <strong>α:</strong> {{ "%.2f"|format(aggregate_summary.alpha_level) }}
-        | <strong>Permutations per period:</strong> {{ aggregate_summary.n_permutations_per_period }}
-        | <strong>Correction:</strong> {{ 'Benjamini-Hochberg FDR' if correction_applied else 'none (pooled aggregation)' }}
+        | <strong>α:</strong> {{ "%.2f"|format(verdict_summary.alpha) }}
+        | <strong>Replicates:</strong> {{ verdict_summary.n_attempted_replicates }} attempted
+        | <strong>Series:</strong> {{ verdict_summary.series_kind }}
+        | <strong>Aggregation:</strong> single pooled test (no multiplicity correction, none needed)
     </p>
 </div>
 

@@ -17,11 +17,19 @@ rather than replacing it, so the report generator and the orchestrator keep
 finding the fields they always read, while the P4a evidence (valid vs
 attempted replicate counts, the p-value floor, the series convention, the
 autocorrelation pre-flight decision) travels as TYPED fields.
+
+P4b re-poses the layer around `PooledOOSVerdict`: ONE statistic, ONE p-value,
+ONE verdict over the windows concatenated in period order. The per-window
+p-values, the `significance_rate > 0.5 AND mean_p < alpha` composite rule and
+the Benjamini-Hochberg branch that sat on top of them are gone, and with them
+`WindowNullResult.p_value` and `WindowNullResult.corrected_p_value`. A window
+record is DESCRIPTIVE now: it says what the window's observed statistic was and
+what its replicates did, and it decides nothing.
 """
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -29,8 +37,9 @@ from numpy.typing import NDArray
 from src.core.cache.algo_registry import register_algo_token
 from src.core.result_types.tester_results import PooledPermutationResult
 from src.core.return_series import ReturnSeriesKind
+from src.preprocessing import MetricType
 from src.simulation.autocorr_detection import AutocorrLadderDecision
-from src.simulation.resampling import ResamplingPValue
+from src.simulation.calibration.report_types import GranularityResult
 
 # EC4/D3: P4a changes the null every Layer 4 replicate is drawn from (warm-up
 # symmetry, per-window seeding, boundary basis), so any persistently cached
@@ -42,7 +51,44 @@ from src.simulation.resampling import ResamplingPValue
 # mode no longer stamps `corrected_p_value`. The p-values themselves are
 # unchanged; the verdicts derived from them are not, and those are what a
 # cache hit would replay.
-register_algo_token("l4_replicate_mechanics", "v2")
+#
+# v3 (P4b): the layer answers with ONE pooled verdict. Per-window p-values no
+# longer exist, the composite gate and the FDR branch are deleted, and the
+# attrition/degeneracy guards moved onto the POOLED replicate series. A v2
+# cache entry carries per-window verdicts this code cannot reconstruct and a
+# recommendation derived from a rule that is gone.
+register_algo_token("l4_replicate_mechanics", "v3")
+
+# The pooled verdict itself: its statistic, its guards and its granularity
+# degradation are all new cached OUTPUT.
+register_algo_token("pooled_oos_verdict", "v1")
+
+POOLED_STATISTIC = MetricType.TOTAL_RETURN
+"""The Layer 4 criterion, fixed (decision of 2026-08-18) rather than configured.
+
+Log returns are ADDITIVE, so the total return of the windows laid end to end is
+exactly the sum of their totals — pooling needs no weighting scheme and
+introduces no aggregation choice that could be tuned after seeing the answer.
+Every ratio criterion (Sharpe, ROMAD, profit factor) would need one, and each
+choice is a researcher degree of freedom sitting between the data and the
+verdict. Those ratios are still REPORTED, as descriptions of the pooled stream;
+they are not what the test is about."""
+
+COMPOSITE_NULL_DECLARATION = "edge OR intra-window non-exchangeability"
+"""What rejecting the Layer 4 null actually licenses. Permuting bar movements
+within a window breaks edge AND any serial structure the window carried, so a
+rejection is evidence for the disjunction, not for edge alone."""
+
+NARROW_NULL_SCOPE = (
+    "these parameters, chosen this way, have no edge on the pooled out-of-sample stream. "
+    "The parameters are held FIXED at Layer 3's choice for every replicate, so this null "
+    "says nothing about the search that produced them — the bias of choosing them is what "
+    "Layer 2's in-sample permutation test is for."
+)
+"""VT4: the scope of the Layer 4 claim, stated on the result rather than left
+for a reader to infer. Layer 4 re-runs the null with the parameters frozen, so
+a rejection is about THESE parameters and not about the strategy family the
+optimizer picked them from."""
 
 
 @dataclass(frozen=True)
@@ -83,63 +129,185 @@ class OOSWindowArtifact:
 
 
 class WindowRefusalReason(Enum):
-    """Why a window carries no p-value.
+    """Why a window contributes nothing to the pooled stream.
 
-    A window that reports nothing and a window that reports a non-significant
-    p-value are different states, and the reason a report is missing decides
-    whether the answer is "no evidence" or "not enough evidence to look".
+    Exactly one reason survives P4b, and it is a LEGALITY reason rather than an
+    evidence one: the pre-flight ladder found the window's serial structure
+    incompatible with a plain permutation and no usable block plan, so no legal
+    null exists for it. The old `REPLICATE_ATTRITION` and `DEGENERATE_NULL`
+    members moved to `PooledRefusalReason` — those guards ask whether the
+    surviving NULL is usable, and after P4b the null that decides is the pooled
+    one, so a window-level version of them would be measuring a series no
+    verdict is computed from.
     """
 
     AUTOCORRELATION_PREFLIGHT = "autocorrelation_preflight"
     """The DG8 ladder refused the window before any permutation was drawn."""
-    REPLICATE_ATTRITION = "replicate_attrition"
-    """Too few replicates survived to support a p-value (see
-    `MAX_INVALID_REPLICATE_FRACTION`)."""
-    DEGENERATE_NULL = "degenerate_null"
-    """Enough replicates survived, but they carry no spread at all (see
-    `MIN_NULL_STATISTIC_STD`). Distinct from attrition: nothing was lost, the
-    null simply cannot distinguish anything, so `(n_better+1)/(n_valid+1)`
-    would report a confident-looking p-value off zero information."""
 
 
 @dataclass(frozen=True)
 class WindowNullResult:
-    """The null distribution and verdict for ONE walk-forward window."""
+    """One walk-forward window's DESCRIPTIVE null record.
+
+    It carries no p-value and no verdict. The window's contribution to the
+    decision is `null_total_returns`, which is summed across windows into the
+    pooled statistic; `null_statistics` is a descriptive view of the same
+    replicates under the configured display metric.
+    """
 
     artifact: OOSWindowArtifact
     observed_statistic: float
+    """The window's observed value under the DISPLAY metric
+    (`WFPermutationLayerConfig.metric`). Descriptive: it is not compared
+    against anything."""
     null_statistics: NDArray[np.float64]
-    """One entry per ATTEMPTED replicate. Non-finite marks a replicate that
-    failed or produced an undefined statistic: EXCLUDED from the p-value and
-    from its denominator, never replaced by 0.0 (DG2)."""
-    null_total_returns: Optional[NDArray[np.float64]]
-    """Total ALL_BARS log return per replicate, kept separately when the pooled
-    statistic is TOTAL_RETURN but `config.metric` is something else."""
-    p_value: Optional[ResamplingPValue]
-    """None exactly when `refusal_reason` is set: either the autocorrelation
-    pre-flight refused the window (a test known to be illegal is never run) or
-    too few replicates survived to support one."""
+    """One entry per ATTEMPTED replicate, under the display metric. Non-finite
+    marks a replicate that failed or produced an undefined statistic: EXCLUDED
+    rather than replaced by 0.0 (DG2)."""
+    null_total_returns: NDArray[np.float64]
+    """Total ALL_BARS log return per replicate — the window's CONTRIBUTION to
+    `T_pool*_b`. Always populated (the pooled statistic is TOTAL_RETURN by
+    construction), one entry per attempted replicate, non-finite where the
+    replicate failed."""
     autocorr_decision: AutocorrLadderDecision
     series_kind: ReturnSeriesKind
     failed_replicates: int
     """Replicates that raised during generation or scoring."""
     degenerate_replicates: int
-    """Replicates that completed but whose statistic was not finite (e.g. ROMAD
-    on a null that never drew down). They are excluded like failures, which
-    biases the surviving null upward for ratio metrics — the count makes that
-    visible instead of hiding it behind a fabricated 0.0."""
+    """Replicates that completed but whose DISPLAY statistic was not finite
+    (e.g. ROMAD on a null that never drew down). They are counted so the
+    descriptive panel cannot hide them behind a fabricated 0.0. They do not by
+    themselves invalidate the replicate's pooled contribution, which is a total
+    log return and is finite whenever the replicate scored at all."""
     refusal_reason: Optional[WindowRefusalReason] = None
+    """Set exactly when the window contributes nothing to the pooled stream."""
+
+    @property
+    def observed_total_return(self) -> float:
+        """This window's contribution to `T_pool_obs`."""
+        return float(np.sum(self.artifact.observed_bar_returns))
+
+
+class PooledVerdict(Enum):
+    """The Layer 4 answer. One per run, whatever K is."""
+
+    PASS = "PASS"
+    FAIL = "FAIL"
+    NOT_VALIDATABLE = "NOT_VALIDATABLE"
+
+
+class PooledRefusalReason(Enum):
+    """Why the pooled verdict is NOT_VALIDATABLE.
+
+    "The test did not reject" and "the test could not be run" are different
+    answers, and collapsing the second into a FAIL would report an absence of
+    evidence as evidence of absence.
+    """
+
+    NO_TESTABLE_WINDOWS = "no_testable_windows"
+    """Layer 3 produced no validatable window to begin with — every OOS period
+    was below `min_trades_per_oos_period`, or the strategy never traded. Kept
+    separate from `ALL_WINDOWS_REFUSED`: nothing was refused here, there was
+    nothing to refuse, and a reader chasing an autocorrelation problem that
+    does not exist is a reader the report misled."""
+    ALL_WINDOWS_REFUSED = "all_windows_refused"
+    """Windows existed, and the pre-flight ladder refused every one of them, so
+    there is no legal pooled stream to test."""
+    REPLICATE_ATTRITION = "replicate_attrition"
+    """More than `MAX_INVALID_REPLICATE_FRACTION` of the POOLED replicates are
+    non-finite. A pooled replicate is a sum across windows, so one window
+    failing at index b takes the whole replicate with it — which is exactly
+    the accounting the verdict depends on and therefore the series the floor
+    must be applied to."""
+    DEGENERATE_NULL = "degenerate_null"
+    """The surviving pooled replicates carry no spread (see
+    `MIN_NULL_STATISTIC_STD`). Nothing was lost; the null simply cannot
+    distinguish anything, so `(n_better + 1) / (n_valid + 1)` would report a
+    confident-looking p-value off zero information."""
+    INSUFFICIENT_GRANULARITY = "insufficient_granularity"
+    """`p_min > alpha`: with this many valid replicates the smallest attainable
+    p-value is already above the level, so the test could not reject whatever
+    the data said. Publishing a p-value there invites a comparison against a
+    threshold it could never have crossed."""
+
+
+@dataclass(frozen=True)
+class PooledOOSVerdict:
+    """The single Layer 4 verdict over the pooled OOS stream (`DG3`).
+
+    One statistic (`POOLED_STATISTIC`), one null (the windows permuted with the
+    P4a mechanics and concatenated in period order), one p-value, one verdict,
+    and one level a calibration study can measure. What it replaced — K
+    per-window p-values combined by `significance_rate > 0.5 AND mean_p <
+    alpha`, optionally after a Benjamini-Hochberg pass — was a rule with no
+    null distribution, sitting on a family whose size grew with the number of
+    walk-forward folds.
+    """
+
+    observed_statistic: float
+    """`T_pool_obs`: the total log return of the pooled windows."""
+    p_value: Optional[float]
+    """`None` exactly when `verdict` is NOT_VALIDATABLE. A refused test reports
+    no number, so nothing can be quoted out of context later."""
+    p_min: float
+    """`1 / (n_valid + 1)`, the smallest attainable p-value. It rises as
+    replicates fail, which is what makes thin evidence visible."""
+    n_valid_replicates: int
+    n_attempted_replicates: int
+    alpha: float
+    verdict: PooledVerdict
+    series_kind: ReturnSeriesKind
+    granularity: GranularityResult
+    """Distinct achievable values in the pooled null, measured on the run's own
+    replicates (SC9). Recorded, never a gate on its own — the degradation the
+    verdict does apply is the `p_min > alpha` one.
+
+    Its `b` is `n_valid_replicates`, NOT `n_attempted_replicates`: a replicate
+    that failed produced no achievable value, so counting it would report a
+    resolution the null does not have."""
+    autocorr_decisions: Tuple[AutocorrLadderDecision, ...]
+    """One pre-flight decision per POOLED window, in period order.
+
+    The design sketched a single `autocorr_decision`; a pooled verdict spans K
+    windows and each is admitted to the stream on its own ladder decision, so
+    one decision could only describe the pool by discarding the others."""
+    composite_null_declaration: str
+    """`COMPOSITE_NULL_DECLARATION` — what a rejection licenses (VT3)."""
+    null_scope: str
+    """`NARROW_NULL_SCOPE` — what the null is about, and what it is not (VT4)."""
+    statistic_name: str
+    n_windows_pooled: int
+    n_windows_refused: int
+    """Windows the pre-flight ladder kept out of the stream. Reported beside
+    the verdict: a pooled p-value over 3 of 11 windows is a different claim
+    from the same p-value over all 11."""
+    pooled_bars: int
+    """Length of the concatenated ALL_BARS stream the statistic is computed on."""
+    descriptive_sharpe: float
+    """Sharpe ratio of the pooled observed stream. DESCRIPTIVE (4b.2): reported
+    for scale, drives no verdict."""
+    descriptive_profit_factor: float
+    """Gross simple-return gains over gross simple-return losses across the
+    pooled BARS (not trades). DESCRIPTIVE (4b.2): drives no verdict."""
+    refusal_reason: Optional[PooledRefusalReason] = None
     """Set exactly when `p_value` is None."""
-    corrected_p_value: Optional[float] = None
-    """This window's multiplicity-corrected p-value, attached once the family
-    is known. It rides on the record and NOT on a parallel list: the correction
-    runs over the validatable windows only, so a positional index into it
-    silently hands a refused window the NEXT window's corrected value."""
+
+    @property
+    def is_significant(self) -> bool:
+        """`p <= alpha`, not `<`.
+
+        A `(b + 1) / (B + 1)` p-value lives on a lattice, and
+        `src/simulation/calibration/tiers.py` certifies an EXACT attained level
+        only when `alpha * (B + 1)` is an integer — i.e. only when the lattice
+        point sitting ON alpha rejects. Discarding it attains one step below
+        nominal.
+        """
+        return self.verdict is PooledVerdict.PASS
 
 
 @dataclass
 class PooledOOSPermutationResult(PooledPermutationResult):
-    """Pooled Layer 4 result carrying the P4a evidence the shared type lacks."""
+    """Pooled Layer 4 result carrying the P4b verdict and its evidence."""
 
     n_valid_permutations: int = 0
     """Replicates whose pooled statistic was finite — the p-value's denominator base."""
@@ -150,3 +318,6 @@ class PooledOOSPermutationResult(PooledPermutationResult):
     series_kind: ReturnSeriesKind = ReturnSeriesKind.ALL_BARS
     autocorr_decisions: List[AutocorrLadderDecision] = field(default_factory=list)
     """One decision per pooled window, in period order."""
+    verdict: Optional[PooledOOSVerdict] = None
+    """The frozen verdict this result reports. `None` is unreachable from the
+    layer; the field is optional only so the dataclass keeps a usable default."""
