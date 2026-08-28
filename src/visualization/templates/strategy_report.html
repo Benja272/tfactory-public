@@ -311,6 +311,9 @@
                 <div class="stat-value">{{ validation_summary.passed_layers }}/{{ validation_summary.total_layers }}</div>
             </div>
         </div>
+        {% if validation_summary.layers_passed_note %}
+        <p style="margin-top: 8px; color: #4a5568; font-size: 0.9em;">{{ validation_summary.layers_passed_note }}</p>
+        {% endif %}
         
         <!-- Validation Dashboard Chart -->
         {% if validation_dashboard %}

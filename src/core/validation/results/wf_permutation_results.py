@@ -57,7 +57,13 @@ from src.simulation.calibration.report_types import GranularityResult
 # attrition/degeneracy guards moved onto the POOLED replicate series. A v2
 # cache entry carries per-window verdicts this code cannot reconstruct and a
 # recommendation derived from a rule that is gone.
-register_algo_token("l4_replicate_mechanics", "v3")
+#
+# v4 (P4b judge round 1): WHICH WINDOWS ENTER THE POOL changed. A window whose
+# DISPLAY metric came out non-finite used to be dropped from the run; it now
+# stays in the pooled stream, so the pooled statistic, its null and the verdict
+# derived from them all differ for unchanged inputs. A v3 entry replays a pool
+# this code would not build.
+register_algo_token("l4_replicate_mechanics", "v4")
 
 # The pooled verdict itself: its statistic, its guards and its granularity
 # degradation are all new cached OUTPUT.
@@ -74,10 +80,19 @@ choice is a researcher degree of freedom sitting between the data and the
 verdict. Those ratios are still REPORTED, as descriptions of the pooled stream;
 they are not what the test is about."""
 
-COMPOSITE_NULL_DECLARATION = "edge OR intra-window non-exchangeability"
+COMPOSITE_NULL_DECLARATION = (
+    "edge OR intra-window non-exchangeability, with the windows admitted under HETEROGENEOUS schemes "
+    "(plain permutation where the DG8 pre-flight ladder said PROCEED, block permutation where it said "
+    "ESCALATE_BLOCK) — see the per-window ladder decisions"
+)
 """What rejecting the Layer 4 null actually licenses. Permuting bar movements
 within a window breaks edge AND any serial structure the window carried, so a
-rejection is evidence for the disjunction, not for edge alone."""
+rejection is evidence for the disjunction, not for edge alone.
+
+The heterogeneity is part of the declaration rather than a footnote: the pooled
+null is a MIXTURE over windows whose replicates were drawn under different
+schemes, and which window got which is only on `autocorr_decisions`. A reader
+told the pool is one null would reconstruct the wrong reference distribution."""
 
 NARROW_NULL_SCOPE = (
     "these parameters, chosen this way, have no edge on the pooled out-of-sample stream. "
@@ -156,10 +171,16 @@ class WindowNullResult:
     """
 
     artifact: OOSWindowArtifact
-    observed_statistic: float
+    observed_statistic: Optional[float]
     """The window's observed value under the DISPLAY metric
     (`WFPermutationLayerConfig.metric`). Descriptive: it is not compared
-    against anything."""
+    against anything.
+
+    `None` when that metric is UNDEFINED on this window (a ratio criterion on a
+    stream that never drew down, say). The window still belongs in the pool —
+    the pooled statistic is built from bars, not from the display metric — so
+    the number that could not be computed is reported as absent rather than
+    taking the window out of the evidence with it."""
     null_statistics: NDArray[np.float64]
     """One entry per ATTEMPTED replicate, under the display metric. Non-finite
     marks a replicate that failed or produced an undefined statistic: EXCLUDED
@@ -244,8 +265,11 @@ class PooledOOSVerdict:
     walk-forward folds.
     """
 
-    observed_statistic: float
-    """`T_pool_obs`: the total log return of the pooled windows."""
+    observed_statistic: Optional[float]
+    """`T_pool_obs`: the total log return of the pooled windows.
+
+    `None` when NO window reached the pool. `float(np.sum([]))` is 0.0, and a
+    reported 0.0000 is a measurement — of a stream that does not exist."""
     p_value: Optional[float]
     """`None` exactly when `verdict` is NOT_VALIDATABLE. A refused test reports
     no number, so nothing can be quoted out of context later."""
@@ -291,6 +315,13 @@ class PooledOOSVerdict:
     pooled BARS (not trades). DESCRIPTIVE (4b.2): drives no verdict."""
     refusal_reason: Optional[PooledRefusalReason] = None
     """Set exactly when `p_value` is None."""
+    n_windows_unscorable: int = 0
+    """Windows Layer 3 handed over that carried no scorable bar at all.
+
+    They are not refusals — the ladder never saw them — and they are not
+    pooled windows either, so without their own counter they would leave the
+    run through a gap in the accounting. Reported beside the verdict and named
+    in the narrative for the same reason `n_windows_refused` is."""
 
     @property
     def is_significant(self) -> bool:
@@ -307,7 +338,12 @@ class PooledOOSVerdict:
 
 @dataclass
 class PooledOOSPermutationResult(PooledPermutationResult):
-    """Pooled Layer 4 result carrying the P4b verdict and its evidence."""
+    """Pooled Layer 4 result carrying the P4b verdict and its evidence.
+
+    Produced on EVERY run, including one where no window reached the pool: it is
+    the object the verdict travels on, and the report reads the verdict through
+    it. On a refused run its `observed_statistic` and `pooled_p_value` are None
+    rather than placeholder numbers."""
 
     n_valid_permutations: int = 0
     """Replicates whose pooled statistic was finite — the p-value's denominator base."""

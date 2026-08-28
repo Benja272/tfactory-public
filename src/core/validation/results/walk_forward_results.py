@@ -21,6 +21,7 @@ numbers and no boolean: a threshold with a consequence attached would be a gate
 wearing a different hat, and `DG7` would be back with an extra step.
 """
 
+import typing
 from dataclasses import dataclass, fields
 from typing import ClassVar, List, Sequence, Tuple
 
@@ -28,6 +29,7 @@ import numpy as np
 from scipy import stats
 
 from src.core.cache.algo_registry import register_algo_token
+from src.core.result_types.tester_results import DESCRIPTIVE_LAYER_STATUS
 
 # EC4/D3: Layer 3's cached OUTPUT changes for unchanged inputs — the gates are
 # gone, `recommendation` is no longer a verdict, and the panel is new — so any
@@ -35,14 +37,29 @@ from src.core.cache.algo_registry import register_algo_token
 # invalidate rather than be replayed.
 register_algo_token("l3_panel", "v1")
 
-L3_PANEL_STATUS = "DESCRIPTIVE"
+L3_PANEL_STATUS = DESCRIPTIVE_LAYER_STATUS
 """What `WalkForwardResults.recommendation` carries now.
 
 Layer 3 is not one of the pipeline's formal gates, so it has no PASS and no
 FAIL to report. The field survives because every layer result publishes a
 status string that the orchestrator and the reports read; the VALUE says the
 layer describes rather than decides.
+
+The literal lives in `result_types/tester_results.py` beside the reporting
+chain that has to branch on it, so the producer and the consumers cannot drift
+into two spellings of the same state.
 """
+
+
+def _mentions_bool(annotation: object) -> bool:
+    """Whether a resolved annotation contains `bool` anywhere inside it.
+
+    A boolean nested in a container or a union is still a badge: reading
+    `flags[0]` is reading a verdict.
+    """
+    if annotation is bool:
+        return True
+    return any(_mentions_bool(argument) for argument in typing.get_args(annotation))
 
 
 @dataclass(frozen=True)
@@ -143,6 +160,13 @@ class ConsistencyPanel:
     def __post_init__(self) -> None:
         # The panel's whole claim is that it holds no verdict. A boolean field
         # is a badge, so the invariant is enforced rather than only documented.
+        #
+        # `field.type` is the annotation AS WRITTEN — a string under
+        # `from __future__ import annotations`, and a typing object for any
+        # wrapper — so `field.type is bool` recognised exactly one spelling and
+        # let `Optional[bool]`, `List[bool]` and a string "bool" straight
+        # through. The annotations are resolved once and searched to the leaves.
+        resolved = typing.get_type_hints(type(self))
         for field in fields(self):
-            if field.type is bool:
+            if _mentions_bool(resolved.get(field.name, field.type)):
                 raise TypeError(f"ConsistencyPanel.{field.name} is a boolean — the panel carries no verdicts")

@@ -121,6 +121,46 @@ class TestLadderMultiplicity:
         assert decision.ljung_box_lag is None
         assert decision.is_significant is None
 
+    def test_moderate_autocorrelation_is_detected_at_a_realistic_window_length(self):
+        """rho=0.5 is the case a single-lag test could plausibly have lost.
+
+        The near-unit-root draw below is easy for any rule. Power is only
+        EVIDENCE when it is measured where the alternative is not overwhelming,
+        so this is a moderate AR(1) at the top of the project's OOS window range
+        (150 bars), where the prespecified lag is the same m=10.
+        """
+        rng = np.random.default_rng(2026)
+        n_obs = 150
+        values = np.zeros(n_obs)
+        for i in range(1, n_obs):
+            values[i] = 0.5 * values[i - 1] + rng.normal(0.0, 0.01)
+        decision = AutocorrelationGate.evaluate(_series(values), significance_level=_ALPHA)
+
+        assert decision.tier is not AutocorrTier.PROCEED, (
+            "a rho=0.5 AR(1) was permuted plainly — the single-lag rule lost the power the ladder exists for"
+        )
+        assert decision.is_significant is True
+
+    def test_a_moving_average_process_is_detected(self):
+        """MA(1): serial structure at lag 1 ONLY.
+
+        An AR process leaks into every lag, so a joint test at m=10 sees it many
+        times over. An MA(1) puts all of its dependence in the first
+        autocorrelation and the remaining nine contribute noise to the same
+        statistic — the hardest shape for a single prespecified-lag Ljung-Box,
+        and therefore the one worth asserting.
+        """
+        rng = np.random.default_rng(4242)
+        n_obs = 150
+        noise = rng.normal(0.0, 0.01, n_obs + 1)
+        values = noise[1:] + 0.9 * noise[:-1]
+        decision = AutocorrelationGate.evaluate(_series(values), significance_level=_ALPHA)
+
+        assert decision.tier is not AutocorrTier.PROCEED, (
+            "an MA(1) with theta=0.9 was permuted plainly — plain permutation is illegal on it"
+        )
+        assert decision.is_significant is True
+
     def test_strong_autocorrelation_is_still_detected(self):
         """The fix must not cost the ladder its power.
 

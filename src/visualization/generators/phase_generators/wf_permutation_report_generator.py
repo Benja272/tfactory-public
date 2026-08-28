@@ -154,7 +154,13 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
 
         A NOT_VALIDATABLE verdict has no p-value, and the template must be able
         to say so rather than print a placeholder number: `p_value_fmt` renders
-        "N/A" and `refusal_reason` carries why.
+        "N/A" and `refusal_reason` carries why. A run where nothing reached the
+        pool has no observed statistic either, and `is_refused` is what the
+        template branches on to say so instead of laying out an empty test.
+
+        `available` is False only on the legacy `tester.py` path, which produces
+        no pooled verdict at all. The template renders an explicit page for it;
+        every key below is absent there, so it must not read any of them.
         """
         if verdict is None:
             return {"available": False}
@@ -162,6 +168,7 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
         return {
             "available": True,
             "verdict": verdict.verdict.value,
+            "is_refused": verdict.refusal_reason is not None,
             "statistic_name": verdict.statistic_name,
             "observed_statistic": verdict.observed_statistic,
             "observed_statistic_fmt": _fmt4(verdict.observed_statistic),
@@ -174,6 +181,7 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             "n_attempted_replicates": verdict.n_attempted_replicates,
             "n_windows_pooled": verdict.n_windows_pooled,
             "n_windows_refused": verdict.n_windows_refused,
+            "n_windows_unscorable": verdict.n_windows_unscorable,
             "pooled_bars": verdict.pooled_bars,
             "series_kind": verdict.series_kind.value,
             "refusal_reason": (verdict.refusal_reason.value.replace("_", " ") if verdict.refusal_reason else None),
@@ -250,6 +258,11 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
         ]
         if verdict is None or not null_values:
             return self._create_empty_chart("No pooled null distribution available")
+        if verdict.observed_statistic is None:
+            # No window reached the pool, so there is no observed statistic to
+            # place in the null — and a line drawn at an invented 0.0 would be
+            # read as the measurement the run never made.
+            return self._create_empty_chart("No pooled stream: the observed statistic was never computed")
 
         fig = go.Figure()
         fig.add_trace(

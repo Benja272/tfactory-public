@@ -46,6 +46,12 @@
         color: #B71C1C;
     }
 
+    /* A refused run is neither a pass nor a fail: no green, no red. */
+    .verdict-refused {
+        background: #ECEFF1;
+        color: #37474F;
+    }
+
     /* Stat cards grid */
     .stats-overview {
         display: grid;
@@ -267,27 +273,58 @@
 
 {% block content %}
 
+{% if not verdict_summary.available %}
+{# No pooled verdict was produced at all (the legacy walk-forward permutation
+   entry point). Every verdict field is absent, so the page says that instead of
+   reading them: the template used to reach for `verdict_summary.alpha` here and
+   raise a jinja2 UndefinedError that the layer's report hook swallowed. #}
+<div class="phase-header">
+    <div class="phase-badge">Phase {{ phase_number }} of 5</div>
+    <h1>{{ title }}</h1>
+    <div class="verdict-banner">
+        <span class="verdict-badge verdict-refused">UNAVAILABLE</span>
+    </div>
+</div>
+
+<div class="fdr-note">
+    <strong>No pooled verdict is available for this run.</strong>
+    This result did not come from the Layer 4 pooled out-of-sample test, so there is no pooled
+    statistic, no null distribution and no p-value to report. Nothing here failed; nothing here
+    was measured either.
+</div>
+
+{% else %}
+
 <!-- Phase header -->
 <div class="phase-header">
     <div class="phase-badge">Phase {{ phase_number }} of 5</div>
     <h1>{{ title }}</h1>
     <p>{{ strategy_info.description or 'Statistical significance of walk-forward out-of-sample results' }}</p>
     <div class="verdict-banner">
+        {% if verdict_summary.is_refused %}
+        <span class="verdict-badge verdict-refused">{{ verdict_summary.verdict }}</span>
+        <span style="font-size:1.1em;">
+            The pooled out-of-sample test could <strong>not be run</strong>
+            ({{ verdict_summary.refusal_reason }}) &mdash; no p-value and no observed statistic
+            are reported. A test that could not run is not a test that failed.
+        </span>
+        {% else %}
         <span class="verdict-badge {{ 'verdict-pass' if verdict_summary.verdict == 'PASS' else 'verdict-fail' }}">
-            {{ verdict_summary.verdict or 'UNAVAILABLE' }}
+            {{ verdict_summary.verdict }}
         </span>
         <span style="font-size:1.1em;">
             One pooled out-of-sample verdict over
             {{ verdict_summary.n_windows_pooled }} window(s), {{ verdict_summary.pooled_bars }} bars
             &mdash; p<sub>pool</sub> = <strong>{{ verdict_summary.p_value_fmt }}</strong>
         </span>
+        {% endif %}
     </div>
 </div>
 
 <!-- Pooled verdict overview -->
 <div class="stats-overview">
     <div class="stat-card">
-        <div class="stat-number {{ 'stat-robust' if verdict_summary.verdict == 'PASS' else 'stat-norobust' }}">
+        <div class="stat-number {{ 'neutral' if verdict_summary.is_refused else ('stat-robust' if verdict_summary.verdict == 'PASS' else 'stat-norobust') }}">
             {{ verdict_summary.p_value_fmt }}
         </div>
         <div class="stat-label">Pooled p-value</div>
@@ -316,7 +353,7 @@
     </div>
 
     <div class="stat-card">
-        <div class="stat-number {{ 'stat-robust' if verdict_summary.verdict == 'PASS' else 'stat-norobust' }}">
+        <div class="stat-number {{ 'neutral' if verdict_summary.is_refused else ('stat-robust' if verdict_summary.verdict == 'PASS' else 'stat-norobust') }}">
             {{ verdict_summary.verdict }}
         </div>
         <div class="stat-label">Layer 4 verdict</div>
@@ -353,6 +390,12 @@
     {{ n_refused_periods }} window(s) were <strong>refused by the autocorrelation pre-flight ladder</strong>
     and kept out of the pooled stream entirely — no legal null exists for them. They contribute nothing to
     the statistic and are shown as their own category in the charts.
+    {% endif %}
+    {% if verdict_summary.n_windows_unscorable %}
+    <br><br>
+    {{ verdict_summary.n_windows_unscorable }} window(s) carried <strong>no scorable bar</strong> and never
+    reached the pre-flight ladder at all. They are counted here rather than dropped in silence: a window
+    that left the run is a window the pooled evidence does not contain.
     {% endif %}
 </div>
 
@@ -480,5 +523,7 @@
         | <strong>Aggregation:</strong> single pooled test (no multiplicity correction, none needed)
     </p>
 </div>
+
+{% endif %}
 
 {% endblock %}

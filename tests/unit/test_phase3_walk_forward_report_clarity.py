@@ -19,6 +19,7 @@ from src.core.result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
+from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS
 from src.visualization.generators.phase_generators.walk_forward_report_generator import (
     WalkForwardReportGenerator,
 )
@@ -74,7 +75,7 @@ def _make_walk_forward_results(n_periods: int = 3) -> WalkForwardResults:
         summary_stats=summary_stats,
         statistical_tests=statistical_tests,
         parameter_stability=[{"fast_window": 10, "slow_window": 30}] * n_periods,
-        recommendation="PASS",
+        recommendation=L3_PANEL_STATUS,
     )
 
 
@@ -113,3 +114,19 @@ class TestWalkForwardAlphaSurfaced:
         assert "no pass/fail verdict" in html_lower
         assert "4 formal gates + 1 descriptive consistency panel" in html_lower
         assert "drives the verdict" not in html_lower
+
+    def test_the_header_is_neutral_and_carries_no_verdict_badge(self, tmp_path):
+        """`verdict_pass` was never True, so every Layer 3 report rendered RED.
+
+        A descriptive layer painted in fail red under a DESCRIPTIVE badge tells
+        the reader the layer failed. There is no verdict here to badge and no
+        outcome to colour.
+        """
+        results = _make_walk_forward_results()
+        path = self.generator.generate_phase_report(results, tmp_path / "phase3.html", _make_strategy_info())
+        html = path.read_text(encoding="utf-8")
+
+        assert 'class="phase-header descriptive"' in html
+        assert 'class="phase-header fail"' not in html
+        assert 'class="phase-header pass"' not in html
+        assert 'class="verdict-badge"' not in html

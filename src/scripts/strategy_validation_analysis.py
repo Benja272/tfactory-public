@@ -25,6 +25,7 @@ sys.path.insert(0, project_root)
 from src.core.backtest import Backtester
 from src.core.data_fetcher import DataFetcher
 from src.core.metrics import compute_lsm_metrics
+from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
@@ -476,6 +477,7 @@ def run_strategy_validation(
                 print(
                     f"   📊 Including validation diagnostics in strategy report ({layers_passed}/{total_layers} layers passed)"
                 )
+                print(f"      {LAYERS_PASSED_NOTE}")
 
             strategy_generator.generate_strategy_report(
                 backtest_result=backtest_result,

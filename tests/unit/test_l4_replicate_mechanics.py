@@ -636,7 +636,12 @@ def test_p4a_algo_token_is_registered():
     # are gone, the composite gate and the FDR branch with them, and the
     # attrition/degeneracy guards moved onto the pooled replicate series. A v2
     # cache entry replays verdicts this code cannot reconstruct.
-    assert tokens.get("l4_replicate_mechanics") == "v3"
+    #
+    # v4 (judge round 1): a window whose DISPLAY metric is undefined now STAYS
+    # in the pooled stream instead of being dropped, so which windows the pool
+    # contains — and therefore the statistic, the null and the verdict — differ
+    # for unchanged inputs.
+    assert tokens.get("l4_replicate_mechanics") == "v4"
 
 
 # ---------------------------------------------------------------------------

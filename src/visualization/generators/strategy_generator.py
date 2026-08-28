@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 from src.core.result_types.backtest_results import BacktestResult, DataInfo
 from src.core.result_types.metrics_results import LSMMetricsResult
 from src.core.result_types.position_sizing_results import OptimalFResult
+from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
 
 
 class StrategyReportGenerator(BaseGenerator):
@@ -546,10 +547,18 @@ class StrategyReportGenerator(BaseGenerator):
         }
 
     def _extract_validation_summary(self, comprehensive_results: "ComprehensiveResults") -> Dict[str, Any]:
-        """Extract validation summary for template display."""
+        """Extract validation summary for template display.
+
+        A DESCRIPTIVE layer runs no gate, so it cannot be one of the failed
+        ones; it travels on its own list instead. `passed_layers/total_layers`
+        still counts every executed layer, which is why it ships with the note
+        explaining why the ratio cannot reach 5/5.
+        """
         layer_details = comprehensive_results.get_validation_layer_details()
         failed_layers = [
-            name for name, detail in layer_details.items() if not detail.passed and detail.status != "SKIPPED"
+            name
+            for name, detail in layer_details.items()
+            if not detail.passed and detail.status != "SKIPPED" and not detail.is_descriptive
         ]
 
         return {
@@ -558,8 +567,10 @@ class StrategyReportGenerator(BaseGenerator):
             "robustness_rating": comprehensive_results.robustness_rating,
             "overall_score": comprehensive_results.overall_score,
             "failed_layers": failed_layers,
+            "descriptive_layers": [name for name, detail in layer_details.items() if detail.is_descriptive],
             "total_layers": len([d for d in layer_details.values() if d.status != "SKIPPED"]),
             "passed_layers": len([d for d in layer_details.values() if d.passed]),
+            "layers_passed_note": LAYERS_PASSED_NOTE,
         }
 
     def _create_validation_dashboard(self, comprehensive_results: "ComprehensiveResults") -> str:

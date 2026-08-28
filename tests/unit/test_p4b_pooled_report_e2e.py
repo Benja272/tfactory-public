@@ -14,11 +14,25 @@ generator, and the template together, with the file read back.
 """
 
 import pytest
+from conftest import make_ladder_decision
 
+from src.core.result_types.tester_results import (
+    PermutationInterpretation,
+    WalkForwardPermutationResults,
+    WalkForwardResults,
+    WalkForwardStatisticalTests,
+    WalkForwardSummaryStats,
+)
 from src.core.validation.base.config_classes import WFPermutationLayerConfig
+from src.core.validation.layers import wf_permutation_layer as l4_module
 from src.core.validation.layers.wf_permutation_layer import WFPermutationLayer
-from src.core.validation.results.wf_permutation_results import PooledVerdict, WindowRefusalReason
+from src.core.validation.results.wf_permutation_results import (
+    PooledRefusalReason,
+    PooledVerdict,
+    WindowRefusalReason,
+)
 from src.preprocessing import MetricType
+from src.simulation.autocorr_detection import AutocorrTier
 from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
     REFUSED_LABEL,
     WFPermutationReportGenerator,
@@ -128,3 +142,134 @@ class TestPooledReportWithARefusedWindow:
         from pathlib import Path
 
         assert Path(result.detailed_report_path).exists()
+
+
+def _refuse_every_window(monkeypatch):
+    """Make the DG8 pre-flight ladder refuse every window it is handed."""
+
+    class RefusingGate:
+        @staticmethod
+        def evaluate(series, significance_level):
+            return make_ladder_decision(AutocorrTier.NOT_VALIDATABLE)
+
+    monkeypatch.setattr(l4_module, "AutocorrelationGate", RefusingGate)
+
+
+class TestEveryWindowRefused:
+    """ALL_WINDOWS_REFUSED — the first test this branch has ever had.
+
+    The verdict is COMPUTED for this run and then has to survive: the layer used
+    to drop the result object that carries it, which left the report with no
+    verdict at all and killed the Phase 4 HTML inside an exception handler that
+    prints and returns None.
+    """
+
+    @pytest.fixture(scope="class")
+    def refused_run(self, p4b_context, request):
+        monkeypatch = pytest.MonkeyPatch()
+        request.addfinalizer(monkeypatch.undo)
+        _refuse_every_window(monkeypatch)
+        result, _ = _run_layer4(p4b_context, n_permutations=9)
+        return result
+
+    def test_every_window_was_refused(self, refused_run):
+        assert refused_run.window_results
+        assert all(
+            w.refusal_reason is WindowRefusalReason.AUTOCORRELATION_PREFLIGHT for w in refused_run.window_results
+        )
+
+    def test_the_verdict_survives_the_refusal(self, refused_run):
+        assert refused_run.pooled_analysis is not None, "the computed verdict was dropped and is unrecoverable"
+        verdict = refused_run.pooled_verdict
+        assert verdict is not None
+        assert verdict.verdict is PooledVerdict.NOT_VALIDATABLE
+        assert verdict.refusal_reason is PooledRefusalReason.ALL_WINDOWS_REFUSED
+        assert verdict.n_windows_pooled == 0
+        assert verdict.n_windows_refused == len(refused_run.window_results)
+
+    def test_no_number_is_invented_for_a_test_that_never_ran(self, refused_run):
+        verdict = refused_run.pooled_verdict
+        assert verdict.p_value is None
+        assert verdict.observed_statistic is None, "an empty pooled stream has no observed statistic to report"
+        # These are the values that get PICKLED into the persistent cache.
+        assert refused_run.pooled_analysis.pooled_p_value is None
+        assert refused_run.pooled_analysis.observed_statistic is None
+        assert refused_run.pooled_analysis.is_significant is False
+
+    def test_the_phase_4_html_exists_and_states_the_refusal(self, refused_run, tmp_path):
+        generated = WFPermutationReportGenerator().generate_phase_report(
+            wf_permutation_results=refused_run,
+            output_path=tmp_path / "phase4_all_refused.html",
+            strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+        )
+        assert generated.exists(), "no Phase 4 HTML was produced for an all-refused run"
+        html = generated.read_text(encoding="utf-8")
+        assert "NOT_VALIDATABLE" in html
+        assert "all windows refused" in html
+        assert "could <strong>not be run</strong>" in html
+        # The observed-statistic card: "N/A", never a rendered 0.0000 that a
+        # reader would take for a measured flat pooled return.
+        assert '<div class="stat-number">N/A</div>' in html
+
+
+class TestNoTestableWindows:
+    @pytest.fixture(scope="class")
+    def empty_run(self, p4b_context, request):
+        monkeypatch = pytest.MonkeyPatch()
+        request.addfinalizer(monkeypatch.undo)
+        monkeypatch.setattr(WFPermutationLayer, "build_window_artifacts", lambda self, context: [])
+        result, _ = _run_layer4(p4b_context, n_permutations=9)
+        return result
+
+    def test_nothing_was_refused_because_nothing_existed(self, empty_run):
+        verdict = empty_run.pooled_verdict
+        assert verdict.refusal_reason is PooledRefusalReason.NO_TESTABLE_WINDOWS
+        assert verdict.observed_statistic is None
+        assert verdict.p_value is None
+
+    def test_the_phase_4_html_exists_and_states_the_refusal(self, empty_run, tmp_path):
+        generated = WFPermutationReportGenerator().generate_phase_report(
+            wf_permutation_results=empty_run,
+            output_path=tmp_path / "phase4_no_windows.html",
+            strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+        )
+        html = generated.read_text(encoding="utf-8")
+        assert "no testable windows" in html
+        assert '<div class="stat-number">N/A</div>' in html
+
+
+class TestNoPooledVerdictAtAll:
+    def test_a_result_without_a_pooled_analysis_renders_an_explicit_page(self, tmp_path):
+        """The legacy `tester.py` shape: no pooled analysis, so no verdict.
+
+        The template read `verdict_summary.alpha` unconditionally and raised a
+        jinja2 UndefinedError, which `_generate_phase_report` swallowed.
+        """
+        results = WalkForwardPermutationResults(
+            original_walk_forward=WalkForwardResults(
+                oos_results=[],
+                n_periods=0,
+                window_type="incremental",
+                summary_stats=WalkForwardSummaryStats(),
+                statistical_tests=WalkForwardStatisticalTests(),
+                parameter_stability=[],
+                recommendation="",
+            ),
+            permutation_results=[],
+            aggregate_analysis=None,
+            interpretation=PermutationInterpretation(
+                recommendation="NOT_VALIDATABLE",
+                interpretation="no pooled verdict",
+                robustness_score=0.0,
+                statistical_confidence=0.0,
+            ),
+            pooled_analysis=None,
+        )
+
+        generated = WFPermutationReportGenerator().generate_phase_report(
+            wf_permutation_results=results,
+            output_path=tmp_path / "phase4_unavailable.html",
+            strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+        )
+        assert generated.exists()
+        assert "No pooled verdict" in generated.read_text(encoding="utf-8")

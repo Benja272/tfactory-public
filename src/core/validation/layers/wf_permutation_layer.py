@@ -282,6 +282,7 @@ class WFPermutationLayer(BaseValidationLayer):
 
         permutation_results = []
         window_results: List[WindowNullResult] = []
+        n_unscorable = 0
 
         root_seed = self._resolve_seed(context)
         oos_data = context.get_oos_data()
@@ -303,7 +304,11 @@ class WFPermutationLayer(BaseValidationLayer):
                 root_seed=root_seed,
             )
             if window_result is None:
-                print(f"   Period {artifact.period}: No valid original performance, skipping...")
+                # The ONLY remaining drop: the window carries no scorable bar.
+                # Counted rather than skipped in silence — an invisible drop is
+                # evidence leaving the run without appearing in the accounting.
+                n_unscorable += 1
+                print(f"   Period {artifact.period}: no scorable bars, kept OUT of the pooled stream")
                 continue
 
             window_results.append(window_result)
@@ -311,7 +316,7 @@ class WFPermutationLayer(BaseValidationLayer):
 
         # ONE verdict over the concatenated stream (DG3).
         print("   Pooling the OOS windows in period order...")
-        verdict = self._pooled_verdict(window_results, config)
+        verdict = self._pooled_verdict(window_results, config, n_unscorable=n_unscorable)
         pooled_analysis = self._pooled_result(verdict, config, self.pooled_null_statistics(window_results))
 
         interpretation = PermutationInterpretation(
@@ -388,11 +393,11 @@ class WFPermutationLayer(BaseValidationLayer):
         unseeded Monte Carlo breaks that at the root: rerunning the layer with
         the identical seed produces a different p-value.
 
-        Both configured metrics are checked, whatever `aggregation_method` is
-        set to. `pooled_statistic` is consumed by this layer alone, so a value
-        that could only ever produce an irreproducible number is refused at
-        configuration time rather than when the aggregation mode happens to
-        reach it.
+        Both criteria are checked: the configured DISPLAY metric and the fixed
+        `POOLED_STATISTIC` the verdict is computed on. The old
+        `aggregation_method` / `pooled_statistic` configuration this docstring
+        used to describe was deleted with the composite gate (P4b) — there is
+        one pooled statistic now and it is not selectable.
         """
         if metric in UNREPRODUCIBLE_METRICS:
             raise ValueError(
@@ -426,9 +431,14 @@ class WFPermutationLayer(BaseValidationLayer):
         return np.sum(matrix, axis=0)
 
     def _pooled_verdict(
-        self, window_results: List[WindowNullResult], config: WFPermutationLayerConfig
+        self, window_results: List[WindowNullResult], config: WFPermutationLayerConfig, n_unscorable: int = 0
     ) -> PooledOOSVerdict:
-        """Place `T_pool_obs` in the pooled null and answer once (`DG3`)."""
+        """Place `T_pool_obs` in the pooled null and answer once (`DG3`).
+
+        `n_unscorable` counts the windows that never became a record at all
+        because they carried no scorable bar; they belong in the verdict's
+        accounting even though they have no `WindowNullResult` to be found in.
+        """
         pooled_windows = [w for w in window_results if w.refusal_reason is None]
         n_refused = len(window_results) - len(pooled_windows)
         n_attempted = config.n_permutations
@@ -439,7 +449,9 @@ class WFPermutationLayer(BaseValidationLayer):
             if pooled_windows
             else np.empty(0, dtype=np.float64)
         )
-        observed_statistic = float(np.sum(observed_bars))
+        # No pooled window means no stream, and `np.sum([])` is 0.0 — a number
+        # that reads as a measured flat result. There is nothing to report here.
+        observed_statistic = float(np.sum(observed_bars)) if pooled_windows else None
         null_statistics = self.pooled_null_statistics(window_results)
         n_valid = int(np.sum(np.isfinite(null_statistics))) if null_statistics.size else 0
 
@@ -472,6 +484,7 @@ class WFPermutationLayer(BaseValidationLayer):
                 granularity=granularity,
                 pooled_windows=pooled_windows,
                 n_refused=n_refused,
+                n_unscorable=n_unscorable,
                 verdict=PooledVerdict.NOT_VALIDATABLE,
                 refusal_reason=reason,
             )
@@ -536,6 +549,7 @@ class WFPermutationLayer(BaseValidationLayer):
             granularity=granularity,
             pooled_windows=pooled_windows,
             n_refused=n_refused,
+            n_unscorable=n_unscorable,
             # `p <= alpha`, not `<`: see `PooledOOSVerdict.is_significant`.
             verdict=PooledVerdict.PASS if pooled.p_value <= alpha else PooledVerdict.FAIL,
             refusal_reason=None,
@@ -543,7 +557,7 @@ class WFPermutationLayer(BaseValidationLayer):
 
     @staticmethod
     def _build_verdict(
-        observed_statistic: float,
+        observed_statistic: Optional[float],
         observed_bars: NDArray[np.float64],
         p_value: Optional[float],
         p_min: float,
@@ -553,6 +567,7 @@ class WFPermutationLayer(BaseValidationLayer):
         granularity,
         pooled_windows: List[WindowNullResult],
         n_refused: int,
+        n_unscorable: int,
         verdict: PooledVerdict,
         refusal_reason: Optional[PooledRefusalReason],
     ) -> PooledOOSVerdict:
@@ -582,6 +597,7 @@ class WFPermutationLayer(BaseValidationLayer):
             descriptive_sharpe=descriptive_sharpe,
             descriptive_profit_factor=pooled_descriptive_profit_factor(observed_bars),
             refusal_reason=refusal_reason,
+            n_windows_unscorable=n_unscorable,
         )
 
     @staticmethod
@@ -589,21 +605,21 @@ class WFPermutationLayer(BaseValidationLayer):
         verdict: PooledOOSVerdict,
         config: WFPermutationLayerConfig,
         null_statistics: NDArray[np.float64],
-    ) -> Optional[PooledOOSPermutationResult]:
+    ) -> PooledOOSPermutationResult:
         """The report-facing pooled record carrying the verdict.
 
-        `None` only when no window survived the ladder: there is no pooled
-        stream to describe, and an object full of NaNs would look like a
-        measurement that was taken.
+        Produced for every run, refused ones included. This object is how the
+        verdict reaches the orchestrator and the report; returning `None` for
+        ALL_WINDOWS_REFUSED made a verdict that HAD been computed unrecoverable,
+        and left the Phase 4 template with no verdict to render at all. The
+        refusal is expressed in the FIELDS — no observed statistic, no p-value —
+        rather than by deleting the record that states it.
         """
-        if verdict.refusal_reason is PooledRefusalReason.ALL_WINDOWS_REFUSED:
-            return None
         return PooledOOSPermutationResult(
             observed_statistic=verdict.observed_statistic,
-            # The shared type's field is non-optional. A refused verdict has no
-            # p-value, and 1.0 is the only value that cannot be mistaken for
-            # evidence; `verdict.p_value` remains the authoritative None.
-            pooled_p_value=verdict.p_value if verdict.p_value is not None else 1.0,
+            # `None`, not 1.0. This is pickled into the persistent cache, and a
+            # placeholder p-value there outlives the run that invented it.
+            pooled_p_value=verdict.p_value,
             n_permutations=config.n_permutations,
             pooled_statistic_name=verdict.statistic_name,
             n_windows=verdict.n_windows_pooled,
@@ -624,8 +640,12 @@ class WFPermutationLayer(BaseValidationLayer):
     @staticmethod
     def _verdict_narrative(verdict: PooledOOSVerdict) -> str:
         """One sentence a reader can act on, naming what was and was not tested."""
-        scope = f"{verdict.n_windows_pooled} pooled window(s), {verdict.pooled_bars} bars" + (
-            f", {verdict.n_windows_refused} refused by the pre-flight ladder" if verdict.n_windows_refused else ""
+        scope = (
+            f"{verdict.n_windows_pooled} pooled window(s), {verdict.pooled_bars} bars"
+            + (f", {verdict.n_windows_refused} refused by the pre-flight ladder" if verdict.n_windows_refused else "")
+            # Every window that left the run is named here. A drop nobody can
+            # see is a smaller body of evidence than the reader believes.
+            + (f", {verdict.n_windows_unscorable} unscorable" if verdict.n_windows_unscorable else "")
         )
         if verdict.verdict is PooledVerdict.NOT_VALIDATABLE:
             return f"Pooled OOS verdict NOT_VALIDATABLE ({verdict.refusal_reason.value}): no p-value reported ({scope})"
@@ -853,8 +873,9 @@ class WFPermutationLayer(BaseValidationLayer):
         total log return per replicate, which the pooled statistic sums across
         windows. Everything else on the record is descriptive.
 
-        Returns None when the window carries no valid observed statistic (Layer 3
-        already marked it not validatable).
+        Returns None ONLY when the window carries no scorable bar (Layer 3
+        already marked it not validatable). An undefined DISPLAY statistic does
+        not remove a window: see `observed_statistic` below.
         """
         self._reject_unreproducible_metric(config.metric, "WFPermutationLayerConfig.metric")
         self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
@@ -868,11 +889,21 @@ class WFPermutationLayer(BaseValidationLayer):
         # UNSEEDED global RNG: the criterion of a seeded permutation test would
         # then be a random variable of its own, and the observed statistic and
         # its null draws would each be scored against a different sample.
-        observed_statistic = float(
+        display_statistic = float(
             calculate_performance_metrics(artifact.observed_bar_returns, config.metric, "log", use_permutations=False)
         )
-        if not np.isfinite(observed_statistic):
-            return None
+        # An undefined DISPLAY statistic is a missing description, not a missing
+        # window. The pooled verdict is computed from this window's BARS, so
+        # dropping it here would take a real (possibly winning) window out of
+        # the evidence because a ratio the test never uses came out undefined —
+        # and the drop would be invisible to `n_windows_refused`. The replicate
+        # loop below already keeps such a replicate for exactly this reason.
+        observed_statistic = display_statistic if np.isfinite(display_statistic) else None
+        if observed_statistic is None:
+            print(
+                f"   Period {artifact.period}: {config.metric.name} is undefined on the observed window — "
+                f"the window STAYS in the pooled stream, its display statistic is reported as absent"
+            )
 
         # Replay the OBSERVED window through the very path the replicates take.
         # This is the symmetry guarantee (DG4): if the two disagree, the null is
@@ -1006,8 +1037,11 @@ class WFPermutationLayer(BaseValidationLayer):
         stream it contributed, and whether the pre-flight ladder let it in.
         """
         valid = window.null_statistics[np.isfinite(window.null_statistics)]
-        effect_size = 0.0
-        if valid.size and float(np.std(valid)) > 0:
+        # `None` when the display metric was undefined on the observed window:
+        # there is no observed value to stand the null against, so the panel
+        # reports no effect size instead of one computed off a stand-in.
+        effect_size = 0.0 if window.observed_statistic is not None else None
+        if window.observed_statistic is not None and valid.size and float(np.std(valid)) > 0:
             effect_size = float((window.observed_statistic - float(np.mean(valid))) / float(np.std(valid)))
 
         return {

@@ -11,7 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from src.core.result_types.tester_results import ComprehensiveResults
+from src.core.result_types.tester_results import LAYERS_PASSED_NOTE, ComprehensiveResults
 from src.visualization.generators.base_generator import BaseGenerator
 
 
@@ -242,6 +242,7 @@ class ProgressiveValidationGenerator(BaseGenerator):
         # Add comprehensive results if available
         if hasattr(self, "comprehensive_results"):
             context["comprehensive_results"] = self.comprehensive_results
+            context["layers_passed_note"] = LAYERS_PASSED_NOTE
 
         # generate_report() sets css_path + nav_links, renders, mkdirs, and writes.
         return self.generate_report("progressive_validation.html", self.report_path, context)

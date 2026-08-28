@@ -2283,3 +2283,55 @@ here would only appear on the runs that turned it on. Covered by
 `tests/unit/test_p4b_result_types_picklable.py` (6 tests, green), including enum identity (`is` comparisons
 would silently break if only equality survived), a refused verdict keeping `p_value is None`, and both whole
 layer results produced by the real layers.
+
+### JD fix round 1 — 2026-08-28 (dual-judge round 1, ratified by Benjamin, project notes #1471/#1472)
+
+Nine ratified findings, all applied. Every behavioural change went RED first; the RED evidence is quoted
+per finding below because three of the nine were failures that production could only ever show as a
+MISSING FILE (`strategy_validation_analysis.py` and `_generate_phase_report` both swallow the exception).
+
+| # | Finding | Fix | RED evidence |
+|---|---|---|---|
+| a | `tester_results.py` dereferenced `aggregate_analysis` (None from the layer since P4b) → AttributeError → validation + strategy HTML silently missing on every default run | Layer 4 details now read the POOLED VERDICT first, the legacy aggregate second, neither invented when both are absent; `get_layer_metrics` no longer calls `.items()` on a dataclass | `ImportError`/15 new tests in `test_p4b_validation_consumers.py`, incl. both generators writing HTML with the dashboard UNPATCHED |
+| b | DESCRIPTIVE was `passed=False`, landed in `failed_layers` with an INVENTED reason, and rendered `class="phase-header fail"` under a DESCRIPTIVE badge | `ValidationLayerDetail.is_descriptive` (derived from status, no second field); excluded from failure analysis, `failed_layers` and the fail colouring; Phase 3 header is neutral with NO verdict badge | `test_the_header_is_neutral_and_carries_no_verdict_badge`, `test_layer_3_is_not_a_failed_layer_in_either_generator` |
+| c | `_pooled_result` returned None for ALL_WINDOWS_REFUSED → computed verdict unrecoverable → template died on `verdict_summary.alpha` | The result object always ships; template gains an explicit refusal banner and an `available=False` page | `jinja2.exceptions.UndefinedError: 'dict object' has no attribute 'alpha'` — reproduced, then fixed. FIRST test for ALL_WINDOWS_REFUSED (grep found none) |
+| d | NO_TESTABLE_WINDOWS shipped `observed_statistic=float(np.sum([]))=0.0`, rendered "0.0000" | `PooledOOSVerdict.observed_statistic` is Optional, None when NO window reached the pool | `assert 0.0 is None` |
+| e | `pooled_p_value=1.0` on refused runs, pickled into the persistent cache | `Optional[float]`, honest None on both `PooledPermutationResult` fields | covered by `test_no_number_is_invented_for_a_test_that_never_ran` |
+| f | B.W1: a window whose DISPLAY metric came out non-finite was dropped from the run, invisible to `n_refused` | The window STAYS in the pool (the statistic is built from bars); its display statistic is None. The one residual drop (no scorable bar) is counted as `n_windows_unscorable` and named in the narrative | `test_a_window_whose_display_metric_is_undefined_still_reaches_the_pool`, `test_a_window_with_no_scorable_bars_is_counted_and_named` |
+| g | The compound-null declaration did not say the pool admits windows under heterogeneous schemes | `COMPOSITE_NULL_DECLARATION` now names plain-vs-block admission and points at the ladder decisions | `test_windows_admitted_under_DIFFERENT_schemes_pool_together` |
+| h | "4/5 layers passed" with no explanation | `LAYERS_PASSED_NOTE`, rendered wherever the ratio appears: strategy report, validation summary, progressive report, the dashboard gauge, and the console | `test_the_layers_passed_ratio_is_explained` |
+| i | Coverage + docs | mixed plain+block pool test, K=1 unit test, ConsistencyPanel purity via `typing.get_type_hints` (leaves-searched), stale `aggregation_method` docstring, 2 more DG8 power points (rho=0.5 at n=150, MA(1) theta=0.9) | 3 of 4 purity spellings DID NOT RAISE before the fix |
+
+**Cache token bumped beyond the ratified list**: `l4_replicate_mechanics` v3 → **v4**. Finding (f) changes
+WHICH WINDOWS ENTER THE POOL, so the pooled statistic, its null and the verdict all differ for unchanged
+inputs. A v3 entry — including anything written by the pre-fix code on this branch — would replay a pool
+this code would not build. EC4/D3 requires the bump; leaving it at v3 would have been the quiet option.
+
+**Scope call on (d), stated rather than buried**: `observed_statistic` is None only when the pooled stream is
+EMPTY. On an attrition / degenerate-null / granularity refusal the pooled windows exist and their total log
+return is a real measurement of a real stream, so suppressing it would destroy evidence rather than stop
+fabricating it.
+
+#### Runs
+
+* Focused (the five files named in the round brief): **132 passed**, up from 117 before the round.
+  With the new `test_p4b_validation_consumers.py` alongside them: **147 passed**. Adding the two other
+  touched files (`test_phase3_walk_forward_report_clarity`, `test_autocorr_ladder_multiplicity`): 158.
+  Zero failures at every scope.
+* `pytest -m fast -q -n auto` — **1121 passed, 0 failed**.
+* `ruff check` + `ruff format --check` — clean.
+* Whole suite `-n auto` — 1264 passed, 6 failed. All 6 checked against the PRE-FIX commit 6dec029 in a
+  throwaway detached worktree: the same integration failures reproduce there (5 of them, plus one that
+  differs by run), so none is caused by this round. `test_strategies::test_breakout_detection_accuracy`
+  passes in isolation on both — xdist ordering noise.
+* DEEP calibration study NOT re-run here (orchestrator owns it; the pooled admission change in (f) means the
+  in-flight DEEP tier measured the pre-fix pool).
+
+#### Rollback boundary
+
+Three independent deltas. (1) The reporting chain — `tester_results.py` + the two generators + the charts +
+the four templates + the console line — reverts on its own and only costs the honest DESCRIPTIVE rendering.
+(2) The layer/result-type delta — Optional observed statistic and p-value, the always-shipped pooled result,
+`n_windows_unscorable`, the window-admission change and the v4 token — reverts as a unit; reverting it
+without (1) leaves the reports reading fields that are no longer Optional, which is safe. (3) The test and
+docstring additions revert independently of both.

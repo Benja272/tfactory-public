@@ -6,7 +6,7 @@ Generates detailed HTML reports for Phase 3 walk-forward results including:
 - Cumulative OOS equity curve
 - Parameter stability across periods
 - Summary statistics and statistical test results
-- PASS/FAIL verdict with consistency analysis
+- A DESCRIPTIVE consistency panel — Layer 3 reports no PASS/FAIL verdict (P4b)
 """
 
 from pathlib import Path
@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
+from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS
 from src.visualization.core.chart_factory import ChartFactory
 
 from .base_phase_generator import BasePhaseGenerator
@@ -89,10 +90,12 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
                 "statistical_tests": self._build_statistical_tests(phase_results),
                 "consistency_panel": self._build_consistency_panel(phase_results),
                 "verdict": phase_results.recommendation,
-                # Layer 3 has no PASS to report (P4b/`DG7`); the flag stays only
-                # so the shared header styling has something to key on, and it
-                # is False for the descriptive status the layer now carries.
-                "verdict_pass": phase_results.recommendation == "PASS",
+                # Layer 3 has no PASS to report (P4b/`DG7`) and therefore no
+                # FAIL either. `verdict_pass` was never True, so the header
+                # rendered every Layer 3 report in fail red under a DESCRIPTIVE
+                # badge. The flag is gone: `verdict_descriptive` tells the
+                # template to lay out a NEUTRAL header with no verdict badge.
+                "verdict_descriptive": phase_results.recommendation == L3_PANEL_STATUS,
                 "signal_legend": strategy_info.get("signal_legend", {}),
                 "allow_long": strategy_info.get("allow_long", True),
                 "allow_short": strategy_info.get("allow_short", False),

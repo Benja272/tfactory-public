@@ -11,6 +11,11 @@
         color: white;
     }
 
+    /* Layer 3 decides nothing, so its header is neither green nor red. */
+    .phase-header.descriptive {
+        background: linear-gradient(135deg, #455A64 0%, #78909C 100%);
+    }
+
     .phase-header.pass {
         background: linear-gradient(135deg, #43A047 0%, #66BB6A 100%);
     }
@@ -26,17 +31,6 @@
         font-size: 0.9em;
         margin-bottom: 10px;
         display: inline-block;
-    }
-
-    .verdict-badge {
-        display: inline-block;
-        padding: 8px 24px;
-        border-radius: 24px;
-        font-size: 1.2em;
-        font-weight: bold;
-        margin-top: 10px;
-        background: rgba(255, 255, 255, 0.25);
-        letter-spacing: 2px;
     }
 
     /* Overview stat cards */
@@ -245,11 +239,14 @@
 {% block content %}
 
 {# ─── Phase Header ─── #}
-<div class="phase-header {{ 'pass' if verdict_pass else 'fail' }}">
+{# `pass`/`fail` styling survives only for the legacy walk-forward entry point,
+   which still reports a verdict. The validation layer is DESCRIPTIVE. #}
+<div class="phase-header {% if verdict_descriptive %}descriptive{% elif verdict == 'PASS' %}pass{% else %}fail{% endif %}">
     <div class="phase-badge">Phase {{ phase_number }} of 5</div>
     <h1>{{ title }}</h1>
     <p>{{ strategy_info.description or 'Out-of-sample walk-forward validation across multiple time periods' }}</p>
-    <div class="verdict-badge">{{ verdict }}</div>
+    {# No verdict badge: Layer 3 has no verdict to badge. The status is stated
+       in words below, in a header carrying neither pass green nor fail red. #}
     <p style="margin:12px 0 0; font-size:0.95em;">
         Layer 3 carries <strong>no PASS/FAIL verdict</strong> and contributes no gate to the overall
         outcome. The pipeline runs <strong>4 formal gates + 1 descriptive consistency panel</strong>

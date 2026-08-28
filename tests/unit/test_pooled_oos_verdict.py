@@ -373,7 +373,13 @@ class TestTypedVisibilityFields:
 
     def test_the_compound_null_declaration_travels_on_the_verdict(self, p4b_context):
         result, _ = _run_layer4(p4b_context)
-        assert result.pooled_verdict.composite_null_declaration == ("edge OR intra-window non-exchangeability")
+        declaration = result.pooled_verdict.composite_null_declaration
+        assert declaration.startswith("edge OR intra-window non-exchangeability")
+        # The pool admits windows under DIFFERENT permutation schemes, and the
+        # declaration is where that is stated rather than left on the ladder
+        # decisions for a reader to reconstruct.
+        assert "plain permutation" in declaration
+        assert "block permutation" in declaration
 
     def test_every_pooled_window_records_its_ladder_decision(self, p4b_context):
         result, _ = _run_layer4(p4b_context)
@@ -394,3 +400,88 @@ class TestTypedVisibilityFields:
         tokens = {token.name: token.version for token in algo_registry.registered_tokens()}
         assert tokens["pooled_oos_verdict"] == "v1"
         assert tokens["l3_panel"] == "v1"
+
+
+# ---------------------------------------------------------------------------
+# Judge round 1 — which windows reach the pool, and at what K
+# ---------------------------------------------------------------------------
+
+
+class TestWindowAdmission:
+    def test_a_window_whose_display_metric_is_undefined_still_reaches_the_pool(self, p4b_context, monkeypatch):
+        """The pooled statistic is built from BARS, not from the display metric.
+
+        A window whose `WFPermutationLayerConfig.metric` comes out undefined
+        (the textbook case is a ratio metric on a window that never drew down)
+        used to be dropped from the run entirely — a winning window vanishing
+        from the evidence, invisible to `n_windows_refused` and to the
+        narrative. The replicate side already keeps such a replicate for exactly
+        this reason; the observed side must agree.
+        """
+        baseline, _ = _run_layer4(p4b_context, metric=MetricType.ROMAD)
+        target_window = baseline.window_results[0]
+        target_bars = target_window.artifact.observed_bar_returns
+        real_metric = l4_module.calculate_performance_metrics
+
+        def undefined_on_the_target(returns, metric, *args, **kwargs):
+            values = np.asarray(returns, dtype=np.float64)
+            if metric is MetricType.ROMAD and values.shape == target_bars.shape and np.array_equal(values, target_bars):
+                return float("inf")
+            return real_metric(returns, metric, *args, **kwargs)
+
+        monkeypatch.setattr(l4_module, "calculate_performance_metrics", undefined_on_the_target)
+        result, _ = _run_layer4(p4b_context, metric=MetricType.ROMAD)
+
+        kept = [w for w in result.window_results if w.artifact.period == target_window.artifact.period]
+        assert kept, "the window vanished from the run because its DISPLAY metric was undefined"
+        assert kept[0].refusal_reason is None, "an undefined display metric is not a refusal reason"
+        assert kept[0].observed_statistic is None, "an undefined display statistic must be None, never a stand-in"
+        assert result.pooled_verdict.n_windows_pooled == baseline.pooled_verdict.n_windows_pooled
+
+    def test_a_window_with_no_scorable_bars_is_counted_and_named(self, p4b_context, monkeypatch):
+        """The only remaining drop must be visible in the verdict, not silent."""
+        import dataclasses
+
+        real_artifacts = WFPermutationLayer.build_window_artifacts
+
+        def with_one_empty_window(self, context):
+            artifacts = real_artifacts(self, context)
+            artifacts[0] = dataclasses.replace(artifacts[0], observed_bar_returns=np.empty(0, dtype=np.float64))
+            return artifacts
+
+        monkeypatch.setattr(WFPermutationLayer, "build_window_artifacts", with_one_empty_window)
+        result, _ = _run_layer4(p4b_context, alpha=0.5)
+        verdict = result.pooled_verdict
+
+        assert verdict.n_windows_unscorable == 1
+        assert "unscorable" in WFPermutationLayer._verdict_narrative(verdict)
+
+    def test_a_single_window_run_produces_one_verdict(self, p4b_context):
+        """K=1: pooling one window is still ONE pooled verdict over its bars."""
+        result, config = _run_layer4(p4b_context)
+        window = next(w for w in result.window_results if w.refusal_reason is None)
+
+        verdict = WFPermutationLayer()._pooled_verdict([window], config)
+
+        assert verdict.n_windows_pooled == 1
+        assert verdict.n_windows_refused == 0
+        assert verdict.pooled_bars == len(window.artifact.observed_bar_returns)
+        assert verdict.observed_statistic == pytest.approx(window.observed_total_return)
+        assert len(verdict.autocorr_decisions) == 1
+
+    def test_windows_admitted_under_DIFFERENT_schemes_pool_together(self, p4b_context_many_folds):
+        """The composition the declaration claims, exercised end to end.
+
+        A PROCEED window is permuted plainly and an ESCALATE_BLOCK window with
+        the ladder's block plan. They land in the SAME pooled stream, which is
+        why the compound-null declaration has to name the heterogeneity.
+        """
+        from src.simulation.autocorr_detection import AutocorrTier
+
+        result, _ = _run_layer4(p4b_context_many_folds, n_permutations=19, alpha=0.5)
+        tiers = {d.tier for d in result.pooled_verdict.autocorr_decisions}
+
+        assert AutocorrTier.PROCEED in tiers, "fixture no longer pools a plainly-permuted window"
+        assert AutocorrTier.ESCALATE_BLOCK in tiers, "fixture no longer pools a block-permuted window"
+        assert result.pooled_verdict.n_windows_pooled == len(result.pooled_verdict.autocorr_decisions)
+        assert "block permutation" in result.pooled_verdict.composite_null_declaration

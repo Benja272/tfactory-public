@@ -26,6 +26,7 @@ See openspec/changes/statistical-calibration-audit/tasks.md 4b.3, 4b.4, 4b.9.
 
 import dataclasses
 import inspect
+from typing import List, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -130,6 +131,47 @@ class TestPanelIndicators:
         panel = ConsistencyPanel.from_window_performances([0.1, -0.1], metric_name="total_return")
         with pytest.raises(dataclasses.FrozenInstanceError):
             panel.n_windows = 99  # type: ignore[misc]
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            "bool",
+            "Optional[bool]",
+            "Tuple[bool, ...]",
+            "List[bool]",
+        ],
+    )
+    def test_the_purity_guard_catches_a_boolean_however_it_is_spelled(self, annotation):
+        """`field.type is bool` only ever caught ONE spelling.
+
+        `dataclasses` stores the annotation as written. Under
+        `from __future__ import annotations`, or with any wrapper — an
+        `Optional[bool]`, a tuple of them — the stored value is a STRING or a
+        typing object and the identity check silently passes, which lets a badge
+        back onto the panel through the one door the guard exists to close.
+        """
+        namespace = {
+            "__name__": "consistency_panel_probe",
+            "ConsistencyPanel": ConsistencyPanel,
+            "Optional": Optional,
+            "Tuple": Tuple,
+            "List": List,
+            "dataclass": dataclasses.dataclass,
+        }
+        source = f"@dataclass(frozen=True)\nclass Smuggled(ConsistencyPanel):\n    verdict_flag: {annotation} = None\n"
+        exec(compile(source, "<probe>", "exec"), namespace)  # noqa: S102 - the annotation IS the fixture
+
+        with pytest.raises(TypeError, match="boolean"):
+            namespace["Smuggled"](
+                n_windows=1,
+                metric_name="total_return",
+                fraction_positive_windows=1.0,
+                worst_window_performance=0.1,
+                worst_window_period=1,
+                dispersion=float("nan"),
+                sign_test_n_positive=1,
+                sign_test_p_value=0.5,
+            )
 
 
 # ---------------------------------------------------------------------------

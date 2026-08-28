@@ -9,7 +9,12 @@ and detailed failure analysis with recommendations.
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from src.core.result_types.tester_results import ComprehensiveResults, PermutationResults, WalkForwardResults
+from src.core.result_types.tester_results import (
+    LAYERS_PASSED_NOTE,
+    ComprehensiveResults,
+    PermutationResults,
+    WalkForwardResults,
+)
 from src.visualization.charts.validation_charts import ValidationCharts
 from src.visualization.generators.base_generator import BaseGenerator
 
@@ -101,10 +106,17 @@ class ValidationReportGenerator(BaseGenerator):
         return self.generate_report("validation_report.html", output_path, context)
 
     def _extract_validation_summary(self, comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
-        """Extract overall validation summary for template display."""
+        """Extract overall validation summary for template display.
+
+        A DESCRIPTIVE layer is neither failed nor passed: it is reported on its
+        own list so the template can render it as what it is, instead of it
+        arriving in `failed_layers` because it did not pass a gate it never ran.
+        """
         layer_details = comprehensive_results.get_validation_layer_details()
         failed_layers = [
-            name for name, detail in layer_details.items() if not detail.passed and detail.status != "SKIPPED"
+            name
+            for name, detail in layer_details.items()
+            if not detail.passed and detail.status != "SKIPPED" and not detail.is_descriptive
         ]
 
         return {
@@ -113,8 +125,10 @@ class ValidationReportGenerator(BaseGenerator):
             "robustness_rating": comprehensive_results.robustness_rating,
             "overall_score": comprehensive_results.overall_score,
             "failed_layers": failed_layers,
+            "descriptive_layers": [name for name, detail in layer_details.items() if detail.is_descriptive],
             "total_layers": len([d for d in layer_details.values() if d.status != "SKIPPED"]),
             "passed_layers": len([d for d in layer_details.values() if d.passed]),
+            "layers_passed_note": LAYERS_PASSED_NOTE,
         }
 
     def _extract_layer_details(self, comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
@@ -129,6 +143,9 @@ class ValidationReportGenerator(BaseGenerator):
                 "status": detail.status,
                 "description": detail.description,
                 "passed": detail.passed,
+                # Third state: the template must not render `passed=False` as a
+                # failure for a layer that ran no gate.
+                "descriptive": detail.is_descriptive,
                 "p_value": detail.p_value,
                 "is_significant": detail.is_significant,
                 "mean_oos_performance": detail.mean_oos_performance,
