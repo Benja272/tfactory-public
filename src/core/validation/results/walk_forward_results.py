@@ -56,8 +56,13 @@ def _mentions_bool(annotation: object) -> bool:
 
     A boolean nested in a container or a union is still a badge: reading
     `flags[0]` is reading a verdict.
+
+    `typing.get_args` of a `Literal` yields its VALUES, not types, so
+    `Literal[True]` decomposes to the object `True` and a leaf-by-leaf identity
+    search against `bool` walked straight past the most literal badge there is.
+    Boolean-valued leaves are checked by type as well as by identity.
     """
-    if annotation is bool:
+    if annotation is bool or isinstance(annotation, bool):
         return True
     return any(_mentions_bool(argument) for argument in typing.get_args(annotation))
 

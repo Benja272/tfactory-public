@@ -140,9 +140,9 @@ class ValidationCharts:
         passed_count = sum(1 for detail in layer_details.values() if detail.passed)
         total_count = len([d for d in layer_details.values() if d.status != "SKIPPED"])
 
-        # Create status summary as gauge. The denominator still counts every
-        # executed layer (re-basing it on the formal gates is P11's call), so
-        # the note travels with the number that cannot reach it.
+        # Create status summary as gauge. The numerator can only ever reach the
+        # four formal gates while the denominator counts every executed layer,
+        # so the note travels with the number that cannot reach it.
         fig.add_trace(
             go.Indicator(
                 mode="gauge+number+delta",

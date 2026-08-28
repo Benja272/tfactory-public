@@ -380,27 +380,59 @@
         </p>
     </div>
     <div class="section-content">
+        {# An indicator the panel could not compute is NaN by construction:
+           `dispersion` needs two windows (ddof=1) and every indicator needs at
+           least one. `x == x` is the jinja NaN test (the same guard the overview
+           cards use) — a bare "%.4f" puts the literal string "nan" on the page,
+           and "nan%" beside the positive-window fraction. #}
         <div class="stability-grid">
             <div class="stability-item">
-                <div class="stability-value">{{ "%.1f"|format(consistency_panel.fraction_positive_windows * 100) }}%</div>
+                <div class="stability-value">
+                    {% if consistency_panel.fraction_positive_windows == consistency_panel.fraction_positive_windows %}
+                        {{ "%.1f"|format(consistency_panel.fraction_positive_windows * 100) }}%
+                    {% else %}
+                        N/A
+                    {% endif %}
+                </div>
                 <div class="stability-label">
                     Positive windows
                     ({{ consistency_panel.sign_test_n_positive }}/{{ consistency_panel.n_windows }})
                 </div>
             </div>
             <div class="stability-item">
-                <div class="stability-value">{{ "%.4f"|format(consistency_panel.worst_window_performance) }}</div>
+                <div class="stability-value">
+                    {% if consistency_panel.worst_window_performance == consistency_panel.worst_window_performance %}
+                        {{ "%.4f"|format(consistency_panel.worst_window_performance) }}
+                    {% else %}
+                        N/A
+                    {% endif %}
+                </div>
                 <div class="stability-label">
                     Worst window ({{ consistency_panel.metric_name }}, period
                     {{ consistency_panel.worst_window_period }})
                 </div>
             </div>
             <div class="stability-item">
-                <div class="stability-value">{{ "%.4f"|format(consistency_panel.dispersion) }}</div>
-                <div class="stability-label">Dispersion across windows (sd)</div>
+                <div class="stability-value">
+                    {% if consistency_panel.dispersion == consistency_panel.dispersion %}
+                        {{ "%.4f"|format(consistency_panel.dispersion) }}
+                    {% else %}
+                        N/A
+                    {% endif %}
+                </div>
+                <div class="stability-label">
+                    Dispersion across windows (sd{% if consistency_panel.n_windows < 2 %}, undefined below two
+                    windows{% endif %})
+                </div>
             </div>
             <div class="stability-item">
-                <div class="stability-value">{{ "%.4f"|format(consistency_panel.sign_test_p_value) }}</div>
+                <div class="stability-value">
+                    {% if consistency_panel.sign_test_p_value == consistency_panel.sign_test_p_value %}
+                        {{ "%.4f"|format(consistency_panel.sign_test_p_value) }}
+                    {% else %}
+                        N/A
+                    {% endif %}
+                </div>
                 <div class="stability-label">Sign test p &mdash; DESCRIPTIVE, not a gate</div>
             </div>
         </div>

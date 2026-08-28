@@ -219,3 +219,199 @@ class TestBothReportsSurviveTheDefaultRun:
             comprehensive_results=comprehensive,
         )
         assert LAYERS_PASSED_NOTE in path.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Judge round 2, B.CRIT — a gate that NEVER RAN reports no significance outcome
+# ---------------------------------------------------------------------------
+
+SIGNIFICANCE_CLAIM_WORDS = ("significant", "significance")
+"""Words that assert an OUTCOME of a significance test.
+
+The assertions below are on this CLASS of statement rather than on any one
+sentence: the round-1 test pinned the literal "1.000" and the fabricated
+"Walk-forward results not statistically significant" walked straight past it.
+"""
+
+
+def _significance_claims(reasons) -> list:
+    return [reason for reason in reasons if any(word in reason.lower() for word in SIGNIFICANCE_CLAIM_WORDS)]
+
+
+def _refused_layer4(layer4_result, refusal_reason=PooledRefusalReason.REPLICATE_ATTRITION):
+    """The layer's own result object with its verdict replaced by a refusal."""
+    refused_verdict = dataclasses.replace(
+        layer4_result.pooled_verdict,
+        p_value=None,
+        verdict=PooledVerdict.NOT_VALIDATABLE,
+        refusal_reason=refusal_reason,
+    )
+    refused = copy.copy(layer4_result)
+    refused.pooled_analysis = dataclasses.replace(
+        layer4_result.pooled_analysis,
+        verdict=refused_verdict,
+        pooled_p_value=None,
+        is_significant=refused_verdict.is_significant,
+    )
+    return refused
+
+
+class TestANeverRunGateClaimsNoSignificanceOutcome:
+    """`is_significant` False for a test that never ran is a fabricated verdict.
+
+    It travelled all the way to `critical_issues`: the detail copied the False,
+    `get_failure_analysis` turned it into "Walk-forward results not
+    statistically significant", and the validation generator substring-matched
+    "significant" and promoted it to a critical issue. Three honest-looking
+    layers of reporting, all downstream of one boolean that had no right to
+    exist.
+    """
+
+    @pytest.fixture
+    def refused(self, p4b_context, layer4_result):
+        results = ComprehensiveResults(
+            walk_forward_test=p4b_context.get_memory_cache()["layer_3_walk_forward"],
+            walk_forward_permutation_test=_refused_layer4(layer4_result),
+        )
+        results.layer_3_walk_forward = DESCRIPTIVE_LAYER_STATUS
+        results.layer_4_walk_forward_permutation = "NOT_VALIDATABLE"
+        return results
+
+    def test_the_verdict_itself_reports_no_significance_outcome(self, layer4_result):
+        refused_verdict = _refused_layer4(layer4_result).pooled_verdict
+        assert refused_verdict.p_value is None
+        assert refused_verdict.is_significant is None, (
+            "a test that never ran reported a significance outcome — False is a verdict, not an absence"
+        )
+
+    def test_a_tested_verdict_still_reports_a_real_boolean(self, layer4_result):
+        verdict = layer4_result.pooled_verdict
+        assert verdict.p_value is not None
+        assert verdict.is_significant is (verdict.verdict is PooledVerdict.PASS)
+
+    def test_the_detail_carries_the_absence_not_a_false(self, refused):
+        detail = refused.get_validation_layer_details()["layer_4_wf_permutation"]
+        assert detail.p_value is None
+        assert detail.is_significant is None
+
+    def test_exactly_one_reason_and_it_only_says_the_test_could_not_run(self, refused):
+        reasons = refused.get_failure_analysis()["layer_4_wf_permutation"]
+        assert len(reasons) == 1, f"a refused gate collected more than the one honest reason: {reasons}"
+        assert "could not be run" in reasons[0]
+
+    def test_no_reason_anywhere_claims_significance_without_a_p_value(self, refused):
+        """The fabrication CLASS, over every layer, not one pinned string."""
+        details = refused.get_validation_layer_details()
+        for layer_name, reasons in refused.get_failure_analysis().items():
+            if details[layer_name].p_value is None:
+                assert not _significance_claims(reasons), (
+                    f"{layer_name} has no p-value yet claims a significance outcome: {reasons}"
+                )
+
+    def test_the_refusal_is_not_promoted_to_a_critical_issue(self, refused):
+        analysis = ValidationReportGenerator()._extract_failure_analysis(refused)
+        assert analysis is not None
+        assert not [issue for issue in analysis["critical_issues"] if "layer_4" in issue], (
+            f"a test that never ran was reported as a critical issue: {analysis['critical_issues']}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Judge round 2, A.NEW-1 — the DESCRIPTIVE panel is rendered as its own state
+# ---------------------------------------------------------------------------
+
+
+def _layer_3_section(html: str) -> str:
+    """The rendered block for Layer 3 alone.
+
+    `layer_details` renders in insertion order, so the panel's section runs from
+    its own heading to the next layer's.
+    """
+    start = html.index("Layer 3 Walkforward")
+    end = html.index("Layer 4 Wf Permutation", start)
+    return html[start:end]
+
+
+class TestTheDescriptivePanelIsNotRenderedAsAFailure:
+    """The generator has supplied a `descriptive` flag since round 1; the
+    template never read it, so the `{% else %}` branch caught the third state
+    and painted Layer 3 red with an invented issues panel."""
+
+    @pytest.fixture
+    def rendered(self, comprehensive, tmp_path):
+        path = ValidationReportGenerator().generate_validation_report(comprehensive, tmp_path / "descriptive.html")
+        return path.read_text(encoding="utf-8")
+
+    def test_the_panel_carries_no_failed_badge(self, rendered):
+        section = _layer_3_section(rendered)
+        assert "status-failed" not in section, "the descriptive panel was badged as a failed layer"
+        assert DESCRIPTIVE_LAYER_STATUS in section
+
+    def test_the_panel_opens_no_issues_block(self, rendered):
+        section = _layer_3_section(rendered)
+        assert "Issues Identified" not in section
+        assert "Layer failed validation criteria" not in section, (
+            "the template invented a failure reason for a layer that ran no gate"
+        )
+
+    def test_a_real_failed_gate_still_gets_its_badge_and_issues(self, comprehensive, tmp_path):
+        """The neutral state must not disarm the template for genuine failures."""
+        failing = copy.copy(comprehensive)
+        failing.layer_2_in_sample_permutation = "FAIL"
+        failing.in_sample_permutation_test = MagicMock(p_value=0.42, is_significant=False)
+        html = (
+            ValidationReportGenerator()
+            .generate_validation_report(failing, tmp_path / "failing.html")
+            .read_text(encoding="utf-8")
+        )
+        start = html.index("Layer 2 Permutation")
+        section = html[start : html.index("Layer 3 Walkforward", start)]
+        assert "status-failed" in section
+        assert "Issues Identified" in section
+
+
+# ---------------------------------------------------------------------------
+# Judge round 2, A.NEW-2 / B.W1 — the passed/total ratio reads 4/5 everywhere
+# ---------------------------------------------------------------------------
+
+
+class TestEveryGatePassedReadsFourOfFive:
+    @pytest.fixture
+    def all_gates_pass(self, p4b_context, layer4_result):
+        results = ComprehensiveResults(
+            in_sample_optimization=MagicMock(
+                best_params={"fast_window": 5},
+                best_performance=1.0,
+                optimization_success=True,
+                n_parameter_combinations=1,
+                metric_used="total_return",
+            ),
+            in_sample_permutation_test=MagicMock(p_value=0.01, is_significant=True),
+            walk_forward_test=p4b_context.get_memory_cache()["layer_3_walk_forward"],
+            walk_forward_permutation_test=layer4_result,
+            position_sizing_results=MagicMock(),
+            layers_passed=4,
+            total_layers=5,
+            robustness_rating="PASS",
+            deployment_ready=True,
+        )
+        results.layer_1_in_sample_optimization = "PASS"
+        results.layer_2_in_sample_permutation = "PASS"
+        results.layer_3_walk_forward = DESCRIPTIVE_LAYER_STATUS
+        results.layer_4_walk_forward_permutation = "PASS"
+        results.layer_5_walk_forward_position_sizing = "PASS"
+        return results
+
+    def test_the_strategy_report_recount_matches_the_orchestrator_tally(self, all_gates_pass):
+        summary = StrategyReportGenerator()._extract_validation_summary(all_gates_pass)
+        assert (summary["passed_layers"], summary["total_layers"]) == (
+            all_gates_pass.layers_passed,
+            all_gates_pass.total_layers,
+        )
+
+    def test_the_note_names_the_layers_that_cannot_count(self):
+        """The note has to explain the ceiling it appears next to."""
+        note = LAYERS_PASSED_NOTE.lower()
+        assert "layer 3" in note
+        assert "monkey" in note, "the optional diagnostic cannot count either, and the note never said so"
+        assert "4/5" in note

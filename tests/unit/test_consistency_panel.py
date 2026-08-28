@@ -24,9 +24,10 @@ DG7 would be right back.
 See openspec/changes/statistical-calibration-audit/tasks.md 4b.3, 4b.4, 4b.9.
 """
 
+import copy
 import dataclasses
 import inspect
-from typing import List, Optional, Tuple
+from typing import List, Literal, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -96,7 +97,6 @@ class TestPanelIndicators:
         """
         forbidden = ("significant", "verdict", "pass", "fail", "badge", "threshold", "alpha", "recommend")
         for field in dataclasses.fields(ConsistencyPanel):
-            assert field.type is not bool, f"{field.name} is a boolean badge"
             assert not any(word in field.name.lower() for word in forbidden), (
                 f"{field.name} names a threshold or a verdict"
             )
@@ -139,6 +139,11 @@ class TestPanelIndicators:
             "Optional[bool]",
             "Tuple[bool, ...]",
             "List[bool]",
+            # `typing.get_args(Literal[True])` yields the VALUE True, not a type,
+            # so a leaf-by-leaf identity search against `bool` walked straight
+            # past the most literal badge of them all.
+            "Literal[True]",
+            "Optional[Literal[False]]",
         ],
     )
     def test_the_purity_guard_catches_a_boolean_however_it_is_spelled(self, annotation):
@@ -156,6 +161,7 @@ class TestPanelIndicators:
             "Optional": Optional,
             "Tuple": Tuple,
             "List": List,
+            "Literal": Literal,
             "dataclass": dataclasses.dataclass,
         }
         source = f"@dataclass(frozen=True)\nclass Smuggled(ConsistencyPanel):\n    verdict_flag: {annotation} = None\n"
@@ -213,6 +219,61 @@ class TestSummaryWording:
         assert summary["success_rate"] == pytest.approx(1.0), (
             "the descriptive panel must not dilute the gate success rate"
         )
+
+
+# ---------------------------------------------------------------------------
+# Judge round 2, B.W4 — an undefined indicator must not render as "nan"
+# ---------------------------------------------------------------------------
+
+
+class TestTheRenderedPanelNeverPrintsNaN:
+    """`dispersion` is undefined at one window (ddof=1) and every indicator is
+    undefined at zero, which the panel reports honestly as NaN. The template
+    then formatted them with a bare "%.4f" and put the literal `nan` on the
+    page — beside a `nan%` for the positive-window fraction.
+    """
+
+    @staticmethod
+    def _render(walk_forward_result, panel, output_path):
+        from src.visualization.generators.phase_generators.walk_forward_report_generator import (
+            WalkForwardReportGenerator,
+        )
+
+        result = copy.copy(walk_forward_result)
+        result.consistency_panel = panel
+        generated = WalkForwardReportGenerator().generate_phase_report(
+            phase_results=result,
+            output_path=output_path,
+            strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+        )
+        return generated.read_text(encoding="utf-8")
+
+    def test_a_single_valid_window_leaves_no_nan_on_the_page(self, p4b_walk_forward_result, tmp_path):
+        panel = ConsistencyPanel.from_window_performances([0.07], metric_name="total_return")
+        assert np.isnan(panel.dispersion), "fixture no longer produces the undefined indicator under test"
+
+        html = self._render(p4b_walk_forward_result, panel, tmp_path / "one_window.html")
+        section = html[html.index("Consistency Panel") :]
+        assert "nan" not in section.lower().replace("nanosecond", ""), (
+            "an undefined indicator was rendered as the literal string nan"
+        )
+        assert "N/A" in section
+
+    def test_zero_valid_windows_leaves_no_nan_percentage(self, p4b_walk_forward_result, tmp_path):
+        panel = ConsistencyPanel.from_window_performances([float("nan")], metric_name="total_return")
+        assert panel.n_windows == 0
+
+        html = self._render(p4b_walk_forward_result, panel, tmp_path / "zero_windows.html")
+        section = html[html.index("Consistency Panel") :]
+        assert "nan%" not in section.lower()
+        assert "nan" not in section.lower().replace("nanosecond", "")
+
+    def test_a_well_defined_panel_still_renders_its_numbers(self, p4b_walk_forward_result, tmp_path):
+        panel = ConsistencyPanel.from_window_performances([0.10, -0.04, 0.02], metric_name="total_return")
+        html = self._render(p4b_walk_forward_result, panel, tmp_path / "three_windows.html")
+        section = html[html.index("Consistency Panel") :]
+        assert f"{panel.dispersion:.4f}" in section
+        assert "66.7%" in section
 
 
 def test_l3_panel_token_is_registered():

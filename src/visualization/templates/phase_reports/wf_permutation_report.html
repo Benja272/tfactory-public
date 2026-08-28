@@ -213,6 +213,11 @@
         border-left-color: #d62728;
     }
 
+    /* Neither green nor red: the test did not run, so it neither passed nor failed. */
+    .interpretation-card.refused-card {
+        border-left-color: #90A4AE;
+    }
+
     .interpretation-body {
         padding: 24px;
     }
@@ -305,8 +310,16 @@
         <span class="verdict-badge verdict-refused">{{ verdict_summary.verdict }}</span>
         <span style="font-size:1.1em;">
             The pooled out-of-sample test could <strong>not be run</strong>
-            ({{ verdict_summary.refusal_reason }}) &mdash; no p-value and no observed statistic
-            are reported. A test that could not run is not a test that failed.
+            ({{ verdict_summary.refusal_reason }}) &mdash;
+            {% if verdict_summary.observed_statistic is none %}
+            no p-value and no observed statistic are reported: no window reached the pooled
+            stream, so there was nothing to measure.
+            {% else %}
+            no p-value is reported. The pooled stream itself WAS measured &mdash; the observed
+            statistic below is real &mdash; and what is missing is a null usable enough to place
+            it in.
+            {% endif %}
+            A test that could not run is not a test that failed.
         </span>
         {% else %}
         <span class="verdict-badge {{ 'verdict-pass' if verdict_summary.verdict == 'PASS' else 'verdict-fail' }}">
@@ -477,7 +490,10 @@
 
 <!-- Interpretation section -->
 {% if interpretation_summary %}
-<div class="interpretation-card {{ 'pass-card' if interpretation_summary.recommendation == 'PASS' else 'fail-card' }}">
+{# A refused run gets NEITHER card colour: it did not pass and it did not fail.
+   Its two scores are derived from a p-value it does not have, so they render as
+   "N/A" with no bar rather than as a measured 0.0000 at 0%. #}
+<div class="interpretation-card {% if interpretation_summary.recommendation == 'PASS' %}pass-card{% elif interpretation_summary.recommendation == 'FAIL' %}fail-card{% else %}refused-card{% endif %}">
     <div class="section-header">
         <h2>Interpretation &amp; Recommendation</h2>
         <p>{{ interpretation_summary.interpretation }}</p>
@@ -485,23 +501,29 @@
     <div class="interpretation-body">
         <div class="interp-row">
             <span class="interp-label">Recommendation</span>
-            <span class="interp-value {{ 'positive' if interpretation_summary.recommendation == 'PASS' else 'negative' }}">
+            <span class="interp-value {% if interpretation_summary.recommendation == 'PASS' %}positive{% elif interpretation_summary.recommendation == 'FAIL' %}negative{% endif %}">
                 {{ interpretation_summary.recommendation }}
             </span>
         </div>
         <div class="interp-row">
             <span class="interp-label">Robustness Score</span>
-            <span class="interp-value">{{ "%.4f"|format(interpretation_summary.robustness_score) }}</span>
+            <span class="interp-value">
+                {% if interpretation_summary.robustness_score is none %}N/A{% else %}{{ "%.4f"|format(interpretation_summary.robustness_score) }}{% endif %}
+            </span>
         </div>
         <div class="interp-row">
             <span class="interp-label">Statistical Confidence</span>
             <span class="interp-value">
+                {% if interpretation_summary.statistical_confidence is none %}
+                N/A
+                {% else %}
                 {{ "%.4f"|format(interpretation_summary.statistical_confidence) }}
                 <span class="confidence-bar-bg">
                     <span class="confidence-bar-fill"
                           style="width: {{ (interpretation_summary.statistical_confidence * 100)|int }}%;">
                     </span>
                 </span>
+                {% endif %}
             </span>
         </div>
         <div class="interp-row">

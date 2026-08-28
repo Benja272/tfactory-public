@@ -470,4 +470,7 @@ class TestLayer4ZeroPeriodsGraceful:
         )
         assert verdict.p_value is None
         assert result.interpretation.recommendation == "NOT_VALIDATABLE"
-        assert result.interpretation.robustness_score == 0.0
+        # Judge round 2: the score is derived from a p-value this run has none
+        # of, and 0.0 rendered as a measured rock-bottom robustness.
+        assert result.interpretation.robustness_score is None
+        assert result.interpretation.statistical_confidence is None

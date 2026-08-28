@@ -324,10 +324,11 @@ class WFPermutationLayer(BaseValidationLayer):
             interpretation=self._verdict_narrative(verdict),
             # There is one hypothesis, so there is no "fraction of windows that
             # rejected" to score robustness with. The score is the strength of
-            # the single result: 1 - p when it exists, 0 when the test could not
-            # be run — never a number derived from a rule that no longer exists.
-            robustness_score=(1.0 - verdict.p_value) if verdict.p_value is not None else 0.0,
-            statistical_confidence=(1.0 - verdict.p_value) if verdict.p_value is not None else 0.0,
+            # the single result: 1 - p when it exists, and NOTHING when the test
+            # could not be run. The 0.0 that used to stand in for the absence
+            # reached the report as a measured rock-bottom score.
+            robustness_score=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
+            statistical_confidence=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
         )
 
         print(f"   Walk-forward permutation test complete: {verdict.verdict.value}")
@@ -1037,10 +1038,12 @@ class WFPermutationLayer(BaseValidationLayer):
         stream it contributed, and whether the pre-flight ladder let it in.
         """
         valid = window.null_statistics[np.isfinite(window.null_statistics)]
-        # `None` when the display metric was undefined on the observed window:
-        # there is no observed value to stand the null against, so the panel
-        # reports no effect size instead of one computed off a stand-in.
-        effect_size = 0.0 if window.observed_statistic is not None else None
+        # `None` whenever the standardised distance is not computable: the
+        # display metric was undefined on the observed window, or the null has
+        # no surviving replicate to stand it against (every refused window: its
+        # replicates are all NaN), or those replicates carry no spread. The 0.0
+        # that used to fill those cases rendered as a measured null effect.
+        effect_size = None
         if window.observed_statistic is not None and valid.size and float(np.std(valid)) > 0:
             effect_size = float((window.observed_statistic - float(np.mean(valid))) / float(np.std(valid)))
 

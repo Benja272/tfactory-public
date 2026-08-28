@@ -2335,3 +2335,66 @@ the four templates + the console line — reverts on its own and only costs the 
 `n_windows_unscorable`, the window-admission change and the v4 token — reverts as a unit; reverting it
 without (1) leaves the reports reading fields that are no longer Optional, which is safe. (3) The test and
 docstring additions revert independently of both.
+
+### JD fix round 2 (FINAL) — 2026-08-28 (dual-judge round 2, ratified by Benjamin, project notes #1477/#1479)
+
+Seven ratified findings, all applied. Round 1 fixed the numbers a refused Layer 4 reports; round 2 fixes the
+numbers the reporting chain *derives* from them. Every one of these is the same failure shape: an absence
+encoded as a value — `False`, `0.0`, `NaN` — that a downstream consumer then read as a measurement.
+
+The round-1 test that let (1) through pinned the literal string `"1.000"`. Every behavioural test added here
+asserts the FABRICATION CLASS instead: "no reason may claim a significance outcome when there is no p-value",
+"the refused interpretation card contains no `0.0000`", "the panel section contains no `nan`".
+
+| # | Finding | Fix | RED evidence |
+|---|---|---|---|
+| 1 | B.CRIT — `PooledOOSVerdict.is_significant` returned `False` for a test that NEVER RAN; `tester_results.py:1267` copied it, `:1362` appended "Walk-forward results not statistically significant", `validation_generator.py:180` substring-matched "significant" and promoted it to a CRITICAL ISSUE | `is_significant -> Optional[bool]`, `None` exactly when `p_value is None`; `PooledPermutationResult.is_significant` likewise Optional. The `:1362` branch was already `is False` and now simply never fires for a refusal | `assert False is None` on the verdict; `test_exactly_one_reason_and_it_only_says_the_test_could_not_run` found 2 reasons; `test_the_refusal_is_not_promoted_to_a_critical_issue` found the fabricated issue |
+| 2 | A.NEW-1 — `validation_report.html:142` sent DESCRIPTIVE to `status-failed` (the `{% else %}` absorbed the third state) and `:196-207` opened an issues panel with a hardcoded "Layer failed validation criteria". The generator had supplied a `descriptive` flag since round 1; the template never read it | Template reads the flag: neutral `status-descriptive` badge, and a "Descriptive Panel" note in place of the issues block. A genuinely failed gate is unaffected (asserted) | `assert "status-failed" not in section` and `assert "Issues Identified" not in section`, both through the REAL `generate_validation_report` |
+| 3 | A.NEW-2 ≡ B.W1 — `layers_passed` counted `hasattr(r, "recommendation") and == "PASS"`, which can never see Layer 1 (`optimization_success`) or Layer 4 (`interpretation.recommendation`). Real ceiling 2/5 while `LAYERS_PASSED_NOTE` promised 4/5; the script's `layers_passed > 0` report gate and `overall_score` inherited the error | New `_resolved_gate_statuses` classmethod — ONE resolver, reading the same `_resolve_layer_status` the per-layer status fields use. `layers_passed`, `_determine_overall_recommendation` and `_create_validation_summary` all read it. `total_layers` stays `len(all_results)` (pinned at 5 by the integration suite). `LAYERS_PASSED_NOTE` reworded to name BOTH non-counting layers (Layer 3 and the optional monkey test) | `assert 2 == 4` on `layers_passed`; `assert "monkey" in note` |
+| 4 | A.NEW-5 — `_determine_overall_recommendation`'s `hasattr` loop collected only Layer 2 and Layer 5, so `robustness_rating` and `deployment_ready` were decided WITHOUT Layer 4: a pooled OOS FAIL, or a Layer 4 that could not be run, still came out deployment-ready | Reads the same four resolved gate statuses. All PASS -> "PASS"; all FAIL -> "FAIL"; anything else, NOT_VALIDATABLE included, -> "MIXED" and therefore not deployment-ready. Layer 3 stays excluded (descriptive) | `assert True is False` on `deployment_ready` for an L4-FAIL run and again for an L4-NOT_VALIDATABLE run |
+| 5 | B.W2 + A.NEW-3 + A.NEW-4/B.W3 — a refused Phase-4 page printed Robustness Score `0.0000`, Statistical Confidence `0.0000`, a 0%-wide bar, a "LOW" grade and red fail-card styling; the refusal banner denied an observed statistic the stat card renders three lines later; refused rows showed `effect_size` 0.0000 off an all-NaN null | `PermutationInterpretation.robustness_score` / `.statistical_confidence` are Optional and `None` on a refusal, `confidence_level` answers `NOT_REPORTED`; the template renders "N/A", draws no bar and uses a neutral `refused-card`. Banner branches on `observed_statistic is none`, matching the round-1 (d) scoping exactly. `_period_report` computes `effect_size` only when it is computable and returns `None` otherwise | `assert "0.0000" not in card`; `assert "confidence-bar-fill" not in card`; `assert "no observed statistic" not in banner` for a granularity refusal; `assert 0.0 is None` on a refused row's effect size |
+| 6 | B.W4 — `ConsistencyPanel` reports NaN at 0-1 valid windows (`dispersion` needs ddof=1) and `walk_forward_report.html:385-403` formatted with a bare `"%.4f"`, putting the literal `nan` and `nan%` on the page | `x == x` NaN guards on all four indicators, the same pattern the overview cards use 120 lines above; the dispersion label says "undefined below two windows" when that is why | `assert "nan" not in section.lower()` on a single-valid-window render and again on a zero-window one |
+| 7 | A.NEW-6 — `typing.get_args(Literal[True])` yields the VALUE `True`, not a type, so the purity guard's leaf-by-leaf identity search walked past the most literal badge there is. `test_consistency_panel.py:99` still carried the superseded `field.type is not bool` check | `_mentions_bool` also tests `isinstance(annotation, bool)`; the superseded assertion line removed | 2 new parametrize cases (`Literal[True]`, `Optional[Literal[False]]`) both `DID NOT RAISE` |
+
+**One tally, not two.** The brief called out that the gate-aware `_create_validation_summary` had no
+production caller. It now has one: `run_comprehensive` calls it and prints the gate line beside the
+completion line. More importantly all three tallies — `layers_passed`, the overall recommendation, and the
+summary counters — now read the SAME `_resolved_gate_statuses`, so the run cannot answer "which gates
+passed" two different ways.
+
+**No cache token bumped.** This round touches the reporting chain and the orchestrator's accounting only.
+No pooled statistic, no null, no p-value and no verdict changes for unchanged inputs, so a v4 cache entry
+still replays a pool this code would build. The in-flight DEEP calibration study is unaffected for the same
+reason.
+
+#### Runs
+
+* Focused (the five files named in the round brief): **114 passed, 0 failed** — 33 new tests, 28 of which
+  were RED before the fixes (the other 5 are guard tests: a real failed gate still gets its badge, a tested
+  verdict still reports a real boolean, a well-defined panel still renders its numbers).
+* `pytest -m fast -q -n auto` — **1155 passed, 0 failed**.
+* `ruff check` + `ruff format --check` — clean.
+* Two pre-existing tests were updated because they PINNED the fabrications being removed:
+  `test_p4b_pooled_report_e2e.py` (`pooled_analysis.is_significant is False` -> `is None`) and
+  `test_walk_forward_warmup.py::test_layer4_zero_periods_no_raise` (`robustness_score == 0.0` -> `is None`).
+  `test_consistency_panel.py`'s `_make_orchestrator` gained `layers = {}`, which the newly-wired summary
+  call needs.
+* Whole `tests/unit` + `tests/integration` run `-n auto` — 1243 passed, 5 failed. All 5 checked against
+  the PRE-FIX commit 6173b9c in a throwaway detached worktree: 4 reproduce there identically
+  (3 x `test_persistent_cache_integration` and `test_tester_bar_permutation_functionality`, all of them
+  `assert nan == nan` on a Layer 2 / legacy-`tester.py` p-value, none touching this delta), and
+  `test_lsm_position_sizing_validation::test_optimization_method_fallback` passes in isolation on both —
+  xdist ordering noise, same as round 1 recorded.
+* DEEP calibration study left running on 6173b9c and NOT re-run: this delta is reporting-only.
+
+#### Rollback boundary
+
+Four independent deltas. (1) The Optional-`is_significant` delta — `wf_permutation_results.py` +
+`tester_results.py`'s field and its comment — reverts alone; reverting it restores the fabricated critical
+issue but breaks nothing. (2) The orchestrator accounting delta — `_resolved_gate_statuses`,
+`layers_passed`, `_determine_overall_recommendation`, `_create_validation_summary` and its wiring — reverts
+as a unit and is independent of (1). (3) The refused-page delta — `PermutationInterpretation`, the layer's
+interpretation and `_period_report`, plus the Phase-4 template — reverts as a unit; reverting the template
+without the producer leaves `"%.4f"|format(None)` and must go together. (4) The two independent template
+fixes (`validation_report.html`'s descriptive state, `walk_forward_report.html`'s NaN guards) and the purity
+guard each revert on their own.

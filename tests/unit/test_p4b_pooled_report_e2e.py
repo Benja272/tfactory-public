@@ -194,7 +194,7 @@ class TestEveryWindowRefused:
         # These are the values that get PICKLED into the persistent cache.
         assert refused_run.pooled_analysis.pooled_p_value is None
         assert refused_run.pooled_analysis.observed_statistic is None
-        assert refused_run.pooled_analysis.is_significant is False
+        assert refused_run.pooled_analysis.is_significant is None
 
     def test_the_phase_4_html_exists_and_states_the_refusal(self, refused_run, tmp_path):
         generated = WFPermutationReportGenerator().generate_phase_report(
@@ -210,6 +210,123 @@ class TestEveryWindowRefused:
         # The observed-statistic card: "N/A", never a rendered 0.0000 that a
         # reader would take for a measured flat pooled return.
         assert '<div class="stat-number">N/A</div>' in html
+
+
+class TestARefusedRunFabricatesNoScore:
+    """B.W2 / A.NEW-3 / A.NEW-4 — the numbers BESIDE the honest "N/A" card.
+
+    Round 1 fixed the stat cards and left the interpretation card alone, so the
+    same refused page still printed Robustness Score 0.0000, Statistical
+    Confidence 0.0000, a 0% confidence bar, a "LOW" confidence level and red
+    fail-card styling. A reader who scrolled past the banner saw a strategy
+    scored at rock bottom, which is a measurement the run never made.
+    """
+
+    @pytest.fixture(scope="class")
+    def refused_run(self, p4b_context, request):
+        monkeypatch = pytest.MonkeyPatch()
+        request.addfinalizer(monkeypatch.undo)
+        _refuse_every_window(monkeypatch)
+        result, _ = _run_layer4(p4b_context, n_permutations=9)
+        return result
+
+    @pytest.fixture(scope="class")
+    def refused_html(self, refused_run, tmp_path_factory):
+        generated = WFPermutationReportGenerator().generate_phase_report(
+            wf_permutation_results=refused_run,
+            output_path=tmp_path_factory.mktemp("refused") / "phase4.html",
+            strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+        )
+        return generated.read_text(encoding="utf-8")
+
+    def test_the_interpretation_reports_no_score_at_all(self, refused_run):
+        interpretation = refused_run.interpretation
+        assert interpretation.recommendation == "NOT_VALIDATABLE"
+        assert interpretation.robustness_score is None, "a refused run was scored 0.0 — that is a measurement"
+        assert interpretation.statistical_confidence is None
+
+    def test_the_confidence_level_is_not_graded_low(self, refused_run):
+        assert refused_run.interpretation.confidence_level != "LOW", (
+            "an absent confidence was graded on the scale it never entered"
+        )
+
+    def test_the_interpretation_card_prints_no_fabricated_zeros(self, refused_html):
+        card = refused_html[refused_html.index("Interpretation &amp; Recommendation") :]
+        assert "0.0000" not in card, "the refused interpretation card still renders a measured-looking 0.0000"
+        assert "N/A" in card
+
+    def test_the_refused_card_carries_no_confidence_bar(self, refused_html):
+        card = refused_html[refused_html.index("Interpretation &amp; Recommendation") :]
+        assert "confidence-bar-fill" not in card, "a 0%-wide bar is still a bar drawn off no measurement"
+
+    def test_the_refused_card_is_not_styled_as_a_failure(self, refused_html):
+        assert "interpretation-card fail-card" not in refused_html, "NOT_VALIDATABLE was painted with the FAIL styling"
+
+    def test_a_refused_window_reports_no_effect_size(self, refused_run):
+        """Its null is all-NaN, so there is nothing for the observation to stand
+        against — 0.0 there reads as a measured null effect."""
+        for row in refused_run.permutation_results:
+            if row["refusal_reason"] is not None:
+                assert row["effect_size"] is None
+
+    def test_the_refused_rows_render_no_effect_size(self, refused_html):
+        assert "<td>0.0000</td>" not in refused_html
+
+
+class TestTheRefusalBannerMatchesWhatWasMeasured:
+    """A.NEW-3 — the banner claimed "no observed statistic" for every refusal.
+
+    Only an EMPTY pooled stream has no observed statistic. A run refused after
+    the pool was measured (attrition, a degenerate null, insufficient
+    granularity) does have one, and the stat card renders it — so the banner and
+    the card contradicted each other on the same page.
+    """
+
+    @pytest.fixture(scope="class")
+    def granularity_refused(self, p4b_context_many_folds):
+        result, _ = _run_layer4(p4b_context_many_folds, n_permutations=9)
+        return result
+
+    def test_the_fixture_is_refused_with_the_pool_measured(self, granularity_refused):
+        verdict = granularity_refused.pooled_verdict
+        assert verdict.verdict is PooledVerdict.NOT_VALIDATABLE
+        assert verdict.refusal_reason is PooledRefusalReason.INSUFFICIENT_GRANULARITY
+        assert verdict.observed_statistic is not None
+        assert verdict.p_value is None
+
+    def test_the_banner_does_not_deny_a_statistic_the_page_reports(self, granularity_refused, tmp_path):
+        html = (
+            WFPermutationReportGenerator()
+            .generate_phase_report(
+                wf_permutation_results=granularity_refused,
+                output_path=tmp_path / "phase4_granularity.html",
+                strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+            )
+            .read_text(encoding="utf-8")
+        )
+        banner = html[html.index('<div class="verdict-banner">') : html.index('<div class="stats-overview">')]
+        assert "no p-value" in banner
+        assert "no observed statistic" not in banner, (
+            "the banner denied an observed statistic the stat card renders three lines later"
+        )
+
+    def test_an_empty_stream_banner_still_says_there_is_no_statistic(self, p4b_context, tmp_path, request):
+        monkeypatch = pytest.MonkeyPatch()
+        request.addfinalizer(monkeypatch.undo)
+        _refuse_every_window(monkeypatch)
+        result, _ = _run_layer4(p4b_context, n_permutations=9)
+
+        html = (
+            WFPermutationReportGenerator()
+            .generate_phase_report(
+                wf_permutation_results=result,
+                output_path=tmp_path / "phase4_empty.html",
+                strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
+            )
+            .read_text(encoding="utf-8")
+        )
+        banner = html[html.index('<div class="verdict-banner">') : html.index('<div class="stats-overview">')]
+        assert "no observed statistic" in banner
 
 
 class TestNoTestableWindows:

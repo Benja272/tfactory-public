@@ -324,15 +324,24 @@ class PooledOOSVerdict:
     in the narrative for the same reason `n_windows_refused` is."""
 
     @property
-    def is_significant(self) -> bool:
-        """`p <= alpha`, not `<`.
+    def is_significant(self) -> Optional[bool]:
+        """`p <= alpha`, not `<` — and `None` when there is no `p` at all.
 
         A `(b + 1) / (B + 1)` p-value lives on a lattice, and
         `src/simulation/calibration/tiers.py` certifies an EXACT attained level
         only when `alpha * (B + 1)` is an integer — i.e. only when the lattice
         point sitting ON alpha rejects. Discarding it attains one step below
         nominal.
+
+        A refused verdict has no p-value, so it has no side of alpha to be on.
+        Returning False there reported an OUTCOME for a test that never ran, and
+        the reporting chain believed it: the layer detail copied the False,
+        `ComprehensiveResults.get_failure_analysis` turned it into "Walk-forward
+        results not statistically significant", and the validation report
+        promoted that to a critical issue. Absence has to travel as absence.
         """
+        if self.p_value is None:
+            return None
         return self.verdict is PooledVerdict.PASS
 
 

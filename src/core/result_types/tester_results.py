@@ -38,14 +38,15 @@ failure nobody tested for. Defined here rather than in
 chain needs the constant without closing the cycle."""
 
 LAYERS_PASSED_NOTE = (
-    "Layer 3 is descriptive and does not count toward passable layers, so a run whose every gate passed reads 4/5."
+    "Only the four formal gates (Layers 1, 2, 4, 5) can count as passed: Layer 3 is descriptive and the "
+    "optional monkey test is a diagnostic, so a five-layer run whose every gate passed reads 4/5."
 )
 """Printed wherever the passed/total layer ratio is rendered.
 
-`layers_passed / total_layers` counts every EXECUTED layer, and Layer 3 can
-never be one of the passing ones. Re-basing the ratio on the formal gate count
-is a reporting change that belongs with P11; until then the number is explained
-where it appears rather than left to be read as a failure."""
+The NUMERATOR counts the formal gates that passed and the DENOMINATOR counts
+every executed layer, so the ratio has a ceiling of 4 that the denominator can
+exceed. Explaining that where it appears is cheaper than re-basing the
+denominator, which external consumers read as a layer count."""
 
 
 @dataclass
@@ -342,9 +343,12 @@ class PooledPermutationResult:
     silent scale is worse than a redundant one."""
     n_windows: int
     """Number of walk-forward windows included in the pooled test."""
-    is_significant: bool
-    """True when pooled_p_value <= alpha. False whenever no p-value exists —
-    a test that could not run did not reject."""
+    is_significant: Optional[bool]
+    """True when pooled_p_value <= alpha, False when it is not, and `None` when
+    there is no p-value at all.
+
+    A test that could not run did not reject, but it did not fail to reject
+    either: False here is a verdict, and the reporting chain read it as one."""
     null_statistics: List[float] = field(default_factory=list)
     """Null distribution of pooled statistics (one per permutation)."""
 
@@ -906,19 +910,27 @@ class PermutationInterpretation:
 
     recommendation: str
     interpretation: str
-    robustness_score: float
-    statistical_confidence: float
+    robustness_score: Optional[float]
+    statistical_confidence: Optional[float]
+    """`None` when the test could not be run.
+
+    Both scores are derived from a p-value, and a refused test has none. The
+    0.0 that stood in for the absence rendered as "0.0000", a 0%-wide
+    confidence bar and a "LOW" grade — a strategy scored at the bottom of a
+    scale it never entered."""
 
     def __post_init__(self):
         """Validate interpretation fields."""
-        if not (0.0 <= self.robustness_score <= 1.0):
+        if self.robustness_score is not None and not (0.0 <= self.robustness_score <= 1.0):
             raise ValueError("robustness_score must be between 0 and 1")
-        if not (0.0 <= self.statistical_confidence <= 1.0):
+        if self.statistical_confidence is not None and not (0.0 <= self.statistical_confidence <= 1.0):
             raise ValueError("statistical_confidence must be between 0 and 1")
 
     @property
     def confidence_level(self) -> str:
-        """Classify confidence level."""
+        """Classify confidence level, or say it was never measured."""
+        if self.statistical_confidence is None:
+            return "NOT_REPORTED"
         if self.statistical_confidence >= 0.95:
             return "VERY_HIGH"
         elif self.statistical_confidence >= 0.8:
@@ -1359,6 +1371,9 @@ class ComprehensiveResults:
                         )
                     elif details.p_value > 0.05:
                         reasons.append(f"Walk-forward p-value ({details.p_value:.3f}) not significant")
+                    # `is False`, never `not ...`: a refused verdict carries
+                    # `None` here, and a falsy check would put a significance
+                    # OUTCOME on a test that produced none.
                     if details.is_significant is False:
                         reasons.append("Walk-forward results not statistically significant")
 
