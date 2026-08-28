@@ -5,8 +5,8 @@ This module defines proper typed result objects to replace dictionary returns
 from tester functions, providing type safety and clear interfaces.
 """
 
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, fields
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -14,9 +14,39 @@ import pandas as pd
 from ..return_series import ReturnSeriesKind
 from .optimization_results import OptimizationLayerResult
 
+if TYPE_CHECKING:
+    # `src.core.validation.results` imports THIS module (PooledPermutationResult),
+    # so a runtime import here would close the cycle. Same TYPE_CHECKING +
+    # string-annotation treatment `cache/fingerprint.py` already uses for the
+    # config classes; dataclasses never resolve their annotations at runtime.
+    from ..validation.results.walk_forward_results import ConsistencyPanel
+    from ..validation.results.wf_permutation_results import PooledOOSVerdict, WindowNullResult
+
 # =============================================================================
 # VALIDATION VISUALIZATION DATA OBJECTS
 # =============================================================================
+
+DESCRIPTIVE_LAYER_STATUS = "DESCRIPTIVE"
+"""The status a layer reports when it DESCRIBES instead of deciding (P4b).
+
+A third state beside PASS and FAIL, not a soft FAIL: a descriptive layer runs no
+gate, so it can neither pass one nor fail one. Every consumer that branches on
+"did this layer pass" has to treat it as its own case, or the pipeline reports a
+failure nobody tested for. Defined here rather than in
+`validation/results/walk_forward_results.py` (which re-exports it as
+`L3_PANEL_STATUS`) because that package imports THIS module, and the reporting
+chain needs the constant without closing the cycle."""
+
+LAYERS_PASSED_NOTE = (
+    "Only the four formal gates (Layers 1, 2, 4, 5) can count as passed: Layer 3 is descriptive and the "
+    "optional monkey test is a diagnostic, so a five-layer run whose every gate passed reads 4/5."
+)
+"""Printed wherever the passed/total layer ratio is rendered.
+
+The NUMERATOR counts the formal gates that passed and the DENOMINATOR counts
+every executed layer, so the ratio has a ceiling of 4 that the denominator can
+exceed. Explaining that where it appears is cheaper than re-basing the
+denominator, which external consumers read as a layer count."""
 
 
 @dataclass
@@ -36,6 +66,15 @@ class ValidationLayerDetail:
     improvement_rate: Optional[float] = None
     final_optimal_f: Optional[float] = None
     percentile_rank: Optional[float] = None
+
+    @property
+    def is_descriptive(self) -> bool:
+        """Whether this layer describes rather than decides.
+
+        Derived from `status` rather than stored: a second field could drift
+        away from the status the orchestrator actually resolved.
+        """
+        return self.status == DESCRIPTIVE_LAYER_STATUS
 
 
 @dataclass
@@ -285,20 +324,31 @@ class RegimeBreakdownResult:
 class PooledPermutationResult:
     """Result of the pooled walk-forward permutation test (Layer 4 pooled analysis)."""
 
-    observed_statistic: float
-    """The real strategy's pooled statistic (e.g. weighted total return across windows)."""
-    pooled_p_value: float
-    """Fraction of permuted pooled statistics >= observed_statistic."""
+    observed_statistic: Optional[float]
+    """The real strategy's pooled statistic (e.g. weighted total return across windows).
+
+    `None` when there is no pooled stream to compute it on — every window
+    refused, or no testable window at all. `float(np.sum([]))` is 0.0, and a
+    rendered "0.0000" is indistinguishable from a measured zero."""
+    pooled_p_value: Optional[float]
+    """Fraction of permuted pooled statistics >= observed_statistic.
+
+    `None` when the pooled test could not be run. This value is PICKLED into the
+    persistent cache, so a placeholder here outlives the run that invented it."""
     n_permutations: int
     """Number of permutation resamples performed."""
     pooled_statistic_name: str
-    """Name of the pooled statistic (e.g. 'total_return', 'romad')."""
-    window_weighting: str
-    """Weighting scheme used: 'oos_length' or 'equal'."""
+    """Name of the pooled statistic. Always 'total_return' from the validation
+    layer (P4b fixed it); the field stays because the report prints it and a
+    silent scale is worse than a redundant one."""
     n_windows: int
     """Number of walk-forward windows included in the pooled test."""
-    is_significant: bool
-    """True when pooled_p_value < alpha."""
+    is_significant: Optional[bool]
+    """True when pooled_p_value <= alpha, False when it is not, and `None` when
+    there is no p-value at all.
+
+    A test that could not run did not reject, but it did not fail to reject
+    either: False here is a verdict, and the reporting chain read it as one."""
     null_statistics: List[float] = field(default_factory=list)
     """Null distribution of pooled statistics (one per permutation)."""
 
@@ -384,6 +434,10 @@ class WalkForwardResults:
     """Significance threshold used by the layer's statistical tests (config.alpha). Default
     0.05 is only for legacy pickles created before this field existed; the layer always
     populates it."""
+    consistency_panel: Optional["ConsistencyPanel"] = None
+    """The four descriptive Layer 3 indicators (P4b/`DG7`). `None` only on the
+    legacy `tester.py` walk-forward path, which builds this object without a
+    panel; `WalkForwardLayer` always populates it."""
 
     def get_period_comparison_table(self) -> pd.DataFrame:
         """Get detailed IS vs OOS comparison table."""
@@ -856,19 +910,27 @@ class PermutationInterpretation:
 
     recommendation: str
     interpretation: str
-    robustness_score: float
-    statistical_confidence: float
+    robustness_score: Optional[float]
+    statistical_confidence: Optional[float]
+    """`None` when the test could not be run.
+
+    Both scores are derived from a p-value, and a refused test has none. The
+    0.0 that stood in for the absence rendered as "0.0000", a 0%-wide
+    confidence bar and a "LOW" grade — a strategy scored at the bottom of a
+    scale it never entered."""
 
     def __post_init__(self):
         """Validate interpretation fields."""
-        if not (0.0 <= self.robustness_score <= 1.0):
+        if self.robustness_score is not None and not (0.0 <= self.robustness_score <= 1.0):
             raise ValueError("robustness_score must be between 0 and 1")
-        if not (0.0 <= self.statistical_confidence <= 1.0):
+        if self.statistical_confidence is not None and not (0.0 <= self.statistical_confidence <= 1.0):
             raise ValueError("statistical_confidence must be between 0 and 1")
 
     @property
     def confidence_level(self) -> str:
-        """Classify confidence level."""
+        """Classify confidence level, or say it was never measured."""
+        if self.statistical_confidence is None:
+            return "NOT_REPORTED"
         if self.statistical_confidence >= 0.95:
             return "VERY_HIGH"
         elif self.statistical_confidence >= 0.8:
@@ -885,12 +947,25 @@ class WalkForwardPermutationResults:
 
     original_walk_forward: WalkForwardResults
     permutation_results: List[PermutationPeriodResult]
-    aggregate_analysis: AggregateAnalysis
+    aggregate_analysis: Optional[AggregateAnalysis]
+    """`None` from the validation layer (P4b): `AggregateAnalysis` carried the
+    deleted `significance_rate > 0.5 AND mean_p < alpha` composite gate and the
+    FDR-corrected p-value list, and Layer 4 produces neither. Still populated by
+    `tester.py`'s legacy walk-forward permutation entry point, which owns the
+    type and is re-posed in P11."""
     interpretation: PermutationInterpretation
 
     # Pooled permutation analysis (new in scaffold)
     pooled_analysis: Optional[PooledPermutationResult] = None
-    """Pooled permutation result across all OOS windows (None when aggregation_method != 'pooled')."""
+    """Pooled permutation result across all OOS windows.
+
+    ALWAYS populated by the validation layer, including on a refused run: it is
+    what carries `verdict`, and dropping it made a computed verdict
+    unrecoverable and left the Phase 4 report with nothing to render. `None`
+    only on the legacy `tester.py` path, which produces no pooled verdict."""
+    window_results: List["WindowNullResult"] = field(default_factory=list)
+    """The typed per-window DESCRIPTIVE records behind `permutation_results`
+    (P4b). Empty on the legacy `tester.py` path."""
 
     # RS3/VT1 (P2): populated by tester.py's run_walk_forward_permutation, whose
     # original_oos_performance (tester.py:796/1160) and permuted_performance
@@ -900,6 +975,15 @@ class WalkForwardPermutationResults:
     series_kind: Optional[ReturnSeriesKind] = None
     # RS5 (P2): scale-sensitive label for reporting. P11 renders it.
     series_label: Optional[str] = None
+
+    @property
+    def pooled_verdict(self) -> Optional["PooledOOSVerdict"]:
+        """The single Layer 4 verdict (P4b), or `None` on the legacy path.
+
+        A property rather than a field: the verdict lives on
+        `pooled_analysis` and a second copy could drift from it.
+        """
+        return getattr(self.pooled_analysis, "verdict", None)
 
 
 @dataclass
@@ -1183,12 +1267,28 @@ class ComprehensiveResults:
 
         # Layer 4: Walk-Forward Permutation
         if self.walk_forward_permutation_test:
+            # The validation layer answers with ONE pooled verdict and publishes
+            # `aggregate_analysis=None` (P4b). The verdict is the real result, so
+            # it is read first; the legacy `tester.py` entry point still fills the
+            # aggregate and is read only when no verdict exists. Neither is
+            # invented when both are absent.
+            pooled_verdict = self.walk_forward_permutation_test.pooled_verdict
+            aggregate = self.walk_forward_permutation_test.aggregate_analysis
+            if pooled_verdict is not None:
+                layer_4_p_value = pooled_verdict.p_value
+                layer_4_significant = pooled_verdict.is_significant
+            elif aggregate is not None:
+                layer_4_p_value = aggregate.mean_p_value
+                layer_4_significant = aggregate.is_robust
+            else:
+                layer_4_p_value = None
+                layer_4_significant = None
             layer_details["layer_4_wf_permutation"] = ValidationLayerDetail(
                 status=self.layer_4_walk_forward_permutation,
                 description="Statistical significance of walk-forward results",
                 passed=self.layer_4_walk_forward_permutation == "PASS",
-                p_value=self.walk_forward_permutation_test.aggregate_analysis.mean_p_value,
-                is_significant=self.walk_forward_permutation_test.aggregate_analysis.is_robust,
+                p_value=layer_4_p_value,
+                is_significant=layer_4_significant,
             )
         else:
             layer_details["layer_4_wf_permutation"] = ValidationLayerDetail(
@@ -1228,12 +1328,17 @@ class ComprehensiveResults:
         return layer_details
 
     def get_failure_analysis(self) -> Dict[str, List[str]]:
-        """Get detailed failure reasons for each failed layer."""
+        """Get detailed failure reasons for each failed layer.
+
+        A DESCRIPTIVE layer is skipped entirely: it ran no gate, so it failed
+        none, and the generic "Failed to meet validation criteria" fallback
+        below would attach an invented reason to a layer that never had criteria.
+        """
         failure_analysis = {}
         layer_details = self.get_validation_layer_details()
 
         for layer_name, details in layer_details.items():
-            if not details.passed and details.status != "SKIPPED":
+            if not details.passed and details.status != "SKIPPED" and not details.is_descriptive:
                 reasons = []
 
                 if layer_name == "layer_1_optimization":
@@ -1256,10 +1361,20 @@ class ComprehensiveResults:
                     # performance_consistency not stored in ValidationLayerDetail; skip check
 
                 elif layer_name == "layer_4_wf_permutation":
-                    p_val = details.p_value if details.p_value is not None else 1.0
-                    if p_val > 0.05:
-                        reasons.append(f"Walk-forward p-value ({p_val:.3f}) not significant")
-                    if not details.is_significant:
+                    # No p-value means the pooled test could not be RUN
+                    # (NOT_VALIDATABLE). Substituting 1.0 would report a measured
+                    # non-rejection where there was no measurement at all.
+                    if details.p_value is None:
+                        reasons.append(
+                            "Pooled out-of-sample test could not be run — no p-value was produced "
+                            f"(status {details.status})"
+                        )
+                    elif details.p_value > 0.05:
+                        reasons.append(f"Walk-forward p-value ({details.p_value:.3f}) not significant")
+                    # `is False`, never `not ...`: a refused verdict carries
+                    # `None` here, and a falsy check would put a significance
+                    # OUTCOME on a test that produced none.
+                    if details.is_significant is False:
                         reasons.append("Walk-forward results not statistically significant")
 
                 elif layer_name == "layer_5_position_sizing":
@@ -1283,18 +1398,27 @@ class ComprehensiveResults:
         return failure_analysis
 
     def get_layer_metrics(self, layer_name: str) -> Dict[str, float]:
-        """Get specific metrics for a validation layer."""
+        """Get the numeric fields of a validation layer's detail.
+
+        `ValidationLayerDetail` is a dataclass, not a mapping: iterating it with
+        `.items()` raised AttributeError for every layer. Booleans are excluded
+        along with `passed` — `isinstance(True, int)` is True, and a verdict
+        rendered as 1.0 in a metrics dict is a verdict pretending to be a
+        measurement.
+        """
         layer_details = self.get_validation_layer_details()
         if layer_name not in layer_details:
             return {}
 
         details = layer_details[layer_name]
         metrics = {}
-
-        # Extract numerical metrics only
-        for key, value in details.items():
-            if isinstance(value, (int, float)) and key != "passed":
-                metrics[key] = float(value)
+        for detail_field in fields(details):
+            if detail_field.name in ("passed", "metrics"):
+                continue
+            value = getattr(details, detail_field.name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            metrics[detail_field.name] = float(value)
 
         return metrics
 
@@ -1305,11 +1429,19 @@ class ComprehensiveResults:
 
         summary_data = []
         for layer_name, details in layer_details.items():
+            # A descriptive layer gets neither tick nor cross: it ran no gate to
+            # pass or fail, and a cross beside it reads as a failed one.
+            if details.is_descriptive:
+                passed_mark = "—"
+            elif details.passed:
+                passed_mark = "✅"
+            else:
+                passed_mark = "❌"
             row = {
                 "Layer": layer_name.replace("_", " ").title(),
                 "Status": details.status,
                 "Description": details.description,
-                "Passed": "✅" if details.passed else "❌",
+                "Passed": passed_mark,
                 "Key_Metric": "",
                 "Failure_Reasons": "",
             }

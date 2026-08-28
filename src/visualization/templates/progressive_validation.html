@@ -402,6 +402,9 @@
     </p>
     {% if comprehensive_results.layers_passed %}
     <p><strong>Layers Passed:</strong> {{ comprehensive_results.layers_passed }}/{{ comprehensive_results.total_layers }}</p>
+    {% if layers_passed_note %}
+    <p style="color: #4a5568; font-size: 0.9em;">{{ layers_passed_note }}</p>
+    {% endif %}
     {% endif %}
 </div>
 {% endif %}

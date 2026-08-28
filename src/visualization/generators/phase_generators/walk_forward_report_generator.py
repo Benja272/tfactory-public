@@ -6,7 +6,7 @@ Generates detailed HTML reports for Phase 3 walk-forward results including:
 - Cumulative OOS equity curve
 - Parameter stability across periods
 - Summary statistics and statistical test results
-- PASS/FAIL verdict with consistency analysis
+- A DESCRIPTIVE consistency panel — Layer 3 reports no PASS/FAIL verdict (P4b)
 """
 
 from pathlib import Path
@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
+from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS
 from src.visualization.core.chart_factory import ChartFactory
 
 from .base_phase_generator import BasePhaseGenerator
@@ -87,8 +88,14 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
                 "cumulative_chart": self._create_cumulative_oos_chart(phase_results),
                 "stability_analysis": self._build_stability_analysis(phase_results),
                 "statistical_tests": self._build_statistical_tests(phase_results),
+                "consistency_panel": self._build_consistency_panel(phase_results),
                 "verdict": phase_results.recommendation,
-                "verdict_pass": phase_results.recommendation == "PASS",
+                # Layer 3 has no PASS to report (P4b/`DG7`) and therefore no
+                # FAIL either. `verdict_pass` was never True, so the header
+                # rendered every Layer 3 report in fail red under a DESCRIPTIVE
+                # badge. The flag is gone: `verdict_descriptive` tells the
+                # template to lay out a NEUTRAL header with no verdict badge.
+                "verdict_descriptive": phase_results.recommendation == L3_PANEL_STATUS,
                 "signal_legend": strategy_info.get("signal_legend", {}),
                 "allow_long": strategy_info.get("allow_long", True),
                 "allow_short": strategy_info.get("allow_short", False),
@@ -276,19 +283,38 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
     # Statistical tests
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _build_consistency_panel(results: "WalkForwardResults") -> Optional[Dict[str, Any]]:
+        """The four descriptive Layer 3 indicators, flattened for the template.
+
+        `None` on the legacy `tester.py` walk-forward path, which builds a
+        `WalkForwardResults` without a panel; the template then skips the
+        section rather than rendering four empty cells.
+        """
+        panel = results.consistency_panel
+        if panel is None:
+            return None
+        return {
+            "n_windows": panel.n_windows,
+            "metric_name": panel.metric_name,
+            "fraction_positive_windows": panel.fraction_positive_windows,
+            "worst_window_performance": panel.worst_window_performance,
+            "worst_window_period": panel.worst_window_period,
+            "dispersion": panel.dispersion,
+            "sign_test_n_positive": panel.sign_test_n_positive,
+            "sign_test_p_value": panel.sign_test_p_value,
+            "indicators": list(panel.INDICATORS),
+        }
+
     def _build_statistical_tests(self, results: "WalkForwardResults") -> Dict[str, Any]:
-        """Build statistical test results for template rendering."""
+        """Build statistical test results for template rendering.
+
+        The one-sample consistency t-test is NOT rendered any more: Layer 3 no
+        longer runs it (P4b/`DG7`), and the `ConsistencyPanel` answers the
+        descriptive question it was standing in for.
+        """
         tests = results.statistical_tests
         output: Dict[str, Any] = {}
-
-        if tests.consistency_test is not None:
-            ct = tests.consistency_test
-            output["consistency"] = {
-                "statistic": ct.statistic,
-                "p_value": ct.p_value,
-                "is_significant": ct.is_significant,
-                "interpretation": ct.interpretation,
-            }
 
         if tests.stability_test is not None:
             st = tests.stability_test

@@ -232,26 +232,30 @@ class TestBootstrapReproducibility:
 # ---------------------------------------------------------------------------
 
 
-class TestTtestConsistencyStillPresent:
-    """The existing ttest_1samp consistency_test must remain when bootstrap is enabled."""
+class TestConsistencyPanelReplacesTheTtest:
+    """P4b DELETED the `ttest_1samp` consistency test (`DG7`).
 
-    def test_ttest_consistency_test_still_present(self, wf_bootstrap_enabled):
+    Its subject is gone, so the "must remain present" assertion is inverted
+    into its successor claim: the t-test must NOT come back, and the descriptive
+    panel that replaced it must be there instead. The windows are not IID draws
+    — incremental folds share training data and the OOS windows abut in time —
+    so the t-test never attained the level it was compared against, and Layer 4
+    tests the same OOS bars anyway.
+    """
+
+    def test_the_ttest_is_gone_and_the_panel_is_there(self, wf_bootstrap_enabled):
         result, _ = wf_bootstrap_enabled
-        ct = result.statistical_tests.consistency_test
 
-        # consistency_test may be None only if there were <= 1 valid periods.
-        # With n_data=600, we expect multiple periods, so it should be populated.
+        assert result.statistical_tests.consistency_test is None, (
+            "the Layer 3 consistency t-test is back — it was removed as a gate, not disabled"
+        )
         oos_performances = [r.oos_performance for r in result.oos_results]
         valid_performances = [x for x in oos_performances if np.isfinite(x)]
 
-        if len(valid_performances) > 1:
-            assert ct is not None, (
-                "consistency_test (t-test) must be present when there are > 1 valid OOS periods, "
-                "even when enable_bootstrap_test=True"
-            )
-            # Sanity checks on the t-test itself
-            assert ct.p_value is not None
-            assert 0.0 <= ct.p_value <= 1.0
+        panel = result.consistency_panel
+        assert panel is not None
+        assert panel.n_windows == len(valid_performances)
+        assert 0.0 <= panel.sign_test_p_value <= 1.0 or panel.n_windows == 0
 
 
 # ---------------------------------------------------------------------------
@@ -385,40 +389,26 @@ class TestSeriesIsBarByBar:
 # ---------------------------------------------------------------------------
 
 
-class TestPassFailGateUnchanged:
-    """recommendation must be driven by consistency_test (t-test), not bootstrap_test."""
+class TestThereIsNoPassFailGate:
+    """P4b removed the Layer 3 gate entirely (`DG7`).
 
-    def test_pass_fail_gate_unchanged(self, wf_bootstrap_enabled):
+    The original test pinned the recommendation to the t-test so the bootstrap
+    could not quietly become a second gate. That concern is now answered at the
+    root: there is no gate for either of them to drive, whatever the bootstrap
+    reports.
+    """
+
+    def test_the_layer_reports_a_descriptive_status_whatever_the_bootstrap_says(self, wf_bootstrap_enabled):
+        from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS
+
         result, _ = wf_bootstrap_enabled
-
-        ct = result.statistical_tests.consistency_test
         bt = result.statistical_tests.bootstrap_test
 
-        oos_performances = [r.oos_performance for r in result.oos_results]
-        valid_performances = [x for x in oos_performances if np.isfinite(x)]
-
-        if not valid_performances:
-            assert result.recommendation == "NOT_VALIDATABLE"
-            return
-
-        if ct is None:
-            # Only 1 valid period — recommendation must still be PASS or FAIL (not crash)
-            assert result.recommendation in ("PASS", "FAIL", "NOT_VALIDATABLE")
-            return
-
-        # The recommendation must match the t-test outcome, regardless of bootstrap
-        t_test_says_pass = ct.is_significant
-        expected_rec = "PASS" if t_test_says_pass else "FAIL"
-
-        assert result.recommendation == expected_rec, (
-            f"recommendation '{result.recommendation}' must match t-test outcome "
-            f"(is_significant={t_test_says_pass} => expected '{expected_rec}'). "
-            "The PASS/FAIL gate must be driven by the t-test, not bootstrap_test."
-        )
-
-        # Additional check: bootstrap significance should NOT flip the recommendation
+        assert result.recommendation == L3_PANEL_STATUS
+        assert result.recommendation not in ("PASS", "FAIL")
         if bt is not None:
-            # Regardless of bootstrap, recommendation is still ttest-driven
-            assert result.recommendation == expected_rec, (
-                "bootstrap_test.is_significant must not change the recommendation"
-            )
+            # The bootstrap still reports its own significance — as a
+            # diagnostic. Whichever way it comes out, it must not have become
+            # the replacement gate.
+            assert isinstance(bt.is_significant, bool)
+            assert result.recommendation == L3_PANEL_STATUS

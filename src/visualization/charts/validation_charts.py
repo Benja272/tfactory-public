@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from ...core.result_types.tester_results import (
+    LAYERS_PASSED_NOTE,
     ComprehensiveResults,
     PermutationResults,
     ValidationLayerDetail,
@@ -139,14 +140,19 @@ class ValidationCharts:
         passed_count = sum(1 for detail in layer_details.values() if detail.passed)
         total_count = len([d for d in layer_details.values() if d.status != "SKIPPED"])
 
-        # Create status summary as gauge
+        # Create status summary as gauge. The numerator can only ever reach the
+        # four formal gates while the denominator counts every executed layer,
+        # so the note travels with the number that cannot reach it.
         fig.add_trace(
             go.Indicator(
                 mode="gauge+number+delta",
                 value=passed_count,
                 domain={"x": [0, 1], "y": [0, 1]},
                 title={
-                    "text": f"Layers Passed<br><span style='font-size:0.8em'>{passed_count}/{total_count} layers</span>"
+                    "text": (
+                        f"Layers Passed<br><span style='font-size:0.8em'>{passed_count}/{total_count} layers</span>"
+                        f"<br><span style='font-size:0.6em'>{LAYERS_PASSED_NOTE}</span>"
+                    )
                 },
                 delta={"reference": total_count, "valueformat": ".0f"},
                 gauge={
@@ -196,7 +202,12 @@ class ValidationCharts:
                 else:
                     metric_values.append(0.5 if detail.passed else 0.1)
 
-                colors.append(config["pass_color"] if detail.passed else config["fail_color"])
+                # A DESCRIPTIVE layer is drawn neutral: it ran no gate, and the
+                # fail red is a verdict this bar has no business reporting.
+                if detail.is_descriptive:
+                    colors.append(config["neutral_color"])
+                else:
+                    colors.append(config["pass_color"] if detail.passed else config["fail_color"])
 
         fig.add_trace(
             go.Bar(

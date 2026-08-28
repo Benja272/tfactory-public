@@ -32,6 +32,16 @@ from .layers import (
     WFPermutationLayer,
 )
 
+GATE_COMPOSITION_SUMMARY = "4 formal gates + 1 descriptive consistency panel"
+"""What the pipeline actually decides with (4b.4/`VT7`).
+
+The four gates are Layer 1 (optimization/deflation), Layer 2 (in-sample
+permutation), Layer 4 (pooled OOS permutation) and Layer 5 (position sizing).
+Layer 3 describes how the edge is spread across the walk-forward windows and
+decides nothing. The monkey test stays an optional diagnostic outside the
+count.
+"""
+
 
 class ValidationOrchestrator:
     """
@@ -40,6 +50,15 @@ class ValidationOrchestrator:
     Replaces the monolithic TesterCore with a clean, dependency-aware
     validation system that enables individual layer execution with custom parameters.
     """
+
+    FORMAL_GATE_LAYERS = (1, 2, 4, 5)
+    """Layers whose result is a verdict the overall outcome depends on."""
+
+    DESCRIPTIVE_PANEL_LAYERS = (3,)
+    """Layers that describe and never decide (`DG7`). Their status is reported
+    and deliberately excluded from every pass/fail tally: folding a panel into
+    the gate accounting would reintroduce the Layer 3 gate through the
+    summary instead of through the layer."""
 
     # Layer dependency mapping
     LAYER_DEPENDENCIES = {
@@ -428,6 +447,15 @@ class ValidationOrchestrator:
                 **layer_configs,
             )
 
+        # ONE tally, resolved the same way the per-layer status fields below are
+        # (`_resolve_layer_status`). The old `hasattr(r, "recommendation")` scan
+        # could not see Layer 1, which reports `optimization_success`, or Layer
+        # 4, whose recommendation sits on its `interpretation` — so two of the
+        # four gates could never count and the real ceiling was 2 while
+        # `LAYERS_PASSED_NOTE` promised 4.
+        gate_statuses = self._resolved_gate_statuses(all_results)
+        overall_recommendation = self._determine_overall_recommendation(all_results)
+
         # Build comprehensive results object using the correct structure
         comprehensive_result = ComprehensiveResults(
             in_sample_optimization=all_results.get(1),
@@ -436,13 +464,15 @@ class ValidationOrchestrator:
             walk_forward_permutation_test=all_results.get(4),
             position_sizing_results=all_results.get(5),
             monkey_test=all_results.get(6) if include_monkey_test else None,
-            # Overall assessment
-            layers_passed=sum(
-                1 for r in all_results.values() if hasattr(r, "recommendation") and r.recommendation == "PASS"
-            ),
+            # The NUMERATOR is the formal gates that passed; the DENOMINATOR
+            # stays every EXECUTED layer, because external consumers
+            # (`strategy_validation_analysis.py`, the comparison reports) read
+            # it as a layer count. A five-layer run whose four gates all passed
+            # therefore reads 4/5, which is what `LAYERS_PASSED_NOTE` explains.
+            layers_passed=sum(1 for status in gate_statuses.values() if status == "PASS"),
             total_layers=len(all_results),
-            robustness_rating=self._determine_overall_recommendation(all_results),
-            deployment_ready=self._determine_overall_recommendation(all_results) == "PASS",
+            robustness_rating=overall_recommendation,
+            deployment_ready=overall_recommendation == "PASS",
         )
 
         # Propagate each layer's actual outcome (PASS/FAIL/NOT_VALIDATABLE/SKIPPED)
@@ -459,8 +489,26 @@ class ValidationOrchestrator:
         if include_monkey_test:
             comprehensive_result.optional_monkey_test = self._resolve_layer_status(all_results.get(6))
 
+        summary = self._create_validation_summary(all_results)
         print(f"Comprehensive validation completed: {comprehensive_result.robustness_rating}")
+        print(
+            f"   {summary['gate_composition']} — "
+            f"{summary['gates_passed']} passed, {summary['gates_failed']} failed, "
+            f"{summary['gates_not_validatable']} not validatable "
+            f"of {summary['formal_gates_executed']} gates executed"
+        )
         return comprehensive_result
+
+    @classmethod
+    def _resolved_gate_statuses(cls, results: Dict[int, Any]) -> Dict[int, str]:
+        """The resolved status of every FORMAL GATE that ran, keyed by layer.
+
+        The single place the pipeline decides what "this gate passed" means.
+        `layers_passed`, the overall recommendation and the validation summary
+        all read it, so a gate that is invisible to one of them is invisible to
+        all three rather than to only the tally nobody checked.
+        """
+        return {n: cls._resolve_layer_status(results[n]) for n in cls.FORMAL_GATE_LAYERS if n in results}
 
     @staticmethod
     def _resolve_layer_status(result: object) -> str:
@@ -769,38 +817,38 @@ class ValidationOrchestrator:
 
     def _determine_overall_recommendation(self, results: Dict[int, Any]) -> str:
         """
-        Determine overall recommendation based on all layer results.
+        Determine overall recommendation from the FORMAL GATES.
+
+        Layer 3 is a descriptive panel (`DG7`) whose status is neither PASS nor
+        FAIL, so it is excluded: including it would drag every run to "MIXED"
+        and would make a layer that decides nothing decide something. The
+        optional monkey test is a diagnostic and is outside the gate set for the
+        same reason.
+
+        The gates are read through `_resolved_gate_statuses`. The `hasattr`
+        scan this replaces collected only the results carrying a bare
+        `recommendation` attribute — Layer 2 and Layer 5 — so `deployment_ready`
+        was decided WITHOUT the pooled out-of-sample test: a Layer 4 FAIL, or a
+        Layer 4 that could not be run at all, left a strategy deployment-ready.
 
         Args:
             results: Dictionary of layer results
 
         Returns:
-            Overall recommendation ('PASS', 'FAIL', 'MIXED')
+            Overall recommendation ('PASS', 'FAIL', 'MIXED', 'UNKNOWN')
         """
-        recommendations = []
-
-        # Collect recommendations from each layer
-        for _, result in results.items():
-            if hasattr(result, "recommendation"):
-                recommendations.append(result.recommendation)
-            elif hasattr(result, "is_significant") and result.is_significant:
-                recommendations.append("PASS")
-            elif hasattr(result, "is_significant") and not result.is_significant:
-                recommendations.append("FAIL")
-
-        if not recommendations:
+        statuses = list(self._resolved_gate_statuses(results).values())
+        if not statuses:
             return "UNKNOWN"
 
-        # Count PASS/FAIL
-        pass_count = sum(1 for r in recommendations if r == "PASS")
-        fail_count = sum(1 for r in recommendations if r == "FAIL")
-
-        if pass_count == len(recommendations):
+        if all(status == "PASS" for status in statuses):
             return "PASS"
-        elif fail_count == len(recommendations):
+        if all(status == "FAIL" for status in statuses):
             return "FAIL"
-        else:
-            return "MIXED"
+        # NOT_VALIDATABLE lands here rather than in either extreme: a gate that
+        # could not be run has not passed, and saying so is not the same as
+        # saying it failed.
+        return "MIXED"
 
     def _create_validation_summary(self, results: Dict[int, Any]) -> Dict[str, Any]:
         """
@@ -812,41 +860,40 @@ class ValidationOrchestrator:
         Returns:
             Validation summary dictionary
         """
+        # The SAME resolver `layers_passed` and the overall recommendation read,
+        # so the run cannot report two different answers to "which gates
+        # passed". Only the FORMAL GATES are tallied: a descriptive panel has no
+        # verdict to count, and counting its status as a pass or a fail is
+        # exactly the DG7 gate the panel replaced.
+        gate_statuses = ValidationOrchestrator._resolved_gate_statuses(results)
+        executed_panels = [n for n in results if n in self.DESCRIPTIVE_PANEL_LAYERS]
         summary = {
             "layers_executed": list(results.keys()),
             "total_layers": len(results),
-            "layers_passed": 0,
-            "layers_failed": 0,
-            "layers_not_validatable": 0,
+            "gate_composition": GATE_COMPOSITION_SUMMARY,
+            "formal_gates_executed": len(gate_statuses),
+            "descriptive_panels_executed": len(executed_panels),
+            # NOT_VALIDATABLE (e.g. a degenerate permutation null, see
+            # PermutationLayer) is counted explicitly instead of being silently
+            # dropped — it must never count as a pass or a fail, but it must
+            # also never disappear from the accounting.
+            "gates_passed": sum(1 for status in gate_statuses.values() if status == "PASS"),
+            "gates_failed": sum(1 for status in gate_statuses.values() if status == "FAIL"),
+            "gates_not_validatable": sum(1 for status in gate_statuses.values() if status == "NOT_VALIDATABLE"),
             "execution_time_estimate": 0.0,
         }
 
-        # Analyze each layer
-        for layer_num, result in results.items():
-            # Count passes/fails. NOT_VALIDATABLE (e.g. a degenerate permutation
-            # null, see PermutationLayer) is counted explicitly instead of being
-            # silently dropped — it must never count as a pass or a fail, but it
-            # must also never disappear from the accounting.
-            if hasattr(result, "recommendation"):
-                if result.recommendation == "PASS":
-                    summary["layers_passed"] += 1
-                elif result.recommendation == "FAIL":
-                    summary["layers_failed"] += 1
-                elif result.recommendation == "NOT_VALIDATABLE":
-                    summary["layers_not_validatable"] += 1
-            elif hasattr(result, "is_significant"):
-                if result.is_significant:
-                    summary["layers_passed"] += 1
-                else:
-                    summary["layers_failed"] += 1
-
+        for layer_num in results:
             # Estimate execution time
             layer = self.layers.get(layer_num)
             if layer:
                 summary["execution_time_estimate"] += layer._estimate_computation_time()
 
+        # Over the gates that RAN, not over every executed layer: a descriptive
+        # panel in the denominator would cap the rate below 1.0 for a run whose
+        # every gate passed.
         summary["success_rate"] = (
-            summary["layers_passed"] / summary["total_layers"] if summary["total_layers"] > 0 else 0.0
+            summary["gates_passed"] / summary["formal_gates_executed"] if summary["formal_gates_executed"] > 0 else 0.0
         )
 
         return summary

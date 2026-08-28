@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 
+from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
 from src.visualization.generators.base_generator import BaseGenerator
 
 
@@ -101,6 +102,7 @@ class SummaryGenerator(BaseGenerator):
                 "symbol": symbol,
                 "strategies": strategies,
                 "average_score": average_score,
+                "layers_passed_note": LAYERS_PASSED_NOTE,
             }
         )
 

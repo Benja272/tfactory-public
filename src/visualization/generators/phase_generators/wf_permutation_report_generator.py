@@ -1,13 +1,19 @@
 """
 Phase 4: Walk-Forward Permutation Report Generator
 
-Generates detailed HTML reports for Phase 4 walk-forward permutation test results
-including:
-- Per-period raw vs. corrected (FDR/Benjamini-Hochberg) p-values
-- Significance rate and aggregate verdict (is_robust)
-- P-value distribution chart per period
-- Aggregate p-value comparison bar chart
-- Interpretation recommendation and robustness score
+Renders the SINGLE pooled out-of-sample verdict Layer 4 produces (P4b):
+
+- the pooled statistic, its p-value, the attainable floor `p_min`, and the
+  verdict derived from them;
+- the pooled null distribution with the observed statistic placed in it;
+- what the null actually says (the compound-null declaration) and what a
+  rejection licenses (the narrow-null scope);
+- a per-window DESCRIPTIVE panel — each window's observed value, its null's
+  mean and spread, and its contribution to the pooled statistic.
+
+There are no per-window p-values, no significance rate, and no
+Benjamini-Hochberg column: Layer 4 runs ONE test, so the report shows one
+verdict rather than a table of them.
 """
 
 import math
@@ -24,11 +30,6 @@ if TYPE_CHECKING:
     from src.core.result_types.tester_results import WalkForwardPermutationResults
 
 
-_NOT_CARRIED = object()
-"""Sentinel: the period record does not carry the field at all, which is
-different from carrying it as None."""
-
-
 def _get_period_field(period_obj: Any, field: str, default: Any = None) -> Any:
     """Retrieve a field from either a dataclass instance or a dict."""
     if isinstance(period_obj, dict):
@@ -36,12 +37,12 @@ def _get_period_field(period_obj: Any, field: str, default: Any = None) -> Any:
     return getattr(period_obj, field, default)
 
 
-REFUSED_LABEL = "Refused (not validatable)"
-"""How a window that carries no p-value is named everywhere in the report.
+REFUSED_LABEL = "Refused (kept out of the pooled stream)"
+"""How a window the pre-flight ladder refused is named everywhere in the report.
 
-A refused window and a non-significant one are different states — the first
-was never tested — so it gets its own category rather than being dropped from
-the charts or given a placeholder p-value."""
+A refused window is not a window that failed a test — it is a window no legal
+null exists for, so it was never in the pooled stream at all. It gets its own
+category rather than being dropped from the charts."""
 
 
 def _refusal_label(period_obj: Any) -> Optional[str]:
@@ -60,7 +61,7 @@ def _fmt4(value: Any) -> str:
     no explanation — guard renders "N/A" instead of leaking that into the report.
     """
     try:
-        if not math.isfinite(value):
+        if value is None or not math.isfinite(value):
             return "N/A"
     except TypeError:
         return "N/A"
@@ -115,25 +116,12 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
 
         context = self.get_phase_template_context(wf_permutation_results, strategy_info, title)
 
-        aggregate = wf_permutation_results.aggregate_analysis
+        verdict = wf_permutation_results.pooled_verdict
         interpretation = wf_permutation_results.interpretation
         permutation_results = wf_permutation_results.permutation_results
+        pooled = wf_permutation_results.pooled_analysis
 
-        # Build per-period table with raw + corrected p-values
-        period_table = self._build_period_table(permutation_results, aggregate.corrected_p_values)
-
-        # Summary stats dict for template
-        aggregate_summary = {
-            "total_periods_tested": aggregate.total_periods_tested,
-            "significant_periods": aggregate.significant_periods,
-            "significance_rate": aggregate.significance_rate,
-            "significance_rate_pct": f"{aggregate.significance_rate * 100:.2f}",
-            "mean_p_value": aggregate.mean_p_value,
-            "alpha_level": aggregate.alpha_level,
-            "n_permutations_per_period": aggregate.n_permutations_per_period,
-            "recommendation": aggregate.recommendation,
-            "is_robust": aggregate.is_robust,
-        }
+        period_table = self._build_period_table(permutation_results)
 
         interpretation_summary = {
             "recommendation": interpretation.recommendation,
@@ -143,25 +131,14 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             "confidence_level": interpretation.confidence_level,
         }
 
-        # Pooled aggregation runs NO multiplicity correction, so no window carries
-        # a corrected value. The legend must not promise Benjamini-Hochberg over a
-        # column of raw p-values.
-        correction_applied = any(row["corrected_p_value"] is not None for row in period_table)
-
         context.update(
             {
-                "aggregate_summary": aggregate_summary,
+                "verdict_summary": self._build_verdict_summary(verdict),
                 "interpretation_summary": interpretation_summary,
                 "period_table": period_table,
-                "correction_applied": correction_applied,
                 "n_refused_periods": sum(1 for row in period_table if row["is_refused"]),
-                "p_value_chart": self._create_p_value_bar_chart(
-                    period_table, aggregate.alpha_level, correction_applied
-                ),
-                "robustness_chart": self._create_robustness_gauge(aggregate.significance_rate),
-                "distribution_chart": self._create_p_value_distribution_chart(
-                    permutation_results, aggregate.corrected_p_values, aggregate.alpha_level
-                ),
+                "pooled_null_chart": self._create_pooled_null_chart(verdict, pooled),
+                "window_contribution_chart": self._create_window_contribution_chart(period_table),
             }
         )
 
@@ -171,58 +148,92 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
     # Data helpers
     # ------------------------------------------------------------------
 
-    def _build_period_table(
-        self,
-        permutation_results: List[Any],
-        corrected_p_values: List[float],
-    ) -> List[Dict[str, Any]]:
-        """Build a list of per-period dicts for template rendering.
+    @staticmethod
+    def _build_verdict_summary(verdict) -> Dict[str, Any]:
+        """Flatten the pooled verdict for the template.
 
-        `corrected_p_values` is the aggregate's list over the windows that
-        produced a p-value, so it is SHORTER than `permutation_results` as soon
-        as one window is refused, and indexing it positionally shows a window
-        its neighbour's corrected value. A record that carries its own
-        `corrected_p_value` is therefore authoritative; the positional list is
-        only the fallback for a producer that does not yet attach one.
+        A NOT_VALIDATABLE verdict has no p-value, and the template must be able
+        to say so rather than print a placeholder number: `p_value_fmt` renders
+        "N/A" and `refusal_reason` carries why. A run where nothing reached the
+        pool has no observed statistic either, and `is_refused` is what the
+        template branches on to say so instead of laying out an empty test.
+
+        `available` is False only on the legacy `tester.py` path, which produces
+        no pooled verdict at all. The template renders an explicit page for it;
+        every key below is absent there, so it must not read any of them.
+        """
+        if verdict is None:
+            return {"available": False}
+        granularity = verdict.granularity
+        return {
+            "available": True,
+            "verdict": verdict.verdict.value,
+            "is_refused": verdict.refusal_reason is not None,
+            "statistic_name": verdict.statistic_name,
+            "observed_statistic": verdict.observed_statistic,
+            "observed_statistic_fmt": _fmt4(verdict.observed_statistic),
+            "p_value": verdict.p_value,
+            "p_value_fmt": _fmt4(verdict.p_value),
+            "p_min": verdict.p_min,
+            "p_min_fmt": _fmt4(verdict.p_min),
+            "alpha": verdict.alpha,
+            "n_valid_replicates": verdict.n_valid_replicates,
+            "n_attempted_replicates": verdict.n_attempted_replicates,
+            "n_windows_pooled": verdict.n_windows_pooled,
+            "n_windows_refused": verdict.n_windows_refused,
+            "n_windows_unscorable": verdict.n_windows_unscorable,
+            "pooled_bars": verdict.pooled_bars,
+            "series_kind": verdict.series_kind.value,
+            "refusal_reason": (verdict.refusal_reason.value.replace("_", " ") if verdict.refusal_reason else None),
+            "composite_null_declaration": verdict.composite_null_declaration,
+            "null_scope": verdict.null_scope,
+            # DESCRIPTIVE companions (4b.2). Reported for scale; the verdict is
+            # a function of the p-value and alpha alone.
+            "descriptive_sharpe_fmt": _fmt4(verdict.descriptive_sharpe),
+            "descriptive_profit_factor_fmt": _fmt4(verdict.descriptive_profit_factor),
+            "granularity_distinct": granularity.distinct_count,
+            "granularity_resolves_alpha": granularity.resolves_alpha,
+            "autocorr_tiers": [d.tier.value for d in verdict.autocorr_decisions],
+        }
+
+    def _build_period_table(self, permutation_results: List[Any]) -> List[Dict[str, Any]]:
+        """Per-window DESCRIPTIVE rows.
+
+        No p-value column and no significance column: the windows are not
+        tested individually any more, and a column of numbers that look like
+        test output would invite exactly the per-window reading P4b removed.
+        The contribution column is what a window actually does to the verdict.
         """
         rows = []
         for i, period in enumerate(permutation_results):
-            raw_p = _get_period_field(period, "p_value", 1.0)
-            carried = _get_period_field(period, "corrected_p_value", _NOT_CARRIED)
-            if carried is _NOT_CARRIED:
-                corrected_p = corrected_p_values[i] if i < len(corrected_p_values) else raw_p
-            else:
-                corrected_p = carried
-            # A refused window (autocorrelation pre-flight, replicate attrition,
-            # degenerate null) carries NO p-value. That is a different state from
-            # "tested and not significant", so it travels as its own flag instead
-            # of being coerced into a number the charts would then plot.
-            is_refused = raw_p is None
-            significant = _get_period_field(period, "is_significant", False)
+            refusal = _get_period_field(period, "refusal_reason", None)
             effect = _get_period_field(period, "effect_size", 0.0)
             oos_perf = _get_period_field(period, "original_oos_performance", 0.0)
             permuted_mean = _get_period_field(period, "permuted_mean", 0.0)
+            permuted_std = _get_period_field(period, "permuted_std", 0.0)
+            contribution = _get_period_field(period, "observed_total_return", 0.0)
             n_perms = _get_period_field(period, "n_permutations", 0)
+            n_valid = _get_period_field(period, "n_valid_permutations", 0)
             failed = _get_period_field(period, "failed_permutations", 0)
             period_num = _get_period_field(period, "period", i + 1)
 
             rows.append(
                 {
                     "period": period_num,
-                    "raw_p_value": raw_p,
-                    "raw_p_value_fmt": _fmt4(raw_p),
-                    "corrected_p_value": corrected_p,
-                    "corrected_p_value_fmt": _fmt4(corrected_p),
-                    "is_refused": is_refused,
+                    "is_refused": refusal is not None,
                     "refusal_reason": _refusal_label(period),
-                    "is_significant": significant,
+                    "autocorr_tier": _get_period_field(period, "autocorr_tier", "unknown"),
                     "effect_size": effect,
                     "effect_size_fmt": _fmt4(effect),
                     "original_oos_performance": oos_perf,
                     "oos_perf_fmt": _fmt4(oos_perf),
                     "permuted_mean": permuted_mean,
                     "permuted_mean_fmt": _fmt4(permuted_mean),
+                    "permuted_std_fmt": _fmt4(permuted_std),
+                    "contribution": contribution,
+                    "contribution_fmt": _fmt4(contribution),
                     "n_permutations": n_perms,
+                    "n_valid_permutations": n_valid,
                     "failed_permutations": failed,
                 }
             )
@@ -232,219 +243,107 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
     # Charts
     # ------------------------------------------------------------------
 
-    def _create_p_value_bar_chart(
-        self, period_table: List[Dict[str, Any]], alpha: float, correction_applied: bool = True
-    ) -> str:
-        """Create grouped bar chart: raw p-values vs corrected p-values per period.
+    def _create_pooled_null_chart(self, verdict, pooled) -> str:
+        """The pooled null distribution with the observed statistic in it.
 
-        A refused window has no p-value at all. Its bars are left empty (Plotly
-        renders `None` as an absent bar, not as zero) and it gets its own
-        full-height band instead, so the slot reads as "this window was never
-        tested" rather than disappearing from the axis.
-
-        `correction_applied` is False in pooled mode, where no multiplicity
-        correction runs. The corrected series is empty there, and naming it
-        after Benjamini-Hochberg would promise a procedure nothing was put
-        through.
+        This is the whole test in one picture: where `T_pool_obs` falls among
+        the `T_pool*_b`. Failed replicates are non-finite and are dropped from
+        the histogram rather than binned at zero, which would pull the null
+        toward the middle and flatter the observation.
         """
-        if not period_table:
-            return self._create_empty_chart("No period data available")
-
-        periods = [f"Period {row['period']}" for row in period_table]
-        raw_p = [None if row["is_refused"] else row["raw_p_value"] for row in period_table]
-        corrected_p = [None if row["is_refused"] else row["corrected_p_value"] for row in period_table]
-        refused = [row for row in period_table if row["is_refused"]]
-
-        # `max()` over a list mixing None and float raises. The axis range is a
-        # property of the values that EXIST, so only finite entries feed it.
-        plotted = [value for value in raw_p + corrected_p if value is not None and math.isfinite(value)]
-        y_top = min(1.05, max(plotted) * 1.2) if plotted else 1.05
+        null_values = [
+            float(v)
+            for v in (getattr(pooled, "null_statistics", None) or [])
+            if v is not None and math.isfinite(float(v))
+        ]
+        if verdict is None or not null_values:
+            return self._create_empty_chart("No pooled null distribution available")
+        if verdict.observed_statistic is None:
+            # No window reached the pool, so there is no observed statistic to
+            # place in the null — and a line drawn at an invented 0.0 would be
+            # read as the measurement the run never made.
+            return self._create_empty_chart("No pooled stream: the observed statistic was never computed")
 
         fig = go.Figure()
         fig.add_trace(
-            go.Bar(
-                name="Raw p-value",
-                x=periods,
-                y=raw_p,
+            go.Histogram(
+                x=null_values,
+                name=f"Pooled null ({len(null_values)} valid replicates)",
                 marker_color="#5C8AC6",
-                opacity=0.85,
+                opacity=0.75,
+                nbinsx=min(50, max(10, len(null_values) // 10)),
             )
         )
-        if correction_applied:
-            fig.add_trace(
-                go.Bar(
-                    name="Corrected p-value (BH-FDR)",
-                    x=periods,
-                    y=corrected_p,
-                    marker_color="#E87040",
-                    opacity=0.85,
-                )
-            )
-        if refused:
-            fig.add_trace(
-                go.Bar(
-                    name=REFUSED_LABEL,
-                    x=[f"Period {row['period']}" for row in refused],
-                    y=[y_top] * len(refused),
-                    marker_color="#B0B6BE",
-                    opacity=0.35,
-                    hovertext=[row["refusal_reason"] or "no p-value reported" for row in refused],
-                    hovertemplate="%{x}<br>refused: %{hovertext}<extra></extra>",
-                )
-            )
-        # Alpha threshold line
-        fig.add_hline(
-            y=alpha,
+        fig.add_vline(
+            x=verdict.observed_statistic,
             line_dash="dash",
-            line_color="red",
-            annotation_text=f"α = {alpha}",
-            annotation_position="right",
+            line_color="#E87040",
+            annotation_text=f"observed = {_fmt4(verdict.observed_statistic)}",
+            annotation_position="top",
         )
-
+        p_label = _fmt4(verdict.p_value) if verdict.p_value is not None else "not reported"
         fig.update_layout(
             title=(
-                "Per-Period p-Values: Raw vs. FDR-Corrected (Benjamini-Hochberg)"
-                if correction_applied
-                else "Per-Period Raw p-Values (no multiplicity correction applied)"
+                f"Pooled OOS null distribution ({verdict.statistic_name}, "
+                f"{verdict.n_windows_pooled} window(s), {verdict.pooled_bars} bars) — "
+                f"p_pool = {p_label}"
             ),
-            xaxis_title="Walk-Forward Period",
-            yaxis_title="p-value",
-            yaxis=dict(range=[0, y_top]),
-            barmode="group",
-            template="plotly_white",
-            width=ChartFactory.DEFAULT_CONFIG["width"],
-            height=500,
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        )
-
-        return self.serialize_chart(fig)
-
-    def _create_robustness_gauge(self, significance_rate: float) -> str:
-        """Create a gauge/indicator chart showing significance rate."""
-        fig = go.Figure(
-            go.Indicator(
-                mode="gauge+number+delta",
-                value=significance_rate * 100,
-                number={"suffix": "%", "font": {"size": 36}},
-                title={"text": "Significance Rate<br><span style='font-size:0.8em'>% of periods passing permutation test</span>"},
-                delta={"reference": 50, "increasing": {"color": "#2ca02c"}, "decreasing": {"color": "#d62728"}},
-                gauge={
-                    "axis": {"range": [0, 100], "tickwidth": 1},
-                    "bar": {"color": "#2196F3"},
-                    "steps": [
-                        {"range": [0, 50], "color": "#FFCDD2"},
-                        {"range": [50, 75], "color": "#FFF9C4"},
-                        {"range": [75, 100], "color": "#C8E6C9"},
-                    ],
-                    "threshold": {
-                        "line": {"color": "red", "width": 4},
-                        "thickness": 0.75,
-                        "value": 50,
-                    },
-                },
-            )
-        )
-        fig.update_layout(
-            template="plotly_white",
-            width=500,
-            height=350,
-        )
-        return self.serialize_chart(fig)
-
-    def _create_p_value_distribution_chart(
-        self,
-        permutation_results: List[Any],
-        corrected_p_values: List[float],
-        alpha: float,
-    ) -> str:
-        """Create scatter plot: effect size vs raw p-value per period, colored by significance.
-
-        A refused window has no p-value, so it has no y coordinate to plot —
-        inventing one would put a number in the reader's eye that the layer
-        deliberately refused to report. It is named in an annotation instead.
-        """
-        if not permutation_results:
-            return self._create_empty_chart("No permutation data available")
-
-        periods_sig = []
-        periods_nonsig = []
-        periods_refused = []
-        p_sig = []
-        p_nonsig = []
-        eff_sig = []
-        eff_nonsig = []
-
-        for i, period in enumerate(permutation_results):
-            raw_p = _get_period_field(period, "p_value", 1.0)
-            effect = _get_period_field(period, "effect_size", 0.0)
-            period_num = _get_period_field(period, "period", i + 1)
-            if raw_p is None:
-                periods_refused.append(f"P{period_num}")
-                continue
-            # `p <= alpha` is the rejection rule the layer itself ships: the
-            # attained level of a `(b+1)/(B+1)` p-value is only exact when the
-            # lattice point sitting ON alpha rejects.
-            significant = raw_p <= alpha
-
-            if significant:
-                periods_sig.append(f"P{period_num}")
-                p_sig.append(raw_p)
-                eff_sig.append(effect)
-            else:
-                periods_nonsig.append(f"P{period_num}")
-                p_nonsig.append(raw_p)
-                eff_nonsig.append(effect)
-
-        fig = go.Figure()
-
-        if eff_sig:
-            fig.add_trace(
-                go.Scatter(
-                    x=eff_sig,
-                    y=p_sig,
-                    mode="markers+text",
-                    name="Significant",
-                    text=periods_sig,
-                    textposition="top center",
-                    marker=dict(color="#2ca02c", size=14, symbol="circle"),
-                )
-            )
-        if eff_nonsig:
-            fig.add_trace(
-                go.Scatter(
-                    x=eff_nonsig,
-                    y=p_nonsig,
-                    mode="markers+text",
-                    name="Not Significant",
-                    text=periods_nonsig,
-                    textposition="top center",
-                    marker=dict(color="#d62728", size=14, symbol="x"),
-                )
-            )
-
-        fig.add_hline(
-            y=alpha,
-            line_dash="dash",
-            line_color="red",
-            annotation_text=f"α = {alpha}",
-        )
-        if periods_refused:
-            fig.add_annotation(
-                text=f"{REFUSED_LABEL}, no p-value to plot: {', '.join(periods_refused)}",
-                xref="paper",
-                yref="paper",
-                x=0.5,
-                y=-0.22,
-                showarrow=False,
-                font=dict(size=12, color="#6B7280"),
-            )
-        fig.update_layout(
-            title="Effect Size vs. p-Value per Period",
-            xaxis_title="Effect Size (Cohen's d)",
-            yaxis_title="Raw p-value",
+            xaxis_title=f"Pooled {verdict.statistic_name} (log return, additive across windows)",
+            yaxis_title="Replicates",
             template="plotly_white",
             width=ChartFactory.DEFAULT_CONFIG["width"],
             height=450,
+            showlegend=True,
+        )
+        return self.serialize_chart(fig)
+
+    def _create_window_contribution_chart(self, period_table: List[Dict[str, Any]]) -> str:
+        """Each window's observed contribution to the pooled statistic.
+
+        Descriptive: it shows where the pooled total came from, and which
+        windows were kept out of it. It is NOT a per-window verdict — there are
+        no p-values on this axis.
+        """
+        if not period_table:
+            return self._create_empty_chart("No window data available")
+
+        pooled_rows = [row for row in period_table if not row["is_refused"]]
+        refused_rows = [row for row in period_table if row["is_refused"]]
+
+        fig = go.Figure()
+        if pooled_rows:
+            fig.add_trace(
+                go.Bar(
+                    name="Contribution to the pooled total",
+                    x=[f"Period {row['period']}" for row in pooled_rows],
+                    y=[row["contribution"] for row in pooled_rows],
+                    marker_color=["#2ca02c" if row["contribution"] >= 0 else "#d62728" for row in pooled_rows],
+                    opacity=0.85,
+                )
+            )
+        if refused_rows:
+            # Height 0 with a hover reason: the window contributed nothing, and
+            # a bar of some invented height would say otherwise.
+            fig.add_trace(
+                go.Bar(
+                    name=REFUSED_LABEL,
+                    x=[f"Period {row['period']}" for row in refused_rows],
+                    y=[0.0] * len(refused_rows),
+                    marker_color="#B0B6BE",
+                    opacity=0.35,
+                    hovertext=[row["refusal_reason"] or "no legal null" for row in refused_rows],
+                    hovertemplate="%{x}<br>refused: %{hovertext}<extra></extra>",
+                )
+            )
+        fig.add_hline(y=0.0, line_color="#6B7280", line_width=1)
+        fig.update_layout(
+            title="Per-window contribution to the pooled OOS total (descriptive — no per-window verdict)",
+            xaxis_title="Walk-Forward Period",
+            yaxis_title="Observed total log return",
+            template="plotly_white",
+            width=ChartFactory.DEFAULT_CONFIG["width"],
+            height=450,
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         )
         return self.serialize_chart(fig)
 

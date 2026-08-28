@@ -40,6 +40,7 @@ from src.core.validation.base.config_classes import (
 from src.core.validation.base.execution_context import LayerExecutionContext
 from src.core.validation.layers.walk_forward_layer import WalkForwardLayer
 from src.core.validation.layers.wf_permutation_layer import WFPermutationLayer
+from src.core.validation.results.wf_permutation_results import PooledVerdict, WindowRefusalReason
 from src.preprocessing import MetricType, create_ohlc_data
 from src.simulation.autocorr_detection import AutocorrLadderDecision, AutocorrTier
 from src.simulation.monte_carlo_engine import MonteCarloEngine
@@ -152,7 +153,6 @@ def _run_layer4(context, **overrides):
     config = WFPermutationLayerConfig(
         n_permutations=overrides.pop("n_permutations", 8),
         metric=overrides.pop("metric", MetricType.TOTAL_RETURN),
-        aggregation_method=overrides.pop("aggregation_method", "both"),
         enable_cache=False,
         **overrides,
     )
@@ -439,10 +439,17 @@ class TestPermutationBasis:
 
 
 class TestFailedReplicatesAreExcludedNotFilled:
-    def test_per_period_p_value_denominator_uses_the_valid_count(self, l3_context, monkeypatch):
-        """F6/DG2: with k replicates failing, the denominator is `n_valid + 1`,
-        NOT `B + 1`, and `p_min` rises accordingly. The inline
-        `(n_above + 1) / (B + 1)` fails this.
+    """P4b rerouted these: the per-window p-value they were written against is
+    deleted, but the CLAIM they assert — a failed replicate is excluded from
+    both the comparison and the denominator, never filled with 0.0 — now lives
+    on the pooled series, which is where the denominator that matters is."""
+
+    def test_a_failed_replicate_is_carried_as_non_finite_not_as_zero(self, l3_context, monkeypatch):
+        """DG2: the window's contribution array must show the loss.
+
+        Zero-filling a failed replicate invents a null draw at exactly "no
+        return", which is close to the centre of the pooled null and therefore
+        pulls the whole distribution toward the observation.
         """
         original = WFPermutationLayer.score_frame
         n_fail = 3
@@ -458,88 +465,67 @@ class TestFailedReplicatesAreExcludedNotFilled:
         monkeypatch.setattr(WFPermutationLayer, "score_frame", staticmethod(failing))
         B = 10
         result, _ = _run_layer4(l3_context, n_permutations=B)
-        scored = [p for p in result.permutation_results if p["p_value"] is not None]
-        assert scored, "no window produced a permutation result"
-        for period in scored:
-            nulls = np.asarray(period["permuted_performances"], dtype=np.float64)
-            assert len(nulls) == B
-            assert int(np.sum(~np.isfinite(nulls))) == n_fail, "failed replicates must be NaN, not 0.0"
-            assert not np.any(nulls[~np.isfinite(nulls)] == 0.0)
-            n_valid = int(np.sum(np.isfinite(nulls)))
-            assert period["n_valid_permutations"] == n_valid == B - n_fail
-            n_better = int(np.sum(nulls[np.isfinite(nulls)] >= period["original_oos_performance"]))
-            assert period["p_value"] == pytest.approx((n_better + 1) / (n_valid + 1), abs=1e-12)
-            assert period["p_min"] == pytest.approx(1.0 / (n_valid + 1), abs=1e-12)
-            assert period["p_min"] > 1.0 / (B + 1), "p_min must RISE when replicates fail"
+        pooled_windows = [w for w in result.window_results if w.refusal_reason is None]
+        assert pooled_windows, "no window reached the pooled stream"
+        for window in pooled_windows:
+            contributions = np.asarray(window.null_total_returns, dtype=np.float64)
+            assert len(contributions) == B, "every ATTEMPTED replicate must have an entry"
+            assert int(np.sum(~np.isfinite(contributions))) == n_fail
+            assert not np.any(contributions[~np.isfinite(contributions)] == 0.0)
+            assert window.failed_replicates == n_fail
 
-    def test_pooled_p_value_denominator_uses_the_valid_count(self):
-        """`wf_permutation_layer.py:618` computed `(n_above + 1) / (B + 1)` from
-        the ATTEMPTED B. With NaN replicates present the pooled denominator must
-        drop to `n_valid + 1`.
+    def test_the_pooled_denominator_uses_the_valid_count(self, l3_context, monkeypatch):
+        """F6/DG1: `p = (n_better + 1) / (n_valid + 1)`, and `p_min` RISES.
+
+        Measured through the real pooled path rather than a hand-built dict:
+        one failing window at replicate index b voids pooled replicate b, and
+        the denominator has to follow.
         """
+        original = WFPermutationLayer.score_frame
+        n_fail = 3
+        seen: dict = {}
+
+        def failing(strategy_class, artifact, window, backtester):
+            seen[artifact.period] = seen.get(artifact.period, 0) + 1
+            if artifact.period == 1 and 1 < seen[artifact.period] <= n_fail + 1:
+                raise RuntimeError("synthetic replicate failure")
+            return original(strategy_class, artifact, window, backtester)
+
+        monkeypatch.setattr(WFPermutationLayer, "score_frame", staticmethod(failing))
         B = 10
-        n_fail = 4
-        tr_w1 = [0.05] * B
-        tr_w2 = [0.04] * B
-        for i in range(n_fail):
-            tr_w1[i] = float("nan")
-        observed_cache = {0: np.array([0.12]), 1: np.array([0.10])}
-        period_results = [
-            _period_dict(1, 0.12, [2.0] * B, 60, tr_w1),
-            _period_dict(2, 0.10, [1.5] * B, 60, tr_w2),
-        ]
-        config = WFPermutationLayerConfig(
-            n_permutations=B,
-            aggregation_method="pooled",
-            pooled_statistic=MetricType.TOTAL_RETURN,
-            metric=MetricType.ROMAD,
+        result, config = _run_layer4(l3_context, n_permutations=B, alpha=0.5)
+        verdict = result.pooled_verdict
+        nulls = np.asarray(result.pooled_analysis.null_statistics, dtype=np.float64)
+
+        assert int(np.sum(~np.isfinite(nulls))) == n_fail, (
+            "one window's failed replicate must void the whole pooled replicate — the pooled "
+            "statistic is a sum across windows"
         )
-        pooled = WFPermutationLayer()._compute_pooled_analysis(period_results, observed_cache, config)
-        assert pooled is not None
-        nulls = np.asarray(pooled.null_statistics, dtype=np.float64)
-        assert int(np.sum(~np.isfinite(nulls))) == n_fail
         n_valid = B - n_fail
-        assert pooled.n_valid_permutations == n_valid
-        assert pooled.n_attempted_permutations == B
-        n_above = int(np.sum(nulls[np.isfinite(nulls)] >= pooled.observed_statistic))
-        assert pooled.pooled_p_value == pytest.approx((n_above + 1) / (n_valid + 1), abs=1e-12)
-        assert pooled.p_min == pytest.approx(1.0 / (n_valid + 1), abs=1e-12)
+        assert verdict.n_valid_replicates == n_valid
+        assert verdict.n_attempted_replicates == B
+        n_above = int(np.sum(nulls[np.isfinite(nulls)] >= verdict.observed_statistic))
+        assert verdict.p_value == pytest.approx((n_above + 1) / (n_valid + 1), abs=1e-12)
+        assert verdict.p_min == pytest.approx(1.0 / (n_valid + 1), abs=1e-12)
+        assert verdict.p_min > 1.0 / (B + 1), "p_min must RISE when replicates fail"
+        assert config.alpha == 0.5, "alpha is raised so the granularity guard does not pre-empt this measurement"
 
-    def test_short_null_array_raises_instead_of_being_zero_padded(self):
-        """`:569-573` padded a short per-window null array with 0.0, fabricating
-        replicates that were never run. It must raise instead.
+    def test_every_window_presents_one_entry_per_attempted_replicate(self, l3_context):
+        """The invariant that replaced the length check `_compute_pooled_analysis`
+        used to enforce.
+
+        Pooling sums windows position by position, so a short array would
+        silently pair replicate `b` of one window with replicate `b+1` of
+        another. The arrays are allocated at `n_attempted` and written by index,
+        which makes the mismatch unrepresentable rather than merely detected.
         """
-        B = 10
-        period_results = [_period_dict(1, 0.12, [2.0] * B, 60, [0.05] * (B - 2))]
-        config = WFPermutationLayerConfig(
-            n_permutations=B,
-            aggregation_method="pooled",
-            pooled_statistic=MetricType.TOTAL_RETURN,
-            metric=MetricType.ROMAD,
-        )
-        with pytest.raises(ValueError, match="replicate"):
-            WFPermutationLayer()._compute_pooled_analysis(period_results, {0: np.array([0.12])}, config)
-
-
-def _period_dict(period, observed, perf, oos_size, total_returns=None):
-    d = {
-        "period": period,
-        "original_oos_performance": observed,
-        "permuted_performances": perf,
-        "permuted_mean": float(np.nanmean(perf)),
-        "permuted_std": float(np.nanstd(perf)),
-        "p_value": 0.5,
-        "p_min": 1.0 / (len(perf) + 1),
-        "effect_size": 0.0,
-        "is_significant": False,
-        "n_permutations": len(perf),
-        "n_valid_permutations": int(np.sum(np.isfinite(np.asarray(perf, dtype=np.float64)))),
-        "failed_permutations": 0,
-        "oos_size": oos_size,
-    }
-    if total_returns is not None:
-        d["permuted_total_returns"] = total_returns
-    return d
+        B = 7
+        result, _ = _run_layer4(l3_context, n_permutations=B)
+        for window in result.window_results:
+            assert len(window.null_total_returns) == B
+            assert len(window.null_statistics) == B
+        pooled = WFPermutationLayer.pooled_null_statistics(result.window_results)
+        assert len(pooled) == B
 
 
 # ---------------------------------------------------------------------------
@@ -626,9 +612,15 @@ class TestAutocorrelationLadder:
         ]
         assert degraded, "fixture no longer contains a NOT_VALIDATABLE window"
         for period in degraded:
-            assert period["p_value"] is None
-            assert period["is_significant"] is False
+            # P4b: no per-window p-value exists to withhold. The refusal now
+            # keeps the window OUT of the pooled stream, which is the stronger
+            # statement — an illegal null contributes nothing at all rather
+            # than contributing a suppressed number.
+            assert period["refusal_reason"] is WindowRefusalReason.AUTOCORRELATION_PREFLIGHT
             assert period["n_valid_permutations"] == 0
+        pooled_periods = {p["period"] for p in result.permutation_results if p["refusal_reason"] is None}
+        assert not ({p["period"] for p in degraded} & pooled_periods)
+        assert result.pooled_verdict.n_windows_refused == len(degraded)
 
 
 # ---------------------------------------------------------------------------
@@ -640,79 +632,40 @@ def test_p4a_algo_token_is_registered():
     from src.core.cache.algo_registry import registered_tokens
 
     tokens = {t.name: t.version for t in registered_tokens()}
-    # v2: the round-2 verdict changes (inclusive rejection rule, degenerate-null
-    # refusal, no corrected p-value in pooled mode) alter the CACHED OUTPUT for
-    # unchanged inputs, which is exactly what the token exists to invalidate.
-    assert tokens.get("l4_replicate_mechanics") == "v2"
+    # v3 (P4b): the layer answers with ONE pooled verdict. Per-window p-values
+    # are gone, the composite gate and the FDR branch with them, and the
+    # attrition/degeneracy guards moved onto the pooled replicate series. A v2
+    # cache entry replays verdicts this code cannot reconstruct.
+    #
+    # v4 (judge round 1): a window whose DISPLAY metric is undefined now STAYS
+    # in the pooled stream instead of being dropped, so which windows the pool
+    # contains — and therefore the statistic, the null and the verdict — differ
+    # for unchanged inputs.
+    assert tokens.get("l4_replicate_mechanics") == "v5"
 
 
 # ---------------------------------------------------------------------------
-# Judgment Day round 1 — the corrected p-value travels ON its own record
+# Window record coverage
+#
+# P4b DELETED `TestCorrectedPValueAlignment`'s other three tests along with
+# their subject. Those tests asserted that each window's multiplicity-corrected
+# p-value travelled on its own record instead of being indexed positionally out
+# of the aggregate's list — a real defect, correctly fixed in P4a round 1, and
+# now unrepresentable: there is no per-window p-value to correct, no FDR-BH
+# family, and no aggregate list to index into. Only the length invariant below
+# survives, because "one record per artifact, whatever tier it landed in" is
+# still a property of the layer.
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def l4_result_with_a_refused_window(l3_context_many_folds):
-    """One Layer 4 run over a fixture that MIXES ladder tiers.
-
-    The many-folds fixture contains a window the pre-flight ladder refuses that
-    is NOT the last one — the only arrangement in which a positionally indexed
-    correction is visibly wrong.
-    """
-    result, _ = _run_layer4(l3_context_many_folds, n_permutations=8, aggregation_method="fdr_bh")
+    """One Layer 4 run over a fixture that MIXES ladder tiers."""
+    result, _ = _run_layer4(l3_context_many_folds, n_permutations=8)
     return result
 
 
-class TestCorrectedPValueAlignment:
-    def test_the_fixture_refuses_a_window_that_is_not_the_last(self, l4_result_with_a_refused_window):
-        records = l4_result_with_a_refused_window.permutation_results
-        refused = [i for i, r in enumerate(records) if r["p_value"] is None]
-        assert refused, "fixture no longer contains a window without a p-value"
-        assert min(refused) < len(records) - 1, (
-            "every refused window is last — a positional misalignment would be invisible here"
-        )
-
-    def test_each_window_carries_its_own_corrected_p_value(self, l4_result_with_a_refused_window):
-        """FDR-BH runs over the VALIDATABLE windows only, so its output is not
-        positionally aligned with the full window list. Each corrected value
-        must therefore travel on the record it belongs to.
-        """
-        records = l4_result_with_a_refused_window.permutation_results
-        corrected = [float(p) for p in l4_result_with_a_refused_window.aggregate_analysis.corrected_p_values]
-        validatable = [r for r in records if r["p_value"] is not None]
-        assert len(corrected) == len(validatable)
-
-        for record, expected in zip(validatable, corrected):
-            assert record["corrected_p_value"] == pytest.approx(expected, abs=1e-12)
-            assert record["window_result"].corrected_p_value == pytest.approx(expected, abs=1e-12)
-        for record in records:
-            if record["p_value"] is None:
-                assert record["corrected_p_value"] is None
-                assert record["window_result"].corrected_p_value is None
-
-    def test_the_report_table_reads_the_record_not_the_position(self, l4_result_with_a_refused_window):
-        """The rendered per-period table used to show the NEXT window's
-        corrected p-value once a refused window appeared before it.
-        """
-        from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
-            WFPermutationReportGenerator,
-        )
-
-        aggregate = l4_result_with_a_refused_window.aggregate_analysis
-        records = l4_result_with_a_refused_window.permutation_results
-        rows = WFPermutationReportGenerator()._build_period_table(records, aggregate.corrected_p_values)
-
-        assert len(rows) == len(records)
-        for row, record in zip(rows, records):
-            assert row["period"] == record["period"]
-            if record["corrected_p_value"] is None:
-                assert row["corrected_p_value_fmt"] == "N/A", (
-                    f"period {record['period']} has no p-value at all, but the table shows "
-                    f"a corrected p of {row['corrected_p_value']!r} — that value belongs to another window"
-                )
-            else:
-                assert row["corrected_p_value"] == pytest.approx(record["corrected_p_value"], abs=1e-12)
-
+class TestWindowRecordCoverage:
     def test_every_artifact_produces_exactly_one_window_record(
         self, l4_result_with_a_refused_window, l3_context_many_folds
     ):
@@ -755,63 +708,49 @@ class TestReplicateAttritionGuard:
 
         assert MAX_INVALID_REPLICATE_FRACTION == MAX_INVALID_PERMUTATION_FRACTION
 
-    def test_a_window_below_the_valid_floor_reports_no_p_value(self, l3_context, monkeypatch):
-        """8 of 10 replicates failing leaves a null of 2 draws. Reporting a
-        confident p-value off that is worse than reporting none.
+    def test_below_the_valid_floor_the_POOLED_verdict_reports_no_p_value(self, l3_context, monkeypatch):
+        """8 of 10 replicates failing leaves a pooled null of 2 draws.
+
+        P4b moved this guard onto the pooled series — the series the verdict is
+        computed from. Reporting a confident p-value off two draws is worse
+        than reporting none.
         """
-        from src.core.validation.results.wf_permutation_results import WindowRefusalReason
+        from src.core.validation.results.wf_permutation_results import PooledRefusalReason, PooledVerdict
 
         _fail_replicates(monkeypatch, n_fail=8)
         result, _ = _run_layer4(l3_context, n_permutations=10)
-        starved = [
-            r for r in result.permutation_results if r["autocorr_decision"].tier is not AutocorrTier.NOT_VALIDATABLE
-        ]
-        assert starved, "fixture produced no window that reached the replicate loop"
-        for record in starved:
-            assert record["p_value"] is None, "a 2-draw null must not produce a p-value"
-            assert record["refusal_reason"] is WindowRefusalReason.REPLICATE_ATTRITION
-            assert record["window_result"].refusal_reason is WindowRefusalReason.REPLICATE_ATTRITION
+        verdict = result.pooled_verdict
 
-    def test_a_window_above_the_floor_still_reports_its_p_value(self, l3_context, monkeypatch):
+        assert verdict.p_value is None, "a 2-draw pooled null must not produce a p-value"
+        assert verdict.verdict is PooledVerdict.NOT_VALIDATABLE
+        assert verdict.refusal_reason is PooledRefusalReason.REPLICATE_ATTRITION
+        assert verdict.n_valid_replicates == 2
+
+    def test_above_the_floor_the_POOLED_verdict_still_reports_its_p_value(self, l3_context, monkeypatch):
         """3 of 10 failing is attrition the p-value's denominator already
         absorbs — the guard must not fire there.
         """
         _fail_replicates(monkeypatch, n_fail=3)
-        result, _ = _run_layer4(l3_context, n_permutations=10)
-        scored = [r for r in result.permutation_results if r["p_value"] is not None]
-        assert scored, "the guard fired at an invalid fraction of 0.3"
-        for record in scored:
-            assert record["refusal_reason"] is None
-            assert record["n_valid_permutations"] == 7
+        # alpha is raised so the granularity degradation (`p_min = 1/8 = 0.125`)
+        # does not pre-empt the attrition measurement this test is about.
+        result, _ = _run_layer4(l3_context, n_permutations=10, alpha=0.5)
+        verdict = result.pooled_verdict
+        assert verdict.refusal_reason is None, "the guard fired at an invalid fraction of 0.3"
+        assert verdict.p_value is not None
+        assert verdict.n_valid_replicates == 7
 
 
 # ---------------------------------------------------------------------------
 # Judgment Day round 1 — aggregate denominators
+#
+# `TestAggregateDenominators` is DELETED with its subject. It asserted that the
+# `{n_significant}/{total}` line counted significant windows and validatable
+# windows on the same base; P4b removed the per-window verdict that produced
+# the numerator and the composite rule that consumed it, so there is no
+# denominator left to get wrong. The pooled verdict's own accounting
+# (`n_windows_pooled` + `n_windows_refused` == every window) is asserted in
+# `tests/unit/test_pooled_oos_verdict.py`.
 # ---------------------------------------------------------------------------
-
-
-class TestAggregateDenominators:
-    def test_the_interpretation_counts_over_the_validatable_windows(self, l3_context):
-        """`{n_significant}/{total}` mixed two bases: the numerator counts only
-        windows that produced a p-value, the denominator counted every window.
-        """
-        result, _ = _run_layer4(l3_context, n_permutations=4, aggregation_method="fdr_bh")
-        records = result.permutation_results
-        n_validatable = sum(1 for r in records if r["p_value"] is not None)
-        n_refused = len(records) - n_validatable
-        assert n_refused > 0, "fixture no longer contains a refused window"
-        assert result.aggregate_analysis.total_periods_tested == n_validatable, (
-            "a window that was refused before any permutation ran was never tested"
-        )
-        assert result.aggregate_analysis.significance_rate == pytest.approx(
-            result.aggregate_analysis.significant_periods / n_validatable, abs=1e-12
-        )
-
-        text = result.interpretation.interpretation
-        assert f"{result.aggregate_analysis.significant_periods}/{n_validatable}" in text, (
-            f"interpretation {text!r} does not divide by the {n_validatable} validatable windows"
-        )
-        assert str(n_refused) in text, "the refused windows are not reported anywhere in the verdict"
 
 
 # ---------------------------------------------------------------------------
@@ -868,14 +807,19 @@ class TestLowerIsBetterMetricGuard:
         with pytest.raises(ValueError, match="MAX_DRAWDOWN"):
             _run_layer4(l3_context, n_permutations=4, metric=MetricType.MAX_DRAWDOWN)
 
-    def test_max_drawdown_as_the_pooled_statistic_is_refused(self, l3_context):
+    def test_the_pooled_statistic_cannot_be_lower_is_better(self):
+        """P4b fixed the pooled statistic, so this is an INVARIANT, not a config
+        check: `POOLED_STATISTIC` is TOTAL_RETURN and the layer re-asserts that
+        on every run, so changing the constant to a lower-is-better metric
+        raises before any p-value is produced rather than silently inverting
+        the test.
+        """
+        from src.core.validation.layers.wf_permutation_layer import LOWER_IS_BETTER_METRICS, WFPermutationLayer
+        from src.core.validation.results.wf_permutation_results import POOLED_STATISTIC
+
+        assert POOLED_STATISTIC not in LOWER_IS_BETTER_METRICS
         with pytest.raises(ValueError, match="MAX_DRAWDOWN"):
-            _run_layer4(
-                l3_context,
-                n_permutations=4,
-                aggregation_method="pooled",
-                pooled_statistic=MetricType.MAX_DRAWDOWN,
-            )
+            WFPermutationLayer._reject_lower_is_better(MetricType.MAX_DRAWDOWN, "POOLED_STATISTIC")
 
 
 class TestCriterionIsDeterministic:
@@ -1042,21 +986,22 @@ class TestOrchestratorPublishesTheLayer3Config:
 
 
 class TestPhase4ReportSurvivesARefusedWindow:
-    def test_the_report_is_written_end_to_end_when_a_window_carries_no_p_value(
-        self, l4_result_with_a_refused_window, tmp_path
-    ):
-        """A refused window carries `p_value=None`, and BOTH chart builders met
-        that None before the HTML was ever written: the bar chart's axis-range
-        `max()` compared None against a float, and the scatter compared
-        `None < alpha`. `_generate_phase_report` swallows the exception, so the
-        run lost its Phase 4 report without failing.
+    def test_the_report_is_written_end_to_end_when_a_window_is_refused(self, l4_result_with_a_refused_window, tmp_path):
+        """A refused window used to reach the chart builders as `p_value=None`:
+        the bar chart's axis-range `max()` compared None against a float, and
+        the scatter compared `None < alpha`. `_generate_phase_report` swallows
+        the exception, so the run lost its Phase 4 report without failing.
+
+        P4b removed the p-value that was None; the refusal itself survives, and
+        so does the requirement that the HTML name it rather than drop it.
         """
         from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
+            REFUSED_LABEL,
             WFPermutationReportGenerator,
         )
 
         records = l4_result_with_a_refused_window.permutation_results
-        assert any(r["p_value"] is None for r in records), "fixture no longer contains a refused window"
+        assert any(r["refusal_reason"] is not None for r in records), "fixture no longer contains a refused window"
 
         generated = WFPermutationReportGenerator().generate_phase_report(
             wf_permutation_results=l4_result_with_a_refused_window,
@@ -1067,7 +1012,7 @@ class TestPhase4ReportSurvivesARefusedWindow:
         assert generated.exists(), "no Phase 4 HTML was produced for a run containing a refused window"
         html = generated.read_text()
         assert len(html) > 0
-        assert "Refused (not validatable)" in html, (
+        assert REFUSED_LABEL in html, (
             "the refused window was dropped silently — it must be rendered as its own labelled category"
         )
 
@@ -1081,12 +1026,12 @@ class TestPhase4ReportSurvivesARefusedWindow:
         context.output_dir = tmp_path
         context.enable_phase_reports = True
         try:
-            result, _ = _run_layer4(context, n_permutations=4, aggregation_method="fdr_bh")
+            result, _ = _run_layer4(context, n_permutations=4)
         finally:
             context.output_dir = original_output_dir
             context.enable_phase_reports = original_flag
 
-        assert any(r["p_value"] is None for r in result.permutation_results), (
+        assert any(r["refusal_reason"] is not None for r in result.permutation_results), (
             "fixture no longer contains a refused window"
         )
         assert result.detailed_report_path is not None, "Phase 4 report generation failed and was swallowed"
@@ -1109,14 +1054,17 @@ class TestRomadCarIsRefused:
         with pytest.raises(ValueError, match="romad_car"):
             _run_layer4(l3_context, n_permutations=4, metric=MetricType.ROMAD_CAR)
 
-    def test_romad_car_as_the_pooled_statistic_is_refused(self, l3_context):
+    def test_the_pooled_statistic_cannot_be_unreproducible(self):
+        """Same invariant, other guard: `POOLED_STATISTIC` is checked on every
+        run, so it can never become a criterion whose value is not reproducible
+        from the layer's seed.
+        """
+        from src.core.validation.layers.wf_permutation_layer import UNREPRODUCIBLE_METRICS, WFPermutationLayer
+        from src.core.validation.results.wf_permutation_results import POOLED_STATISTIC
+
+        assert POOLED_STATISTIC not in UNREPRODUCIBLE_METRICS
         with pytest.raises(ValueError, match="romad_car"):
-            _run_layer4(
-                l3_context,
-                n_permutations=4,
-                aggregation_method="pooled",
-                pooled_statistic=MetricType.ROMAD_CAR,
-            )
+            WFPermutationLayer._reject_unreproducible_metric(MetricType.ROMAD_CAR, "POOLED_STATISTIC")
 
     def test_the_lower_is_better_guard_does_not_recommend_a_refused_metric(self, l3_context):
         """The MAX_DRAWDOWN refusal prints the metrics that ARE allowed. It
@@ -1135,27 +1083,32 @@ class TestRomadCarIsRefused:
 
 
 class TestRejectionRuleIsInclusive:
-    def test_a_window_whose_p_value_equals_alpha_is_significant(self, l3_context):
+    def test_a_pooled_verdict_whose_p_value_equals_alpha_is_a_rejection(self, l3_context):
         """`(b+1)/(B+1)` is a lattice, and `tiers.py` only guarantees an EXACT
         attained level when `alpha*(B+1)` is an integer — i.e. when the p-value
         that lands exactly ON alpha rejects. Under the strict rule B=999 attains
         0.049, not 0.05, and the calibration study (which counts `<=`) was
         describing a rule the layer did not ship.
+
+        Rerouted from the per-window verdict P4b deleted onto the pooled one,
+        which is now the only place the rule is applied.
         """
-        result, config = _run_layer4(l3_context, n_permutations=8)
-        scored = [r["window_result"] for r in result.permutation_results if r["p_value"] is not None]
-        assert scored, "fixture produced no window carrying a p-value"
+        # First run only measures WHERE the observation lands on the lattice.
+        probe, _ = _run_layer4(l3_context, n_permutations=19, alpha=0.9)
+        attained = probe.pooled_verdict.p_value
+        assert attained is not None, "fixture produced no pooled p-value"
 
-        at_alpha = dataclasses.replace(scored[0], p_value=dataclasses.replace(scored[0].p_value, p_value=config.alpha))
-        report = WFPermutationLayer._period_report(at_alpha, config)
-        assert report["is_significant"] is True, (
-            f"p == alpha ({config.alpha}) was not counted as a rejection — the attained level is below nominal"
+        # Re-run the REAL layer with alpha set exactly ON that lattice point.
+        on_alpha, _ = _run_layer4(l3_context, n_permutations=19, alpha=attained)
+        assert on_alpha.pooled_verdict.p_value == pytest.approx(attained, abs=1e-15), (
+            "the two runs drew different nulls — the seed derivation is not reproducible"
+        )
+        assert on_alpha.pooled_verdict.verdict is PooledVerdict.PASS, (
+            f"p == alpha ({attained}) was not counted as a rejection — the attained level is below nominal"
         )
 
-        just_above = dataclasses.replace(
-            scored[0], p_value=dataclasses.replace(scored[0].p_value, p_value=config.alpha + 1e-12)
-        )
-        assert WFPermutationLayer._period_report(just_above, config)["is_significant"] is False
+        below_alpha, _ = _run_layer4(l3_context, n_permutations=19, alpha=attained - 1e-12)
+        assert below_alpha.pooled_verdict.verdict is PooledVerdict.FAIL
 
 
 # ---------------------------------------------------------------------------
@@ -1182,25 +1135,25 @@ def _zero_replicates(monkeypatch):
 
 
 class TestDegenerateNullGuard:
-    def test_a_zero_variance_null_refuses_the_window(self, l3_context, monkeypatch):
+    def test_a_zero_variance_pooled_null_refuses_the_verdict(self, l3_context, monkeypatch):
         """Every replicate finite and identical passes the invalid-fraction
-        floor untouched, so the window reported `p = 1/(n_valid+1)` — an
+        floor untouched, so the run reported `p = 1/(n_valid+1)` — an
         arbitrarily "significant" number off a null with no information in it.
-        Layer 2 has both halves of this guard (`permuted_std < 1e-12`); Layer 4
-        claimed the analog while shipping only the attrition half.
+        Layer 2 has both halves of this guard (`permuted_std < 1e-12`).
+
+        P4b moved the guard onto the POOLED series: the per-window version
+        inspected the display metric's statistics, which is not the series the
+        verdict is computed from (project notes #1439 follow-up 2).
         """
-        from src.core.validation.results.wf_permutation_results import WindowRefusalReason
+        from src.core.validation.results.wf_permutation_results import PooledRefusalReason
 
         _zero_replicates(monkeypatch)
         result, _ = _run_layer4(l3_context, n_permutations=8, metric=MetricType.TOTAL_RETURN)
-        reached = [
-            r for r in result.permutation_results if r["autocorr_decision"].tier is not AutocorrTier.NOT_VALIDATABLE
-        ]
-        assert reached, "fixture produced no window that reached the replicate loop"
-        for record in reached:
-            assert record["p_value"] is None, "a zero-variance null must not produce a p-value"
-            assert record["refusal_reason"] is WindowRefusalReason.DEGENERATE_NULL
-            assert record["window_result"].refusal_reason is WindowRefusalReason.DEGENERATE_NULL
+        verdict = result.pooled_verdict
+
+        assert verdict.p_value is None, "a zero-variance pooled null must not produce a p-value"
+        assert verdict.verdict is PooledVerdict.NOT_VALIDATABLE
+        assert verdict.refusal_reason is PooledRefusalReason.DEGENERATE_NULL
 
     def test_the_tolerance_matches_the_layer_2_analog(self):
         from src.core.validation.layers.wf_permutation_layer import MIN_NULL_STATISTIC_STD
@@ -1303,10 +1256,14 @@ class TestNoBoundaryCarryThroughARealRun:
         branch that had only ever been checked against a hand-modified artifact,
         never against the cache a real Layer 3 run wrote.
         """
-        result, _ = _run_layer4(l3_context_non_carry, n_permutations=4, aggregation_method="fdr_bh")
+        result, _ = _run_layer4(l3_context_non_carry, n_permutations=4)
         artifacts = _artifacts(l3_context_non_carry)
         assert [r["period"] for r in result.permutation_results] == [a.period for a in artifacts]
 
         non_carry = {a.period for a in artifacts if not a.has_boundary_carry}
-        scored = [r for r in result.permutation_results if r["period"] in non_carry and r["p_value"] is not None]
-        assert scored, "no no-carry window produced a p-value — the branch is still untested end to end"
+        scored = [
+            r
+            for r in result.permutation_results
+            if r["period"] in non_carry and r["refusal_reason"] is None and r["n_valid_permutations"] > 0
+        ]
+        assert scored, "no no-carry window reached the pooled stream — the branch is still untested end to end"

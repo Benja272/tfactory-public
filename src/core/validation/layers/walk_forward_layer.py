@@ -29,6 +29,7 @@ from ...result_types.tester_results import (
 from ..base.config_classes import WalkForwardLayerConfig, WindowType
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+from ..results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
 
 
 def _majority_vote_regime_label(
@@ -516,39 +517,18 @@ class WalkForwardLayer(BaseValidationLayer):
                 nan_periods=len(oos_performances) - len(valid_performances),
             )
 
-        # Statistical tests
-        consistency_test = None
-        stability_test = None
+        # DG7 (4b.3/4b.9): the one-sample t-test on the window performances and
+        # the Levene early-vs-late variance test are DELETED, not disabled. They
+        # were gates over non-IID windows — incremental folds share training
+        # data and the OOS windows abut in calendar time — and Layer 4 then
+        # tested the same OOS bars again, so the pipeline paid a multiplicity
+        # cost for a level neither of them attained. What Layer 3 reports in
+        # their place is the descriptive `ConsistencyPanel`, which has no
+        # threshold in it at all.
+        consistency_panel = ConsistencyPanel.from_window_performances(oos_performances, metric_name=config.metric.value)
         trend_test = None
 
         if len(valid_performances) > 1:
-            # Consistency test: H₀: Mean OOS return ≤ 0
-            consistency_test_result = stats.ttest_1samp(valid_performances, 0)
-            consistency_test = StatisticalTestResult(
-                statistic=getattr(consistency_test_result, "statistic", None),
-                p_value=getattr(consistency_test_result, "pvalue", None),
-                is_significant=getattr(consistency_test_result, "pvalue", 1.0) < config.alpha,
-                interpretation="Mean OOS performance significantly > 0"
-                if consistency_test_result and getattr(consistency_test_result, "pvalue", 1.0) < config.alpha
-                else "No significant positive performance",
-            )
-
-            # Stability test
-            mid_point = len(valid_performances) // 2
-            early_results = valid_performances[:mid_point]
-            late_results = valid_performances[mid_point:]
-
-            if len(early_results) > 1 and len(late_results) > 1:
-                stability_test_result = stats.levene(early_results, late_results)
-                stability_test = StatisticalTestResult(
-                    statistic=getattr(stability_test_result, "statistic", None),
-                    p_value=getattr(stability_test_result, "pvalue", None),
-                    is_significant=getattr(stability_test_result, "pvalue", 1.0) < config.alpha,
-                    interpretation="Performance variance is stable over time"
-                    if stability_test_result and getattr(stability_test_result, "pvalue", 1.0) >= config.alpha
-                    else "Performance variance changes over time",
-                )
-
             # Trend test
             if len(valid_performances) > 2:
                 periods = list(range(1, len(valid_performances) + 1))
@@ -627,22 +607,20 @@ class WalkForwardLayer(BaseValidationLayer):
                     )
 
         statistical_tests = WalkForwardStatisticalTests(
-            consistency_test=consistency_test,
-            stability_test=stability_test,
             trend_test=trend_test,
             bootstrap_test=bootstrap_test,
         )
 
-        # Overall recommendation
-        if not valid_performances:
-            recommendation = "NOT_VALIDATABLE"
-        else:
-            consistency_significant = consistency_test.is_significant if consistency_test else False
-            recommendation = "PASS" if consistency_significant else "FAIL"
+        # Layer 3 is a descriptive panel, not a gate: there is no PASS and no
+        # FAIL to report, and the orchestrator excludes the layer from the gate
+        # accounting entirely (`FORMAL_GATE_LAYERS`).
+        recommendation = L3_PANEL_STATUS
 
         print(f"Walk-forward test complete: {len(oos_results)} periods, {len(valid_performances)} valid")
         print(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
-        print(f"Recommendation: {recommendation}")
+        print(f"Consistency panel ({L3_PANEL_STATUS}, no verdict):")
+        for line in consistency_panel.describe():
+            print(f"   {line}")
 
         # Resolve causality_check_passed:
         # - None  when enable_causality_check=False (check never ran)
@@ -666,6 +644,7 @@ class WalkForwardLayer(BaseValidationLayer):
             oos_bar_returns_pooled=oos_bar_returns_pooled,
             causality_check_passed=causality_check_passed,
             alpha=config.alpha,
+            consistency_panel=consistency_panel,
         )
 
         # Regime breakdown (opt-in, default off). Import inside conditional to avoid

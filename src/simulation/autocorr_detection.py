@@ -57,7 +57,11 @@ def ensure_autocorr_tokens_registered() -> None:
     except ImportError:
         from ..core.cache.algo_registry import register_algo_token  # retry: see module note
 
-    register_algo_token("autocorr_ladder", "v1")
+    # v2 (P4b, task 4b.6b): the ladder's decision rule changed from the MINIMUM
+    # Ljung-Box p-value across 10 cumulative lags to ONE test at a prespecified
+    # lag. Unchanged inputs now produce a different tier on borderline series,
+    # and every cached statistic downstream of a tier decision must invalidate.
+    register_algo_token("autocorr_ladder", "v2")
     register_algo_token("block_length_provider", "v1")
 
 
@@ -786,6 +790,15 @@ class AutocorrLadderDecision:
     Tier PROCEED: no significant Ljung-Box autocorrelation. The Ljung-Box result
     itself is recorded as POSITIVE evidence the resampling/permutation plan is
     legal, not discarded once the tier is decided.
+    The decision comes from ONE test at the PRESPECIFIED lag `ljung_box_lag`
+    (4b.6b). It used to come from the minimum p-value over the ten cumulative
+    lags `acorr_ljungbox` returns, which is a maximum-selection rule: measured
+    on exchangeable IID Gaussian windows it escalated 17% of them at a nominal
+    5%. Ljung-Box at lag `m` is ALREADY the joint test of "no autocorrelation
+    at lags 1..m", so the minimum added multiplicity to a question one
+    statistic answers. Bonferroni across the ten was rejected as
+    over-conservative — the cumulative statistics are strongly positively
+    correlated by construction, each containing the previous one.
     Tier ESCALATE_BLOCK: significant autocorrelation AND enough data to form
     `min_usable_blocks_required` non-overlapping blocks at the Politis-White
     length; escalates to `preserve_trend` block permutation, with a warning.
@@ -801,6 +814,11 @@ class AutocorrLadderDecision:
     tier: AutocorrTier
     ljung_box_statistic: Optional[float]
     ljung_box_p_value: Optional[float]
+    ljung_box_lag: Optional[int]
+    """The prespecified lag `m` the single Ljung-Box test was run at, `None`
+    when the series was too short for the check to run at all. A Ljung-Box
+    p-value cannot be read without it: the same number means different things
+    at lag 3 and at lag 10."""
     is_significant: Optional[bool]
     significance_level: float
     series_length: int
@@ -830,13 +848,40 @@ class AutocorrelationGate:
     # block-resampling code already enforces elsewhere in this phase.
     MIN_USABLE_BLOCKS = 2
 
-    # `AutocorrelationDetector.ljung_box_test`'s own minimum at its default
-    # `max_lag=10` (`len(data) < max_lag + 5` raises `ValueError`). Below this,
-    # the pre-flight check itself cannot run at all — this class's contract is
-    # that an illegal-or-untestable test NEVER propagates an exception, so a
-    # series shorter than this yields a typed NOT_VALIDATABLE decision instead
-    # (Judgment Day P3 round 1, Judge B WARNING).
+    # Shortest series the pre-flight check will run on at all. Below this, this
+    # class's contract is that an illegal-or-untestable test NEVER propagates an
+    # exception, so a shorter series yields a typed NOT_VALIDATABLE decision
+    # instead (Judgment Day P3 round 1, Judge B WARNING).
+    #
+    # The number is UNCHANGED by 4b.6b, deliberately: the prespecified lag rule
+    # `m = min(10, n // 5)` would keep `ljung_box_test`'s own `n >= m + 5`
+    # requirement satisfiable well below 15 observations, but a Ljung-Box test
+    # on a dozen bars has no asymptotic justification whatever its lag, and
+    # widening what the ladder is willing to test is not part of a multiplicity
+    # fix.
     MIN_TESTABLE_LENGTH = 15
+
+    MAX_PRESPECIFIED_LAG = 10
+    """Cap on `m`. Matches the horizon the ladder has always examined, so the
+    fix changes the DECISION RULE (one joint test instead of a minimum over
+    ten) without also changing which lags are under test."""
+
+    @staticmethod
+    def prespecified_lag(series_length: int) -> int:
+        """The lag `m` the single Ljung-Box test runs at, fixed BEFORE the data.
+
+        `m = min(10, n // 5)` is the standard rule of thumb: the test's
+        chi-square approximation degrades once `m` grows past roughly a fifth
+        of the sample, because each additional lag costs a degree of freedom
+        while the autocorrelation estimate at that lag is built from fewer
+        pairs. The cap keeps the examined horizon the one the ladder always
+        used.
+
+        It is a function of the series LENGTH only — never of the observed
+        autocorrelations — which is what makes the resulting test a single
+        prespecified test rather than a selected one.
+        """
+        return min(AutocorrelationGate.MAX_PRESPECIFIED_LAG, series_length // 5)
 
     @staticmethod
     def evaluate(series: "ReturnSeries", significance_level: float = 0.05) -> AutocorrLadderDecision:
@@ -859,6 +904,7 @@ class AutocorrelationGate:
                 tier=AutocorrTier.NOT_VALIDATABLE,
                 ljung_box_statistic=None,
                 ljung_box_p_value=None,
+                ljung_box_lag=None,
                 is_significant=None,
                 significance_level=significance_level,
                 series_length=n,
@@ -867,17 +913,22 @@ class AutocorrelationGate:
                 min_usable_blocks_required=AutocorrelationGate.MIN_USABLE_BLOCKS,
                 warning=None,
                 evidence=(
-                    f"Series length {n} is below the Ljung-Box testable minimum "
-                    f"({AutocorrelationGate.MIN_TESTABLE_LENGTH} observations, "
-                    "AutocorrelationDetector.ljung_box_test's default max_lag=10 "
-                    "floor): the pre-flight check itself cannot run. "
-                    "NOT_VALIDATABLE, no p-value reported."
+                    f"Series length {n} is below the pre-flight testable minimum "
+                    f"({AutocorrelationGate.MIN_TESTABLE_LENGTH} observations): a "
+                    "Ljung-Box test on this few bars has no asymptotic justification "
+                    "at any lag, so the check itself cannot run. NOT_VALIDATABLE, no "
+                    "p-value reported."
                 ),
             )
 
-        lb = AutocorrelationDetector.ljung_box_test(data)
-        lb_p = lb["min_p_value"]
-        lb_stat = lb["max_statistic"]
+        lag = AutocorrelationGate.prespecified_lag(n)
+        lb = AutocorrelationDetector.ljung_box_test(data, max_lag=lag)
+        # `ljung_box_test` reports the statistic and p-value AT `max_lag` under
+        # these keys; `min_p_value`/`max_statistic` are the selected-over-lags
+        # pair the ladder used to decide on, and 4b.6b is exactly the removal of
+        # that selection.
+        lb_p = lb["p_value"]
+        lb_stat = lb["statistic"]
         is_significant = lb_p < significance_level
 
         if not is_significant:
@@ -885,6 +936,7 @@ class AutocorrelationGate:
                 tier=AutocorrTier.PROCEED,
                 ljung_box_statistic=lb_stat,
                 ljung_box_p_value=lb_p,
+                ljung_box_lag=lag,
                 is_significant=False,
                 significance_level=significance_level,
                 series_length=n,
@@ -893,9 +945,11 @@ class AutocorrelationGate:
                 min_usable_blocks_required=AutocorrelationGate.MIN_USABLE_BLOCKS,
                 warning=None,
                 evidence=(
-                    f"Ljung-Box min p-value={lb_p:.4g} >= {significance_level}: no "
-                    "significant serial correlation detected; recorded as POSITIVE "
-                    "evidence the permutation/bootstrap plan is legal."
+                    f"Ljung-Box p-value={lb_p:.4g} at the prespecified lag {lag} "
+                    f">= {significance_level}: no significant serial correlation over "
+                    "lags 1.."
+                    f"{lag}; recorded as POSITIVE evidence the permutation/bootstrap "
+                    "plan is legal."
                 ),
             )
 
@@ -914,14 +968,16 @@ class AutocorrelationGate:
 
         if n_usable_blocks >= AutocorrelationGate.MIN_USABLE_BLOCKS:
             warning = (
-                f"Significant Ljung-Box autocorrelation (min p-value={lb_p:.4g} < "
-                f"{significance_level}): escalated to preserve_trend block "
-                f"permutation with Politis-White block length {block_length}."
+                f"Significant Ljung-Box autocorrelation (p-value={lb_p:.4g} at the "
+                f"prespecified lag {lag} < {significance_level}): escalated to "
+                f"preserve_trend block permutation with Politis-White block length "
+                f"{block_length}."
             )
             return AutocorrLadderDecision(
                 tier=AutocorrTier.ESCALATE_BLOCK,
                 ljung_box_statistic=lb_stat,
                 ljung_box_p_value=lb_p,
+                ljung_box_lag=lag,
                 is_significant=True,
                 significance_level=significance_level,
                 series_length=n,
@@ -936,6 +992,7 @@ class AutocorrelationGate:
             tier=AutocorrTier.NOT_VALIDATABLE,
             ljung_box_statistic=lb_stat,
             ljung_box_p_value=lb_p,
+            ljung_box_lag=lag,
             is_significant=True,
             significance_level=significance_level,
             series_length=n,
@@ -944,7 +1001,8 @@ class AutocorrelationGate:
             min_usable_blocks_required=AutocorrelationGate.MIN_USABLE_BLOCKS,
             warning=None,
             evidence=(
-                f"Significant Ljung-Box autocorrelation (min p-value={lb_p:.4g}) but "
+                f"Significant Ljung-Box autocorrelation (p-value={lb_p:.4g} at the "
+                f"prespecified lag {lag}) but "
                 f"only {n_usable_blocks} usable block(s) of length {block_length} fit "
                 f"in {n} observations (< {AutocorrelationGate.MIN_USABLE_BLOCKS} "
                 "required): no legal resampling plan exists. NOT_VALIDATABLE, no "

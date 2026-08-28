@@ -383,12 +383,18 @@ class TestMinTradesNotValidatable:
         # Should not raise
         result = orchestrator.run_layer(3, config=config)
 
+        from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS
+
         assert result.summary_stats.valid_periods == 0, (
             f"Expected valid_periods=0, got {result.summary_stats.valid_periods}"
         )
-        assert result.recommendation == "NOT_VALIDATABLE", (
-            f"Expected recommendation='NOT_VALIDATABLE', got '{result.recommendation}'"
+        # P4b: Layer 3 is a descriptive panel and carries no verdict at all
+        # (`DG7`), so it has no NOT_VALIDATABLE to report either. The condition
+        # is visible as a panel counting zero windows.
+        assert result.recommendation == L3_PANEL_STATUS, (
+            f"Expected recommendation='{L3_PANEL_STATUS}', got '{result.recommendation}'"
         )
+        assert result.consistency_panel.n_windows == 0
 
 
 # ---------------------------------------------------------------------------
@@ -447,10 +453,24 @@ class TestLayer4ZeroPeriodsGraceful:
 
         # Layer 4 should handle 0 validatable periods gracefully
         result = orchestrator.run_layer(4)
-        assert result.aggregate_analysis.recommendation == "NOT_VALIDATABLE", (
-            f"Expected 'NOT_VALIDATABLE', got '{result.aggregate_analysis.recommendation}'"
+        # P4b: `AggregateAnalysis` carried the deleted composite gate, so the
+        # layer publishes the pooled verdict instead. The claim is unchanged —
+        # zero validatable windows means NOT_VALIDATABLE, never a FAIL.
+        from src.core.validation.results.wf_permutation_results import (
+            PooledRefusalReason,
+            PooledVerdict,
         )
-        assert result.aggregate_analysis.total_periods_tested >= 1, (
-            "total_periods_tested must be >= 1 to satisfy the AggregateAnalysis invariant"
+
+        assert result.aggregate_analysis is None
+        verdict = result.pooled_verdict
+        assert verdict.verdict is PooledVerdict.NOT_VALIDATABLE, f"Expected NOT_VALIDATABLE, got '{verdict.verdict}'"
+        assert verdict.refusal_reason is PooledRefusalReason.NO_TESTABLE_WINDOWS, (
+            "nothing was REFUSED here — Layer 3 produced no window to refuse, and the two "
+            "states send a reader looking in different places"
         )
-        assert result.interpretation.robustness_score == 0.0
+        assert verdict.p_value is None
+        assert result.interpretation.recommendation == "NOT_VALIDATABLE"
+        # Judge round 2: the score is derived from a p-value this run has none
+        # of, and 0.0 rendered as a measured rock-bottom robustness.
+        assert result.interpretation.robustness_score is None
+        assert result.interpretation.statistical_confidence is None

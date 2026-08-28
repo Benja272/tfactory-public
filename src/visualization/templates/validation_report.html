@@ -31,6 +31,8 @@
     .status-passed { background-color: #d4edda; color: #155724; }
     .status-failed { background-color: #f8d7da; color: #721c24; }
     .status-skipped { background-color: #fff3cd; color: #856404; }
+    /* Neither green nor red: a descriptive layer ran no gate to pass or fail. */
+    .status-descriptive { background-color: #e2e8f0; color: #2d3748; }
     
     .validation-grid {
         display: grid;
@@ -72,6 +74,13 @@
     .failure-analysis {
         background-color: #fff5f5;
         border-left: 4px solid #e53e3e;
+        padding: 15px;
+        margin-top: 15px;
+    }
+
+    .descriptive-summary {
+        background-color: #f7fafc;
+        border-left: 4px solid #718096;
         padding: 15px;
         margin-top: 15px;
     }
@@ -139,7 +148,11 @@
     <div class="validation-section">
         <div class="validation-header">
             <h3>{{ layer_name.replace('_', ' ').title() }}</h3>
-            <div class="validation-status {{ 'status-passed' if layer_data.passed else 'status-skipped' if layer_data.status in ['SKIPPED', 'NOT_VALIDATABLE'] else 'status-failed' }}">
+            {# A DESCRIPTIVE layer is a THIRD state beside passed and failed: it
+               ran no gate, so `passed=False` says nothing about it. The
+               generator has supplied the flag since P4b; reading it is what
+               keeps the panel out of the red badge the `{% else %}` gave it. #}
+            <div class="validation-status {{ 'status-passed' if layer_data.passed else 'status-descriptive' if layer_data.descriptive else 'status-skipped' if layer_data.status in ['SKIPPED', 'NOT_VALIDATABLE'] else 'status-failed' }}">
                 {{ layer_data.status }}
             </div>
         </div>
@@ -193,7 +206,13 @@
             </div>
             
             <div>
-                {% if not layer_data.passed and layer_data.status != 'SKIPPED' %}
+                {% if layer_data.descriptive %}
+                <div class="descriptive-summary">
+                    <h4>ℹ️ Descriptive Panel</h4>
+                    <p>This layer describes rather than decides. It runs no pass/fail criterion,
+                       so it has none to fail and contributes no gate to the overall outcome.</p>
+                </div>
+                {% elif not layer_data.passed and layer_data.status != 'SKIPPED' %}
                 <div class="failure-analysis">
                     <h4>⚠️ Issues Identified</h4>
                     {% if layer_data.failure_reasons %}

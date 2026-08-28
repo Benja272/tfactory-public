@@ -1,9 +1,27 @@
 """
-Layer 4: Walk-Forward Permutation Test
+Layer 4: Walk-Forward Permutation Test — ONE pooled OOS verdict
 
 Every OOS window is re-scored under a null in which the window's own bar
-movements are permuted while its parameters stay fixed. P4a made the null
-replicates and the observed run share one set of mechanics:
+movements are permuted while its parameters stay fixed, and the windows are
+then CONCATENATED IN PERIOD ORDER into a single pooled statistic. There is one
+null, one p-value and one verdict per run, whatever the number of folds
+(P4b/`DG3`).
+
+What that replaced: K per-window p-values combined by `significance_rate > 0.5
+AND mean_p < alpha`, with an optional Benjamini-Hochberg pass over them. Three
+problems in one rule — a hypothesis family that grew with the fold count, a
+combination criterion that is not a statistic and has no null distribution, and
+an FDR correction controlling a false-DISCOVERY rate over windows, which
+answers "which windows had edge" rather than the question the layer asks. All
+of it is deleted, along with `WindowNullResult.p_value` and its corrected
+counterpart: a window record is DESCRIPTIVE now.
+
+The attrition and degenerate-null guards run on the POOLED replicate series,
+because that is the series the verdict is computed from. Applied to a window's
+display-metric statistics they could pass while the deciding series had almost
+nothing left in it.
+
+P4a made the null replicates and the observed run share one set of mechanics:
 
 * the permutation basis sits on the LAST TRAINING bar, so the train->OOS
   transition is itself permuted and the boundary bar is scored on both sides
@@ -15,9 +33,9 @@ replicates and the observed run share one set of mechanics:
   DERIVED statelessly from `(random_state, period_idx, perm_idx)`, so two
   equal-length windows no longer share one index array (registry item 17,
   `DG6`);
-* both p-values come from the single `resampling_p_value` primitive over the
-  VALID replicate count; a replicate that fails is excluded and never filled
-  with 0.0 (`DG1`, `DG2`, follow-up F6).
+* the pooled p-value comes from the single `resampling_p_value` primitive over
+  the VALID replicate count; a replicate that fails is excluded and never
+  filled with 0.0 (`DG1`, `DG2`, follow-up F6).
 
 Scoring is on `ALL_BARS` throughout (registry item 20/RS4): the observed side
 is Layer 3's cached `Backtester.net_bar_returns()` output (C2/D2) and the null
@@ -28,7 +46,6 @@ the observed `IN_MARKET_BARS` series (RS6) before any permutation is drawn.
 
 import traceback
 import warnings
-from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional
 
@@ -37,13 +54,13 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from ....preprocessing import MetricType, OHLCData
-from ....simulation import BenjaminiHochbergFDR, MonteCarloEngine
+from ....simulation import MonteCarloEngine
 from ....simulation.autocorr_detection import AutocorrelationGate, AutocorrLadderDecision, AutocorrTier
+from ....simulation.calibration.granularity import measure_granularity
 from ....simulation.resampling import Alternative, resampling_p_value
 from ...backtest import Backtester
 from ...metrics import calculate_performance_metrics
 from ...result_types.tester_results import (
-    AggregateAnalysis,
     OOSPeriodResult,
     PermutationInterpretation,
     WalkForwardPermutationResults,
@@ -56,16 +73,17 @@ from ..base.config_classes import WalkForwardLayerConfig, WFPermutationLayerConf
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
 from ..results.wf_permutation_results import (
+    COMPOSITE_NULL_DECLARATION,
+    NARROW_NULL_SCOPE,
+    POOLED_STATISTIC,
     OOSWindowArtifact,
     PooledOOSPermutationResult,
+    PooledOOSVerdict,
+    PooledRefusalReason,
+    PooledVerdict,
     WindowNullResult,
     WindowRefusalReason,
 )
-
-COMPOSITE_NULL_DECLARATION = "edge OR intra-window non-exchangeability"
-"""What rejecting the Layer 4 null actually licenses. Permuting bar movements
-within a window breaks edge AND any serial structure the window carried, so a
-rejection is evidence for the disjunction, not for edge alone."""
 
 MAX_INVALID_REPLICATE_FRACTION = 0.5
 """Attrition floor: ONE half of the Layer 2 analog of
@@ -73,12 +91,13 @@ MAX_INVALID_REPLICATE_FRACTION = 0.5
 Layer 2's zero-variance half — a null can lose no draws at all and still be
 unusable).
 
-When more than this fraction of a window's ATTEMPTED replicates fail, the
-surviving null is too thin to place the observation in, and the window is
-reported NOT_VALIDATABLE instead of carrying a confident-looking p-value. The
-Phipson-Smyth denominator already widens `p_min` as replicates fail, but it
-cannot say that the null it widened is no longer a usable reference
-distribution — that is what this floor is for."""
+Applied to the POOLED replicate series, which is the series the verdict is
+computed from (P4b). When more than this fraction of the ATTEMPTED pooled
+replicates are non-finite, the surviving null is too thin to place the
+observation in, and the run is reported NOT_VALIDATABLE instead of carrying a
+confident-looking p-value. The Phipson-Smyth denominator already widens `p_min`
+as replicates fail, but it cannot say that the null it widened is no longer a
+usable reference distribution — that is what this floor is for."""
 
 MIN_NULL_STATISTIC_STD = 1e-12
 """Degenerate-null tolerance, the other half of the Layer 2 analog.
@@ -87,13 +106,19 @@ MIN_NULL_STATISTIC_STD = 1e-12
 effectively no spread, because `p = (n_better + 1) / (n_valid + 1)` then looks
 arbitrarily significant for ANY observed value while the null carries no
 information at all. An exact `== 0` test would miss floating-point noise like
-1e-15, so the comparison is against this tolerance."""
+1e-15, so the comparison is against this tolerance. Applied to the POOLED
+replicate series, for the same reason the attrition floor is."""
 
 LOWER_IS_BETTER_METRICS = frozenset({MetricType.MAX_DRAWDOWN})
-"""Metrics whose GOOD direction is down. The Layer 4 permutation test counts
-`null >= observed` (`Alternative.GREATER`), so one of these would invert the
-test: a strategy with the deepest drawdown in the family would score the
-smallest p-value. Refused explicitly rather than silently reported inverted."""
+"""Metrics whose GOOD direction is down.
+
+The pooled test counts `null >= observed` (`Alternative.GREATER`), so one of
+these would invert it: the deepest-drawdown run would score the smallest
+p-value. `POOLED_STATISTIC` is fixed at TOTAL_RETURN and cannot be one of them
+(asserted at import), but `WFPermutationLayerConfig.metric` still selects the
+per-window descriptive panel, which is rendered as observed-versus-null with a
+signed effect size — a lower-is-better criterion inverts the READING of that
+panel exactly as it would have inverted the test."""
 
 UNREPRODUCIBLE_METRICS = {
     MetricType.ROMAD_CAR: (
@@ -153,61 +178,23 @@ def derive_permutation_seed(random_state: int, period_idx: int, perm_idx: int) -
     return int(sequence.generate_state(1, dtype=np.uint32)[0])
 
 
-def multipletests(pvals, alpha=0.05, method="fdr_bh", is_sorted=False, returnsorted=False):
+def pooled_descriptive_profit_factor(bar_returns: NDArray[np.float64]) -> float:
+    """Gross gains over gross losses across the pooled BARS.
+
+    Bar-level, not trade-level: the pooled stream is a concatenation of
+    ALL_BARS windows and carries no trade boundaries. Log returns are converted
+    to simple returns first, because a ratio of sums is only a profit factor on
+    a scale where the sums are money.
+
+    DESCRIPTIVE (4b.2). Returns `inf` when the stream never lost — a real
+    statement about the sample, not a defect to be capped.
     """
-    Multiple testing correction using advanced simulation module procedures.
-
-    Enhanced with Romano-Wolf step-down and Benjamini-Hochberg FDR procedures
-    from the simulation module for superior statistical power and FWER control.
-
-    Args:
-        pvals: Array of p-values
-        alpha: Family-wise error rate
-        method: Correction method ('fdr_bh', 'romano_wolf', 'auto')
-        is_sorted: Whether p-values are already sorted
-        returnsorted: Whether to return sorted results
-
-    Returns:
-        rejected: Boolean array indicating which hypotheses to reject
-        corrected_pvals: Corrected p-values
-        alpha_sidak: Sidak correction (compatibility)
-        alpha_bonf: Bonferroni correction (compatibility)
-    """
-    pvals = np.array(pvals)
-    m = len(pvals)
-
-    # Use simulation module's advanced multiple testing
-    if method == "romano_wolf" or (method == "auto" and m >= 10):
-        # Use Romano-Wolf for better power with larger hypothesis families
-        # Note: This requires bootstrap distributions, so we fall back to FDR for now
-        # In real usage, bootstrap distributions would be provided
-        warnings.warn("Romano-Wolf requires bootstrap distributions, falling back to FDR")
-        method = "fdr_bh"
-
-    if method == "fdr_bh" or method == "auto":
-        # Use enhanced Benjamini-Hochberg from simulation module
-        fdr_procedure = BenjaminiHochbergFDR(alpha=alpha)
-        result = fdr_procedure.fdr_procedure(pvals)
-        rejected = np.zeros(m, dtype=bool)
-        rejected[result.rejected_hypotheses] = True
-        corrected_pvals = result.adjusted_p_values
-
-    else:
-        # Fallback to simple Bonferroni
-        corrected_pvals = np.minimum(pvals * m, 1.0)
-        rejected = corrected_pvals <= alpha
-
-    # Handle sorting for compatibility
-    if returnsorted and not is_sorted:
-        sort_indices = np.argsort(pvals)
-        return (
-            rejected[sort_indices],
-            corrected_pvals[sort_indices],
-            alpha,
-            alpha / m,
-        )  # alpha_sidak, alpha_bonf for compatibility
-
-    return rejected, corrected_pvals, alpha, alpha / m
+    simple = np.exp(np.asarray(bar_returns, dtype=np.float64)) - 1.0
+    gains = float(np.sum(simple[simple > 0.0]))
+    losses = float(-np.sum(simple[simple < 0.0]))
+    if losses == 0.0:
+        return float("inf") if gains > 0.0 else float("nan")
+    return gains / losses
 
 
 class WFPermutationLayer(BaseValidationLayer):
@@ -249,10 +236,13 @@ class WFPermutationLayer(BaseValidationLayer):
                 setattr(config, key, value)
 
         self._reject_unreproducible_metric(config.metric, "WFPermutationLayerConfig.metric")
-        self._reject_unreproducible_metric(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
         self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
-        if config.aggregation_method in ("pooled", "both"):
-            self._reject_lower_is_better(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
+        # The criterion the VERDICT is computed on is fixed, so it is checked
+        # once here rather than re-derived from configuration that no longer
+        # exists. If POOLED_STATISTIC is ever changed, these two raise before
+        # any p-value is produced.
+        self._reject_unreproducible_metric(POOLED_STATISTIC, "POOLED_STATISTIC")
+        self._reject_lower_is_better(POOLED_STATISTIC, "POOLED_STATISTIC")
 
         print("Running walk-forward permutation test with cached data...")
 
@@ -272,11 +262,11 @@ class WFPermutationLayer(BaseValidationLayer):
 
         # W6: this embedded copy is a Layer 4 VIEW of Layer 3's windows, not
         # Layer 3's own result. Its `oos_performance` values are recomputed
-        # under `WFPermutationLayerConfig.metric` — the metric this layer's
-        # p-values are about — so they will differ from the numbers Layer 3
-        # reported whenever the two layers are configured with different
-        # metrics (the defaults are ROMAD in both, so they usually agree).
-        # Comparing them across layers is only meaningful metric-for-metric.
+        # under `WFPermutationLayerConfig.metric` — this layer's DISPLAY metric
+        # — so they will differ from the numbers Layer 3 reported whenever the
+        # two layers are configured with different metrics (the defaults are
+        # ROMAD in both, so they usually agree). Comparing them across layers is
+        # only meaningful metric-for-metric.
         original_walk_forward = WalkForwardResults(
             oos_results=oos_results,
             n_periods=len(oos_results),
@@ -291,16 +281,9 @@ class WFPermutationLayer(BaseValidationLayer):
         print(f"   Running {config.n_permutations} permutations per OOS period...")
 
         permutation_results = []
-        all_p_values = []
+        window_results: List[WindowNullResult] = []
+        n_unscorable = 0
 
-        # When pooled_statistic=TOTAL_RETURN but config.metric differs (e.g. ROMAD),
-        # a separate per-replicate total-log-return accumulator keeps the pooled
-        # null distribution on the same scale as the observed T_pool.
-        needs_separate_total_return = (
-            config.aggregation_method in ("pooled", "both")
-            and config.pooled_statistic == MetricType.TOTAL_RETURN
-            and config.metric != MetricType.TOTAL_RETURN
-        )
         root_seed = self._resolve_seed(context)
         oos_data = context.get_oos_data()
         # P5's `_matrix_cache` lesson: replicate scoring must NOT run on the
@@ -319,180 +302,48 @@ class WFPermutationLayer(BaseValidationLayer):
                 backtester=backtester,
                 engine=engine,
                 root_seed=root_seed,
-                needs_separate_total_return=needs_separate_total_return,
             )
             if window_result is None:
-                print(f"   Period {artifact.period}: No valid original performance, skipping...")
+                # The ONLY remaining drop: the window carries no scorable bar.
+                # Counted rather than skipped in silence — an invisible drop is
+                # evidence leaving the run without appearing in the accounting.
+                n_unscorable += 1
+                print(f"   Period {artifact.period}: no scorable bars, kept OUT of the pooled stream")
                 continue
 
-            permutation_results.append(self._period_report(window_result, config))
-            if window_result.p_value is not None:
-                all_p_values.append(window_result.p_value.p_value)
+            window_results.append(window_result)
+            permutation_results.append(self._period_report(window_result))
 
-        # Aggregate analysis across all periods
-        print("   Calculating aggregate permutation statistics...")
-
-        # Guard: if no periods had valid performance (all filtered by min-trades), return NOT_VALIDATABLE
-        if not permutation_results:
-            not_validatable_aggregate = AggregateAnalysis(
-                total_periods_tested=1,  # sentinel >=1 to satisfy the dataclass invariant
-                significant_periods=0,
-                significance_rate=0.0,
-                mean_p_value=1.0,
-                corrected_p_values=[],
-                recommendation="NOT_VALIDATABLE",
-                alpha_level=config.alpha,
-                n_permutations_per_period=config.n_permutations,
-            )
-            not_validatable_interpretation = PermutationInterpretation(
-                recommendation="NOT_VALIDATABLE",
-                interpretation="No OOS periods had sufficient trades to run permutation testing",
-                robustness_score=0.0,
-                statistical_confidence=0.0,
-            )
-            print("   Walk-forward permutation test complete: NOT_VALIDATABLE (0 valid periods)")
-            result = WalkForwardPermutationResults(
-                original_walk_forward=original_walk_forward,
-                permutation_results=[],
-                aggregate_analysis=not_validatable_aggregate,
-                interpretation=not_validatable_interpretation,
-            )
-            if context.enable_phase_reports and context.output_dir:
-                try:
-                    report_path = self._generate_phase_report(context, result)
-                    if report_path:
-                        result.detailed_report_path = str(report_path)
-                except Exception as e:
-                    print(f"Phase 4 report generation failed: {e}")
-                    traceback.print_exc()
-            return result
-
-        # Pooled permutation analysis — runs when aggregation_method is 'pooled' or 'both'
-        pooled_analysis: Optional[PooledOOSPermutationResult] = None
-        aggregation_method = config.aggregation_method
-
-        if aggregation_method in ("pooled", "both"):
-            pooled_analysis = self._compute_pooled_analysis(
-                permutation_results=permutation_results,
-                observed_bar_returns_cache=observed_bar_returns_cache,
-                config=config,
-            )
-            if pooled_analysis is not None:
-                print(
-                    f"   Pooled permutation: p_pool={pooled_analysis.pooled_p_value:.4f} "
-                    f"({'significant' if pooled_analysis.is_significant else 'not significant'})"
-                )
-
-        # Multiple testing correction (FDR-BH per-period path)
-        # Always compute for 'fdr_bh' and 'both'; skip for 'pooled'-only mode
-        # Whether a multiplicity correction was actually RUN. Only the FDR-BH
-        # path applies one; the pooled path reuses the raw p-values under a
-        # variable that merely happens to be named `corrected_p_values`.
-        correction_applied = False
-        if aggregation_method in ("fdr_bh", "both") and all_p_values:
-            rejected, corrected_p_values, _, _ = multipletests(
-                all_p_values,
-                alpha=config.alpha,
-                method="fdr_bh",  # Benjamini-Hochberg FDR
-            )
-            n_significant_periods = sum(rejected)
-            mean_p_value = float(np.mean(all_p_values))
-            correction_applied = True
-        elif aggregation_method == "pooled" and all_p_values:
-            # pooled-only: compute raw stats but do NOT run FDR-BH multipletests
-            corrected_p_values = all_p_values  # uncorrected — FDR not applied
-            n_significant_periods = sum(1 for p in all_p_values if p <= config.alpha)
-            mean_p_value = float(np.mean(all_p_values))
-        elif all_p_values:
-            corrected_p_values = []
-            n_significant_periods = 0
-            mean_p_value = float(np.mean(all_p_values))
-        else:
-            corrected_p_values = []
-            n_significant_periods = 0
-            mean_p_value = 1.0
-
-        # Every corrected value travels on the window it belongs to. The
-        # correction runs over the VALIDATABLE windows only, so indexing the
-        # corrected list positionally against `permutation_results` hands a
-        # refused window the next window's corrected p-value.
-        self._attach_corrected_p_values(permutation_results, corrected_p_values, correction_applied)
-
-        # Overall interpretation. A window that reports no p-value carries no
-        # evidence either way, so it never divides into the significance rate —
-        # counts are over the windows in each tier, and the refused ones are
-        # reported separately instead of inflating a denominator.
-        total_periods = len(permutation_results)
-        n_validatable = len(all_p_values)
-        n_refused = total_periods - n_validatable
-        significance_rate = n_significant_periods / n_validatable if n_validatable > 0 else 0.0
-
-        if n_validatable == 0 and pooled_analysis is None:
-            overall_recommendation = "NOT_VALIDATABLE"
-            interpretation_text = (
-                f"No OOS window could be tested: all {total_periods} windows were refused "
-                "(autocorrelation pre-flight ladder, DG8, or replicate attrition)"
-            )
-        # When pooled mode is active, use pooled verdict for PASS/FAIL
-        elif aggregation_method in ("pooled", "both") and pooled_analysis is not None:
-            pooled_significant = pooled_analysis.is_significant
-            if pooled_significant:
-                overall_recommendation = "PASS"
-                interpretation_text = (
-                    f"Strategy shows robust OOS performance: pooled p_pool={pooled_analysis.pooled_p_value:.4f}"
-                )
-            else:
-                overall_recommendation = "FAIL"
-                interpretation_text = (
-                    f"Strategy OOS performance not statistically significant: "
-                    f"pooled p_pool={pooled_analysis.pooled_p_value:.4f}"
-                )
-        elif significance_rate > 0.5 and mean_p_value < config.alpha:
-            overall_recommendation = "PASS"
-            interpretation_text = (
-                f"Strategy shows robust performance: {n_significant_periods}/{n_validatable} "
-                f"validatable windows significant ({n_refused} of {total_periods} windows refused, untested)"
-            )
-        else:
-            overall_recommendation = "FAIL"
-            interpretation_text = (
-                f"Strategy lacks robustness: only {n_significant_periods}/{n_validatable} "
-                f"validatable windows significant ({n_refused} of {total_periods} windows refused, untested)"
-            )
-
-        aggregate_analysis = AggregateAnalysis(
-            # Windows that actually ran the test. A refused window was never
-            # tested, so counting it here would make `significant_periods /
-            # total_periods_tested` disagree with `significance_rate`. The
-            # sentinel keeps the dataclass's positivity invariant when nothing
-            # was testable at all (the recommendation is NOT_VALIDATABLE then).
-            total_periods_tested=n_validatable if n_validatable > 0 else 1,
-            significant_periods=n_significant_periods,
-            significance_rate=significance_rate,
-            mean_p_value=mean_p_value,
-            corrected_p_values=list(corrected_p_values),
-            recommendation=overall_recommendation,
-            alpha_level=config.alpha,
-            n_permutations_per_period=config.n_permutations,
-        )
+        # ONE verdict over the concatenated stream (DG3).
+        print("   Pooling the OOS windows in period order...")
+        verdict = self._pooled_verdict(window_results, config, n_unscorable=n_unscorable)
+        pooled_analysis = self._pooled_result(verdict, config, self.pooled_null_statistics(window_results))
 
         interpretation = PermutationInterpretation(
-            recommendation=overall_recommendation,
-            interpretation=interpretation_text,
-            robustness_score=significance_rate,
-            statistical_confidence=1.0 - mean_p_value if mean_p_value < 1.0 else 0.0,
+            recommendation=verdict.verdict.value,
+            interpretation=self._verdict_narrative(verdict),
+            # There is one hypothesis, so there is no "fraction of windows that
+            # rejected" to score robustness with. The score is the strength of
+            # the single result: 1 - p when it exists, and NOTHING when the test
+            # could not be run. The 0.0 that used to stand in for the absence
+            # reached the report as a measured rock-bottom score.
+            robustness_score=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
+            statistical_confidence=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
         )
 
-        print(f"   Walk-forward permutation test complete: {overall_recommendation}")
-        print(f"   Significant periods: {n_significant_periods}/{n_validatable} validatable ({n_refused} refused)")
-        print(f"   Mean p-value: {mean_p_value:.4f}")
+        print(f"   Walk-forward permutation test complete: {verdict.verdict.value}")
+        print(f"   {self._verdict_narrative(verdict)}")
 
         result = WalkForwardPermutationResults(
             original_walk_forward=original_walk_forward,
             permutation_results=permutation_results,
-            aggregate_analysis=aggregate_analysis,
+            # P4b: AggregateAnalysis carried the deleted composite gate and the
+            # FDR-corrected p-value list. Layer 4 computes neither, so it
+            # publishes neither rather than shipping an empty shell of it.
+            aggregate_analysis=None,
             interpretation=interpretation,
             pooled_analysis=pooled_analysis,
+            window_results=window_results,
             # RS3/RS5 (registry item 20): Layer 4 scores calendar-time bars now,
             # not per-trade returns, and the report must say so.
             series_kind=ReturnSeriesKind.ALL_BARS,
@@ -543,11 +394,11 @@ class WFPermutationLayer(BaseValidationLayer):
         unseeded Monte Carlo breaks that at the root: rerunning the layer with
         the identical seed produces a different p-value.
 
-        Both configured metrics are checked, whatever `aggregation_method` is
-        set to. `pooled_statistic` is consumed by this layer alone, so a value
-        that could only ever produce an irreproducible number is refused at
-        configuration time rather than when the aggregation mode happens to
-        reach it.
+        Both criteria are checked: the configured DISPLAY metric and the fixed
+        `POOLED_STATISTIC` the verdict is computed on. The old
+        `aggregation_method` / `pooled_statistic` configuration this docstring
+        used to describe was deleted with the composite gate (P4b) — there is
+        one pooled statistic now and it is not selectable.
         """
         if metric in UNREPRODUCIBLE_METRICS:
             raise ValueError(
@@ -555,46 +406,256 @@ class WFPermutationLayer(BaseValidationLayer):
                 f"{UNREPRODUCIBLE_METRICS[metric]}. Use one of {_allowed_metric_names()}."
             )
 
+    # ------------------------------------------------------------------
+    # The pooled verdict (4b.6/4b.7): one statistic, one p-value, one answer
+    # ------------------------------------------------------------------
+
     @staticmethod
-    def _attach_corrected_p_values(permutation_results: list, corrected_p_values, correction_applied: bool) -> None:
-        """Write each corrected p-value onto the window record it belongs to.
+    def pooled_null_statistics(window_results: List[WindowNullResult]) -> NDArray[np.float64]:
+        """`T_pool*_b` for every attempted replicate.
 
-        The multiplicity correction is computed over the windows that produced
-        a p-value, so its output is SHORTER than the window list whenever a
-        window was refused. Zipping it positionally against the full list was
-        off by one from the first refusal onwards, which showed the refused
-        window the NEXT window's corrected value and left the last window with
-        none. The record carries its own value instead, and a refused window
-        carries `None` — there is nothing to correct.
+        The windows are laid END TO END in period order and their total log
+        returns summed — which IS the total return of the concatenated stream,
+        exactly, because log returns are additive. Windows the pre-flight ladder
+        refused contribute nothing: no legal null exists for them, so they are
+        not in the stream at all.
 
-        `correction_applied` decides whether ANYTHING is stamped at all.
-        `WindowNullResult.corrected_p_value` documents itself as the
-        multiplicity-corrected p-value, and in pooled mode no correction is
-        run: the layer reuses the raw values, so publishing them on that field
-        would put an uncorrected number under a corrected name. Pooled mode
-        leaves every window's field `None`.
+        A replicate is valid only when EVERY pooled window contributed a finite
+        total at that index. The pooled statistic is a sum across windows, so
+        one window failing at index `b` makes replicate `b` unusable rather than
+        partially usable, and `np.sum` propagates the NaN that says so.
         """
-        if not correction_applied:
-            for res in permutation_results:
-                res["corrected_p_value"] = None
-                res["window_result"] = replace(res["window_result"], corrected_p_value=None)
-            return
+        pooled = [w for w in window_results if w.refusal_reason is None]
+        if not pooled:
+            return np.empty(0, dtype=np.float64)
+        matrix = np.vstack([np.asarray(w.null_total_returns, dtype=np.float64) for w in pooled])
+        return np.sum(matrix, axis=0)
 
-        validatable = [res for res in permutation_results if res["p_value"] is not None]
-        corrected = [float(value) for value in corrected_p_values]
-        if corrected and len(corrected) != len(validatable):
-            raise ValueError(
-                f"multiple-testing correction returned {len(corrected)} values for "
-                f"{len(validatable)} windows carrying a p-value — the correction and the "
-                "window list have drifted apart"
+    def _pooled_verdict(
+        self, window_results: List[WindowNullResult], config: WFPermutationLayerConfig, n_unscorable: int = 0
+    ) -> PooledOOSVerdict:
+        """Place `T_pool_obs` in the pooled null and answer once (`DG3`).
+
+        `n_unscorable` counts the windows that never became a record at all
+        because they carried no scorable bar; they belong in the verdict's
+        accounting even though they have no `WindowNullResult` to be found in.
+        """
+        pooled_windows = [w for w in window_results if w.refusal_reason is None]
+        n_refused = len(window_results) - len(pooled_windows)
+        n_attempted = config.n_permutations
+        alpha = config.alpha
+
+        observed_bars = (
+            np.concatenate([w.artifact.observed_bar_returns for w in pooled_windows])
+            if pooled_windows
+            else np.empty(0, dtype=np.float64)
+        )
+        # No pooled window means no stream, and `np.sum([])` is 0.0 — a number
+        # that reads as a measured flat result. There is nothing to report here.
+        observed_statistic = float(np.sum(observed_bars)) if pooled_windows else None
+        null_statistics = self.pooled_null_statistics(window_results)
+        n_valid = int(np.sum(np.isfinite(null_statistics))) if null_statistics.size else 0
+
+        # Only the FINITE draws are counted, and `b` is the count they came
+        # from. A failed replicate produced no achievable value at all, and
+        # `measure_granularity` counts distinct entries with `set(...)`: every
+        # non-finite entry is a SEPARATE member (`nan != nan`, and each is its
+        # own object), so passing the NaN-preserving array adds one phantom
+        # "achievable value" per failure — inflating the measured resolution of
+        # the null exactly when the evidence is thinnest.
+        finite_nulls = null_statistics[np.isfinite(null_statistics)]
+        granularity = measure_granularity(
+            finite_nulls,
+            window_bars=int(len(observed_bars)),
+            b=int(finite_nulls.size),
+            alpha=alpha,
+            generator_id="layer4_pooled_oos",
+            seed=0,
+        )
+
+        def refuse(reason: PooledRefusalReason, n_valid_count: int) -> PooledOOSVerdict:
+            return self._build_verdict(
+                observed_statistic=observed_statistic,
+                observed_bars=observed_bars,
+                p_value=None,
+                p_min=1.0 / (n_valid_count + 1),
+                n_valid=n_valid_count,
+                n_attempted=n_attempted,
+                config=config,
+                granularity=granularity,
+                pooled_windows=pooled_windows,
+                n_refused=n_refused,
+                n_unscorable=n_unscorable,
+                verdict=PooledVerdict.NOT_VALIDATABLE,
+                refusal_reason=reason,
             )
 
-        for res in permutation_results:
-            res["corrected_p_value"] = None
-        for res, value in zip(validatable, corrected):
-            res["corrected_p_value"] = value
-        for res in permutation_results:
-            res["window_result"] = replace(res["window_result"], corrected_p_value=res["corrected_p_value"])
+        if not pooled_windows:
+            if not window_results:
+                print(
+                    "   Layer 3 produced no validatable OOS window — there is nothing to pool and nothing was refused"
+                )
+                return refuse(PooledRefusalReason.NO_TESTABLE_WINDOWS, 0)
+            print(
+                f"   All {len(window_results)} windows were refused by the autocorrelation "
+                f"pre-flight ladder (DG8) — there is no legal pooled stream to test"
+            )
+            return refuse(PooledRefusalReason.ALL_WINDOWS_REFUSED, 0)
+
+        # Guard 1 of 2, on the POOLED replicate series the verdict is computed
+        # from. Ordering matters and is forced: n_valid == 0 makes the invalid
+        # fraction 1.0, so attrition always fires before `np.std([])` could be
+        # reached below.
+        invalid_fraction = 1.0 - (n_valid / n_attempted) if n_attempted else 1.0
+        if invalid_fraction > MAX_INVALID_REPLICATE_FRACTION:
+            print(
+                f"   Only {n_valid}/{n_attempted} POOLED replicates survived "
+                f"({invalid_fraction:.0%} lost, floor is {MAX_INVALID_REPLICATE_FRACTION:.0%}) — "
+                f"NOT_VALIDATABLE, no p-value reported"
+            )
+            return refuse(PooledRefusalReason.REPLICATE_ATTRITION, n_valid)
+
+        # Guard 2 of 2: replicates can all survive, all be finite, and still
+        # carry no information — every one of them landing on the same value.
+        null_std = float(np.std(null_statistics[np.isfinite(null_statistics)]))
+        if null_std < MIN_NULL_STATISTIC_STD:
+            print(
+                f"   The {n_valid} surviving pooled replicates have no spread "
+                f"(std={null_std:.3e} < {MIN_NULL_STATISTIC_STD:.0e}) — the null carries no "
+                f"information, NOT_VALIDATABLE, no p-value reported"
+            )
+            return refuse(PooledRefusalReason.DEGENERATE_NULL, n_valid)
+
+        pooled = resampling_p_value(observed_statistic, null_statistics, Alternative.GREATER, n_attempted=n_attempted)
+
+        # Granularity degradation (4b.5). `p_min > alpha` means the smallest
+        # attainable p-value already sits above the level: the test could not
+        # have rejected whatever the data said, so reporting a number invites a
+        # comparison against a threshold it could never have crossed.
+        if pooled.p_min > alpha:
+            print(
+                f"   p_min={pooled.p_min:.4f} > alpha={alpha}: {pooled.n_valid} valid replicates "
+                f"cannot resolve the level — NOT_VALIDATABLE, no p-value reported"
+            )
+            return refuse(PooledRefusalReason.INSUFFICIENT_GRANULARITY, pooled.n_valid)
+
+        return self._build_verdict(
+            observed_statistic=observed_statistic,
+            observed_bars=observed_bars,
+            p_value=float(pooled.p_value),
+            p_min=float(pooled.p_min),
+            n_valid=pooled.n_valid,
+            n_attempted=n_attempted,
+            config=config,
+            granularity=granularity,
+            pooled_windows=pooled_windows,
+            n_refused=n_refused,
+            n_unscorable=n_unscorable,
+            # `p <= alpha`, not `<`: see `PooledOOSVerdict.is_significant`.
+            verdict=PooledVerdict.PASS if pooled.p_value <= alpha else PooledVerdict.FAIL,
+            refusal_reason=None,
+        )
+
+    @staticmethod
+    def _build_verdict(
+        observed_statistic: Optional[float],
+        observed_bars: NDArray[np.float64],
+        p_value: Optional[float],
+        p_min: float,
+        n_valid: int,
+        n_attempted: int,
+        config: WFPermutationLayerConfig,
+        granularity,
+        pooled_windows: List[WindowNullResult],
+        n_refused: int,
+        n_unscorable: int,
+        verdict: PooledVerdict,
+        refusal_reason: Optional[PooledRefusalReason],
+    ) -> PooledOOSVerdict:
+        """Assemble the frozen verdict, including its descriptive companions."""
+        descriptive_sharpe = (
+            float(calculate_performance_metrics(observed_bars, MetricType.SHARPE_RATIO, "log", use_permutations=False))
+            if observed_bars.size
+            else float("nan")
+        )
+        return PooledOOSVerdict(
+            observed_statistic=observed_statistic,
+            p_value=p_value,
+            p_min=p_min,
+            n_valid_replicates=n_valid,
+            n_attempted_replicates=n_attempted,
+            alpha=config.alpha,
+            verdict=verdict,
+            series_kind=ReturnSeriesKind.ALL_BARS,
+            granularity=granularity,
+            autocorr_decisions=tuple(w.autocorr_decision for w in pooled_windows),
+            composite_null_declaration=COMPOSITE_NULL_DECLARATION,
+            null_scope=NARROW_NULL_SCOPE,
+            statistic_name=POOLED_STATISTIC.value,
+            n_windows_pooled=len(pooled_windows),
+            n_windows_refused=n_refused,
+            pooled_bars=int(observed_bars.size),
+            descriptive_sharpe=descriptive_sharpe,
+            descriptive_profit_factor=pooled_descriptive_profit_factor(observed_bars),
+            refusal_reason=refusal_reason,
+            n_windows_unscorable=n_unscorable,
+        )
+
+    @staticmethod
+    def _pooled_result(
+        verdict: PooledOOSVerdict,
+        config: WFPermutationLayerConfig,
+        null_statistics: NDArray[np.float64],
+    ) -> PooledOOSPermutationResult:
+        """The report-facing pooled record carrying the verdict.
+
+        Produced for every run, refused ones included. This object is how the
+        verdict reaches the orchestrator and the report; returning `None` for
+        ALL_WINDOWS_REFUSED made a verdict that HAD been computed unrecoverable,
+        and left the Phase 4 template with no verdict to render at all. The
+        refusal is expressed in the FIELDS — no observed statistic, no p-value —
+        rather than by deleting the record that states it.
+        """
+        return PooledOOSPermutationResult(
+            observed_statistic=verdict.observed_statistic,
+            # `None`, not 1.0. This is pickled into the persistent cache, and a
+            # placeholder p-value there outlives the run that invented it.
+            pooled_p_value=verdict.p_value,
+            n_permutations=config.n_permutations,
+            pooled_statistic_name=verdict.statistic_name,
+            n_windows=verdict.n_windows_pooled,
+            is_significant=verdict.is_significant,
+            # The pooled null itself, so the report can show the reader the
+            # distribution the observed statistic was placed in rather than
+            # only the number that came out of it. Failed replicates travel as
+            # the non-finite entries they are.
+            null_statistics=[float(x) for x in null_statistics],
+            n_valid_permutations=verdict.n_valid_replicates,
+            n_attempted_permutations=verdict.n_attempted_replicates,
+            p_min=verdict.p_min,
+            series_kind=verdict.series_kind,
+            autocorr_decisions=list(verdict.autocorr_decisions),
+            verdict=verdict,
+        )
+
+    @staticmethod
+    def _verdict_narrative(verdict: PooledOOSVerdict) -> str:
+        """One sentence a reader can act on, naming what was and was not tested."""
+        scope = (
+            f"{verdict.n_windows_pooled} pooled window(s), {verdict.pooled_bars} bars"
+            + (f", {verdict.n_windows_refused} refused by the pre-flight ladder" if verdict.n_windows_refused else "")
+            # Every window that left the run is named here. A drop nobody can
+            # see is a smaller body of evidence than the reader believes.
+            + (f", {verdict.n_windows_unscorable} unscorable" if verdict.n_windows_unscorable else "")
+        )
+        if verdict.verdict is PooledVerdict.NOT_VALIDATABLE:
+            return f"Pooled OOS verdict NOT_VALIDATABLE ({verdict.refusal_reason.value}): no p-value reported ({scope})"
+        direction = "is" if verdict.verdict is PooledVerdict.PASS else "is not"
+        return (
+            f"Pooled OOS {verdict.statistic_name} {direction} significant: "
+            f"p_pool={verdict.p_value:.4f} (p_min={verdict.p_min:.4f}, "
+            f"{verdict.n_valid_replicates}/{verdict.n_attempted_replicates} valid replicates, {scope})"
+        )
 
     @staticmethod
     def _resolve_walk_forward_config(context: LayerExecutionContext) -> WalkForwardLayerConfig:
@@ -806,12 +867,16 @@ class WFPermutationLayer(BaseValidationLayer):
         backtester: Backtester,
         engine: MonteCarloEngine,
         root_seed: int,
-        needs_separate_total_return: bool,
     ) -> Optional[WindowNullResult]:
-        """Build one window's null distribution and its p-value.
+        """Build one window's null replicates. NO p-value, NO verdict (P4b).
 
-        Returns None when the window carries no valid observed statistic (Layer 3
-        already marked it not validatable).
+        The window's contribution to the decision is `null_total_returns`: one
+        total log return per replicate, which the pooled statistic sums across
+        windows. Everything else on the record is descriptive.
+
+        Returns None ONLY when the window carries no scorable bar (Layer 3
+        already marked it not validatable). An undefined DISPLAY statistic does
+        not remove a window: see `observed_statistic` below.
         """
         self._reject_unreproducible_metric(config.metric, "WFPermutationLayerConfig.metric")
         self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
@@ -825,11 +890,21 @@ class WFPermutationLayer(BaseValidationLayer):
         # UNSEEDED global RNG: the criterion of a seeded permutation test would
         # then be a random variable of its own, and the observed statistic and
         # its null draws would each be scored against a different sample.
-        observed_statistic = float(
+        display_statistic = float(
             calculate_performance_metrics(artifact.observed_bar_returns, config.metric, "log", use_permutations=False)
         )
-        if not np.isfinite(observed_statistic):
-            return None
+        # An undefined DISPLAY statistic is a missing description, not a missing
+        # window. The pooled verdict is computed from this window's BARS, so
+        # dropping it here would take a real (possibly winning) window out of
+        # the evidence because a ratio the test never uses came out undefined —
+        # and the drop would be invisible to `n_windows_refused`. The replicate
+        # loop below already keeps such a replicate for exactly this reason.
+        observed_statistic = display_statistic if np.isfinite(display_statistic) else None
+        if observed_statistic is None:
+            print(
+                f"   Period {artifact.period}: {config.metric.name} is undefined on the observed window — "
+                f"the window STAYS in the pooled stream, its display statistic is reported as absent"
+            )
 
         # Replay the OBSERVED window through the very path the replicates take.
         # This is the symmetry guarantee (DG4): if the two disagree, the null is
@@ -848,19 +923,21 @@ class WFPermutationLayer(BaseValidationLayer):
         )
 
         null_statistics = np.full(n_attempted, np.nan, dtype=np.float64)
-        null_total_returns = np.full(n_attempted, np.nan, dtype=np.float64) if needs_separate_total_return else None
+        # Always populated: this IS the window's contribution to `T_pool*`, and
+        # the pooled statistic is TOTAL_RETURN by construction (P4b). It is no
+        # longer conditional on `config.metric` differing from it.
+        null_total_returns = np.full(n_attempted, np.nan, dtype=np.float64)
 
         if decision.tier is AutocorrTier.NOT_VALIDATABLE:
             print(
                 f"   Period {artifact.period}: autocorrelation pre-flight refused the window "
-                f"(NOT_VALIDATABLE) — no permutation run, no p-value reported"
+                f"(NOT_VALIDATABLE) — no permutation run, the window is kept OUT of the pooled stream"
             )
             return WindowNullResult(
                 artifact=artifact,
                 observed_statistic=observed_statistic,
                 null_statistics=null_statistics,
                 null_total_returns=null_total_returns,
-                p_value=None,
                 autocorr_decision=decision,
                 series_kind=ReturnSeriesKind.ALL_BARS,
                 failed_replicates=0,
@@ -894,76 +971,35 @@ class WFPermutationLayer(BaseValidationLayer):
                     warnings.warn(f"Permutation {perm_idx} failed for period {artifact.period}: {error}")
                 continue
 
+            # The window's CONTRIBUTION to the pooled statistic. A total log
+            # return is finite whenever the replicate scored at all, so it is
+            # written unconditionally — a display metric that came out
+            # undefined (ROMAD on a null that never drew down) does not
+            # invalidate the bars themselves.
+            null_total_returns[perm_idx] = float(np.sum(bar_returns))
             statistic = float(calculate_performance_metrics(bar_returns, config.metric, "log", use_permutations=False))
             if np.isfinite(statistic):
                 null_statistics[perm_idx] = statistic
             else:
                 degenerate += 1
-            if null_total_returns is not None:
-                null_total_returns[perm_idx] = float(np.sum(bar_returns))
 
-        # Attrition floor (the Layer 2 analog): a null that lost more than half
-        # its draws is no longer a usable reference distribution, whatever the
-        # Phipson-Smyth denominator would print.
-        n_valid = int(np.sum(np.isfinite(null_statistics)))
-        invalid_fraction = 1.0 - (n_valid / n_attempted) if n_attempted else 1.0
-        if invalid_fraction > MAX_INVALID_REPLICATE_FRACTION:
-            print(
-                f"   Period {artifact.period}: only {n_valid}/{n_attempted} replicates survived "
-                f"({invalid_fraction:.0%} lost, floor is {MAX_INVALID_REPLICATE_FRACTION:.0%}) — "
-                f"NOT_VALIDATABLE, no p-value reported"
-            )
-            return WindowNullResult(
-                artifact=artifact,
-                observed_statistic=observed_statistic,
-                null_statistics=null_statistics,
-                null_total_returns=null_total_returns,
-                p_value=None,
-                autocorr_decision=decision,
-                series_kind=ReturnSeriesKind.ALL_BARS,
-                failed_replicates=failed,
-                degenerate_replicates=degenerate,
-                refusal_reason=WindowRefusalReason.REPLICATE_ATTRITION,
-            )
-
-        # The OTHER half of the Layer 2 analog (`permutation_layer.py`'s
-        # `degenerate_null`): replicates can all survive, all be finite, and
-        # still carry no information — every one of them landing on the same
-        # value. `p = (n_better + 1) / (n_valid + 1)` then reports `p_min` for
-        # any observation above that value, which reads as a strong rejection
-        # off a null that could not have distinguished anything.
-        null_std = float(np.std(null_statistics[np.isfinite(null_statistics)])) if n_valid else 0.0
-        if null_std < MIN_NULL_STATISTIC_STD:
-            print(
-                f"   Period {artifact.period}: the {n_valid} surviving replicates have no spread "
-                f"(std={null_std:.3e} < {MIN_NULL_STATISTIC_STD:.0e}) — the null carries no information, "
-                f"NOT_VALIDATABLE, no p-value reported"
-            )
-            return WindowNullResult(
-                artifact=artifact,
-                observed_statistic=observed_statistic,
-                null_statistics=null_statistics,
-                null_total_returns=null_total_returns,
-                p_value=None,
-                autocorr_decision=decision,
-                series_kind=ReturnSeriesKind.ALL_BARS,
-                failed_replicates=failed,
-                degenerate_replicates=degenerate,
-                refusal_reason=WindowRefusalReason.DEGENERATE_NULL,
-            )
-
-        p_value = resampling_p_value(observed_statistic, null_statistics, Alternative.GREATER, n_attempted=n_attempted)
+        # NO window-level attrition or degeneracy guard, and no p-value: both
+        # guards moved onto the POOLED replicate series, which is the series the
+        # verdict is computed from (P4b). A window that lost most of its
+        # replicates propagates those losses into the pooled sum, where the
+        # floor sees them; a window-level floor applied to `config.metric`
+        # statistics would be measuring a series no verdict depends on.
+        n_valid = int(np.sum(np.isfinite(null_total_returns)))
         print(
-            f"   Period {artifact.period}: p-value = {p_value.p_value:.4f} "
-            f"(p_min={p_value.p_min:.4f}, {p_value.n_valid}/{n_attempted} valid, "
-            f"ladder={decision.tier.value})"
+            f"   Period {artifact.period}: {n_valid}/{n_attempted} replicates contributed to the "
+            f"pooled stream (ladder={decision.tier.value}, {failed} failed, {degenerate} degenerate "
+            f"under the display metric)"
         )
         return WindowNullResult(
             artifact=artifact,
             observed_statistic=observed_statistic,
             null_statistics=null_statistics,
             null_total_returns=null_total_returns,
-            p_value=p_value,
             autocorr_decision=decision,
             series_kind=ReturnSeriesKind.ALL_BARS,
             failed_replicates=failed,
@@ -992,54 +1028,46 @@ class WFPermutationLayer(BaseValidationLayer):
         )
 
     @staticmethod
-    def _period_report(window: WindowNullResult, config: WFPermutationLayerConfig) -> dict:
-        """The report-facing per-period record.
+    def _period_report(window: WindowNullResult) -> dict:
+        """The report-facing per-window DESCRIPTIVE record.
 
-        The dict SHAPE is deliberately preserved (the phase-4 generator reads it
-        by key and P11 will type it), but the P4a evidence travels inside it as
-        typed objects, not as re-derived strings.
+        No `p_value`, no `is_significant`, no `corrected_p_value`: those keys
+        were the per-window gate, and P4b removed the gate rather than blanking
+        the fields. What remains describes the window — its observed value under
+        the display metric, what its replicates did, how much of the pooled
+        stream it contributed, and whether the pre-flight ladder let it in.
         """
         valid = window.null_statistics[np.isfinite(window.null_statistics)]
-        p_value = window.p_value
-        effect_size = 0.0
-        if valid.size and float(np.std(valid)) > 0:
+        # `None` whenever the standardised distance is not computable: the
+        # display metric was undefined on the observed window, or the null has
+        # no surviving replicate to stand it against (every refused window: its
+        # replicates are all NaN), or those replicates carry no spread. The 0.0
+        # that used to fill those cases rendered as a measured null effect.
+        effect_size = None
+        if window.observed_statistic is not None and valid.size and float(np.std(valid)) > 0:
             effect_size = float((window.observed_statistic - float(np.mean(valid))) / float(np.std(valid)))
 
-        report = {
+        return {
             "period": window.artifact.period,
             "original_oos_performance": window.observed_statistic,
             "permuted_performances": list(window.null_statistics),
             "permuted_mean": float(np.mean(valid)) if valid.size else float("nan"),
             "permuted_std": float(np.std(valid)) if valid.size else float("nan"),
-            "p_value": p_value.p_value if p_value is not None else None,
-            "p_min": p_value.p_min if p_value is not None else None,
-            # Filled in by `_attach_corrected_p_values` once the family of
-            # windows is known; None for a window that reports no p-value.
-            "corrected_p_value": None,
-            "refusal_reason": window.refusal_reason,
             "effect_size": effect_size,
-            # `p <= alpha`, not `<`. A `(b+1)/(B+1)` p-value lives on a lattice,
-            # and `src/simulation/calibration/tiers.py` certifies an EXACT attained
-            # level only when `alpha*(B+1)` is an integer — i.e. only when the
-            # lattice point sitting ON alpha rejects. Discarding it attained one
-            # step below nominal and disagreed with the FDR path, which already
-            # rejects at `<=` (`romano_wolf.py`).
-            "is_significant": bool(p_value is not None and p_value.p_value <= config.alpha),
+            "refusal_reason": window.refusal_reason,
             "n_permutations": len(window.null_statistics),
-            "n_valid_permutations": p_value.n_valid if p_value is not None else 0,
+            "n_valid_permutations": int(np.sum(np.isfinite(window.null_total_returns))),
             "failed_permutations": window.failed_replicates,
             "degenerate_permutations": window.degenerate_replicates,
-            # Carry OOS size for pooled weighting
             "oos_size": window.artifact.oos_size,
+            "observed_total_return": window.observed_total_return,
+            "permuted_total_returns": list(window.null_total_returns),
             "series_kind": window.series_kind,
             "autocorr_decision": window.autocorr_decision,
             "autocorr_tier": window.autocorr_decision.tier.value,
             "composite_null_declaration": COMPOSITE_NULL_DECLARATION,
             "window_result": window,
         }
-        if window.null_total_returns is not None:
-            report["permuted_total_returns"] = list(window.null_total_returns)
-        return report
 
     def _build_oos_results_from_cache(
         self,
@@ -1092,183 +1120,6 @@ class WFPermutationLayer(BaseValidationLayer):
             )
 
         return oos_results
-
-    def _compute_pooled_analysis(
-        self,
-        permutation_results: list,
-        observed_bar_returns_cache: dict,
-        config: "WFPermutationLayerConfig",
-    ) -> "Optional[PooledOOSPermutationResult]":
-        """
-        Build the pooled permutation result from per-period permutation arrays.
-
-        Each element of permutation_results is a dict with:
-          - 'period': 1-based period index
-          - 'permuted_performances': list of length B (per-permutation metric values;
-            a non-finite entry is a FAILED replicate, never a fabricated 0.0)
-          - 'original_oos_performance': float  (per-period config.metric value)
-
-        For pooled_statistic == TOTAL_RETURN:
-          - observed T_pool = sum of per-window total OOS log returns
-            (derived from observed_bar_returns_cache — ALL_BARS, C2 — NOT from config.metric).
-          - null T_pool*_b = sum over windows of permuted_metric_for_window_b
-            When config.metric == TOTAL_RETURN the existing permuted_performances
-            already contains total-return values per permutation, so we can reuse them.
-            When config.metric != TOTAL_RETURN, we need a separate total-return array
-            per window stored in 'permuted_total_returns' (added by _execute_layer when
-            pooled_statistic != config.metric).
-
-        For mean-style metrics (Sharpe/ROMAD):
-          - observed T_pool = sum(w_i * m_i) / sum(w_i), w_i = oos_size_i
-          - null T_pool*_b = sum(w_i * perm_b_i) / sum(w_i)
-
-        A pooled replicate is valid only when EVERY window contributed a finite
-        statistic at that index: the pooled statistic is a sum across windows, so
-        one failed window makes that whole replicate unusable. The p-value comes
-        from `resampling_p_value` over the VALID count (DG1/DG2/F6) — the inline
-        `(n_above + 1) / (B + 1)` this replaced used the ATTEMPTED count and so
-        understated the p-value whenever replicates failed.
-
-        Returns None when fewer than 1 valid window is present.
-        """
-        if not permutation_results:
-            return None
-
-        self._reject_unreproducible_metric(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
-        self._reject_lower_is_better(config.pooled_statistic, "WFPermutationLayerConfig.pooled_statistic")
-        B = config.n_permutations
-        alpha = config.alpha
-        pooled_statistic = config.pooled_statistic
-        window_weighting = config.window_weighting
-
-        # Collect per-window data
-        oos_sizes: list = []
-        per_window_observed_metric: list = []  # pooled_statistic observed values
-        per_window_perm_arrays: list = []  # permuted pooled_statistic arrays
-        pooled_decisions: list = []
-
-        for res in permutation_results:
-            period_idx = res["period"] - 1  # 0-based
-            oos_size = None
-
-            # A window the autocorrelation pre-flight refused contributes no
-            # null draws at all; pooling its all-NaN array would void every
-            # pooled replicate.
-            if res.get("p_value", 0.0) is None:
-                continue
-
-            # Determine per-window observed metric value for the chosen pooled_statistic
-            if pooled_statistic == MetricType.TOTAL_RETURN:
-                # Derive from the cached ALL_BARS OOS returns (additive, exact)
-                cached_returns = observed_bar_returns_cache.get(period_idx, [])
-                if len(cached_returns) == 0:
-                    continue
-                obs_value = float(np.sum(np.array(cached_returns)))
-                # oos_size is always populated by _execute_layer; use 1 as neutral fallback
-                # (NOT len(cached_returns) which counts trades, not bars).
-                oos_size = res.get("oos_size", 1)
-
-                # Use existing permuted_performances if metric == TOTAL_RETURN,
-                # otherwise require the separate 'permuted_total_returns' array that
-                # _execute_layer populates when pooled_statistic != config.metric.
-                # Falling back to permuted_performances would mix metric scales.
-                if config.metric == MetricType.TOTAL_RETURN:
-                    perm_array = list(res["permuted_performances"])
-                else:
-                    if "permuted_total_returns" not in res:
-                        raise KeyError(
-                            f"Period {res['period']}: 'permuted_total_returns' key missing. "
-                            "When pooled_statistic=TOTAL_RETURN and config.metric differs, "
-                            "_execute_layer must populate 'permuted_total_returns' in each "
-                            "period_result so the pooled null distribution is on the correct scale."
-                        )
-                    perm_array = list(res["permuted_total_returns"])
-            else:
-                # Mean-style metric: use original per-period metric value
-                obs_value = float(res["original_oos_performance"])
-                oos_size = res.get("oos_size", 1)
-                perm_array = list(res["permuted_performances"])
-
-            # DG2: a short array used to be padded with 0.0, inventing replicates
-            # that were never run and pulling the null towards zero. Every window
-            # must present exactly one entry per ATTEMPTED replicate — a failure
-            # is a non-finite entry, not a missing one.
-            if len(perm_array) != B:
-                raise ValueError(
-                    f"Period {res['period']}: {len(perm_array)} replicate statistics for "
-                    f"B={B} attempted replicates. Failed replicates must be carried as "
-                    "non-finite entries so they can be excluded, never dropped or padded."
-                )
-
-            per_window_observed_metric.append(obs_value)
-            per_window_perm_arrays.append(perm_array)
-            oos_sizes.append(oos_size if oos_size is not None else 1)
-            if isinstance(res.get("autocorr_decision"), AutocorrLadderDecision):
-                pooled_decisions.append(res["autocorr_decision"])
-
-        n_windows = len(per_window_observed_metric)
-        if n_windows == 0:
-            return None
-
-        # Aggregate observed statistic
-        if pooled_statistic == MetricType.TOTAL_RETURN:
-            # Additive: simple sum (intrinsically length-weighted via log-return additivity)
-            observed_statistic = float(np.sum(per_window_observed_metric))
-        else:
-            # Mean-style: length-weighted mean
-            if window_weighting == "oos_length":
-                weights = np.array(oos_sizes, dtype=float)
-            else:
-                weights = np.ones(n_windows, dtype=float)
-            values = np.array(per_window_observed_metric, dtype=float)
-            total_weight = float(np.sum(weights))
-            if total_weight == 0:
-                total_weight = 1.0
-            observed_statistic = float(np.sum(weights * values) / total_weight)
-
-        # Build null distribution: T_pool*_b = aggregate over windows of metric_{window, b}.
-        # A non-finite contribution from ANY window propagates through the sum, so
-        # replicate b is excluded wholesale rather than partially counted.
-        null_statistics: list = []
-        for b in range(B):
-            per_window_b = [per_window_perm_arrays[w][b] for w in range(n_windows)]
-            if pooled_statistic == MetricType.TOTAL_RETURN:
-                t_pool_b = float(np.sum(per_window_b))
-            else:
-                if window_weighting == "oos_length":
-                    weights = np.array(oos_sizes, dtype=float)
-                else:
-                    weights = np.ones(n_windows, dtype=float)
-                total_weight = float(np.sum(weights))
-                if total_weight == 0:
-                    total_weight = 1.0
-                t_pool_b = float(np.sum(weights * np.array(per_window_b)) / total_weight)
-            null_statistics.append(t_pool_b)
-
-        # DG1/F6: the single resampling primitive, over the VALID replicate count.
-        pooled = resampling_p_value(
-            observed_statistic,
-            np.asarray(null_statistics, dtype=np.float64),
-            Alternative.GREATER,
-            n_attempted=B,
-        )
-
-        return PooledOOSPermutationResult(
-            observed_statistic=observed_statistic,
-            pooled_p_value=pooled.p_value,
-            n_permutations=B,
-            pooled_statistic_name=pooled_statistic.value,
-            window_weighting=window_weighting,
-            n_windows=n_windows,
-            # Same inclusive rule as the per-window verdict (see `_period_report`).
-            is_significant=pooled.p_value <= alpha,
-            null_statistics=null_statistics,
-            n_valid_permutations=pooled.n_valid,
-            n_attempted_permutations=pooled.n_attempted,
-            p_min=pooled.p_min,
-            series_kind=ReturnSeriesKind.ALL_BARS,
-            autocorr_decisions=pooled_decisions,
-        )
 
     def _generate_phase_report(
         self, context: "LayerExecutionContext", wf_perm_result: WalkForwardPermutationResults

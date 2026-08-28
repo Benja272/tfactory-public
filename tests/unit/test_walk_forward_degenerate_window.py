@@ -19,6 +19,7 @@ import pandas as pd
 
 from src.core.signal_conversion import SignalCode
 from src.core.strategies import Strategy
+from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS
 from src.preprocessing import OHLCData
 
 
@@ -103,7 +104,11 @@ def test_layer3_degenerate_strategy_not_validatable_no_raise():
         result = orchestrator.run_layer(3, config=config)  # must NOT raise
 
     assert result.summary_stats.valid_periods == 0
-    assert result.recommendation == "NOT_VALIDATABLE"
+    # P4b: Layer 3 carries no verdict at all (`DG7`), so it cannot report
+    # NOT_VALIDATABLE either. The degenerate case shows up in the panel, which
+    # counts zero windows rather than inventing a status for them.
+    assert result.recommendation == L3_PANEL_STATUS
+    assert result.consistency_panel.n_windows == 0
     # Every period must be marked not validatable, none crashed.
     assert len(result.oos_results) > 0
     assert all(not p.validatable for p in result.oos_results)
@@ -125,4 +130,8 @@ def test_layer4_after_degenerate_layer3_no_raise():
         orchestrator.run_layer(3, config=layer3_config)
         result = orchestrator.run_layer(4)
 
-    assert result.aggregate_analysis.recommendation == "NOT_VALIDATABLE"
+    from src.core.validation.results.wf_permutation_results import PooledRefusalReason, PooledVerdict
+
+    assert result.aggregate_analysis is None
+    assert result.pooled_verdict.verdict is PooledVerdict.NOT_VALIDATABLE
+    assert result.pooled_verdict.refusal_reason is PooledRefusalReason.NO_TESTABLE_WINDOWS
