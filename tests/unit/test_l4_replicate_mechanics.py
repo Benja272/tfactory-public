@@ -641,7 +641,7 @@ def test_p4a_algo_token_is_registered():
     # in the pooled stream instead of being dropped, so which windows the pool
     # contains — and therefore the statistic, the null and the verdict — differ
     # for unchanged inputs.
-    assert tokens.get("l4_replicate_mechanics") == "v4"
+    assert tokens.get("l4_replicate_mechanics") == "v5"
 
 
 # ---------------------------------------------------------------------------

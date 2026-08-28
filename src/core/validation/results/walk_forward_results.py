@@ -154,12 +154,23 @@ class ConsistencyPanel:
         )
 
     def describe(self) -> List[str]:
-        """One human-readable line per indicator, in `INDICATORS` order."""
+        """One human-readable line per indicator, in `INDICATORS` order.
+
+        NaN indicators (zero or one valid window) render as "undefined" so the
+        console block never prints the literal "nan", matching the template's
+        `x == x` guards.
+        """
+        fraction = (
+            f"{self.fraction_positive_windows:.1%}" if np.isfinite(self.fraction_positive_windows) else "undefined"
+        )
+        worst = f"{self.worst_window_performance:.4f}" if np.isfinite(self.worst_window_performance) else "undefined"
+        dispersion = f"{self.dispersion:.4f}" if np.isfinite(self.dispersion) else "undefined (needs 2+ windows)"
+        sign_p = f"{self.sign_test_p_value:.4f}" if np.isfinite(self.sign_test_p_value) else "undefined"
         return [
-            f"positive windows: {self.fraction_positive_windows:.1%} ({self.sign_test_n_positive}/{self.n_windows})",
-            f"worst window: {self.worst_window_performance:.4f} ({self.metric_name}, period {self.worst_window_period})",
-            f"dispersion across windows: {self.dispersion:.4f} (sd, ddof=1)",
-            f"sign test (DESCRIPTIVE, not a gate): p={self.sign_test_p_value:.4f}",
+            f"positive windows: {fraction} ({self.sign_test_n_positive}/{self.n_windows})",
+            f"worst window: {worst} ({self.metric_name}, period {self.worst_window_period})",
+            f"dispersion across windows: {dispersion} (sd, ddof=1)",
+            f"sign test (DESCRIPTIVE, not a gate): p={sign_p}",
         ]
 
     def __post_init__(self) -> None:

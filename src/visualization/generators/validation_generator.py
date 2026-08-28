@@ -116,7 +116,7 @@ class ValidationReportGenerator(BaseGenerator):
         failed_layers = [
             name
             for name, detail in layer_details.items()
-            if not detail.passed and detail.status != "SKIPPED" and not detail.is_descriptive
+            if not detail.passed and detail.status not in ("SKIPPED", "NOT_VALIDATABLE") and not detail.is_descriptive
         ]
 
         return {
@@ -126,8 +126,12 @@ class ValidationReportGenerator(BaseGenerator):
             "overall_score": comprehensive_results.overall_score,
             "failed_layers": failed_layers,
             "descriptive_layers": [name for name, detail in layer_details.items() if detail.is_descriptive],
-            "total_layers": len([d for d in layer_details.values() if d.status != "SKIPPED"]),
-            "passed_layers": len([d for d in layer_details.values() if d.passed]),
+            "total_layers": len(
+                [d for name, d in layer_details.items() if d.status != "SKIPPED" and name != "optional_monkey_test"]
+            ),
+            "passed_layers": len(
+                [d for name, d in layer_details.items() if d.passed and name != "optional_monkey_test"]
+            ),
             "layers_passed_note": LAYERS_PASSED_NOTE,
         }
 

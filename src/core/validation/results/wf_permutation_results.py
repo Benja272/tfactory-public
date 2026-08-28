@@ -63,7 +63,7 @@ from src.simulation.calibration.report_types import GranularityResult
 # stays in the pooled stream, so the pooled statistic, its null and the verdict
 # derived from them all differ for unchanged inputs. A v3 entry replays a pool
 # this code would not build.
-register_algo_token("l4_replicate_mechanics", "v4")
+register_algo_token("l4_replicate_mechanics", "v5")
 
 # The pooled verdict itself: its statistic, its guards and its granularity
 # degradation are all new cached OUTPUT.
