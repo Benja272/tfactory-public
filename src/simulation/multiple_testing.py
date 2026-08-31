@@ -268,13 +268,6 @@ class StrategyValidator:
                     float(np.mean(strategy_returns) / np.std(strategy_returns)) if np.std(strategy_returns) > 0 else 0.0
                 )
 
-        # Add optimization metrics if available
-        if hasattr(self.parallel_engine, "last_metrics"):
-            metrics = self.parallel_engine.last_metrics
-            stats["computation_time"] = metrics.computation_time
-            stats["device_used"] = metrics.device_used
-            stats["throughput"] = metrics.throughput_hypotheses_per_second
-
         return stats
 
     def _generate_recommendations(
@@ -307,15 +300,6 @@ class StrategyValidator:
         elif result.method_used == "fdr_bh":
             fdr_level = summary_stats.get("fdr_level", 0.0)
             recommendations.append(f"📊 Benjamini-Hochberg FDR control with {fdr_level:.1%} estimated FDR")
-
-        # Performance recommendations
-        if "device_used" in summary_stats:
-            device = summary_stats["device_used"]
-            if device == "gpu":
-                recommendations.append("⚡ GPU acceleration enabled for optimal performance")
-            elif "throughput" in summary_stats:
-                throughput = summary_stats["throughput"]
-                recommendations.append(f"💻 CPU processing at {throughput:.0f} hypotheses/second")
 
         # Power recommendations
         if "estimated_power" in summary_stats:

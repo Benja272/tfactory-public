@@ -19,7 +19,10 @@ distribution, which is a size wearing power's name. Power is not a property of a
 procedure applied to a null, so it cannot be computed inside the library at all —
 it needs an alternative, and only a study that CONSTRUCTS one has it. The
 comparison is against Bonferroni on the SAME draws, so the contrast isolates what
-the shared-index null buys and not the luck of a dataset.
+the shared-index null buys and not the luck of a dataset — and against a
+Bonferroni ORIENTED the way the procedure under test is oriented, because a
+two-sided union bound compared against a one-sided procedure measures the factor
+of two before it measures anything else.
 
 **Replicate counts are chosen from the binomial, not from taste.** The size arm
 runs at ``FWER_N_SIM`` rather than the tier's ``n_sim`` for exactly the reason
@@ -89,9 +92,9 @@ RC_INJECTED_EFFECT = 3.2 * SIGMA / np.sqrt(RC_N_OBS)
 # ignores selection over-rejects at 0.050 against the Reality Check's 0.040 — a
 # four-dataset gap that demonstrates nothing. At rho = 0.3 the same naive test
 # rejects at 0.1375 against 0.055, nearly three times the nominal level, which is
-# the winner's curse actually visible. Power still beats Bonferroni there (0.755 vs
-# 0.655), so nothing is traded away for the clearer contrast; measured across
-# rho in {0.0, 0.2, 0.3, 0.5, 0.9} before fixing it.
+# the winner's curse actually visible. Power still beats the union bound there
+# (0.7550 vs 0.7260 one-sided), so nothing is traded away for the clearer
+# contrast; measured across rho in {0.0, 0.2, 0.3, 0.5, 0.9} before fixing it.
 RC_RHO = 0.3
 
 
@@ -101,26 +104,51 @@ def _observed_t_statistics(data: np.ndarray) -> np.ndarray:
 
 
 def _bonferroni_rejections(observed_t: np.ndarray, n_obs: int, alpha: float) -> np.ndarray:
-    """Parametric t p-value with a union-bound correction over all hypotheses.
+    """TWO-SIDED parametric t p-value with a union-bound correction over all hypotheses.
 
     Parametric on purpose. A resampling-based Bonferroni is arithmetically
     impossible at this tier: with B = 99 the smallest attainable resampling
     p-value is 1/100, already above alpha/S = 0.0025, so its power would be
     identically zero for reasons that have nothing to do with the procedure.
+
+    Two-sided is the right orientation for the step-down arms, which run
+    ``alternative='two-sided'``. It is the WRONG orientation for a one-sided
+    procedure — see ``_one_sided_bonferroni_rejections`` and the sidedness note in
+    ``TestRealityCheckSizeAndPower``.
     """
     p_values = 2.0 * scipy_stats.t.sf(np.abs(observed_t), df=n_obs - 1)
     return p_values <= alpha / len(observed_t)
 
 
+def _one_sided_bonferroni_rejections(observed_t: np.ndarray, n_obs: int, alpha: float) -> np.ndarray:
+    """The same union bound, oriented GREATER: no ``abs``, no factor of two.
+
+    A comparator has to test the same hypothesis as the procedure it is compared
+    against, or the contrast measures the orientation rather than the method. The
+    Reality Check asks "is the best of S models ABOVE the benchmark", so its
+    Bonferroni counterpart is the one-sided union bound. Against the two-sided one
+    the critical value sits at t = 2.845 instead of 2.601 (df = 199), and the
+    difference alone is worth several points of power.
+    """
+    p_values = scipy_stats.t.sf(observed_t, df=n_obs - 1)
+    return p_values <= alpha / len(observed_t)
+
+
 def _assert_fwer_not_inflated(n_reject: int, n_sim: int, alpha: float, label: str) -> float:
-    """FWER <= alpha, up to Monte Carlo error (one-sided Clopper-Pearson bound)."""
+    """FWER <= alpha, up to Monte Carlo error (one-sided Clopper-Pearson bound).
+
+    ``confidence=0.999`` splits its 0.001 between the two tails, so the LOWER bound
+    this gate fires on sits at level 0.0005 — the number the replicate-count
+    derivation at the top of the module is written against.
+    """
     measured = n_reject / n_sim
     ci_lower, ci_upper = clopper_pearson_interval(n_reject, n_sim, confidence=0.999)
     if ci_lower > alpha:
         raise CalibrationAssertionError(
             f"FWER assertion failed for {label}: measured FWER={measured:.4f} "
-            f"(n_reject={n_reject}/{n_sim}), Clopper-Pearson[level=0.001] interval="
-            f"({ci_lower:.4f}, {ci_upper:.4f}) lies entirely ABOVE alpha={alpha}"
+            f"(n_reject={n_reject}/{n_sim}), Clopper-Pearson lower bound at level 0.0005 "
+            f"(two-sided confidence 0.999, interval ({ci_lower:.4f}, {ci_upper:.4f})) lies entirely "
+            f"ABOVE alpha={alpha}"
         )
     return measured
 
@@ -139,8 +167,10 @@ def _romano_wolf_rejections(panel, alpha: float) -> np.ndarray:
 
     Reaching around a guard is only acceptable if the guarded path is measured
     too, so ``test_the_production_entry_point_agrees_at_its_own_minimum`` runs the
-    real ``stepdown_from_panel`` above the minimum and checks both that it agrees
-    with the kernel and that FWER still holds there.
+    real ``stepdown_from_panel`` above the minimum and checks that its DECISIONS
+    equal the kernel's on every replicate. That equality is what carries the
+    claim: it is exact and per-replicate, so it holds whatever the FWER arm's
+    replicate count would have been able to detect.
     """
     decision = romano_wolf_stepdown(
         test_statistics=panel.observed_statistics,
@@ -242,11 +272,17 @@ class TestStudentizedStepDownUnderN6:
     def test_the_production_entry_point_agrees_at_its_own_minimum(self) -> None:
         """The guarded path, measured: `stepdown_from_panel` above 500 replicates.
 
-        Two claims on the same draws. First, that the production entry point
-        returns exactly what the kernel the other arms use returns, so those arms
-        measure the shipped procedure and not a lookalike. Second, that FWER still
-        holds at a replicate count the procedure itself accepts, so the size result
-        is not an artefact of running below its minimum.
+        Two things on the same draws, and only the first is a claim.
+
+        The CLAIM is that the production entry point returns exactly what the
+        kernel the other arms use returns — asserted per replicate, at exact
+        equality, so those arms measure the shipped procedure and not a lookalike.
+
+        The FWER number below is CORROBORATION, not a second gate. At n_sim = 200
+        the one-sided bound only fires above a measured 0.11, so it would miss a
+        doubled error rate about two times in three; a pass here says the size at
+        B = 999 is not grossly wrong, and the size arm at FWER_N_SIM is what
+        actually binds it.
         """
         tier = CALIBRATION_FAST
         generator = N6EquicorrelatedPanel(rho=RHO, sigma=SIGMA)
@@ -317,7 +353,10 @@ def _run_reality_check_study(effect: float, n_sim: int) -> dict:
 
     rejections = 0
     bonferroni_rejections = 0
+    one_sided_bonferroni_rejections = 0
     naive_winner_rejections = 0
+    rc_only = 0
+    oriented_bonferroni_only = 0
     p_values = np.empty(n_sim)
 
     for i in range(n_sim):
@@ -339,6 +378,15 @@ def _run_reality_check_study(effect: float, n_sim: int) -> dict:
 
         observed_t = _observed_t_statistics(differentials)
         bonferroni_rejections += int(np.any(_bonferroni_rejections(observed_t, RC_N_OBS, alpha)))
+        oriented = bool(np.any(_one_sided_bonferroni_rejections(observed_t, RC_N_OBS, alpha)))
+        one_sided_bonferroni_rejections += int(oriented)
+
+        # The two comparators are run on the SAME dataset, so the margin between
+        # their rates is a paired quantity: how often each one rejects where the
+        # other does not is what says whether the margin is a real difference or a
+        # handful of coin flips.
+        rc_only += int(bool(result.p_value <= alpha) and not oriented)
+        oriented_bonferroni_only += int(oriented and not bool(result.p_value <= alpha))
 
         # The naive test: take the winner, test it as if it had been named in
         # advance. No selection correction at all.
@@ -350,7 +398,10 @@ def _run_reality_check_study(effect: float, n_sim: int) -> dict:
         "alpha": alpha,
         "rejections": rejections,
         "bonferroni_rejections": bonferroni_rejections,
+        "one_sided_bonferroni_rejections": one_sided_bonferroni_rejections,
         "naive_winner_rejections": naive_winner_rejections,
+        "rc_only": rc_only,
+        "oriented_bonferroni_only": oriented_bonferroni_only,
         "mean_p_value": float(p_values.mean()),
     }
 
@@ -382,19 +433,43 @@ class TestRealityCheckSizeAndPower:
             "without that contrast this study does not demonstrate the winner's curse it exists to remove"
         )
 
-    def test_power_exceeds_bonferroni_when_a_real_best_exists(self) -> None:
+    def test_power_exceeds_the_union_bound_oriented_the_same_way(self) -> None:
+        """Power against a correctly ORIENTED comparator, with the naive test reported.
+
+        **Sidedness.** The Reality Check is one-sided GREATER, and the comparator
+        this arm originally used was the TWO-SIDED Bonferroni: critical value 2.845
+        against the correct 2.601 at df = 199, so part of the recorded margin was
+        the orientation rather than the method. Measured both ways on the same
+        draws, the one-sided union bound is the stronger comparator and the Reality
+        Check still wins — that is what makes this assertion about selection
+        accounting and not about a factor of two.
+
+        **Why the naive winner's-curse test is REPORTED and not asserted against.**
+        It is the more powerful test here, and necessarily so: it declines to
+        correct for having selected, which is precisely how it buys the extra
+        power. What it does not buy is size — the H0 arm measures it rejecting
+        pure noise far above nominal. A size-controlling procedure cannot be
+        required to out-power a procedure that controls nothing, so the naive
+        comparison lives in the H0 arm, where the two are on equal terms, and its
+        power appears here only so the whole picture is in one printed line.
+        """
         study = _run_reality_check_study(effect=RC_INJECTED_EFFECT, n_sim=RC_N_SIM)
 
         power = study["rejections"] / study["n_sim"]
         bonferroni_power = study["bonferroni_rejections"] / study["n_sim"]
+        oriented_bonferroni_power = study["one_sided_bonferroni_rejections"] / study["n_sim"]
+        naive_power = study["naive_winner_rejections"] / study["n_sim"]
         print(
-            f"\n[P7b Reality Check H1] power={power:.4f} vs Bonferroni={bonferroni_power:.4f} "
+            f"\n[P7b Reality Check H1] power={power:.4f} vs one-sided Bonferroni="
+            f"{oriented_bonferroni_power:.4f} (two-sided, the wrong orientation: {bonferroni_power:.4f}) | "
+            f"naive winner's-curse test={naive_power:.4f} — reported only; it does not control size "
             f"(injected={RC_INJECTED_EFFECT:.6f}, S={RC_N_MODELS}, B={RC_N_BOOTSTRAP}, rho={RC_RHO}, "
-            f"n_sim={study['n_sim']})"
+            f"n_sim={study['n_sim']}) | paired: RC alone on {study['rc_only']} datasets, one-sided "
+            f"Bonferroni alone on {study['oriented_bonferroni_only']}"
         )
 
-        assert power > bonferroni_power, (
-            f"the Reality Check ({power:.4f}) did not beat Bonferroni ({bonferroni_power:.4f}) against an "
-            "injected best — accounting for selection is supposed to cost less power than the union bound, "
-            "which is the only reason to run it instead"
+        assert power > oriented_bonferroni_power, (
+            f"the Reality Check ({power:.4f}) did not beat the one-sided union bound "
+            f"({oriented_bonferroni_power:.4f}) against an injected best — accounting for selection is "
+            "supposed to cost less power than Bonferroni, which is the only reason to run it instead"
         )

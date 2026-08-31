@@ -99,6 +99,24 @@ def _oriented(
     raise ValueError(f"alternative must be one of {ALTERNATIVES}, got {alternative!r}")
 
 
+def reject_alpha_outside_the_unit_interval(alpha: float, caller: str) -> None:
+    """Refuse an alpha that is not a probability, by name.
+
+    ``_rejection_count_budget`` admits every count when alpha reaches 1.0, so the
+    budget equals ``n_valid`` and the critical value indexes one past the end of
+    the order statistic. The IndexError that came out named an array bound and said
+    nothing about the parameter that caused it. Both ends are refused: alpha = 1
+    rejects every hypothesis whatever the data says, and alpha <= 0 rejects none at
+    any replicate count, so neither is a test.
+    """
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(
+            f"{caller}: alpha must be a probability strictly inside (0, 1), got {alpha!r}. At alpha >= 1 "
+            "every hypothesis is rejected regardless of the data and the critical value runs past the end "
+            "of the null's order statistic; at alpha <= 0 nothing can ever be rejected."
+        )
+
+
 def _rejection_count_budget(n_valid: int, alpha: float) -> int:
     """The largest count of "at least as extreme" null draws that still clears alpha.
 
@@ -161,6 +179,8 @@ def romano_wolf_stepdown(
     Returns:
         A frozen ``StepdownDecision``.
     """
+    reject_alpha_outside_the_unit_interval(alpha, "romano_wolf_stepdown")
+
     test_statistics = np.asarray(test_statistics, dtype=float)
     null_statistics = np.asarray(null_statistics, dtype=float)
 
@@ -297,9 +317,13 @@ class RomanoWolfProcedure:
         Initialize Romano-Wolf procedure.
 
         Args:
-            alpha: Significance level (default 0.05)
+            alpha: Significance level in (0, 1), exclusive at both ends (default 0.05)
             random_state: Random seed for reproducibility
+
+        Raises:
+            ValueError: if alpha is not a probability.
         """
+        reject_alpha_outside_the_unit_interval(alpha, "RomanoWolfProcedure")
         self.alpha = alpha
         self.random_state = random_state
         if random_state is not None:

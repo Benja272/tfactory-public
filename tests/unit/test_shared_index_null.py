@@ -589,7 +589,12 @@ class TestEq5NullStatistics:
         )
 
         assert panel.generator == "shared_index_null"
-        assert panel.generator_version == "v1"
+        # The panel's own provenance and the registered cache token are the same
+        # claim about the same generator, so they cannot be allowed to drift: a
+        # panel stamped v1 served from a v2 cache is the invalidation failing
+        # silently.
+        registered = {token.name: token.version for token in registered_tokens()}
+        assert panel.generator_version == registered["shared_index_null"]
         assert panel.root_seed == 8888
         assert panel.n_attempted == 6
         assert panel.method == "block_bootstrap"
@@ -1210,7 +1215,9 @@ class TestAlgoTokenRegistration:
     def test_shared_index_null_token_is_registered(self) -> None:
         tokens = {token.name: token.version for token in registered_tokens()}
 
-        assert tokens.get("shared_index_null") == "v1", (
-            "src/simulation must register ('shared_index_null', 'v1') at import time (task 7a.7) — "
-            f"registered tokens: {sorted(tokens)}"
+        assert tokens.get("shared_index_null") == "v2", (
+            "src/simulation must register ('shared_index_null', 'v2') at import time (task 7a.7) — the "
+            "circular block scheme (7b.10b) changed the emitted index stream for identical inputs, so a "
+            "cache entry written before it must not be served after it (D3/EC4). Registered tokens: "
+            f"{sorted(tokens)}"
         )

@@ -42,7 +42,12 @@ from scipy import stats
 
 from .hypothesis_families import SharedIndexNullPanel
 from .resampling import Alternative, resampling_p_value
-from .romano_wolf import _oriented, _rejection_count_budget, romano_wolf_stepdown
+from .romano_wolf import (
+    _oriented,
+    _rejection_count_budget,
+    reject_alpha_outside_the_unit_interval,
+    romano_wolf_stepdown,
+)
 
 WY_METHODS = ("free_step_down", "single_step")
 
@@ -125,14 +130,18 @@ class WestfallYoungProcedure:
         Initialize Westfall-Young procedure.
 
         Args:
-            alpha: Significance level
+            alpha: Significance level in (0, 1), exclusive at both ends
             method: 'free_step_down' or 'single_step'
             random_state: Retained for reproducibility bookkeeping only. This
                 procedure draws nothing: its null arrives fully formed in the
                 panel, whose own root seed is the reproducible one.
+
+        Raises:
+            ValueError: on an unknown method, or an alpha that is not a probability.
         """
         if method not in WY_METHODS:
             raise ValueError(f"method must be one of {WY_METHODS}, got {method!r}")
+        reject_alpha_outside_the_unit_interval(alpha, "WestfallYoungProcedure")
 
         self.alpha = alpha
         self.method = method

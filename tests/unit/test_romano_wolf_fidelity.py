@@ -327,7 +327,20 @@ class TestUntestedHypothesesKeepNaNCriticalValues:
         in_step_order = decision.critical_values[decision.order]
         assert np.all(np.diff(in_step_order) <= 1e-12)
 
-    def test_the_critical_value_and_the_adjusted_p_value_agree_on_every_decision(self) -> None:
+    # B = 199 with no failed replicate puts the p-value grid at k/200, so these are
+    # the alphas that land EXACTLY on a grid point plus the two floats either side
+    # of one. The boundary is the only place a closed-form budget
+    # (`alpha * (n_valid + 1) - 1`) and the enumerated one can disagree, and
+    # 0.005 = 1/200 is the attainable floor itself.
+    _GRID_ALPHAS = (0.005, 0.05, 0.1, 0.25)
+    _BOUNDARY_ALPHAS = _GRID_ALPHAS + (
+        float(np.nextafter(0.05, 0.0)),
+        float(np.nextafter(0.05, 1.0)),
+        float(np.nextafter(0.005, 0.0)),
+    )
+
+    @pytest.mark.parametrize("alpha", _BOUNDARY_ALPHAS)
+    def test_the_critical_value_and_the_adjusted_p_value_agree_on_every_decision(self, alpha: float) -> None:
         # The two are computed from the same counting convention on purpose: a
         # quantile with linear interpolation would let `t > c` and `p_adj <= alpha`
         # disagree at the boundary, and then the result would carry two different
@@ -336,13 +349,25 @@ class TestUntestedHypothesesKeepNaNCriticalValues:
         for trial in range(25):
             null_statistics = rng.normal(size=(199, 5))
             test_statistics = rng.normal(size=5) + rng.uniform(0.0, 3.0)
-            decision = romano_wolf_stepdown(test_statistics, null_statistics, alternative="two-sided", alpha=0.05)
+            decision = romano_wolf_stepdown(test_statistics, null_statistics, alternative="two-sided", alpha=alpha)
 
-            from_p_values = decision.adjusted_p_values <= 0.05
+            from_p_values = decision.adjusted_p_values <= alpha
             assert np.array_equal(decision.rejected, from_p_values), (
-                f"trial {trial}: the critical-value decision and the adjusted p-value disagree — "
-                f"rejected={decision.rejected}, p_adj={decision.adjusted_p_values}"
+                f"trial {trial} at alpha={alpha!r}: the critical-value decision and the adjusted p-value "
+                f"disagree — rejected={decision.rejected}, p_adj={decision.adjusted_p_values}"
             )
+
+    def test_an_alpha_below_the_attainable_floor_rejects_nothing(self) -> None:
+        # 1/(B + 1) is the smallest p-value 199 replicates can produce, so an alpha
+        # under it is not a stricter test — it is an unreachable one, and the
+        # critical value has to say so rather than index off the end of the order
+        # statistic.
+        rng = np.random.default_rng(45)
+        decision = romano_wolf_stepdown(
+            rng.normal(size=5) + 6.0, rng.normal(size=(199, 5)), alternative="two-sided", alpha=0.004
+        )
+        assert not np.any(decision.rejected)
+        assert np.isinf(decision.critical_values[decision.order[0]])
 
 
 class TestStudentizationConsumesTheP7aPanel:
@@ -444,6 +469,26 @@ class TestWestfallYoungIsATrueStudentizedMaxT:
         assert np.all(single.adjusted_p_values >= stepped.adjusted_p_values - 1e-15)
         assert set(single.rejected_hypotheses) <= set(stepped.rejected_hypotheses)
 
+    def test_single_step_in_the_less_direction_is_the_mirror_of_greater(self) -> None:
+        # The LESS branch takes the signed MINIMUM over all hypotheses and rejects
+        # below the critical value; sign-flipping the panel must therefore turn a
+        # GREATER run into exactly the LESS run on the flipped data. Nothing else in
+        # the suite walks that branch.
+        returns = _correlated_panel(n_obs=150, n_strategies=6, rho=0.7, seed=203, effect=0.006)
+        panel = _panel_for(returns, n_bootstrap=999, seed=23)
+        flipped = replace(
+            panel,
+            observed_statistics=-panel.observed_statistics,
+            null_statistics=-np.asarray(panel.null_statistics),
+        )
+
+        greater = WestfallYoungProcedure(alpha=0.05, method="single_step").maxt_procedure(panel, alternative="greater")
+        less = WestfallYoungProcedure(alpha=0.05, method="single_step").maxt_procedure(flipped, alternative="less")
+
+        np.testing.assert_allclose(less.adjusted_p_values, greater.adjusted_p_values, rtol=0.0, atol=0.0)
+        np.testing.assert_allclose(less.critical_values, -greater.critical_values, rtol=0.0, atol=0.0)
+        assert less.rejected_hypotheses == greater.rejected_hypotheses
+
     def test_min_p_is_documented_as_out_of_scope_rather_than_half_built(self) -> None:
         docstring = westfall_young.__doc__ or ""
         assert "minP" in docstring, (
@@ -484,6 +529,43 @@ class TestPowerIsNeverEstimatedFromNullDraws:
         assert not hasattr(WestfallYoungProcedure, "_estimate_power")
 
 
+class TestAlphaOutsideTheUnitIntervalIsRefusedByName:
+    """JD round 1 (e): alpha = 1.0 used to index off the end of the order statistic.
+
+    ``_rejection_count_budget`` admits every count when alpha is 1.0, so the budget
+    equals ``n_valid`` and ``ordered[budget]`` runs one past the last element. An
+    IndexError from inside a critical-value computation tells the caller nothing
+    about what it did wrong; alpha is a probability and the refusal has to say so.
+    """
+
+    @staticmethod
+    def _draws():
+        rng = np.random.default_rng(71)
+        return rng.normal(size=5) + 2.0, rng.normal(size=(199, 5))
+
+    @pytest.mark.parametrize("alpha", [1.0, 1.5, 0.0, -0.01])
+    def test_the_kernel_refuses_an_alpha_that_is_not_a_probability(self, alpha: float) -> None:
+        statistics, nulls = self._draws()
+        with pytest.raises(ValueError, match="alpha"):
+            romano_wolf_stepdown(statistics, nulls, alternative="two-sided", alpha=alpha)
+
+    @pytest.mark.parametrize("alpha", [1.0, 0.0])
+    def test_the_romano_wolf_procedure_refuses_it_at_construction(self, alpha: float) -> None:
+        with pytest.raises(ValueError, match="alpha"):
+            RomanoWolfProcedure(alpha=alpha)
+
+    @pytest.mark.parametrize("alpha", [1.0, 0.0])
+    def test_the_westfall_young_procedure_refuses_it_at_construction(self, alpha: float) -> None:
+        with pytest.raises(ValueError, match="alpha"):
+            WestfallYoungProcedure(alpha=alpha)
+
+    def test_an_alpha_inside_the_interval_is_still_accepted(self) -> None:
+        statistics, nulls = self._draws()
+        assert romano_wolf_stepdown(statistics, nulls, alternative="two-sided", alpha=0.5).alpha == 0.5
+        assert RomanoWolfProcedure(alpha=0.999).alpha == 0.999
+        assert WestfallYoungProcedure(alpha=0.001).alpha == 0.001
+
+
 class TestP7bCacheTokens:
     """7b.10: the procedures carry their own cache tokens."""
 
@@ -493,6 +575,18 @@ class TestP7bCacheTokens:
         tokens = {token.name: token.version for token in registered_tokens()}
         assert tokens.get("rw_studentized") == "v1"
         assert tokens.get("wy_maxt") == "v1"
+
+    def test_the_reality_check_token_is_registered_too(self) -> None:
+        # The Reality Check is its own construction with its own cached artifacts,
+        # so it needs its own token or a cache entry from before it existed would be
+        # served for a call that now runs a different test (EC4/D3).
+        import src.simulation  # noqa: F401
+
+        tokens = {token.name: token.version for token in registered_tokens()}
+        assert tokens.get("reality_check_spa") == "v1", (
+            "src/simulation must register the Reality Check's cache token at import time — "
+            f"registered tokens: {sorted(tokens)}"
+        )
 
 
 class TestNullMeanIsRealSupport:
@@ -769,6 +863,211 @@ class TestRealityCheckIsItsOwnConstruction:
         assert studentized.method != plain.method
         assert studentized.studentized is True and plain.studentized is False
 
+    def test_two_models_is_the_smallest_family_the_construction_accepts(self) -> None:
+        # S = 2 is the boundary the guard admits, and the maximum over two columns
+        # is still a maximum: the null has to be non-degenerate and the argmax has
+        # to be free to land on either column.
+        rng = np.random.default_rng(116)
+        differentials = np.column_stack([0.01 * rng.normal(size=250) + 0.004, 0.01 * rng.normal(size=250)])
+        result = reality_check_p_value(differentials, n_bootstrap=499, random_state=116)
+
+        assert result.n_models == 2
+        assert 0.0 < result.p_value <= 1.0
+        assert float(np.std(result.null_statistics)) > 0.0
+        assert len(np.unique(result.null_argmax)) == 2, (
+            "with two comparable columns the replicate maximum never changed column — the argmax is frozen"
+        )
+
+    def test_the_studentized_variant_is_named_for_the_statistic_it_actually_computes(self) -> None:
+        # It is White's studentized Reality Check, not Hansen's SPA: Hansen's
+        # statistic truncates each column at max(0, .) before maximizing, and this
+        # code does not. Naming it after SPA claims a construction that is absent.
+        rng = np.random.default_rng(117)
+        differentials = 0.01 * rng.normal(size=(150, 4)) + 0.002
+        result = reality_check_p_value(differentials, n_bootstrap=199, random_state=117, studentized=True)
+
+        assert result.method == reality_check.WHITE_RC_STUDENTIZED
+        assert "hansen" not in result.method and "spa" not in result.method
+        assert not hasattr(reality_check, "HANSEN_SPA_STUDENTIZED")
+
+    def test_the_absent_truncation_is_documented_like_the_other_absent_variant(self) -> None:
+        docstring = (reality_check.__doc__ or "").lower()
+        assert "max(0" in docstring, (
+            "the module documents Hansen's SPA_c recentering as not implemented but says nothing about the "
+            "max(0, .) truncation that separates SPA from White's Reality Check — the omission a reader "
+            "would otherwise assume is present"
+        )
+
+    def test_the_default_resampling_scheme_is_the_one_the_calibration_study_measured(self) -> None:
+        # The default has to be the scheme whose size and power were measured
+        # (tests/calibration/test_p7b_power.py), and the one the production panel
+        # generator defaults to. A default nobody calibrated is a number with no
+        # evidence behind it.
+        rng = np.random.default_rng(118)
+        differentials = 0.01 * rng.normal(size=(150, 4))
+        result = reality_check_p_value(differentials, n_bootstrap=99, random_state=118)
+
+        assert result.resampling_method == "residual_bootstrap"
+
+    def test_the_block_scheme_is_still_available_on_request(self) -> None:
+        rng = np.random.default_rng(119)
+        differentials = 0.01 * rng.normal(size=(150, 4))
+        result = reality_check_p_value(differentials, n_bootstrap=99, random_state=119, method="block_bootstrap")
+
+        assert result.resampling_method == "block_bootstrap"
+        assert float(np.std(result.null_statistics)) > 0.0
+
+
+class TestRealityCheckRefusesTheOrderInvariantNull:
+    """JD round 1 (a): the RC statistic is a column mean, so `permutation` is the
+    same point-mass degeneracy `generate_null_panel` already refuses.
+
+    A permutation reorders the rows of a column; a column mean does not move under
+    a reordering, and the shared row index means every replicate reproduces every
+    observed column mean EXACTLY. The recentred null is then identically 0 and the
+    p-value is 1/(B+1) for any positive observed maximum — a guaranteed rejection
+    dressed as a test.
+    """
+
+    @staticmethod
+    def _noise():
+        rng = np.random.default_rng(131)
+        return 0.01 * rng.normal(size=(120, 4))
+
+    def test_permutation_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="order-invariant"):
+            reality_check_p_value(self._noise(), n_bootstrap=50, random_state=131, method="permutation")
+
+    def test_the_refusal_names_the_degeneracy_rather_than_listing_the_methods(self) -> None:
+        with pytest.raises(ValueError) as excinfo:
+            reality_check_p_value(self._noise(), n_bootstrap=50, random_state=131, method="permutation")
+
+        message = str(excinfo.value).lower()
+        assert "point mass" in message, (
+            "the refusal has to say WHY permutation is inadmissible here — a caller told only that the "
+            "method is not allowed will reach for it again on the next order-invariant statistic"
+        )
+
+    @pytest.mark.parametrize("method", ["residual_bootstrap", "block_bootstrap"])
+    def test_the_variants_that_actually_move_the_mean_are_untouched(self, method: str) -> None:
+        result = reality_check_p_value(self._noise(), n_bootstrap=199, random_state=131, method=method)
+
+        assert result.resampling_method == method
+        assert float(np.std(result.null_statistics)) > 0.0
+
+    def test_an_unknown_method_still_gets_the_generic_refusal(self) -> None:
+        with pytest.raises(ValueError, match="method must be one of"):
+            reality_check_p_value(self._noise(), n_bootstrap=50, random_state=131, method="jackknife")
+
+
+class TestRealityCheckDegenerateColumnsCostReplicatesNotTheFamily:
+    """JD round 1 (b): the null side must skip a NaN column the way the observed
+    side already does.
+
+    The observed maximum is taken with ``nanargmax`` and skips a zero-variance
+    column; the null maximum used ``np.max`` and propagated it, so ONE constant
+    differential column — a model that tracks the benchmark exactly — turned every
+    replicate maximum into NaN, every replicate into a failure, and the p-value
+    into 1.0. That inverts this unit's own stated principle: a degenerate column
+    costs replicates where it appears, it never decides the family.
+    """
+
+    def test_one_constant_column_does_not_silence_a_real_edge(self) -> None:
+        rng = np.random.default_rng(141)
+        differentials = np.column_stack(
+            [
+                np.zeros(200),  # a "model" that IS the benchmark: zero variance
+                0.01 * rng.normal(size=200) + 0.006,  # a genuine edge
+                0.01 * rng.normal(size=200),
+            ]
+        )
+
+        result = reality_check_p_value(differentials, n_bootstrap=499, random_state=141)
+
+        assert result.selected_index == 1
+        assert result.p_value < 0.05, (
+            "a single zero-variance column suppressed the whole family's evidence — the null maximum "
+            "propagated its NaN instead of skipping it, exactly what the observed side does not do"
+        )
+        assert result.n_valid == 499, (
+            f"the degenerate column cost {499 - result.n_valid} replicates it does not appear in"
+        )
+        assert 0 not in np.unique(result.null_argmax), "the degenerate column won a replicate's maximum"
+
+    def test_the_degenerate_column_is_the_only_one_excluded(self) -> None:
+        # Triangulation: the same data without the constant column must give the
+        # same p-value, because a column that can never be the maximum cannot
+        # change the maximum's distribution.
+        rng = np.random.default_rng(142)
+        real = np.column_stack([0.01 * rng.normal(size=200) + 0.005, 0.01 * rng.normal(size=200)])
+        padded = np.column_stack([np.zeros(200), real])
+
+        with_degenerate = reality_check_p_value(padded, n_bootstrap=299, random_state=142)
+        without = reality_check_p_value(real, n_bootstrap=299, random_state=142)
+
+        assert with_degenerate.p_value == without.p_value
+
+    def test_every_column_degenerate_is_a_named_refusal(self) -> None:
+        # Exact binary fractions, so every column's ddof=1 deviation is exactly 0
+        # rather than the 1e-18 that a decimal constant accumulates over 150 rows.
+        differentials = np.tile(np.array([0.0, 0.25, -0.5]), (150, 1))
+
+        with pytest.raises(ValueError, match="zero variance"):
+            reality_check_p_value(differentials, n_bootstrap=50, random_state=143)
+
+    def test_a_single_observation_is_refused_for_being_a_single_observation(self) -> None:
+        # n_obs = 1 used to die inside the block-size guard, which blamed a
+        # parameter the caller never set for a matrix that has no variance at all.
+        with pytest.raises(ValueError, match="observation"):
+            reality_check_p_value(np.array([[0.01, 0.02]]), n_bootstrap=10, random_state=144)
+
+
+class TestRealityCheckHoldsOneCodePathForEveryProblemSize:
+    """JD round 1 (c): the (B, n, S) gather is chunked under P7a's memory budget.
+
+    At the defaults with ten years of daily bars and twenty models the single
+    allocation is 403 MB, and it grows with the product of all three. P7a fixed
+    that shape of problem once (`NULL_PANEL_WORKING_SET_BYTES`, D6: one code path
+    for every problem size); this module has to reuse it rather than re-derive it.
+    """
+
+    @staticmethod
+    def _differentials():
+        rng = np.random.default_rng(151)
+        return 0.01 * rng.normal(size=(90, 6)) + 0.001
+
+    def test_the_gather_is_sized_from_the_shared_memory_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: List[Tuple[int, int, int]] = []
+        original = hypothesis_families.null_panel_chunk_size
+
+        def spy(n_obs: int, n_columns: int, n_bootstrap: int) -> int:
+            calls.append((n_obs, n_columns, n_bootstrap))
+            return original(n_obs, n_columns, n_bootstrap)
+
+        monkeypatch.setattr(reality_check, "null_panel_chunk_size", spy)
+        reality_check_p_value(self._differentials(), n_bootstrap=64, random_state=151)
+
+        assert calls == [(90, 6, 64)], (
+            "the Reality Check materialised the whole (n_bootstrap, n_obs, n_models) gather in one "
+            "allocation instead of deriving a chunk from the shared working-set budget"
+        )
+
+    def test_one_replicate_per_chunk_reproduces_the_default_chunking_bit_for_bit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Chunking is a memory strategy, never a statistical one — the P7a pattern.
+        differentials = self._differentials()
+        default = reality_check_p_value(differentials, n_bootstrap=64, random_state=151)
+
+        monkeypatch.setattr(reality_check, "null_panel_chunk_size", lambda *_: 1)
+        chunked = reality_check_p_value(differentials, n_bootstrap=64, random_state=151)
+
+        assert chunked.p_value == default.p_value
+        assert chunked.observed_statistic == default.observed_statistic
+        np.testing.assert_array_equal(chunked.null_statistics, default.null_statistics)
+        np.testing.assert_array_equal(chunked.null_argmax, default.null_argmax)
+        np.testing.assert_array_equal(chunked.shared_row_indices, default.shared_row_indices)
+
 
 class TestSupersededFwerTestIsAccountedFor:
     """7b.11: the old n_sim=100 / alpha+0.05 Type-I test is retired, not forgotten."""
@@ -809,6 +1108,21 @@ class TestFamilyDefaultsStillFailClosed:
 
 class TestMultipleTestingSourceContract:
     """The consumer seam, asserted on the source so a regression is visible."""
+
+    def test_the_unreachable_optimization_metrics_branch_is_gone(self) -> None:
+        # `ParallelBootstrapEngine` never had a `last_metrics` attribute and has no
+        # public attribute at all since P7b deleted its only method, so the
+        # `hasattr` read was permanently false and the `device_used` recommendation
+        # it fed was unreachable. Dead code that LOOKS like it reports GPU usage is
+        # worse than no report: a reader trusts it to fire when the GPU is in play.
+        code = _executable_source(multiple_testing)
+
+        assert "last_metrics" not in code, (
+            "the summary still reads ParallelBootstrapEngine.last_metrics, which nothing sets"
+        )
+        assert "device_used" not in code, (
+            "the recommendation branch keyed on 'device_used' survives, and nothing can ever write that key"
+        )
 
     def test_the_validator_clears_the_panel_before_it_does_any_work(self) -> None:
         source = Path(multiple_testing.__file__).read_text(encoding="utf-8")

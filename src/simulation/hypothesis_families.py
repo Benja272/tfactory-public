@@ -32,6 +32,13 @@ NULL_METHODS = ("permutation", "residual_bootstrap", "block_bootstrap")
 def ensure_shared_index_null_token_registered() -> None:
     """Idempotently register the P7a cache token (`shared_index_null`).
 
+    v2 since P7b: `block_bootstrap` became the CIRCULAR scheme (7b.10b), which
+    emits a different row-index stream for identical inputs, so a panel cached
+    under v1 is not the panel this generator now produces. No production path uses
+    the block variant today, which is exactly why the bump is cheap — and why
+    leaving it at v1 would be a silent correctness hole the first time one does
+    (D3/EC4).
+
     The import lives inside the function and the call site is
     `src/simulation/__init__.py` (after every submodule has loaded), following the
     P3 convention: importing `src.core` at this module's scope re-enters a
@@ -40,7 +47,7 @@ def ensure_shared_index_null_token_registered() -> None:
     """
     from src.core.cache.algo_registry import register_algo_token
 
-    register_algo_token("shared_index_null", "v1")
+    register_algo_token("shared_index_null", "v2")
 
 
 @dataclass
@@ -722,8 +729,11 @@ class BootstrapNullGenerator:
 
         # Eq. 5, computed once. The null distribution of a studentized statistic is
         # free of the value being hypothesised, so this one array is both the raw
-        # and the Eq. 5 quantity; they diverge only for a non-zero null value, which
-        # this generator refuses above.
+        # and the Eq. 5 quantity. They do NOT diverge for a non-zero null value
+        # either — Eq. 5 centers on the OBSERVED estimate, never on the hypothesised
+        # one, so changing the null value moves only the observed side. (The earlier
+        # wording here said the generator "refuses" a non-zero null value; it has
+        # supported one since the family started carrying its own null_values.)
         null_statistics = studentize(null_estimates, null_scales, observed_estimates[np.newaxis, :])
 
         for emitted in (
@@ -740,7 +750,7 @@ class BootstrapNullGenerator:
         return SharedIndexNullPanel(
             method=method,
             generator="shared_index_null",
-            generator_version="v1",
+            generator_version="v2",
             root_seed=self.root_seed,
             n_attempted=n_bootstrap,
             shared_row_indices=shared_row_indices,

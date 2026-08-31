@@ -2617,4 +2617,162 @@ production no longer emits.
 existing token's output changes for unchanged inputs EXCEPT `shared_index_null`, whose
 `block_bootstrap` variant now emits a different index stream. That variant has no production caller
 and no cached artefact, so the token is deliberately NOT bumped; if a caller appears before this
-merges, it must be.
+merges, it must be. **SUPERSEDED by JD fix round 1 below:** `shared_index_null` IS bumped, v1 → v2.
+
+---
+
+### JD fix round 1 — 2026-08-31 (dual-judge round 1, ratified by Benjamin, project notes #1526/#1528)
+
+Both judges returned REQUEST_CHANGES on `a2b51ec`. The kernel, the Westfall-Young delegation, the
+panel contract, the circular blocks and the manifest extensions were independently re-derived and
+verified clean by both; every finding below is in the surfaces around them. Fixes applied RED-first,
+one bounded correction transaction.
+
+#### C1 (consensus CRITICAL) — the Reality Check admitted `method='permutation'`
+
+`reality_check.py` imported `NULL_METHODS` but not the admissibility rule that goes with it, so it
+accepted the one variant its own statistic cannot survive. The RC statistic is a column MEAN; a
+permutation reorders rows; the shared row index applies one reordering to every column — so every
+replicate reproduced every observed column mean EXACTLY, the recentred null collapsed to a point mass
+at 0, and the p-value was the floor `1/(B+1)` for ANY positive observed maximum. Size ≈ 0.999 at
+S = 10: a guaranteed false positive wearing a test's clothes. The guard now refuses it with the same
+rationale `generate_null_panel` carries at `hypothesis_families.py:652-661`.
+
+#### C2 (consensus CRITICAL) — the observed side skipped NaN, the null side propagated it
+
+`np.nanargmax` on the observed statistics, `np.max` on the null. One zero-variance differential
+column — a model that tracks the benchmark exactly — therefore turned every replicate maximum into
+NaN, every replicate into a failure, `n_valid` into 0 and the p-value into 1.0, silently, even when
+another column held a decisive edge. RED reproduced it directly:
+`p_value=1.0, n_valid=0, null_statistics=array([nan, nan, nan, ...])` on a family whose second column
+carries a 6.4-sigma edge. Now `nanmax`/`nanargmax` on both sides, so a degenerate column costs the
+replicates it appears in and never the family — the principle `studentize`'s own docstring states.
+Two guards added with it: all columns degenerate is a NAMED refusal (it used to surface as numpy's
+bare "All-NaN slice"), and `n_obs < 2` is refused for being one observation instead of dying inside
+the block-size check with a message about a parameter the caller never set.
+
+#### M3/W2 — the `(B, n_obs, n_models)` gather is now chunked
+
+403 MB in one allocation at the defaults with ten years of daily bars and twenty models, growing with
+the product of all three, against P7a's 128 MB `NULL_PANEL_WORKING_SET_BYTES` discipline (D6, one code
+path for every problem size). The RC now derives its chunk from the same primitive
+(`null_panel_chunk_size`). Bit-identity is asserted the way P7a asserts it: forcing one replicate per
+chunk reproduces the default chunking exactly, including `null_argmax` and the emitted row indices.
+
+#### W3 + (g) — the default resampling scheme is now `residual_bootstrap`
+
+The default was `block_bootstrap` while BOTH calibration arms ran `residual_bootstrap`, so the
+measured size and power characterised a scheme the default never used. Ratified fix: default to the
+calibrated scheme, which is also `BootstrapNullGenerator`'s default, so the production panel and this
+construction resample the same way unless a caller says otherwise. `block_bootstrap` stays available
+and is now documented as uncalibrated; task **7b.13** registers the DEEP-tier study that settles both
+its size and the iid-studentizer-under-a-block-scheme question judge B framed.
+
+#### M2/W1 + (f) — the power gate, re-posed and re-measured
+
+The RC arm compared a one-sided GREATER procedure against a TWO-SIDED Bonferroni (critical value
+2.845 where 2.601 is correct at df = 199), so part of the recorded 0.7550-vs-0.6680 margin was the
+orientation rather than the method. Re-measured on the same draws with the comparator oriented
+(`t.sf(t) <= alpha/S`, no `abs`, no factor of two):
+
+| Arm | Measured | Note |
+|---|---|---|
+| RC size under H0 | 0.0600 (60/1000) | unchanged; CP lower bound does not fire |
+| RC mean p-value under H0 | 0.5016 | uniform to the 1/(B+1) grid |
+| naive winner's-curse SIZE | 0.1740 | the winner's curse, visible |
+| RC power | 0.7550 | unchanged |
+| one-sided Bonferroni power | **0.7260** | the correctly oriented comparator |
+| two-sided Bonferroni power | 0.6680 | the old, wrongly oriented one |
+| naive winner's-curse POWER | **0.9000** | higher than the RC's, by construction |
+
+The judges' concern was that the margin might REVERSE once oriented. It does not: paired on the same
+datasets the RC rejects alone on 34 and the oriented union bound alone on 5 (McNemar p = 2.4e-6), so
+the advantage is decisive rather than a sidedness artifact. **DEVIATION from the ratified text,
+stated plainly:** (f) asked for the hard assertion to become "power strictly exceeds the NAIVE
+winner's-curse test". Measured, that is false and cannot be made true — the naive test's power is
+0.9000 against the RC's 0.7550, and necessarily so, because it declines to correct for having
+selected and that is exactly what buys the extra power. What it does not buy is size (0.1740 at a
+nominal 0.05). A size-controlling procedure cannot be required to out-power a procedure that controls
+nothing. So the naive comparison stays where the two are on equal terms — the H0 arm, which already
+asserts the naive over-rejects relative to the RC — its POWER is computed, printed and explicitly
+labelled as reported-not-asserted, and the hard assertion is the surviving claim on the correctly
+oriented comparator. Awaiting Benjamin's confirmation of this substitution.
+
+#### Minors in the same round
+
+- `alpha >= 1.0` used to surface as `IndexError: index 199 is out of bounds for axis 0 with size 199`
+  from inside the critical-value computation. `reject_alpha_outside_the_unit_interval` now refuses
+  anything outside (0, 1) by name, in `romano_wolf_stepdown`, `RomanoWolfProcedure.__init__` and
+  `WestfallYoungProcedure.__init__`.
+- `HANSEN_SPA_STUDENTIZED` → `WHITE_RC_STUDENTIZED`. Hansen's SPA truncates each column at
+  `max(0, .)` before maximizing and this code does not, so the name claimed a construction that is
+  absent. The omission is now documented beside the SPA_c one. The CACHE TOKEN keeps its
+  `reality_check_spa` name deliberately: renaming it would orphan cache entries for a statistic that
+  did not change.
+- Module formula corrected: `omega_s` is the standard DEVIATION, not the standard error — the code
+  divides by the standard error AND drops the explicit `sqrt(n)`, which is the same number, while the
+  prose had both and was therefore off by `sqrt(n)`.
+- `shared_index_null` bumped v1 → v2 (judge B's overrule adopted; D3 covers pre-existing caches). The
+  panel's own `generator_version` moves with it, and the test now asserts the two AGREE rather than
+  pinning a literal, so they cannot drift.
+- Equivalence of critical value and adjusted p-value is now parametrized over BOUNDARY alphas: the
+  grid points where `alpha * (n_valid + 1)` is an integer (0.005, 0.05, 0.1, 0.25) plus the floats
+  either side of 0.05 and of the attainable floor. An alpha below the floor rejects nothing and the
+  critical value is infinite, asserted.
+- Dead code removed: `_compute_summary_statistics` read `self.parallel_engine.last_metrics` behind a
+  `hasattr` that is permanently false (`ParallelBootstrapEngine` has no public attribute at all since
+  P7b deleted its only method), and `_generate_recommendations` branched on the `device_used` key that
+  read was the only writer of. Both gone; asserted absent on executable source.
+- Stale texts: `hypothesis_families.py`'s "which this generator refuses above" (a non-zero null value
+  has been supported since the family started carrying its own `null_values`);
+  `src/core/__init__.py:31`'s "correlation-aware resampling" blurb (the copula it described was
+  deleted in 7b.8); `tasks.md` "PR 11" → "PR 17"; the guard-bypass helper's FWER sentence, softened to
+  say the per-replicate decision-agreement assertion is what carries the claim and the n_sim = 200
+  FWER figure is corroboration; the Clopper-Pearson level printed by `_assert_fwer_not_inflated`
+  (0.001 two-sided) reconciled with the 0.0005 one-sided lower bound the derivation is written
+  against.
+- Coverage added: RC at S = 2 (the smallest admissible family), `single_step` in the LESS direction
+  (sign-flip mirror of GREATER at zero tolerance), the `reality_check_spa` token, and the degenerate
+  and permutation cases above.
+- Follow-ups registered in `tasks.md`: **7b.13** (DEEP-tier RC study, n_sim ≥ 5000, block path,
+  autocorrelated generator) and **7b.14** (`GPUAcceleration.gpu_critical_values` is uncalled and still
+  uses `cp.quantile`'s interpolation convention — the one the CPU path replaced).
+
+#### RED evidence
+
+19 failures in `tests/unit/test_romano_wolf_fidelity.py` + 1 in `tests/unit/test_shared_index_null.py`
+before any source change:
+
+- `IndexError: index 199 is out of bounds for axis 0 with size 199` (alpha = 1.0, kernel; ×2)
+- `Failed: DID NOT RAISE <class 'ValueError'>` (alpha guards ×6, permutation ×2, all-degenerate ×1)
+- `AttributeError: module 'src.simulation.reality_check' has no attribute 'WHITE_RC_STUDENTIZED'`
+- `AssertionError: assert 'block_bootstrap' == 'residual_bootstrap'` (the default)
+- `assert 1.0 < 0.05` with `n_valid=0, null_statistics=array([nan, nan, nan, ...])` (C2)
+- `assert 1.0 == 0.0033333333333333335` (C2, triangulated against the same family without the
+  degenerate column)
+- `ValueError: block_size must be in [1, 1], got 2` where the caller passed no block size (n_obs = 1)
+- `AttributeError: <module 'src.simulation.reality_check'> has no attribute 'null_panel_chunk_size'`
+  (×2, chunking)
+- `assert 'max(0' in <module docstring>` (the undocumented absent truncation)
+- `assert 'v1' == 'v2'` (token)
+- the executable-source assertion on `last_metrics` / `device_used`
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_romano_wolf_fidelity.py tests/unit/test_shared_index_null.py -q` | **190 passed** in 1.90s |
+| `venv/bin/pytest tests/calibration/test_p7b_power.py -q -s` | **5 passed** in 36.32s |
+| `venv/bin/pytest -m fast -q -n auto` | **1277 passed** in 14.03s, zero failures |
+| `venv/bin/ruff check .` | All checks passed |
+| `venv/bin/ruff format --check .` | 183 files already formatted |
+
+#### Rollback boundary
+
+Six independent work units, each revertible alone. (1) The RC permutation refusal. (2) The RC NaN
+symmetry + the all-degenerate and n_obs guards. (3) The RC chunked gather. (4) The RC default scheme
++ the constant rename — the only pair with a shared file region. (5) The alpha guard in
+`romano_wolf.py`, which `westfall_young.py` imports, so those two revert together or the import
+breaks. (6) The token bump, which must revert together with `generator_version` and the two tests
+that read them. The calibration re-pose and the documentation edits touch no production code and
+revert independently of all six.
