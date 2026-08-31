@@ -6,8 +6,24 @@ Error Rate (FWER) when testing multiple hypotheses simultaneously. It includes
 both the original Romano-Wolf step-down procedure and Benjamini-Hochberg FDR
 control as alternatives.
 
+The step-down kernel is a module-level pure function, ``romano_wolf_stepdown``,
+deliberately separated from ``RomanoWolfProcedure``. Two reasons, both
+load-bearing:
+
+- It is the thing the frozen `pyfixest` 0.60.0 oracle binds, at ZERO tolerance
+  (task 7b.1). The oracle's case design includes B = 99, which the procedure's
+  operational minimum of 500 replicates rightly refuses; the ARITHMETIC is
+  correct at any B and has to be checkable there.
+- The procedure adds policy (replicate minimums, timing, result assembly); the
+  kernel adds none, so a reader can check the algorithm against the paper without
+  reading around the policy.
+
 References:
-- Romano, J.P. and Wolf, M. (2005). Stepwise multiple testing as formalized data snooping.
+- Romano, J.P. and Wolf, M. (2005). Stepwise multiple testing as formalized data
+  snooping. Econometrica 73(4), 1237-1282. Algorithms 4.1 (critical values) and
+  4.2 (adjusted p-values).
+- Clarke, D., Romano, J.P. and Wolf, M. (2020). The Romano-Wolf multiple
+  hypothesis correction in Stata. Equations 4-5 (studentization).
 - Benjamini, Y. and Hochberg, Y. (1995). Controlling the false discovery rate.
 """
 
@@ -19,17 +35,223 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import scipy.stats as stats
 
+from .hypothesis_families import SharedIndexNullPanel
+from .resampling import Alternative, resampling_p_value
+
+# The three alternatives. 'two-sided' compares magnitudes; the two one-sided
+# variants use the SIGNED extremum, which is what makes a large negative
+# statistic evidence against 'greater' rather than for it.
+ALTERNATIVES = ("two-sided", "greater", "less")
+
+
+def ensure_rw_studentized_token_registered() -> None:
+    """Idempotently register the P7b Romano-Wolf cache token (``rw_studentized``).
+
+    The import lives inside the function and the call site is
+    ``src/simulation/__init__.py``, following the P3 convention: importing
+    ``src.core`` at this module's scope re-enters a partially initialized
+    ``src.simulation`` through ``src/core/tester.py`` and poisons ``sys.modules``.
+    """
+    from src.core.cache.algo_registry import register_algo_token
+
+    register_algo_token("rw_studentized", "v1")
+
+
+@dataclass(frozen=True)
+class StepdownDecision:
+    """One step-down run: what was decided, and everything it was decided from.
+
+    ``order`` is the step order, most extreme hypothesis first. Every other array
+    is in ORIGINAL hypothesis order, so a caller never has to un-permute anything.
+
+    ``critical_values`` carries ``np.nan`` for hypotheses the step-down never
+    reached. That is not a missing value to be filled in later: a step-down that
+    stops at step j genuinely has no critical value for steps j+1.., because the
+    remaining-set those steps would have used was never formed. Writing 0.0 there
+    would read as "the most permissive possible threshold" and invert the meaning.
+    """
+
+    order: np.ndarray
+    adjusted_p_values: np.ndarray
+    critical_values: np.ndarray
+    rejected: np.ndarray
+    steps: Tuple[Tuple[int, float, float, bool], ...]
+    n_bootstrap: int
+    alpha: float
+
+
+def _oriented(
+    test_statistics: np.ndarray, null_statistics: np.ndarray, alternative: str
+) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """Map an alternative onto (statistics, nulls, walk-downward?).
+
+    'two-sided' takes magnitudes on BOTH sides, which is the two-sided test only
+    because the studentized null is symmetric about 0 (the same caveat
+    ``resampling.Alternative.TWO_SIDED`` carries). The one-sided variants leave the
+    sign alone.
+    """
+    if alternative == "two-sided":
+        return np.abs(test_statistics), np.abs(null_statistics), True
+    if alternative == "greater":
+        return test_statistics, null_statistics, True
+    if alternative == "less":
+        return test_statistics, null_statistics, False
+    raise ValueError(f"alternative must be one of {ALTERNATIVES}, got {alternative!r}")
+
+
+def _rejection_count_budget(n_valid: int, alpha: float) -> int:
+    """The largest count of "at least as extreme" null draws that still clears alpha.
+
+    Derived with the SAME float expression the p-value uses, ``(count + 1) /
+    (n_valid + 1) <= alpha``, rather than from ``alpha * (n_valid + 1) - 1``. That
+    is not fussiness: alpha is a float, so the closed form can land a ulp on the
+    wrong side of an integer boundary and produce a critical value that disagrees
+    with the adjusted p-value about the very same hypothesis. Enumerating makes the
+    two agree by construction.
+
+    Returns -1 when alpha is below the attainable floor ``1 / (n_valid + 1)``, i.e.
+    when no rejection is possible at this many replicates.
+    """
+    counts = np.arange(n_valid + 1)
+    admissible = (counts + 1) / (n_valid + 1) <= alpha
+    return int(counts[admissible][-1]) if admissible.any() else -1
+
+
+def romano_wolf_stepdown(
+    test_statistics: np.ndarray,
+    null_statistics: np.ndarray,
+    alternative: str = "two-sided",
+    alpha: float = 0.05,
+) -> StepdownDecision:
+    """The Romano-Wolf step-down kernel: Algorithms 4.1 and 4.2, once.
+
+    Order the hypotheses by their statistic; at step j take the extremum of the
+    null over the hypotheses NOT YET rejected; count how many of those extrema are
+    at least as extreme as the observed statistic; turn the count into a p-value
+    with the Phipson-Smyth ``(count + 1) / (B + 1)`` convention; enforce
+    monotonicity along the step order with a running maximum; un-permute.
+
+    Two decisions worth naming, because both are places a reimplementation drifts:
+
+    - The step order is ``np.argsort(stat)[::-1]``, which breaks ties toward the
+      LAST index. The more obvious ``np.argsort(-stat)`` breaks them toward the
+      first and forms different intermediate remaining-sets. It happens not to
+      change any adjusted p-value - within a block of tied statistics the count is
+      non-increasing, so the running maximum flattens the block to its first value
+      whatever the order - but the reference implementation's choice is kept so the
+      two are the same function and not merely the same numbers.
+    - Adjusted p-values are computed for EVERY hypothesis (Algorithm 4.2), while
+      critical values stop at the first non-rejection (Algorithm 4.1). Rejections
+      come from the critical values, and the two are proven to agree by
+      ``_rejection_count_budget``.
+
+    Non-finite null draws are FAILED replicates: excluded from both the count and
+    the denominator by ``resampling_p_value`` (DG2), and from the critical value's
+    order statistic here. A degenerate column therefore costs replicates instead of
+    poisoning the whole family with NaN, which is what the previous
+    ``np.quantile``-based implementation did.
+
+    Args:
+        test_statistics: Observed statistics, one per hypothesis (S,).
+        null_statistics: Null draws (B, S). For the studentized procedure these
+            are the panel's Eq-5 statistics; see ``stepdown_from_panel``.
+        alternative: 'two-sided', 'greater' or 'less'.
+        alpha: Significance level driving the critical values and rejections.
+
+    Returns:
+        A frozen ``StepdownDecision``.
+    """
+    test_statistics = np.asarray(test_statistics, dtype=float)
+    null_statistics = np.asarray(null_statistics, dtype=float)
+
+    if test_statistics.ndim != 1:
+        raise ValueError("test_statistics must be 1-dimensional")
+    if null_statistics.ndim != 2:
+        raise ValueError("null_statistics must be 2-dimensional (B x S)")
+    if null_statistics.shape[1] != test_statistics.size:
+        raise ValueError(
+            f"null_statistics has {null_statistics.shape[1]} columns but there are "
+            f"{test_statistics.size} test statistics; the null must carry one column per hypothesis"
+        )
+
+    statistics, nulls, downward = _oriented(test_statistics, null_statistics, alternative)
+    n_bootstrap, n_hypotheses = nulls.shape
+
+    order = np.argsort(statistics)[::-1] if downward else np.argsort(statistics)
+    sorted_nulls = nulls[:, order]
+
+    in_step_order = np.empty(n_hypotheses)
+    critical_values = np.full(n_hypotheses, np.nan)
+    rejected = np.zeros(n_hypotheses, dtype=bool)
+    steps: List[Tuple[int, float, float, bool]] = []
+    still_walking = True
+
+    for step in range(n_hypotheses):
+        observed = float(statistics[order[step]])
+        remaining = sorted_nulls[:, step:]
+        extrema = np.max(remaining, axis=1) if downward else np.min(remaining, axis=1)
+
+        in_step_order[step] = resampling_p_value(
+            observed=observed,
+            null_stats=extrema,
+            alternative=Alternative.GREATER if downward else Alternative.LESS,
+            n_attempted=n_bootstrap,
+        ).p_value
+
+        if not still_walking:
+            continue
+
+        valid = extrema[np.isfinite(extrema)]
+        budget = _rejection_count_budget(int(valid.size), alpha)
+        if budget < 0:
+            critical = np.inf if downward else -np.inf
+        else:
+            ordered = np.sort(valid)[::-1] if downward else np.sort(valid)
+            critical = float(ordered[budget])
+
+        reject = bool(observed > critical) if downward else bool(observed < critical)
+        critical_values[order[step]] = critical
+        steps.append((int(order[step]), observed, critical, reject))
+
+        if reject:
+            rejected[order[step]] = True
+        else:
+            still_walking = False
+
+    adjusted_p_values = np.empty(n_hypotheses)
+    adjusted_p_values[order] = np.maximum.accumulate(in_step_order)
+
+    return StepdownDecision(
+        order=order,
+        adjusted_p_values=adjusted_p_values,
+        critical_values=critical_values,
+        rejected=rejected,
+        steps=tuple(steps),
+        n_bootstrap=n_bootstrap,
+        alpha=alpha,
+    )
+
 
 @dataclass
 class RomanoWolfResult:
-    """Results from Romano-Wolf step-down procedure."""
+    """Results from Romano-Wolf step-down procedure.
+
+    ``power_estimate`` is ``Optional`` and is always ``None`` here (D8). The
+    library cannot estimate power: power is the rejection rate under an
+    ALTERNATIVE of known effect size, and this procedure only ever sees a null.
+    The number that used to sit in this field was the rejection rate of the NULL
+    draws, which is a size. It is measured for real, against injected
+    alternatives, in ``tests/calibration/test_p7b_power.py``.
+    """
 
     rejected_hypotheses: List[int]
+    adjusted_p_values: np.ndarray
     critical_values: np.ndarray
     step_down_sequence: List[Tuple[int, float, float, bool]]  # (idx, stat, critical, rejected)
+    observed_statistics: np.ndarray
     num_hypotheses: int
     alpha: float
-    power_estimate: float
+    power_estimate: Optional[float] = None
     computational_time: float = 0.0
 
 
@@ -87,7 +309,12 @@ class RomanoWolfProcedure:
         self, test_statistics: np.ndarray, bootstrap_null_distributions: np.ndarray, alternative: str = "two-sided"
     ) -> RomanoWolfResult:
         """
-        Apply Romano-Wolf step-down procedure.
+        Apply Romano-Wolf step-down procedure to pre-computed statistics.
+
+        Adds the operational policy the kernel deliberately has none of: a minimum
+        replicate count for stable critical values, timing, and result assembly.
+        ``stepdown_from_panel`` is the entry point that keeps the studentization
+        honest; this one accepts whatever statistics it is given.
 
         Args:
             test_statistics: Observed test statistics for each hypothesis
@@ -95,130 +322,77 @@ class RomanoWolfProcedure:
             alternative: Type of test ('two-sided', 'greater', 'less')
 
         Returns:
-            RomanoWolfResult with rejected hypotheses and step details
+            RomanoWolfResult with rejected hypotheses, adjusted p-values and step details
         """
-        if len(test_statistics.shape) != 1:
+        test_statistics = np.asarray(test_statistics, dtype=float)
+        bootstrap_null_distributions = np.asarray(bootstrap_null_distributions, dtype=float)
+
+        if test_statistics.ndim != 1:
             raise ValueError("test_statistics must be 1-dimensional")
 
         if bootstrap_null_distributions.shape[1] != len(test_statistics):
             raise ValueError("Bootstrap samples must match number of test statistics")
 
-        S = len(test_statistics)
-        B = bootstrap_null_distributions.shape[0]
+        n_bootstrap = bootstrap_null_distributions.shape[0]
 
         # Minimum bootstrap samples validation for reliable FWER control
-        if B < 500:
+        if n_bootstrap < 500:
             raise ValueError(
                 f"Romano-Wolf procedure requires minimum 500 bootstrap samples for stable critical values, "
-                f"got {B}. Fewer samples produce unreliable Family-Wise Error Rate control."
+                f"got {n_bootstrap}. Fewer samples produce unreliable Family-Wise Error Rate control."
             )
 
-        if B < 1000:
+        if n_bootstrap < 1000:
             warnings.warn(
-                f"Romano-Wolf procedure with {B} bootstrap samples may produce unstable critical values. "
-                f"Recommended minimum: 1000+ samples for reliable FWER control at nominal level.",
+                f"Romano-Wolf procedure with {n_bootstrap} bootstrap samples may produce unstable critical "
+                f"values. Recommended minimum: 1000+ samples for reliable FWER control at nominal level.",
                 UserWarning,
                 stacklevel=2,
             )
 
         start_time = time.time()
-
-        # Sort hypotheses by test statistic (descending for two-sided/greater)
-        if alternative in ["two-sided", "greater"]:
-            order = np.argsort(-np.abs(test_statistics) if alternative == "two-sided" else -test_statistics)
-            sorted_stats = (np.abs(test_statistics) if alternative == "two-sided" else test_statistics)[order]
-        else:  # 'less'
-            order = np.argsort(test_statistics)
-            sorted_stats = test_statistics[order]
-
-        # Sort bootstrap distributions accordingly
-        if alternative == "two-sided":
-            sorted_boot = np.abs(bootstrap_null_distributions)[:, order]
-        elif alternative == "greater":
-            sorted_boot = bootstrap_null_distributions[:, order]
-        else:  # 'less'
-            sorted_boot = bootstrap_null_distributions[:, order]
-
-        rejected = np.zeros(S, dtype=bool)
-        step_details = []
-        critical_values = np.zeros(S)
-
-        # Step-down procedure
-        for j in range(S):
-            # For step j, compute quantile of max over remaining hypotheses
-            if alternative == "less":
-                max_remaining = np.min(sorted_boot[:, j:], axis=1)
-                critical_value = np.quantile(max_remaining, self.alpha)
-                reject_condition = sorted_stats[j] < critical_value
-            else:  # 'two-sided' or 'greater'
-                max_remaining = np.max(sorted_boot[:, j:], axis=1)
-                critical_value = np.quantile(max_remaining, 1 - self.alpha)
-                reject_condition = sorted_stats[j] > critical_value
-
-            critical_values[order[j]] = critical_value
-
-            step_details.append(
-                (
-                    order[j],  # Original hypothesis index
-                    sorted_stats[j],  # Test statistic
-                    critical_value,  # Critical value
-                    reject_condition,  # Whether rejected
-                )
-            )
-
-            if reject_condition:
-                rejected[order[j]] = True
-            else:
-                # Stop at first non-rejection (step-down)
-                break
-
-        # Estimate power (proportion of bootstrap samples exceeding critical values)
-        power_estimate = self._estimate_power(
-            test_statistics, bootstrap_null_distributions, critical_values, alternative
+        decision = romano_wolf_stepdown(
+            test_statistics=test_statistics,
+            null_statistics=bootstrap_null_distributions,
+            alternative=alternative,
+            alpha=self.alpha,
         )
-
         computation_time = time.time() - start_time
 
         return RomanoWolfResult(
-            rejected_hypotheses=list(np.where(rejected)[0]),
-            critical_values=critical_values,
-            step_down_sequence=step_details,
-            num_hypotheses=S,
+            rejected_hypotheses=[int(index) for index in np.where(decision.rejected)[0]],
+            adjusted_p_values=decision.adjusted_p_values,
+            critical_values=decision.critical_values,
+            step_down_sequence=list(decision.steps),
+            observed_statistics=test_statistics,
+            num_hypotheses=int(test_statistics.size),
             alpha=self.alpha,
-            power_estimate=power_estimate,
             computational_time=computation_time,
         )
 
-    def _estimate_power(
-        self,
-        test_statistics: np.ndarray,
-        bootstrap_null_distributions: np.ndarray,
-        critical_values: np.ndarray,
-        alternative: str,
-    ) -> float:
-        """
-        Estimate statistical power of the procedure.
+    def stepdown_from_panel(self, panel: SharedIndexNullPanel, alternative: str = "two-sided") -> RomanoWolfResult:
+        """Studentized Romano-Wolf over a P7a shared-index null panel (task 7b.5).
+
+        This is the honest entry point, and the only one whose statistic is pinned.
+        ``t_s = theta-hat_s / sigma-hat_s`` is read from ``panel.observed_statistics``
+        and the null from ``panel.studentized_null_statistics`` - the Clarke-Romano-Wolf
+        Eq. 5 quantity ``(theta* - theta) / sigma*``, already imposed and located at
+        0 by the generator.
+
+        P7b re-derives NEITHER side. Recomputing the observed scale would fork part
+        of the computation, and re-centering the null would subtract the observed
+        estimate a second time and park the null at -t_observed.
 
         Args:
-            test_statistics: Observed test statistics
-            bootstrap_null_distributions: Bootstrap null distributions
-            critical_values: Critical values from step-down procedure
-            alternative: Type of test
-
-        Returns:
-            Estimated power (0-1)
+            panel: The panel ``BootstrapNullGenerator.generate_null_panel`` returned
+                for the family under test.
+            alternative: Type of test ('two-sided', 'greater', 'less').
         """
-        # Simple power estimate: fraction of null samples that would be rejected
-        if alternative == "two-sided":
-            rejections = np.abs(bootstrap_null_distributions) > critical_values[np.newaxis, :]
-        elif alternative == "greater":
-            rejections = bootstrap_null_distributions > critical_values[np.newaxis, :]
-        else:  # 'less'
-            rejections = bootstrap_null_distributions < critical_values[np.newaxis, :]
-
-        # Power is probability of rejecting at least one hypothesis
-        any_rejection = np.any(rejections, axis=1)
-        return np.mean(any_rejection)
+        return self.stepdown_procedure(
+            test_statistics=panel.observed_statistics,
+            bootstrap_null_distributions=panel.studentized_null_statistics,
+            alternative=alternative,
+        )
 
 
 class BenjaminiHochbergFDR:
@@ -359,6 +533,7 @@ class MultipleTestingController:
         hypothesis_descriptions: Optional[List[str]] = None,
         alternative: str = "two-sided",
         auto_method_threshold: int = 10,
+        null_panel: Optional[SharedIndexNullPanel] = None,
     ) -> MultipleTestingResult:
         """
         Apply multiple testing correction.
@@ -370,6 +545,10 @@ class MultipleTestingController:
             hypothesis_descriptions: Human-readable descriptions
             alternative: Type of test ('two-sided', 'greater', 'less')
             auto_method_threshold: Switch to FDR for > this many hypotheses
+            null_panel: A P7a shared-index panel. When present it is the Romano-Wolf
+                route (task 7b.5): the observed and null sides both come from it,
+                and ``test_statistics``/``bootstrap_null_distributions`` are used
+                only for the FDR branch and for counting hypotheses.
 
         Returns:
             MultipleTestingResult with correction results
@@ -405,19 +584,29 @@ class MultipleTestingController:
 
         # Apply selected method
         if selected_method == "romano_wolf":
-            if test_statistics is None or bootstrap_null_distributions is None:
-                raise ValueError("Romano-Wolf requires test_statistics and bootstrap_null_distributions")
+            if null_panel is not None:
+                rw_result = self.romano_wolf.stepdown_from_panel(null_panel, alternative)
+            elif test_statistics is not None and bootstrap_null_distributions is not None:
+                rw_result = self.romano_wolf.stepdown_procedure(
+                    test_statistics, bootstrap_null_distributions, alternative
+                )
+            else:
+                raise ValueError(
+                    "Romano-Wolf requires a null_panel, or test_statistics and bootstrap_null_distributions"
+                )
 
-            rw_result = self.romano_wolf.stepdown_procedure(test_statistics, bootstrap_null_distributions, alternative)
-
+            # No power key. The procedure does not know the effect size, so any
+            # number here would be the size of the null draws wearing power's name
+            # (D8); an absent key is the honest report, and the summary below
+            # branches on its absence rather than on a fabricated value.
             return MultipleTestingResult(
                 rejected_hypotheses=rw_result.rejected_hypotheses,
-                adjusted_p_values=None,
+                adjusted_p_values=rw_result.adjusted_p_values,
                 critical_values=rw_result.critical_values,
                 method_used="romano_wolf",
                 num_hypotheses=rw_result.num_hypotheses,
                 alpha=self.alpha,
-                power_analysis={"estimated_power": rw_result.power_estimate},
+                power_analysis={},
                 hypothesis_descriptions=hypothesis_descriptions,
                 step_details=rw_result.step_down_sequence,
             )
@@ -452,20 +641,29 @@ class MultipleTestingController:
     def _test_statistics_to_pvalues(
         self, test_statistics: np.ndarray, bootstrap_null_distributions: np.ndarray, alternative: str
     ) -> np.ndarray:
-        """Convert test statistics to p-values using bootstrap distributions."""
+        """Convert test statistics to p-values using bootstrap distributions.
+
+        Routed through the shared ``resampling_p_value`` primitive (DG1), so these
+        carry the ``(count + 1) / (B + 1)`` floor and can never be exactly 0.0. The
+        two-sided construction is unchanged - the smaller tail, doubled - because
+        the null handed to this method is not guaranteed symmetric.
+        """
         p_values = np.zeros(len(test_statistics))
+        n_bootstrap = bootstrap_null_distributions.shape[0]
 
         for i, stat in enumerate(test_statistics):
             null_dist = bootstrap_null_distributions[:, i]
 
             if alternative == "two-sided":
-                p_values[i] = 2 * min(np.mean(null_dist >= np.abs(stat)), np.mean(null_dist <= -np.abs(stat)))
+                upper = resampling_p_value(abs(float(stat)), null_dist, Alternative.GREATER, n_bootstrap).p_value
+                lower = resampling_p_value(-abs(float(stat)), null_dist, Alternative.LESS, n_bootstrap).p_value
+                p_values[i] = 2.0 * min(upper, lower)
             elif alternative == "greater":
-                p_values[i] = np.mean(null_dist >= stat)
+                p_values[i] = resampling_p_value(float(stat), null_dist, Alternative.GREATER, n_bootstrap).p_value
             else:  # 'less'
-                p_values[i] = np.mean(null_dist <= stat)
+                p_values[i] = resampling_p_value(float(stat), null_dist, Alternative.LESS, n_bootstrap).p_value
 
-            # Ensure p-values are in [0, 1]
-            p_values[i] = np.clip(p_values[i], 0.0, 1.0)
+            # Doubling the smaller tail can exceed 1; the floor is the primitive's.
+            p_values[i] = min(p_values[i], 1.0)
 
         return p_values

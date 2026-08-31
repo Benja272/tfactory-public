@@ -8,12 +8,10 @@ GPU acceleration and SciPy integration.
 
 import multiprocessing as mp
 import time
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional
 
 import numpy as np
-import scipy.stats as stats
 
 from .gpu_backend import CUPY_AVAILABLE, cp, gpu_device_available
 
@@ -145,7 +143,20 @@ class GPUAcceleration:
 
 class ParallelBootstrapEngine:
     """
-    Parallel bootstrap computation engine for large-scale multiple testing.
+    Device/worker configuration for large-scale multiple testing.
+
+    ``parallel_bootstrap_resampling`` and its CPU helpers were REMOVED in P7b. They
+    resampled every column against its own independently drawn index, which
+    manufactures independence between strategies: the same portfolio got a
+    different answer depending on how many strategies were passed, because the
+    threshold that selected this path was ``n_strategies * n_bootstrap > 5000``.
+    P7a replaced it with the shared-index panel
+    (``hypothesis_families.BootstrapNullGenerator``) and left this method with no
+    production caller; keeping it meant keeping a second, differently-wrong way to
+    build a null one attribute lookup away from the right one.
+
+    What remains is the configuration this engine always was: worker count and GPU
+    availability, consumed by ``auto_optimize_for_problem_size``.
     """
 
     def __init__(self, config: OptimizationConfig):
@@ -159,114 +170,6 @@ class ParallelBootstrapEngine:
 
         if config.random_state is not None:
             np.random.seed(config.random_state)
-
-    def parallel_bootstrap_resampling(
-        self, data: np.ndarray, n_bootstrap: int, statistic_func: Optional[Callable[[np.ndarray], float]] = None
-    ) -> np.ndarray:
-        """
-        Perform parallel bootstrap resampling.
-
-        Args:
-            data: Input data matrix (n_samples x n_hypotheses)
-            n_bootstrap: Number of bootstrap samples
-            statistic_func: Function to compute test statistic
-
-        Returns:
-            Bootstrap distribution matrix (n_bootstrap x n_hypotheses)
-        """
-        start_time = time.time()
-        n_samples, n_hypotheses = data.shape
-
-        # Use GPU if available and beneficial
-        if self.config.use_gpu and self.gpu_engine and n_hypotheses * n_bootstrap > 10000:
-            if statistic_func is None:
-
-                def default_t_stat(x: np.ndarray) -> float:
-                    if len(x) == 0:
-                        return 0.0
-                    mean_val = np.mean(x)
-                    std_val = np.std(x, ddof=1)
-                    if std_val > 0:
-                        return float(mean_val / (std_val / np.sqrt(len(x))))
-                    return 0.0
-
-                statistic_func = default_t_stat
-
-            result = self.gpu_engine.gpu_bootstrap_resampling(data, n_bootstrap, statistic_func)
-            device_used = "gpu"
-        elif self.config.use_parallel and n_hypotheses > 100:
-            # Use parallel CPU processing
-            result = self._parallel_cpu_bootstrap(data, n_bootstrap, statistic_func)
-            device_used = "cpu_parallel"
-        else:
-            # Sequential processing for small problems
-            result = self._sequential_bootstrap(data, n_bootstrap, statistic_func)
-            device_used = "cpu_sequential"
-
-        computation_time = time.time() - start_time
-        throughput = (n_hypotheses * n_bootstrap) / computation_time
-
-        # Store performance metrics
-        self.last_metrics = PerformanceMetrics(
-            computation_time=computation_time,
-            memory_usage_mb=result.nbytes / (1024**2),
-            method_used="bootstrap_resampling",
-            device_used=device_used,
-            throughput_hypotheses_per_second=throughput,
-        )
-
-        return result
-
-    def _parallel_cpu_bootstrap(
-        self, data: np.ndarray, n_bootstrap: int, statistic_func: Optional[Callable[[np.ndarray], float]]
-    ) -> np.ndarray:
-        """Parallel CPU bootstrap implementation."""
-        n_samples, n_hypotheses = data.shape
-
-        # Determine chunk size
-        chunk_size = max(1, n_hypotheses // (self.max_workers * 2))
-        chunks = [range(i, min(i + chunk_size, n_hypotheses)) for i in range(0, n_hypotheses, chunk_size)]
-
-        # Prepare worker arguments
-        worker_args = [
-            (
-                data[:, chunk],
-                n_bootstrap,
-                statistic_func,
-                self.config.random_state + i if self.config.random_state else None,
-            )
-            for i, chunk in enumerate(chunks)
-        ]
-
-        # Execute in parallel
-        with ProcessPoolExecutor(max_workers=self.max_workers) as executor:
-            chunk_results = list(executor.map(_bootstrap_worker, worker_args))
-
-        return np.concatenate(chunk_results, axis=1)
-
-    def _sequential_bootstrap(
-        self, data: np.ndarray, n_bootstrap: int, statistic_func: Optional[Callable[[np.ndarray], float]]
-    ) -> np.ndarray:
-        """Sequential bootstrap implementation."""
-        if statistic_func is None:
-
-            def default_t_stat(x: np.ndarray) -> float:
-                t_stat = stats.ttest_1samp(x, 0.0)
-                return float(t_stat.__getattribute__("statistic"))
-
-            statistic_func = default_t_stat
-
-        n_samples, n_hypotheses = data.shape
-        bootstrap_results = np.zeros((n_bootstrap, n_hypotheses))
-
-        for b in range(n_bootstrap):
-            bootstrap_indices = np.random.choice(n_samples, size=n_samples, replace=True)
-            bootstrap_sample = data[bootstrap_indices]
-
-            for h in range(n_hypotheses):
-                bootstrap_results[b, h] = statistic_func(bootstrap_sample[:, h])
-
-        return bootstrap_results
 
 
 class MemoryEfficientCache:
@@ -325,34 +228,6 @@ class MemoryEfficientCache:
         self.cache.clear()
         self.access_times.clear()
         self.current_size_mb = 0.0
-
-
-def _bootstrap_worker(args: Tuple) -> np.ndarray:
-    """Worker function for parallel bootstrap computation."""
-    data_chunk, n_bootstrap, statistic_func, random_state = args
-
-    if random_state is not None:
-        np.random.seed(random_state)
-
-    if statistic_func is None:
-
-        def default_t_stat(x: np.ndarray) -> float:
-            t_stat = stats.ttest_1samp(x, 0.0)
-            return float(t_stat.__getattribute__("statistic"))
-
-        statistic_func = default_t_stat
-
-    n_samples, n_hypotheses_chunk = data_chunk.shape
-    bootstrap_results = np.zeros((n_bootstrap, n_hypotheses_chunk))
-
-    for b in range(n_bootstrap):
-        bootstrap_indices = np.random.choice(n_samples, size=n_samples, replace=True)
-        bootstrap_sample = data_chunk[bootstrap_indices]
-
-        for h in range(n_hypotheses_chunk):
-            bootstrap_results[b, h] = statistic_func(bootstrap_sample[:, h])
-
-    return bootstrap_results
 
 
 def estimate_computational_complexity(

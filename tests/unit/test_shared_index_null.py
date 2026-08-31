@@ -98,37 +98,24 @@ def _expected_block_size(n_obs: int) -> int:
     return max(1, int(2.0 * (n_obs ** (1 / 3))))
 
 
-def _block_displacement_sd(n_obs: int) -> float:
-    """Standard deviation of the moving-block scheme's displacement of the null's mean.
-
-    Block starts are drawn uniformly on [0, n - b], so the first and last b rows
-    are covered by fewer blocks than interior rows: a replicate's mean is a
-    slightly RE-WEIGHTED sample mean rather than theta-hat, and the null's mean
-    sits a little away from 0. The displacement is MEAN-ZERO over datasets — the
-    edge weighting does not favour large or small values, it just happens to
-    catch whatever sits at the edges of THIS sample — with a standard deviation
-    of sqrt(2b/3n) in t-units: 0.198 at n=200, 0.372 at the n=30 floor. It is
-    therefore a data-dependent displacement, not a fixed "+0.20 bias", and no
-    number of replicates removes it. Removing it needs the circular block
-    bootstrap (Politis & Romano 1992), which changes the emitted index stream and
-    is a follow-up (P7b), not this fix.
-    """
-    return float(np.sqrt(2.0 * _expected_block_size(n_obs) / (3.0 * n_obs)))
-
-
 def _location_tolerance(method: str, n_obs: int, n_bootstrap: int) -> float:
     """How far a null's mean may sit from 0 before it counts as mislocated.
 
-    Two error sources, both derived rather than guessed: Monte Carlo noise on the
-    mean of ~n_bootstrap draws of a unit-scale statistic, and — for the moving
-    block scheme only — the edge-weighting displacement above, allowed 4 of its
-    standard deviations so the bound holds at every n instead of only at the n
-    that happened to be measured.
+    Monte Carlo noise on the mean of ~n_bootstrap draws of a unit-scale statistic,
+    and nothing else — the same bound for every variant.
+
+    RESOLVED BY P7b (task 7b.10b). The moving-block scheme this bound used to make
+    an allowance for drew starts uniformly on [0, n - b], so the first and last
+    b-1 rows were covered by fewer blocks than interior rows and a replicate's mean
+    was a RE-WEIGHTED sample mean rather than theta-hat. That displaced the null's
+    mean by a mean-zero, data-dependent amount with standard deviation sqrt(2b/3n)
+    in t-units (0.198 at n=200, 0.372 at the n=30 floor), and the tolerance carried
+    4 of those standard deviations. `draw_shared_row_index` now wraps its blocks
+    (Politis & Romano 1992), every row is covered by exactly b block positions, and
+    the displacement is gone rather than tolerated — so the allowance is gone too,
+    which is what makes its removal a real assertion.
     """
-    monte_carlo = 5.0 / np.sqrt(n_bootstrap)
-    if method == "block_bootstrap":
-        return monte_carlo + 4.0 * _block_displacement_sd(n_obs)
-    return max(0.15, monte_carlo)
+    return max(0.15, 5.0 / np.sqrt(n_bootstrap))
 
 
 def _permutation_admissible_family(returns_matrix: np.ndarray) -> HypothesisFamily:
@@ -163,10 +150,11 @@ def _expected_row_index(root_seed: int, replicate: int, n_obs: int, method: str)
     if method == "residual_bootstrap":
         return rng.integers(0, n_obs, size=n_obs)
     if method == "block_bootstrap":
+        # CIRCULAR (Politis & Romano 1992): starts anywhere in [0, n), blocks wrap.
         block_size = _expected_block_size(n_obs)
         n_blocks = int(np.ceil(n_obs / block_size))
-        starts = rng.integers(0, n_obs - block_size + 1, size=n_blocks)
-        return (starts[:, None] + np.arange(block_size)[None, :]).ravel()[:n_obs]
+        starts = rng.integers(0, n_obs, size=n_blocks)
+        return ((starts[:, None] + np.arange(block_size)[None, :]) % n_obs).ravel()[:n_obs]
     raise ValueError(f"unknown method {method!r}")
 
 
@@ -620,12 +608,11 @@ class TestNullLocationPerVariant:
     """
 
     # `residual_bootstrap` is unbiased by construction (E[theta*] = theta-hat
-    # exactly), so only Monte Carlo noise separates its null from 0. The
-    # moving-block scheme adds the edge-weighting displacement documented on
-    # `_block_displacement_sd`: mean-zero over datasets, sd sqrt(2b/3n), which is
-    # two orders below the t_obs ~ 6 mislocation this test exists to catch. Both
-    # bounds come from `_location_tolerance`, so they track n and n_bootstrap
-    # instead of freezing one measurement as a constant.
+    # exactly), and since P7b's circular block scheme (task 7b.10b) so is
+    # `block_bootstrap`: wrapping the blocks gives every row exactly b covering
+    # positions, so a replicate's mean is theta-hat rather than a re-weighted
+    # sample mean. Only Monte Carlo noise now separates EITHER null from 0, which
+    # is why `_location_tolerance` no longer carries a per-variant allowance.
 
     @pytest.mark.parametrize("method", RESAMPLING_METHODS)
     def test_the_null_sits_at_zero_and_not_at_plus_or_minus_the_observed_effect(self, method: str) -> None:
@@ -908,18 +895,33 @@ class TestTheGeneratorOwnsTheCentering:
 
         np.testing.assert_allclose(panel.observed_statistics, family.test_statistics, rtol=1e-10)
 
-    def test_a_non_zero_null_mean_is_refused_instead_of_being_ignored(self) -> None:
-        # The panel derives every hypothesis's null value from the family NAME and
-        # hardcodes 0 for returns-vs-zero, so a family built against a non-zero
-        # null mean would silently get a panel that answers a different question.
+    def test_a_non_zero_null_mean_is_derived_rather_than_refused(self) -> None:
+        # SUPERSEDED BY P7b (task 7b: manifest extension). This used to assert the
+        # opposite - that a non-zero `null_mean` was REFUSED - because the panel
+        # re-derived every hypothesis's null value from the family NAME and
+        # hardcoded 0 for returns-vs-zero, so a family built against 0.002
+        # disagreed with its own panel and the input guard fired. The family now
+        # carries `null_values` as data, so the value is read rather than guessed
+        # and the panel reproduces the family's statistics exactly.
         returns = _correlated_panel(n_obs=150, n_strategies=4, rho=0.5, seed=803)
         family = HypothesisFamilies.returns_vs_zero(returns, null_mean=0.002)
         generator = BootstrapNullGenerator(random_state=83, use_gpu=False)
 
-        with pytest.raises(ValueError, match="P7b"):
-            generator.generate_null_panel(
-                returns_matrix=returns, hypothesis_family=family, n_bootstrap=10, method="residual_bootstrap"
-            )
+        panel = generator.generate_null_panel(
+            returns_matrix=returns, hypothesis_family=family, n_bootstrap=400, method="residual_bootstrap"
+        )
+
+        np.testing.assert_allclose(panel.observed_statistics, family.test_statistics, rtol=1e-10)
+        # The null is location-free: Eq. 5 centers on theta-hat, never on the
+        # hypothesised value, so moving the null value moves ONLY the observed side.
+        at_zero = generator.generate_null_panel(
+            returns_matrix=returns,
+            hypothesis_family=HypothesisFamilies.returns_vs_zero(returns, null_mean=0.0),
+            n_bootstrap=400,
+            method="residual_bootstrap",
+        )
+        np.testing.assert_array_equal(panel.studentized_null_statistics, at_zero.studentized_null_statistics)
+        assert np.all(panel.observed_statistics < at_zero.observed_statistics)
 
     def test_the_significance_levels_family_keeps_its_thresholds(self) -> None:
         # Triangulation on the guard: a family whose null values are genuinely
@@ -972,12 +974,18 @@ class TestProductionPanelContract:
             f"the production null is centered at {np.round(location, 3).tolist()} instead of 0"
         )
 
-    def test_the_validator_refuses_a_non_zero_null_mean(self) -> None:
+    def test_the_validator_accepts_a_non_zero_null_mean(self) -> None:
+        # SUPERSEDED BY P7b: this asserted a refusal. See
+        # TestTheGeneratorOwnsTheCentering::test_a_non_zero_null_mean_is_derived_rather_than_refused.
         returns = _correlated_panel(n_obs=150, n_strategies=4, rho=0.5, seed=903)
         validator = StrategyValidator(alpha=0.05, method="fdr_bh", n_bootstrap=50, use_gpu=False, random_state=9)
 
-        with pytest.raises(ValueError, match="P7b"):
-            validator.validate_strategy_returns(returns_matrix=returns, null_mean=0.002)
+        validator.validate_strategy_returns(returns_matrix=returns, null_mean=0.002)
+
+        panel = validator.last_null_panel
+        assert panel is not None
+        expected = (returns.mean(axis=0) - 0.002) / (returns.std(axis=0, ddof=1) / np.sqrt(returns.shape[0]))
+        np.testing.assert_allclose(panel.observed_statistics, expected, rtol=1e-10)
 
 
 class TestOneCodePathForEveryProblemSize:
@@ -1046,21 +1054,20 @@ class TestOneCodePathForEveryProblemSize:
         assert large < small
         assert hypothesis_families.null_panel_chunk_size(n_obs=10**6, n_columns=10**4, n_bootstrap=10) == 1
 
-    def test_validator_never_routes_through_the_parallel_bootstrap_engine(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_validator_never_routes_through_the_parallel_bootstrap_engine(self) -> None:
         # 120 strategies x 50 replicates = 6000 > 5000: the size that used to
         # silently switch to per-column resampling.
+        #
+        # P7b DELETED `ParallelBootstrapEngine.parallel_bootstrap_resampling`
+        # outright, so there is no longer a method to monkeypatch into a tripwire.
+        # Its absence is the stronger statement — the dual path cannot be reached
+        # by any route, not merely by this one — and is asserted directly.
+        from src.simulation.advanced_optimization import ParallelBootstrapEngine
+
+        assert not hasattr(ParallelBootstrapEngine, "parallel_bootstrap_resampling")
+
         returns = _correlated_panel(n_obs=60, n_strategies=120, rho=0.5, seed=503)
         validator = StrategyValidator(alpha=0.05, method="fdr_bh", n_bootstrap=50, use_gpu=False, random_state=5)
-
-        def _forbidden(*args: object, **kwargs: object) -> None:
-            raise AssertionError(
-                "validate_strategy_returns routed a large problem through "
-                "ParallelBootstrapEngine.parallel_bootstrap_resampling — that is the per-column dual path"
-            )
-
-        monkeypatch.setattr(validator.parallel_engine, "parallel_bootstrap_resampling", _forbidden)
 
         result = validator.validate_strategy_returns(returns_matrix=returns)
 

@@ -190,7 +190,11 @@ def main():
     print(f"  Significance Level: {rw_result.alpha}")
     print(f"  Number of Strategies: {rw_result.num_hypotheses}")
     print(f"  Significant Strategies: {len(rw_result.rejected_hypotheses)}")
-    print(f"  Estimated Power: {rw_result.power_estimate:.3f}")
+    # No power line. The procedure only ever sees a null, so it cannot report power
+    # against an alternative of known effect size (P7b, D8); what used to print here
+    # was the rejection rate of the null draws, i.e. a size. Power is measured in
+    # tests/calibration/test_p7b_power.py.
+    print(f"  Smallest Adjusted p-value: {rw_result.adjusted_p_values.min():.4f}")
     print(f"  Computation Time: {rw_time:.2f}s")
     
     if rw_result.rejected_hypotheses:

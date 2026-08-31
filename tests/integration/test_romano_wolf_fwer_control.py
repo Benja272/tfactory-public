@@ -159,8 +159,12 @@ class TestRomanoWolfFWERControl:
         assert result.num_hypotheses == len(self.strategy_names)
         assert len(result.critical_values) == len(self.strategy_names)
         assert len(result.step_down_sequence) <= len(self.strategy_names)
-        assert 0.0 <= result.power_estimate <= 1.0
+        # D8: the library reports no power. Power against an alternative of known
+        # effect size is measured in tests/calibration/test_p7b_power.py; the
+        # number that used to sit here was the rejection rate of the NULL draws.
+        assert result.power_estimate is None
         assert result.computational_time > 0
+        assert result.adjusted_p_values.shape == (len(self.strategy_names),)
 
         # Critical statistical property: FWER control
         # In this synthetic example, we expect controlled Type I error rate
@@ -400,8 +404,9 @@ class TestRomanoWolfFWERControl:
         assert result.alpha == 0.05
         assert result.num_hypotheses == len(self.strategy_names)
         assert len(result.hypothesis_descriptions) == len(self.strategy_names)
-        assert result.power_analysis is not None
-        assert "estimated_power" in result.power_analysis
+        # No fabricated power key: an absent key is the honest report (D8).
+        assert result.power_analysis == {}
+        assert result.adjusted_p_values is not None
 
         # Test auto method selection
         controller_auto = MultipleTestingController(alpha=0.05, method="auto", random_state=42)
@@ -537,42 +542,26 @@ class TestRomanoWolfFWERControl:
 
 
 class TestRomanoWolfStatisticalProperties:
-    """Test deeper statistical properties and theoretical correctness."""
+    """Test deeper statistical properties and theoretical correctness.
 
-    def test_type_i_error_rate_control(self):
-        """Test that Romano-Wolf actually controls Type I error rate."""
-        alpha = 0.05
-        n_simulations = 100  # Reduced for CI/CD speed, increase for thorough testing
-        n_strategies = 5
-        n_days = 252
+    **The Type-I error test that used to live here is SUPERSEDED (P7b task 7b.11)**
+    by ``tests/calibration/test_p7b_power.py``. It is deleted rather than moved,
+    because what it measured and what it claimed were different things:
 
-        type_i_errors = 0
+    - It ran ``n_sim = 100`` and accepted anything up to ``alpha + 0.05``, i.e. a
+      measured FWER of 0.10 — a DOUBLED error rate — passed. At 100 replicates the
+      binomial standard error alone is 0.022, so the tolerance was not a Monte
+      Carlo allowance, it was twice the quantity under test.
+    - It swallowed every exception (``except Exception: continue``) and divided by
+      the full ``n_simulations`` anyway, so a run in which the procedure crashed
+      every time reported a Type-I rate of 0.000 and passed.
 
-        for sim in range(n_simulations):
-            # Generate data under null hypothesis (no signal)
-            null_returns = {}
-            for i in range(n_strategies):
-                null_returns[f"null_strategy_{i}"] = np.random.normal(0, 0.02, n_days)
-
-            try:
-                result = quick_validate_strategies(null_returns, alpha=alpha, method="romano_wolf", use_gpu=False)
-
-                # Count if any strategy was incorrectly identified as significant
-                if len(result.significant_strategies) > 0:
-                    type_i_errors += 1
-
-            except Exception:
-                # If validation fails due to computational issues, don't count as error
-                continue
-
-        # Type I error rate should be controlled at nominal level
-        empirical_type_i_rate = type_i_errors / n_simulations
-
-        # With proper FWER control, this should be ≤ α
-        # Allow some tolerance due to finite simulation
-        assert empirical_type_i_rate <= alpha + 0.05, (
-            f"Type I error rate {empirical_type_i_rate:.3f} exceeds α + tolerance = {alpha + 0.05:.3f}"
-        )
+    The replacement asserts a one-sided Clopper-Pearson bound at a replicate count
+    chosen from the binomial so the advertised detectable inflation is real, adds
+    the power arm the old test had no equivalent of, and runs at rho = 0.9 where
+    dependence actually bites. What remains in this class are the structural and
+    comparative properties, which the calibration study does not cover.
+    """
 
     def test_power_under_alternative_hypothesis(self):
         """Test that Romano-Wolf has reasonable power under alternative hypothesis."""

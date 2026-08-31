@@ -18,11 +18,28 @@ from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
-from ..core.cache.algo_registry import register_algo_token
 
-# D3: registers this primitive's cache token so any persistently-cached
-# statistic that depends on it invalidates cleanly when the formula changes.
-register_algo_token("resampling_pvalue", "v1")
+def ensure_resampling_pvalue_token_registered() -> None:
+    """Idempotently register this primitive's cache token (``resampling_pvalue``).
+
+    D3: any persistently-cached statistic that depends on this formula invalidates
+    cleanly when the formula changes.
+
+    The import lives inside the function and the call site is
+    ``src/simulation/__init__.py``, following the P3 convention the rest of this
+    package uses. It used to be a module-scope ``from ..core.cache.algo_registry
+    import register_algo_token``, which made this module unimportable from inside a
+    partially initialized ``src.simulation``: the import pulled in ``src.core``,
+    whose ``__init__`` imports ``tester.py``, which imports THIS module straight
+    back — and at that point ``Alternative`` is not defined yet, because the core
+    import sat above it. Every module that wanted the primitive therefore had to
+    import it lazily from inside a function. Registration moves to the package's
+    call site instead, and importing ``src.simulation.resampling`` still registers
+    the token, because Python executes the parent package's ``__init__`` first.
+    """
+    from src.core.cache.algo_registry import register_algo_token
+
+    register_algo_token("resampling_pvalue", "v1")
 
 
 class Alternative(Enum):
