@@ -94,7 +94,11 @@ RC_INJECTED_EFFECT = 3.2 * SIGMA / np.sqrt(RC_N_OBS)
 # rejects at 0.1375 against 0.055, nearly three times the nominal level, which is
 # the winner's curse actually visible. Power still beats the union bound there
 # (0.7550 vs 0.7260 one-sided), so nothing is traded away for the clearer
-# contrast; measured across rho in {0.0, 0.2, 0.3, 0.5, 0.9} before fixing it.
+# contrast. Every number in this paragraph is from the exploratory sweep across
+# rho in {0.0, 0.2, 0.3, 0.5, 0.9} at n_sim = 400 with a TWO-SIDED naive arm, run
+# before the choice was fixed; the arms below run at n_sim = RC_N_SIM with the
+# naive arm oriented one-sided, so their printed rates are not these and are not
+# meant to reconcile with them.
 RC_RHO = 0.3
 
 
@@ -389,9 +393,14 @@ def _run_reality_check_study(effect: float, n_sim: int) -> dict:
         oriented_bonferroni_only += int(oriented and not bool(result.p_value <= alpha))
 
         # The naive test: take the winner, test it as if it had been named in
-        # advance. No selection correction at all.
+        # advance. No selection correction at all. Oriented GREATER, like the
+        # Reality Check and the oriented Bonferroni arm — the two-sided version of
+        # this comparator was the same unlabelled sidedness mismatch that was
+        # removed from the Bonferroni arm, and it UNDERSTATES the curse (critical
+        # value 2.845 instead of 2.601 at df = 199), which makes the demonstration
+        # weaker than the truth rather than stronger.
         winner = int(np.argmax(observed_t))
-        naive_winner_rejections += int(2.0 * scipy_stats.t.sf(abs(observed_t[winner]), df=RC_N_OBS - 1) <= alpha)
+        naive_winner_rejections += int(scipy_stats.t.sf(observed_t[winner], df=RC_N_OBS - 1) <= alpha)
 
     return {
         "n_sim": n_sim,
@@ -418,7 +427,7 @@ class TestRealityCheckSizeAndPower:
         print(
             f"\n[P7b Reality Check H0] size={measured:.4f} ({study['rejections']}/{study['n_sim']}, "
             f"alpha={study['alpha']}) | mean p-value={study['mean_p_value']:.4f} (uniform => ~0.5) | "
-            f"naive winner's-curse test rejects {study['naive_winner_rejections']}/{study['n_sim']} "
+            f"naive one-sided winner's-curse test rejects {study['naive_winner_rejections']}/{study['n_sim']} "
             f"= {study['naive_winner_rejections'] / study['n_sim']:.4f}"
         )
 
@@ -462,7 +471,7 @@ class TestRealityCheckSizeAndPower:
         print(
             f"\n[P7b Reality Check H1] power={power:.4f} vs one-sided Bonferroni="
             f"{oriented_bonferroni_power:.4f} (two-sided, the wrong orientation: {bonferroni_power:.4f}) | "
-            f"naive winner's-curse test={naive_power:.4f} — reported only; it does not control size "
+            f"naive one-sided winner's-curse test={naive_power:.4f} — reported only; it does not control size "
             f"(injected={RC_INJECTED_EFFECT:.6f}, S={RC_N_MODELS}, B={RC_N_BOOTSTRAP}, rho={RC_RHO}, "
             f"n_sim={study['n_sim']}) | paired: RC alone on {study['rc_only']} datasets, one-sided "
             f"Bonferroni alone on {study['oriented_bonferroni_only']}"

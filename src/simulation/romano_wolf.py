@@ -51,10 +51,16 @@ def ensure_rw_studentized_token_registered() -> None:
     ``src/simulation/__init__.py``, following the P3 convention: importing
     ``src.core`` at this module's scope re-enters a partially initialized
     ``src.simulation`` through ``src/core/tester.py`` and poisons ``sys.modules``.
+
+    ``v2``: the step-down's decision changed for identical inputs. A family holding a
+    degenerate hypothesis used to come back with zero rejections and adjusted
+    p-values of 1.0 everywhere; it now walks the testable hypotheses and reports the
+    degenerate one as a non-verdict. A cached verdict from before that must not be
+    served after it (D3/EC4).
     """
     from src.core.cache.algo_registry import register_algo_token
 
-    register_algo_token("rw_studentized", "v1")
+    register_algo_token("rw_studentized", "v2")
 
 
 @dataclass(frozen=True)
@@ -69,6 +75,11 @@ class StepdownDecision:
     stops at step j genuinely has no critical value for steps j+1.., because the
     remaining-set those steps would have used was never formed. Writing 0.0 there
     would read as "the most permissive possible threshold" and invert the meaning.
+
+    ``degenerate`` marks the hypotheses that were left OUT of the walk entirely, so
+    ``order`` is a permutation of the others rather than of everything. Their
+    adjusted p-value and critical value are ``np.nan`` and they are never rejected:
+    a non-verdict, reported as one. See ``_degenerate_hypotheses``.
     """
 
     order: np.ndarray
@@ -78,6 +89,7 @@ class StepdownDecision:
     steps: Tuple[Tuple[int, float, float, bool], ...]
     n_bootstrap: int
     alpha: float
+    degenerate: np.ndarray
 
 
 def _oriented(
@@ -135,6 +147,37 @@ def _rejection_count_budget(n_valid: int, alpha: float) -> int:
     return int(counts[admissible][-1]) if admissible.any() else -1
 
 
+def _degenerate_hypotheses(statistics: np.ndarray, nulls: np.ndarray) -> np.ndarray:
+    """Which hypotheses the step-down cannot walk, in ORIGINAL order.
+
+    Two disqualifications, and they are different failures:
+
+    - A statistic of ``np.nan``. That is ``studentize``'s 0/0 — a series with no
+      variance and no mean, so there is no value to place in the step order. NaN
+      also sorts LAST under ``argsort``, which the two-sided branch reverses into
+      FIRST, so such a column would otherwise lead the walk and stop it at step 0.
+    - A null column with no finite draw anywhere. Its own resampled statistic is
+      undefined in every replicate, so there is no distribution to compare against,
+      and — this is the part that made it a family-wide defect — it sits inside the
+      remaining-set of every earlier step, where ``np.max`` propagates its
+      non-finite value into EVERY replicate's extremum. The isfinite filter then
+      empties the order statistic, ``_rejection_count_budget`` returns -1, the
+      critical value becomes +/-inf and nothing anywhere in the family can be
+      rejected.
+
+    An INFINITE observed statistic with a usable null column is NOT degenerate. That
+    is ``studentize``'s ``copysign(inf, .)`` for c/0, a deterministic edge, and it
+    orders and rejects perfectly well against a finite critical value; collapsing it
+    into a non-verdict would drop the strongest hypothesis a family can hold. Sporadic
+    non-finite draws inside an otherwise usable column are not degeneracy either —
+    they are FAILED replicates, and ``resampling_p_value`` already excludes them from
+    both the count and the denominator (DG2).
+    """
+    orderable = ~np.isnan(statistics)
+    usable_null = np.any(np.isfinite(nulls), axis=0)
+    return ~(orderable & usable_null)
+
+
 def romano_wolf_stepdown(
     test_statistics: np.ndarray,
     null_statistics: np.ndarray,
@@ -163,11 +206,23 @@ def romano_wolf_stepdown(
       come from the critical values, and the two are proven to agree by
       ``_rejection_count_budget``.
 
-    Non-finite null draws are FAILED replicates: excluded from both the count and
-    the denominator by ``resampling_p_value`` (DG2), and from the critical value's
-    order statistic here. A degenerate column therefore costs replicates instead of
-    poisoning the whole family with NaN, which is what the previous
-    ``np.quantile``-based implementation did.
+    Two kinds of non-finite input, handled at two different levels, because they are
+    two different things:
+
+    - Sporadic non-finite draws inside a usable column are FAILED replicates:
+      excluded from both the count and the denominator by ``resampling_p_value``
+      (DG2), and from the critical value's order statistic here.
+    - A hypothesis that cannot be walked at all — see ``_degenerate_hypotheses`` — is
+      excluded from the step order and from every remaining-set, and reported as a
+      non-verdict: NaN adjusted p-value, NaN critical value, no rejection, its index
+      absent from ``order`` and flagged in ``degenerate``. Keeping it in was the
+      family-wide defect: its column sits in every earlier step's remaining-set,
+      where ``np.max`` propagated its non-finite value into EVERY replicate extremum
+      and left the whole family unrejectable regardless of how strong the other
+      hypotheses were.
+
+    On an all-finite input nothing is excluded and the arithmetic is unchanged, which
+    is what the frozen `pyfixest` oracle pins.
 
     Args:
         test_statistics: Observed statistics, one per hypothesis (S,).
@@ -197,16 +252,32 @@ def romano_wolf_stepdown(
     statistics, nulls, downward = _oriented(test_statistics, null_statistics, alternative)
     n_bootstrap, n_hypotheses = nulls.shape
 
-    order = np.argsort(statistics)[::-1] if downward else np.argsort(statistics)
-    sorted_nulls = nulls[:, order]
+    degenerate = _degenerate_hypotheses(statistics, nulls)
+    if degenerate.all():
+        raise ValueError(
+            f"no hypothesis in this family can be walked: all {n_hypotheses} have either a NaN statistic "
+            "(zero variance and zero mean, so there is nothing to order) or a null column with no finite "
+            "draw (nothing to compare against). A degenerate hypothesis costs only itself; a family made "
+            "entirely of them has no step-down to run — check the input series rather than the procedure."
+        )
 
-    in_step_order = np.empty(n_hypotheses)
+    # The walk runs over the testable hypotheses ONLY, and the remaining-sets are
+    # formed from their columns alone. Excluding a degenerate column here is what
+    # keeps its cost local: it can no longer reach any other hypothesis's extremum.
+    walked = np.flatnonzero(~degenerate)
+    walked_statistics = statistics[walked]
+    order = walked[np.argsort(walked_statistics)[::-1] if downward else np.argsort(walked_statistics)]
+    sorted_nulls = nulls[:, order]
+    n_steps = int(order.size)
+
+    in_step_order = np.empty(n_steps)
+    adjusted_p_values = np.full(n_hypotheses, np.nan)
     critical_values = np.full(n_hypotheses, np.nan)
     rejected = np.zeros(n_hypotheses, dtype=bool)
     steps: List[Tuple[int, float, float, bool]] = []
     still_walking = True
 
-    for step in range(n_hypotheses):
+    for step in range(n_steps):
         observed = float(statistics[order[step]])
         remaining = sorted_nulls[:, step:]
         extrema = np.max(remaining, axis=1) if downward else np.min(remaining, axis=1)
@@ -238,7 +309,6 @@ def romano_wolf_stepdown(
         else:
             still_walking = False
 
-    adjusted_p_values = np.empty(n_hypotheses)
     adjusted_p_values[order] = np.maximum.accumulate(in_step_order)
 
     return StepdownDecision(
@@ -249,6 +319,7 @@ def romano_wolf_stepdown(
         steps=tuple(steps),
         n_bootstrap=n_bootstrap,
         alpha=alpha,
+        degenerate=degenerate,
     )
 
 
@@ -262,6 +333,10 @@ class RomanoWolfResult:
     The number that used to sit in this field was the rejection rate of the NULL
     draws, which is a size. It is measured for real, against injected
     alternatives, in ``tests/calibration/test_p7b_power.py``.
+
+    ``non_verdict_hypotheses`` lists the hypotheses the step-down could not walk
+    (``_degenerate_hypotheses``). They are not "not rejected" — they were never
+    tested, and their adjusted p-values are NaN to say so.
     """
 
     rejected_hypotheses: List[int]
@@ -271,6 +346,7 @@ class RomanoWolfResult:
     observed_statistics: np.ndarray
     num_hypotheses: int
     alpha: float
+    non_verdict_hypotheses: List[int]
     power_estimate: Optional[float] = None
     computational_time: float = 0.0
 
@@ -391,6 +467,7 @@ class RomanoWolfProcedure:
             observed_statistics=test_statistics,
             num_hypotheses=int(test_statistics.size),
             alpha=self.alpha,
+            non_verdict_hypotheses=[int(index) for index in np.where(decision.degenerate)[0]],
             computational_time=computation_time,
         )
 

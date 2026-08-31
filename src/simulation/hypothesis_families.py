@@ -7,6 +7,7 @@ and best vs rest comparisons.
 """
 
 import re
+import warnings
 from dataclasses import dataclass
 from itertools import combinations
 from typing import List, Optional, Tuple
@@ -531,13 +532,17 @@ def studentize(estimates: np.ndarray, scales: np.ndarray, centers: np.ndarray) -
     used to be that the step-down consumer took ``np.max`` over the remaining
     columns and then ``np.quantile`` of that maximum, both of which propagate NaN,
     so a single 0/0 column produced a NaN critical value and suppressed every
-    rejection in the whole family. ``romano_wolf_stepdown`` now routes the count
-    through ``resampling_p_value``, which treats a non-finite draw as a FAILED
-    replicate: excluded from the count and from the denominator (DG2), and excluded
-    from the critical value's order statistic too. A degenerate column therefore
-    costs replicates — visibly, through ``n_valid`` and the p-value floor — instead
-    of silently deciding the family. It is still a data problem the caller has to
-    notice; it is no longer one that hides.
+    rejection in the whole family. Removing the quantile was not enough on its own —
+    the plain ``np.max`` over the remaining columns propagated it just as
+    thoroughly, into every replicate's extremum at every step — so
+    ``romano_wolf_stepdown`` now EXCLUDES a hypothesis with no orderable statistic
+    or no finite null draw from the walk entirely and reports it as a non-verdict
+    (``_degenerate_hypotheses``). Sporadic non-finite draws inside a usable column
+    remain FAILED replicates, excluded from the count and the denominator (DG2) and
+    from the critical value's order statistic. A degenerate column therefore costs
+    itself — visibly, through the panel's admission warning and a NaN adjusted
+    p-value — instead of silently deciding the family. It is still a data problem
+    the caller has to notice; it is no longer one that hides.
     """
     shape = np.broadcast(estimates, scales).shape
     numerators = np.broadcast_to(np.asarray(estimates - centers, dtype=float), shape)
@@ -798,6 +803,14 @@ class BootstrapNullGenerator:
         was actually handed over and refuses the call when the two disagree, which
         catches both ways the convention gets broken: a pre-centered matrix (whose
         observed side collapses to 0) and a null value the panel does not derive.
+
+        The non-finite positions are matched IN KIND, not by ``equal_nan``. Both are
+        "agreement", but only one of them is a decision: ``equal_nan=True`` made a
+        degenerate hypothesis pass the guard without the guard ever noticing it had
+        no statistic, and the panel then carried it downstream as an ordinary column.
+        NaN (0/0, no statistic at all) and +/-inf (c/0, a deterministic edge) are
+        different verdicts, so matching one against the other is not agreement, and a
+        family that holds either says so out loud before the panel is used.
         """
         declared = np.asarray(hypothesis_family.test_statistics, dtype=float)
         if observed_statistics.shape != declared.shape:
@@ -807,7 +820,28 @@ class BootstrapNullGenerator:
                 "hypothesis's series and null value from the family's own layout, so a returns_matrix with a "
                 "different number of strategies than the family was built from cannot be reconciled with it."
             )
-        if np.allclose(observed_statistics, declared, rtol=1e-6, atol=1e-8, equal_nan=True):
+
+        degenerate = ~np.isfinite(observed_statistics) | ~np.isfinite(declared)
+        same_kind = (np.isnan(observed_statistics) & np.isnan(declared)) | (observed_statistics == declared)
+        finite_agree = np.allclose(
+            observed_statistics[~degenerate], declared[~degenerate], rtol=1e-6, atol=1e-8, equal_nan=False
+        )
+        if finite_agree and bool(np.all(same_kind[degenerate])):
+            if degenerate.any():
+                offenders = ", ".join(
+                    f"{index} ('{hypothesis_family.hypotheses[index]}', statistic {declared[index]})"
+                    for index in np.flatnonzero(degenerate)
+                )
+                warnings.warn(
+                    f"hypothesis family '{hypothesis_family.name}' has degenerate hypotheses admitted into "
+                    f"the null panel: {offenders}. A zero-variance series has no finite studentized "
+                    "statistic — NaN for 0/0, +/-inf for a non-zero constant — so the step-down excludes "
+                    "these hypotheses from its walk and reports them as non-verdicts (NaN adjusted "
+                    "p-value), and the rest of the family is tested normally. They are a data problem, not "
+                    "a procedure one: check whether these series ever move.",
+                    UserWarning,
+                    stacklevel=3,
+                )
             return
 
         gap = np.abs(observed_statistics - declared)

@@ -43,6 +43,7 @@ from scipy import stats
 from .hypothesis_families import SharedIndexNullPanel
 from .resampling import Alternative, resampling_p_value
 from .romano_wolf import (
+    _degenerate_hypotheses,
     _oriented,
     _rejection_count_budget,
     reject_alpha_outside_the_unit_interval,
@@ -60,7 +61,7 @@ def ensure_wy_maxt_token_registered() -> None:
     """
     from src.core.cache.algo_registry import register_algo_token
 
-    register_algo_token("wy_maxt", "v1")
+    register_algo_token("wy_maxt", "v2")
 
 
 @dataclass
@@ -73,6 +74,10 @@ class WestfallYoungResult:
     non-nulls``, with the non-null count itself estimated from the same p-values -
     a number that rose whenever the procedure rejected more, whether or not
     anything was true.
+
+    ``non_verdict_hypotheses`` lists the hypotheses neither branch could test — no
+    orderable statistic, or a null column with no finite draw. Their adjusted
+    p-values are NaN, which is not the same claim as "not rejected".
     """
 
     rejected_hypotheses: List[int]
@@ -85,6 +90,7 @@ class WestfallYoungResult:
     method_used: str  # 'free_step_down' or 'single_step'
     n_bootstrap: int
     computational_time: float
+    non_verdict_hypotheses: List[int]
     power_estimate: Optional[float] = None
 
 
@@ -186,8 +192,9 @@ class WestfallYoungProcedure:
             critical_values = decision.critical_values
             rejected = decision.rejected
             step_sequence = list(decision.steps)
+            degenerate = decision.degenerate
         else:
-            adjusted_p_values, critical_values, rejected, step_sequence = self._single_step(
+            adjusted_p_values, critical_values, rejected, step_sequence, degenerate = self._single_step(
                 observed, nulls, alternative
             )
 
@@ -202,20 +209,47 @@ class WestfallYoungProcedure:
             method_used=self.method,
             n_bootstrap=int(nulls.shape[0]),
             computational_time=time.time() - start_time,
+            non_verdict_hypotheses=[int(index) for index in np.where(degenerate)[0]],
         )
 
     def _single_step(
         self, observed: np.ndarray, nulls: np.ndarray, alternative: str
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[Tuple[int, float, float, bool]]]:
-        """Single-step maxT: one threshold, taken over ALL hypotheses.
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[Tuple[int, float, float, bool]], np.ndarray]:
+        """Single-step maxT: one threshold, taken over ALL TESTABLE hypotheses.
 
-        Every hypothesis is compared to the same extremal null, so there is no
-        step order and no early termination — which is why every critical value is
-        real here and none is NaN. Monotonicity is automatic: the adjusted p-value
-        is a non-decreasing function of the statistic alone.
+        Every testable hypothesis is compared to the same extremal null, so there is
+        no step order and no early termination — which is why every critical value is
+        real here and none is NaN for a hypothesis that was tested. Monotonicity is
+        automatic: the adjusted p-value is a non-decreasing function of the statistic
+        alone.
+
+        The maximum is taken over the testable columns only, for exactly the reason
+        ``romano_wolf_stepdown`` does it (``_degenerate_hypotheses``): there is ONE
+        threshold here, so a single column with no finite null draw used to make that
+        one threshold +/-inf and no hypothesis in the family could be rejected. A
+        degenerate hypothesis gets the same explicit non-verdict it gets in the
+        step-down — NaN adjusted p-value, NaN critical value, no rejection.
+
+        ``alpha`` is re-validated at use, not only at construction. It is a public
+        attribute; moved to 1.0 afterwards it made ``_rejection_count_budget`` index
+        one past the end of the order statistic, and the IndexError that came out
+        named an array bound rather than the parameter. The shared kernel already
+        re-guards, which is why the ``free_step_down`` branch was immune.
         """
+        reject_alpha_outside_the_unit_interval(self.alpha, "WestfallYoungProcedure._single_step")
+
         statistics, oriented_nulls, downward = _oriented(observed, nulls, alternative)
-        extrema = np.max(oriented_nulls, axis=1) if downward else np.min(oriented_nulls, axis=1)
+        degenerate = _degenerate_hypotheses(statistics, oriented_nulls)
+        if degenerate.all():
+            raise ValueError(
+                f"no hypothesis in this family can be tested: all {observed.size} have either a NaN "
+                "statistic or a null column with no finite draw, so there is no extremal null to compare "
+                "anything against. Check the input series rather than the procedure."
+            )
+
+        testable = ~degenerate
+        remaining = oriented_nulls[:, testable]
+        extrema = np.max(remaining, axis=1) if downward else np.min(remaining, axis=1)
 
         valid = extrema[np.isfinite(extrema)]
         budget = _rejection_count_budget(int(valid.size), self.alpha)
@@ -225,23 +259,23 @@ class WestfallYoungProcedure:
             ordered = np.sort(valid)[::-1] if downward else np.sort(valid)
             critical = float(ordered[budget])
 
-        adjusted_p_values = np.array(
-            [
-                resampling_p_value(
-                    observed=float(statistic),
-                    null_stats=extrema,
-                    alternative=Alternative.GREATER if downward else Alternative.LESS,
-                    n_attempted=int(extrema.size),
-                ).p_value
-                for statistic in statistics
-            ]
-        )
-        rejected = statistics > critical if downward else statistics < critical
-        critical_values = np.full(observed.size, critical)
-        step_sequence = [
-            (int(index), float(statistics[index]), critical, bool(rejected[index])) for index in range(observed.size)
-        ]
-        return adjusted_p_values, critical_values, rejected, step_sequence
+        adjusted_p_values = np.full(observed.size, np.nan)
+        critical_values = np.full(observed.size, np.nan)
+        rejected = np.zeros(observed.size, dtype=bool)
+        step_sequence: List[Tuple[int, float, float, bool]] = []
+
+        for index in np.flatnonzero(testable):
+            adjusted_p_values[index] = resampling_p_value(
+                observed=float(statistics[index]),
+                null_stats=extrema,
+                alternative=Alternative.GREATER if downward else Alternative.LESS,
+                n_attempted=int(extrema.size),
+            ).p_value
+            critical_values[index] = critical
+            rejected[index] = bool(statistics[index] > critical) if downward else bool(statistics[index] < critical)
+            step_sequence.append((int(index), float(statistics[index]), critical, bool(rejected[index])))
+
+        return adjusted_p_values, critical_values, rejected, step_sequence, degenerate
 
 
 class AdaptiveFDRProcedure:

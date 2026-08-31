@@ -70,7 +70,7 @@ References:
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -95,13 +95,18 @@ def ensure_reality_check_token_registered() -> None:
     against the old name, which is a D3 invalidation event with no correctness to
     buy for it — the statistic did not change, only what this module calls it.
 
+    The VERSION does move, and has to: the default resampling scheme, the treatment
+    of a degenerate family, the finiteness contract and the c/0 convention all change
+    the output for identical inputs, so a cache entry written under v1 must not be
+    served for a v2 call (D3/EC4).
+
     Deferred import and an external call site, for the same reason as every other
     ``ensure_*_registered`` in this package: importing ``src.core`` at module scope
     re-enters a partially initialized ``src.simulation``.
     """
     from src.core.cache.algo_registry import register_algo_token
 
-    register_algo_token("reality_check_spa", "v1")
+    register_algo_token("reality_check_spa", "v2")
 
 
 @dataclass(frozen=True)
@@ -118,6 +123,17 @@ class RealityCheckResult:
     the direct evidence that the selection was re-made every time rather than
     frozen, which is the one thing distinguishing this from the best-vs-rest
     family.
+
+    ``deterministic_columns`` lists the columns whose observed statistic is
+    ``+/-inf``: a zero-variance column with a non-zero mean, i.e. a model that beats
+    (or loses to) the benchmark by an exact constant every single period.
+    ``deterministic_edge`` says whether the SELECTED column is one of them, and it is
+    the flag that has to be read before the p-value is: an infinite statistic wins
+    the maximum against any finite null draw, so its p-value is the floor
+    ``1 / (n_bootstrap + 1)`` by CONSTRUCTION rather than by resampling. That is the
+    arithmetically correct verdict for a deterministic edge — but the number is a
+    consequence of the degeneracy, not evidence accumulated against a null, and a
+    result that does not say so invites it to be read as the latter.
     """
 
     p_value: float
@@ -133,6 +149,8 @@ class RealityCheckResult:
     studentized: bool
     method: str
     resampling_method: str
+    deterministic_columns: Tuple[int, ...]
+    deterministic_edge: bool
 
 
 def reality_check_p_value(
@@ -173,10 +191,10 @@ def reality_check_p_value(
 
     Raises:
         ValueError: on a non-2D matrix, fewer than two models, fewer than two
-            observations, a non-positive replicate count, an unknown resampling
-            method, ``method='permutation'`` (order-invariant statistic, see the
-            guard's own message), or a matrix in which EVERY column has zero
-            variance.
+            observations, a non-finite entry anywhere in the matrix, a non-positive
+            replicate count, an unknown resampling method, ``method='permutation'``
+            (order-invariant statistic, see the guard's own message), or a matrix in
+            which EVERY column has zero variance.
     """
     differentials = np.asarray(performance_differentials, dtype=float)
     if differentials.ndim != 2:
@@ -194,6 +212,30 @@ def reality_check_p_value(
             f"{n_obs}. One observation gives no scale to studentize by and nothing for a resampling scheme "
             "to resample."
         )
+    # The finiteness contract, BEFORE any statistic is formed. Corrupt data and a
+    # degenerate model are different problems and get different answers: a
+    # zero-variance column is a MODEL that tracks the benchmark, and it costs only
+    # itself; a NaN or an inf in the differentials is DATA the caller has to fix, and
+    # no p-value computed from the rest of the matrix is an answer to the question
+    # that was asked. Without this the nanmax pair silently dropped the corrupt
+    # column from both sides of the maximum and returned a confident p-value over a
+    # smaller family, with n_models unreduced and n_valid == n_bootstrap — nothing in
+    # the result said a model had disappeared.
+    non_finite_columns = np.flatnonzero(~np.all(np.isfinite(differentials), axis=0))
+    if non_finite_columns.size:
+        counts = ", ".join(
+            f"column {int(index)} ({int(np.count_nonzero(~np.isfinite(differentials[:, index])))} of {n_obs})"
+            for index in non_finite_columns
+        )
+        raise ValueError(
+            f"performance_differentials holds non-finite values in {non_finite_columns.size} of {n_models} "
+            f"columns: {counts}. This is corrupt DATA, not a degenerate model: a zero-variance column is a "
+            "model that tracks the benchmark exactly and costs only the replicates it appears in, but a NaN "
+            "or an infinite differential has no performance to compare, and dropping it silently would "
+            "answer a question about a smaller family than the one that was asked. Repair or remove the "
+            "series and call again."
+        )
+
     if n_bootstrap < 1:
         raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
     if method not in NULL_METHODS:
@@ -233,12 +275,29 @@ def reality_check_p_value(
         where=scales > 0,
     ) * (np.sqrt(n_obs) if not studentized else 1.0)
 
-    if not np.any(np.isfinite(observed_statistics)):
+    # ``studentize``'s convention, and for the same reason it exists there: c/0 and
+    # 0/0 are different degeneracies. A zero-variance column with a NON-ZERO mean
+    # beats the benchmark by an exact constant every period — a deterministic edge —
+    # and reporting it as +/-inf rather than folding it into NaN is what makes the
+    # verdict independent of the constant's binary representation. An exact binary
+    # fraction leaves a ddof=1 deviation of exactly 0 (dropped, when both were NaN);
+    # a decimal one leaves ~1e-18 and studentizes to ~1e17 (always wins). Same model,
+    # opposite verdict, decided by float representation. Both are +inf-or-huge now.
+    deterministic = (scales == 0) & (observed_means != 0.0)
+    observed_statistics[deterministic] = np.copysign(np.inf, observed_means[deterministic])
+    deterministic_columns = tuple(int(index) for index in np.flatnonzero(deterministic))
+
+    if np.all(scales == 0):
+        undefined = ", ".join(str(int(index)) for index in np.flatnonzero(~deterministic))
+        constant = ", ".join(str(index) for index in deterministic_columns)
         raise ValueError(
-            f"no column of performance_differentials has a finite observed statistic: all {n_models} columns "
-            "have zero variance, so every studentized statistic is 0/0 and there is no maximum to test. A "
-            "constant differential column is a model that tracks the benchmark exactly; ONE of those costs "
-            "only the replicates it appears in, but all of them leave nothing to select between."
+            f"every one of the {n_models} columns of performance_differentials has zero variance, so there "
+            "is no maximum to test and no scale to studentize by. Two distinct causes, both present here or "
+            f"not: columns [{undefined or 'none'}] are 0/0 — constant AND equal to the benchmark on "
+            f"average, so they have no statistic at all — and columns [{constant or 'none'}] are c/0, a "
+            "non-zero constant over a zero scale, which is a deterministic edge reported as +/-inf. A "
+            "single constant column costs only itself; a matrix made entirely of them leaves nothing to "
+            "select between, because selection is the whole construction."
         )
 
     selected_index = int(np.nanargmax(observed_statistics))
@@ -273,11 +332,15 @@ def reality_check_p_value(
     ) * (np.sqrt(n_obs) if not studentized else 1.0)
 
     # nanmax/nanargmax, matching the observed side element for element. A
-    # zero-variance column has no finite statistic in EITHER, and np.max would
-    # propagate its NaN into every replicate maximum: n_valid = 0 and p = 1.0 for a
+    # zero-variance column's null is 0/0 in EVERY replicate — its resampled mean is
+    # the same constant, so the recentered numerator is exactly 0 — and np.max would
+    # propagate that NaN into every replicate maximum: n_valid = 0 and p = 1.0 for a
     # family that may hold a decisive edge in another column. A degenerate column
     # costs the replicates it appears in, never the family — the all-degenerate
-    # case is refused above rather than reaching an all-NaN slice here.
+    # case is refused above rather than reaching an all-NaN slice here. This is safe
+    # against silent family-shrinking only because the finiteness contract at entry
+    # has already refused non-finite DATA; what nanmax skips here is degeneracy the
+    # observed side skipped too, never a column the caller still believes is in.
     null_statistics = np.nanmax(null_columns, axis=1)
     null_argmax = np.nanargmax(null_columns, axis=1)
 
@@ -306,4 +369,6 @@ def reality_check_p_value(
         studentized=studentized,
         method=WHITE_RC_STUDENTIZED if studentized else WHITE_REALITY_CHECK,
         resampling_method=method,
+        deterministic_columns=deterministic_columns,
+        deterministic_edge=selected_index in deterministic_columns,
     )

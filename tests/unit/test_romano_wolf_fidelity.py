@@ -22,6 +22,7 @@ this file:
 import io
 import json
 import tokenize
+import warnings
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
@@ -573,8 +574,15 @@ class TestP7bCacheTokens:
         import src.simulation  # noqa: F401  (the package's __init__ is the call site)
 
         tokens = {token.name: token.version for token in registered_tokens()}
-        assert tokens.get("rw_studentized") == "v1"
-        assert tokens.get("wy_maxt") == "v1"
+        assert tokens.get("rw_studentized") == "v2", (
+            "the step-down's decision changed for identical inputs (JD round 2: a degenerate column is "
+            "excluded from the step walk and reported as a non-verdict, where it used to suppress every "
+            "rejection in the family), so a cached verdict written before it must not be served after it "
+            f"— registered tokens: {sorted(tokens)}"
+        )
+        assert tokens.get("wy_maxt") == "v2", (
+            "single-step maxT changed the same way and for the same reason as the shared kernel"
+        )
 
     def test_the_reality_check_token_is_registered_too(self) -> None:
         # The Reality Check is its own construction with its own cached artifacts,
@@ -583,9 +591,10 @@ class TestP7bCacheTokens:
         import src.simulation  # noqa: F401
 
         tokens = {token.name: token.version for token in registered_tokens()}
-        assert tokens.get("reality_check_spa") == "v1", (
-            "src/simulation must register the Reality Check's cache token at import time — "
-            f"registered tokens: {sorted(tokens)}"
+        assert tokens.get("reality_check_spa") == "v2", (
+            "the Reality Check's output changed for identical inputs — the default resampling scheme, the "
+            "degenerate-family result, and now the finiteness contract and the c/0 convention — so the "
+            f"token has to move with it (D3/EC4). Registered tokens: {sorted(tokens)}"
         )
 
 
@@ -1007,13 +1016,12 @@ class TestRealityCheckDegenerateColumnsCostReplicatesNotTheFamily:
 
         assert with_degenerate.p_value == without.p_value
 
-    def test_every_column_degenerate_is_a_named_refusal(self) -> None:
-        # Exact binary fractions, so every column's ddof=1 deviation is exactly 0
-        # rather than the 1e-18 that a decimal constant accumulates over 150 rows.
-        differentials = np.tile(np.array([0.0, 0.25, -0.5]), (150, 1))
-
-        with pytest.raises(ValueError, match="zero variance"):
-            reality_check_p_value(differentials, n_bootstrap=50, random_state=143)
+    # The all-degenerate refusal moved to
+    # `TestRealityCheckReportsADeterministicEdgeRatherThanRoundingIt`, which asserts
+    # the same refusal AND that its message names its two distinct causes. The
+    # version that lived here chose exact binary fractions to keep every ddof=1
+    # deviation at exactly 0 — sidestepping the representation dependence instead of
+    # testing it.
 
     def test_a_single_observation_is_refused_for_being_a_single_observation(self) -> None:
         # n_obs = 1 used to die inside the block-size guard, which blamed a
@@ -1133,3 +1141,406 @@ class TestMultipleTestingSourceContract:
             "last_null_panel is cleared after the panel is generated — a run that raises during "
             "generation would still expose the previous run's panel"
         )
+
+    def test_the_unreachable_power_recommendation_branch_is_gone(self) -> None:
+        # `estimated_power` is a key nothing can write: the Romano-Wolf branch emits
+        # an EMPTY power_analysis (D8 — the procedure only ever sees a null, so any
+        # power number would be a size wearing power's name) and the FDR branch emits
+        # `fdr_level`. A recommendation keyed on it can never fire, and a reader who
+        # sees it believes the summary reports power when it never can.
+        # Read raw, not through `_executable_source`: the key is a STRING literal, so
+        # the comment/string-stripped view cannot see it at all.
+        source = Path(multiple_testing.__file__).read_text(encoding="utf-8")
+
+        assert "estimated_power" not in source, (
+            "the low-power recommendation still reads summary_stats['estimated_power'], a key no branch "
+            "of control_error_rate can produce"
+        )
+
+
+class TestADegenerateColumnCostsOnlyItselfNeverTheFamily:
+    """JD round 2 (A.C2): one dead column must not suppress the whole family.
+
+    The kernel's extremum was a plain ``np.max`` over the remaining columns, so a
+    column with no finite statistic — a strategy that never trades, whose scale is
+    zero and whose studentized column is therefore NaN or +/-inf on BOTH sides —
+    turned EVERY replicate's extremum non-finite. The isfinite filter then emptied
+    the order statistic, ``_rejection_count_budget(0, alpha)`` returned -1, the
+    critical value became +inf, step 0 failed, and the walk stopped: zero rejections
+    whatever the other columns said. An all-NaN column also sorts FIRST in the step
+    order (``argsort`` puts NaN last and the two-sided branch reverses), so it was
+    reliably the column that stopped the walk.
+
+    The principle this restores is the one ``reality_check`` and ``studentize``
+    already state: a degenerate column costs the replicates it appears in, never the
+    family. Here it costs even less — it is excluded from the step walk outright and
+    reported as an explicit non-verdict (NaN adjusted p-value, NaN critical value, no
+    rejection), because a hypothesis whose own null has no finite draw cannot be
+    tested against anything.
+    """
+
+    @staticmethod
+    def _finite_case() -> Tuple[np.ndarray, np.ndarray]:
+        rng = np.random.default_rng(213)
+        return np.array([3.4, 0.8, 2.1]), rng.normal(size=(199, 3))
+
+    def test_a_never_trading_strategy_does_not_silence_a_real_edge(self) -> None:
+        # The production wiring, end to end: StrategyValidator -> returns_vs_zero ->
+        # shared-index panel -> MultipleTestingController -> the step-down kernel.
+        # Nothing between the flat column and the kernel guards against it.
+        rng = np.random.default_rng(212)
+        returns = np.column_stack(
+            [
+                np.zeros(200),  # a strategy that never trades: flat equity, zero scale
+                0.01 * rng.normal(size=200) + 0.006,  # t ~= 8, a decisive edge
+                0.01 * rng.normal(size=200),
+            ]
+        )
+
+        validator = StrategyValidator(
+            alpha=0.05, method="romano_wolf", n_bootstrap=500, use_gpu=False, random_state=212
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = validator.validate_strategy_returns(returns, strategy_names=["flat", "edge", "noise"])
+
+        assert "edge" in result.significant_strategies, (
+            "a strategy that never trades suppressed a t = 8 edge in the same family — the degenerate "
+            "column's non-finite null poisoned every replicate's extremum instead of costing only itself"
+        )
+        adjusted = result.original_result.adjusted_p_values
+        assert np.isnan(adjusted[0]), "the untestable column must carry an explicit non-verdict, not a p-value"
+        assert adjusted[1] < 0.05
+
+    @pytest.mark.parametrize("position", [0, 1, 2, 3])
+    @pytest.mark.parametrize(
+        "observed_value, null_value",
+        [
+            (np.nan, np.nan),  # zero variance, zero mean: 0/0 on both sides
+            (np.inf, np.nan),  # a non-zero constant: studentize's copysign(inf) convention
+            (-np.inf, np.nan),
+            (0.5, np.inf),  # a null with no finite draw at all
+        ],
+    )
+    def test_the_other_hypotheses_decide_exactly_as_if_it_were_absent(
+        self, position: int, observed_value: float, null_value: float
+    ) -> None:
+        observed, nulls = self._finite_case()
+        widened_observed = np.insert(observed, position, observed_value)
+        widened_nulls = np.insert(nulls, position, null_value, axis=1)
+
+        widened = romano_wolf_stepdown(widened_observed, widened_nulls, alternative="two-sided", alpha=0.05)
+        reference = romano_wolf_stepdown(observed, nulls, alternative="two-sided", alpha=0.05)
+
+        survivors = [index for index in range(4) if index != position]
+        np.testing.assert_array_equal(widened.adjusted_p_values[survivors], reference.adjusted_p_values)
+        np.testing.assert_array_equal(widened.rejected[survivors], reference.rejected)
+        np.testing.assert_array_equal(widened.critical_values[survivors], reference.critical_values)
+
+        assert np.isnan(widened.adjusted_p_values[position])
+        assert np.isnan(widened.critical_values[position])
+        assert not widened.rejected[position]
+        assert position not in widened.order.tolist(), (
+            "the degenerate hypothesis is still in the step order, so it still forms the remaining-sets "
+            "every other hypothesis is tested against"
+        )
+        assert bool(widened.degenerate[position])
+        assert not np.any(widened.degenerate[survivors])
+
+    def test_a_degenerate_column_no_longer_leads_the_step_order(self) -> None:
+        # argsort puts NaN LAST and the two-sided branch reverses, so before the fix
+        # an all-NaN column was the first hypothesis walked and the one that stopped
+        # the walk at step 0.
+        observed, nulls = self._finite_case()
+        widened = romano_wolf_stepdown(
+            np.insert(observed, 0, np.nan), np.insert(nulls, 0, np.nan, axis=1), alternative="two-sided", alpha=0.05
+        )
+        assert int(widened.order[0]) != 0
+        assert widened.order.size == 3
+
+    def test_a_family_with_nothing_testable_is_a_named_refusal(self) -> None:
+        with pytest.raises(ValueError, match="no hypothesis"):
+            romano_wolf_stepdown(
+                np.array([np.nan, np.nan]), np.full((99, 2), np.nan), alternative="two-sided", alpha=0.05
+            )
+
+    @pytest.mark.parametrize("alternative", ["greater", "less"])
+    def test_the_one_sided_walks_make_the_same_distinction(self, alternative: str) -> None:
+        observed, nulls = self._finite_case()
+        widened = romano_wolf_stepdown(
+            np.insert(observed, 1, np.nan), np.insert(nulls, 1, np.nan, axis=1), alternative=alternative, alpha=0.05
+        )
+        reference = romano_wolf_stepdown(observed, nulls, alternative=alternative, alpha=0.05)
+
+        survivors = [0, 2, 3]
+        np.testing.assert_array_equal(widened.adjusted_p_values[survivors], reference.adjusted_p_values)
+        np.testing.assert_array_equal(widened.rejected[survivors], reference.rejected)
+
+    def test_the_single_step_maxt_makes_the_same_distinction(self) -> None:
+        rng = np.random.default_rng(214)
+        returns = np.column_stack([np.zeros(200), 0.01 * rng.normal(size=200) + 0.006, 0.01 * rng.normal(size=200)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            panel = _panel_for(returns, n_bootstrap=199, seed=214)
+
+        result = WestfallYoungProcedure(alpha=0.05, method="single_step").maxt_procedure(panel)
+
+        assert 1 in result.rejected_hypotheses, (
+            "single-step maxT took a plain np.max over every column, so the degenerate column's non-finite "
+            "null made the single threshold +inf and nothing could be rejected"
+        )
+        assert 0 not in result.rejected_hypotheses
+        assert np.isnan(result.adjusted_p_values[0])
+        assert np.isnan(result.critical_values[0])
+        assert np.isfinite(result.critical_values[1])
+
+    def test_single_step_revalidates_alpha_at_use(self) -> None:
+        # `alpha` is a public attribute, so it can be moved after construction. The
+        # kernel re-guards (which is why free_step_down is immune); single-step read
+        # it straight into `_rejection_count_budget` and surfaced an IndexError about
+        # an array bound instead of naming the parameter.
+        rng = np.random.default_rng(215)
+        returns = 0.01 * rng.normal(size=(200, 3))
+        panel = _panel_for(returns, n_bootstrap=199, seed=215)
+
+        procedure = WestfallYoungProcedure(alpha=0.05, method="single_step")
+        procedure.alpha = 1.0
+
+        with pytest.raises(ValueError, match="alpha must be a probability"):
+            procedure.maxt_procedure(panel)
+
+
+class TestThePanelAdmitsADegenerateColumnDeliberately:
+    """JD round 2 (A.C2): ``equal_nan=True`` made the admission a coincidence.
+
+    ``_reject_inconsistent_input`` compares the panel's reconstructed statistics
+    against the family's declared ones with ``np.allclose(..., equal_nan=True)``. For
+    a degenerate hypothesis both sides are NaN, so the guard returned "consistent"
+    without ever recognising that the column has no statistic — the panel then
+    carried it into the step-down as though it were an ordinary hypothesis. The
+    agreement is real and the panel is still admitted; what changes is that the
+    non-finite positions are matched IN KIND and reported, so the routing downstream
+    is a decision and not an accident.
+    """
+
+    @staticmethod
+    def _returns_with_a_flat_column() -> np.ndarray:
+        rng = np.random.default_rng(216)
+        return np.column_stack([np.zeros(200), 0.01 * rng.normal(size=200) + 0.006, 0.01 * rng.normal(size=200)])
+
+    def test_the_panel_names_the_hypothesis_it_cannot_studentize(self) -> None:
+        returns = self._returns_with_a_flat_column()
+        with pytest.warns(UserWarning, match="degenerate"):
+            panel = _panel_for(returns, n_bootstrap=99, seed=216)
+
+        assert np.isnan(panel.observed_statistics[0])
+        assert np.all(np.isfinite(panel.observed_statistics[1:]))
+
+    def test_an_ordinary_family_is_admitted_in_silence(self) -> None:
+        rng = np.random.default_rng(217)
+        returns = 0.01 * rng.normal(size=(200, 3))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            _panel_for(returns, n_bootstrap=99, seed=217)
+
+    def test_a_statistic_the_panel_cannot_reproduce_is_still_refused(self) -> None:
+        rng = np.random.default_rng(218)
+        returns = 0.01 * rng.normal(size=(200, 3))
+        family = HypothesisFamilies.returns_vs_zero(returns)
+        with pytest.raises(ValueError, match="cannot reproduce the test_statistics"):
+            BootstrapNullGenerator(random_state=218, use_gpu=False).generate_null_panel(
+                returns_matrix=returns - returns.mean(axis=0), hypothesis_family=family, n_bootstrap=20
+            )
+
+    def test_a_non_finite_statistic_of_the_wrong_KIND_is_refused(self) -> None:
+        # NaN and +inf are different verdicts — 0/0 has no statistic, c/0 is a
+        # deterministic edge — so matching one against the other is not agreement.
+        returns = self._returns_with_a_flat_column()
+        family = HypothesisFamilies.returns_vs_zero(returns)
+        declared = np.array(family.test_statistics, dtype=float)
+        declared[0] = np.inf
+        family = replace(family, test_statistics=declared)
+
+        with pytest.raises(ValueError, match="cannot reproduce the test_statistics"):
+            BootstrapNullGenerator(random_state=219, use_gpu=False).generate_null_panel(
+                returns_matrix=returns, hypothesis_family=family, n_bootstrap=20
+            )
+
+
+class TestRealityCheckRefusesCorruptDataRatherThanShrinkingTheFamily:
+    """JD round 2 (B.CRIT): a NaN in the DATA is corruption, not degeneracy.
+
+    The nanmax pair that fixed the degeneracy propagation also made data corruption
+    invisible: one NaN observation put its column's mean and scale at NaN, the column
+    dropped out of BOTH the observed and the null maximum, and the run returned a
+    confident p-value over the surviving columns with ``n_models`` unreduced and
+    ``n_valid == n_bootstrap``. Nothing in the result said a column had been dropped.
+    Before the round-1 fix the same input at least announced itself (p = 1.0,
+    n_valid = 0); silence is worse than a wrong loud answer.
+
+    Degeneracy is a property of a MODEL (a strategy that tracks the benchmark
+    exactly). A non-finite differential is a property of the DATA, and the caller has
+    to fix it. The two get different treatment: the first costs replicates, the
+    second is refused by name at entry, before any statistic is formed.
+    """
+
+    @staticmethod
+    def _clean(n_obs: int = 200, n_models: int = 3, seed: int = 221) -> np.ndarray:
+        rng = np.random.default_rng(seed)
+        return 0.01 * rng.normal(size=(n_obs, n_models)) + 0.002
+
+    def test_a_single_nan_observation_is_refused_by_name(self) -> None:
+        differentials = self._clean()
+        differentials[17, 1] = np.nan
+
+        with pytest.raises(ValueError, match="non-finite"):
+            reality_check_p_value(differentials, n_bootstrap=99, random_state=221)
+
+    def test_the_refusal_names_the_offending_column(self) -> None:
+        differentials = self._clean()
+        differentials[3, 2] = np.inf
+
+        with pytest.raises(ValueError) as raised:
+            reality_check_p_value(differentials, n_bootstrap=99, random_state=222)
+
+        message = str(raised.value)
+        assert "column 2" in message, f"the refusal does not say which column is corrupt: {message}"
+        assert "degenerate" in message or "zero variance" in message, (
+            "the refusal must distinguish itself from the degeneracy case it is NOT, or a caller reads "
+            f"'corrupt data' as 'my model tracks the benchmark': {message}"
+        )
+
+    def test_corruption_is_refused_on_the_unstudentized_path_too(self) -> None:
+        # scales = 1 there, so the degeneracy machinery is bypassed entirely and a
+        # NaN would flow straight into the maximum.
+        differentials = self._clean()
+        differentials[5, 0] = np.nan
+
+        with pytest.raises(ValueError, match="non-finite"):
+            reality_check_p_value(differentials, n_bootstrap=99, studentized=False, random_state=223)
+
+    def test_clean_data_is_untouched_by_the_contract(self) -> None:
+        result = reality_check_p_value(self._clean(), n_bootstrap=199, random_state=224)
+        assert result.n_valid == 199
+        assert 0.0 < result.p_value <= 1.0
+
+
+class TestRealityCheckReportsADeterministicEdgeRatherThanRoundingIt:
+    """JD round 2 (B.CRIT): the verdict must not depend on a constant's binary form.
+
+    A column that beats the benchmark by an exact CONSTANT has zero variance and a
+    non-zero mean: ``c / 0``, which ``studentize`` reports as ``copysign(inf, c)``
+    precisely so the two degeneracies stay distinguishable. The Reality Check
+    collapsed both to NaN and dropped the column — but only when the constant was an
+    exact binary fraction. A decimal constant leaves a ddof=1 deviation around 1e-18
+    instead of exactly 0, so the same modeled data came back as a huge FINITE
+    statistic that always wins. Same model, opposite verdict, decided by whether the
+    number is representable in binary. Reporting c/0 as +/-inf gives both forms the
+    same answer.
+    """
+
+    @staticmethod
+    def _noise(seed: int = 231) -> np.ndarray:
+        rng = np.random.default_rng(seed)
+        return 0.01 * rng.normal(size=200)
+
+    @pytest.mark.parametrize("constant", [0.25, 0.1])
+    def test_a_constant_edge_wins_whatever_its_binary_representation(self, constant: float) -> None:
+        differentials = np.column_stack([np.full(200, constant), self._noise()])
+
+        result = reality_check_p_value(differentials, n_bootstrap=199, random_state=231)
+
+        assert result.selected_index == 0, (
+            f"a column that beats the benchmark by {constant} every single period was not selected — "
+            "an exact binary constant is dropped as 0/0 while a decimal one wins, which makes the verdict "
+            "a property of the float representation"
+        )
+        assert result.p_value == result.p_min
+
+    def test_the_deterministic_edge_is_flagged_not_silently_scored(self) -> None:
+        differentials = np.column_stack([np.full(200, 0.25), self._noise()])
+
+        result = reality_check_p_value(differentials, n_bootstrap=199, random_state=232)
+
+        assert result.deterministic_edge, (
+            "the winning column has zero variance, so its p-value is the floor by CONSTRUCTION rather than "
+            "by resampling — a result that does not say so invites the number to be read as evidence"
+        )
+        assert result.deterministic_columns == (0,)
+
+    def test_an_ordinary_family_carries_no_deterministic_flag(self) -> None:
+        rng = np.random.default_rng(233)
+        differentials = 0.01 * rng.normal(size=(200, 4)) + 0.001
+
+        result = reality_check_p_value(differentials, n_bootstrap=199, random_state=233)
+
+        assert not result.deterministic_edge
+        assert result.deterministic_columns == ()
+
+    def test_a_deterministic_loss_does_not_win_the_maximum(self) -> None:
+        # -inf is the mirror of the same convention: a column that LOSES by a
+        # constant is deterministic too, and must never be selected over a real edge.
+        differentials = np.column_stack([np.full(200, -0.25), self._noise() + 0.004])
+
+        result = reality_check_p_value(differentials, n_bootstrap=199, random_state=234)
+
+        assert result.selected_index == 1
+        assert result.deterministic_columns == (0,)
+        assert not result.deterministic_edge
+
+    def test_every_column_degenerate_still_refuses_but_says_which_kind(self) -> None:
+        # Both causes present at once: column 0 is 0/0 (no mean, no variance) and
+        # columns 1-2 are c/0 (a deterministic offset). The old message claimed 0/0
+        # for all three, which is false for the very fixture that pinned it.
+        differentials = np.tile(np.array([0.0, 0.25, -0.5]), (150, 1))
+
+        with pytest.raises(ValueError) as raised:
+            reality_check_p_value(differentials, n_bootstrap=50, random_state=235)
+
+        message = str(raised.value)
+        assert "0/0" in message and "c/0" in message, f"the refusal does not name its two distinct causes: {message}"
+        assert "zero variance" in message
+
+
+class TestRealityCheckUnstudentizedPathIsSaneAgainstDegeneracy:
+    """JD round 2 coverage: ``studentized=False`` sets scales to ones, which bypasses
+    the whole degeneracy machinery. That path had no test against a constant column at
+    all, so "sane" was an assumption rather than a measurement.
+    """
+
+    @staticmethod
+    def _noise(seed: int = 241) -> np.ndarray:
+        rng = np.random.default_rng(seed)
+        return 0.01 * rng.normal(size=200)
+
+    def test_a_flat_column_neither_wins_nor_poisons(self) -> None:
+        differentials = np.column_stack([np.zeros(200), self._noise() + 0.006, self._noise(242)])
+
+        result = reality_check_p_value(differentials, n_bootstrap=199, studentized=False, random_state=241)
+
+        assert result.selected_index == 1
+        assert result.n_valid == 199, "a zero column cost replicates on a path where it has a finite statistic"
+        assert np.all(np.isfinite(result.null_statistics))
+        assert not result.deterministic_edge
+
+    def test_a_constant_column_keeps_a_finite_statistic_here(self) -> None:
+        # With omega = 1 there is no division by a zero scale, so a constant column
+        # is an ordinary column with a large mean — the studentized path's +/-inf has
+        # no analogue and must not be manufactured.
+        differentials = np.column_stack([np.full(200, 0.25), self._noise(243)])
+
+        result = reality_check_p_value(differentials, n_bootstrap=199, studentized=False, random_state=243)
+
+        assert result.selected_index == 0
+        assert np.isfinite(result.observed_statistic)
+        assert result.deterministic_columns == ()
+
+    def test_an_all_constant_family_is_still_testable_unstudentized(self) -> None:
+        # The studentized path refuses this family (every scale is zero); the
+        # unstudentized one has a perfectly good maximum of column means.
+        differentials = np.tile(np.array([0.0, 0.25, -0.5]), (150, 1))
+
+        result = reality_check_p_value(differentials, n_bootstrap=99, studentized=False, random_state=244)
+
+        assert result.selected_index == 1
+        assert np.isfinite(result.observed_statistic)

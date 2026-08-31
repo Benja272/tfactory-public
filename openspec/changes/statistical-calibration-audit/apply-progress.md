@@ -2776,3 +2776,180 @@ symmetry + the all-degenerate and n_obs guards. (3) The RC chunked gather. (4) T
 breaks. (6) The token bump, which must revert together with `generator_version` and the two tests
 that read them. The calibration re-pose and the documentation edits touch no production code and
 revert independently of all six.
+
+### JD fix round 2 (FINAL) — 2026-08-31 (dual-judge round 2, ratified by Benjamin, project notes #1539/#1542)
+
+Both judges returned REQUEST_CHANGES on `702e91f`. Every round-1 item was independently verified
+fixed as signed. The two must-fixes below are in the same neighbourhood as C2 and were reached, not
+introduced, by fixing it: round 1 stopped the propagation in the Reality Check and left the identical
+construction standing in the PRODUCTION step-down, and it traded a loud wrong answer for a silent one
+on corrupt data.
+
+**Judge disagreement, resolved by the orchestrator before ratification.** Judge A read the
+near-degenerate column as a "size 1.0 false-positive machine"; judge B derived that SIZE SURVIVES —
+under a true H0 a near-constant column's mean is on the same roundoff scale as its deviations, so the
+statistic is O(1) and the blow-up needs a REAL deterministic offset, for which certain rejection is
+arithmetically correct. B's read was adopted, and the measured H0 arm below corroborates it (RC size
+0.0600 at nominal 0.05, unchanged). The defect that remains is the REPRESENTATION-DEPENDENT
+DISCONTINUITY, and it is what fix 2 removes.
+
+#### A.C2 (consensus CRITICAL) — one degenerate column suppressed the whole family, in production
+
+`romano_wolf_stepdown:212` took `np.max` over the remaining columns. A hypothesis with no finite
+statistic — `studentize`'s 0/0 (NaN) or c/0 (`copysign(inf)`) — put a non-finite value into EVERY
+replicate's extremum at EVERY step; the `isfinite` filter then emptied the order statistic,
+`_rejection_count_budget(0, alpha)` returned -1, the critical value became +inf, step 0 failed and
+`still_walking` cleared: ZERO rejections family-wide, whatever the other columns held. An all-NaN
+column also sorted FIRST (`argsort` puts NaN last, the two-sided branch reverses), so it was reliably
+the column that stopped the walk. `westfall_young._single_step:218` had the identical construction
+with one threshold instead of a walk. The path is production-wired and unguarded:
+`StrategyValidator` → `returns_vs_zero` → panel → controller → kernel, and a strategy that never
+trades is an all-zero column.
+
+RED, through that exact wiring: a family of {flat column, t = 8.16 edge, noise} returned
+`significant_strategies=[]` and `adjusted_p_values=[1.0, 1.0, 1.0]`.
+
+Fixed by making the exclusion explicit rather than arithmetic. `_degenerate_hypotheses` names the two
+disqualifications — a NaN statistic (nothing to place in the step order) and a null column with no
+finite draw (nothing to compare against) — and the walk runs over the rest, forming its
+remaining-sets from their columns alone. A degenerate hypothesis gets an explicit NON-VERDICT: absent
+from `order`, flagged in the new `StepdownDecision.degenerate` and in
+`RomanoWolfResult.non_verdict_hypotheses` / `WestfallYoungResult.non_verdict_hypotheses`, NaN
+adjusted p-value, NaN critical value, never rejected. A family with nothing testable is a named
+refusal instead of a silent all-NaN answer.
+
+Two deliberate distinctions inside that rule:
+
+- An INFINITE observed statistic with a usable null column is NOT degenerate. That is c/0, a
+  deterministic edge; it orders and rejects perfectly well against a finite critical value, and
+  folding it into a non-verdict would drop the strongest hypothesis a family can hold.
+- Sporadic non-finite draws inside an otherwise usable column are still FAILED replicates (DG2),
+  unchanged: excluded from the count, the denominator and the order statistic.
+
+The finite-input arithmetic is untouched by construction — with nothing degenerate the exclusion mask
+is empty, the step order is the same permutation and the extremum is the same `np.max` — and the
+16-case `pyfixest` 0.60.0 oracle still matches at ZERO tolerance, which is the proof.
+
+`_reject_inconsistent_input`'s `np.allclose(..., equal_nan=True)` was the reason nothing upstream
+noticed: NaN-matches-NaN made a degenerate hypothesis pass the panel guard without the guard ever
+recognising it had no statistic. The non-finite positions are now matched IN KIND (NaN against NaN,
++inf against +inf — different verdicts, so matching one against the other is not agreement) and the
+admission emits a warning naming each degenerate hypothesis and what happens to it downstream.
+
+#### B.CRIT (consensus CRITICAL) — a NaN in the DATA silently shrank the Reality Check's family
+
+Round 1's `nanmax` pair made corruption invisible. One NaN observation put its column's mean and
+scale at NaN, the column dropped out of BOTH the observed and the null maximum, and the run returned
+a confident p-value over the surviving columns with `n_models` unreduced and `n_valid == n_bootstrap`.
+Nothing in the result said a model had disappeared. Before round 1 the same input at least announced
+itself (`p = 1.0, n_valid = 0`); silence is worse than a loud wrong answer, which is why both judges
+called it a WORSENING rather than a leftover.
+
+Degeneracy is a property of a MODEL and costs only itself; a non-finite differential is a property of
+the DATA and the caller has to fix it. The two now get different answers: a finiteness contract at
+entry, before any statistic is formed, refuses non-finite input by name and lists the offending
+columns with their non-finite counts, and says in the message which of the two problems it is NOT.
+
+Two message/convention corrections travel with it:
+
+- The all-degenerate refusal claimed "every studentized statistic is 0/0", which is false for the
+  very fixture that pinned it (`[0.0, 0.25, -0.5]` — one 0/0 column and two c/0 columns). It now
+  names both causes and which columns are in each.
+- An exact-nonzero-constant column follows `studentize`'s `copysign(inf, .)` convention: a
+  deterministic edge, reported as `+/-inf`, with `deterministic_columns` and `deterministic_edge` on
+  the result so the p-value cannot be misread. This is the fix for the discontinuity: the exact
+  binary constant 0.25 leaves a ddof=1 deviation of exactly 0 and was DROPPED, while the decimal 0.1
+  leaves ~1e-18 and studentizes to ~1e17 and ALWAYS WINS. Same modelled data, opposite verdict,
+  decided by the float representation. Both win now, and the suite tests the decimal case instead of
+  choosing exact binary fractions to sidestep it (the old fixture comment said so in as many words).
+
+**Judgment call, stated plainly.** The ratified text allowed either routing for c/0. Chosen: the
+deterministic edge WINS the maximum and is flagged, rather than being excluded. Excluding it would
+re-introduce the drop-vs-always-wins discontinuity from the other side (0.25 excluded, 0.1 winning),
+and a column that beats the benchmark every single period is not a column with no information — it is
+the one case where certain rejection is the arithmetically correct answer. The flag is what stops the
+floor p-value being read as accumulated evidence. On the unstudentized path `omega_s = 1`, there is no
+division by a zero scale, `deterministic_columns` is empty and a constant column is an ordinary
+column with a large mean — asserted, not assumed.
+
+#### Suggestions batch
+
+- `reality_check_spa` v1 → v2. **Extension, flagged:** `rw_studentized` and `wy_maxt` are bumped v1 →
+  v2 for the same reason and by the same registry rule. A.C2 changes their output for identical
+  inputs (a family holding a degenerate hypothesis used to come back with zero rejections and
+  adjusted p-values of 1.0), so a cached verdict written before this commit must not be served after
+  it. Bumping the RC token alone would have left the inconsistency the round set out to remove.
+- The naive winner's-curse arm is oriented ONE-SIDED (`t.sf`, no `abs`, no factor of two) and
+  relabelled, matching the Reality Check and the Bonferroni arm the round already oriented. It
+  understated the curse: re-measured, the naive test's SIZE is **0.2870** (287/1000, nominal 0.05)
+  where the two-sided version measured 0.1740, and its POWER is **0.9440** where the two-sided one
+  measured 0.9000. Both gates are unaffected — RC size 0.0600, RC power 0.7550 vs one-sided
+  Bonferroni 0.7260, paired 34-vs-5 — and the H0 assertion (naive over-rejects relative to the RC) is
+  now a 4.8x gap instead of 2.9x.
+- The `RC_RHO` comment states that its rates come from the exploratory sweep at n_sim = 400 with a
+  two-sided naive arm, and that the arms below run at `RC_N_SIM` with the arm oriented, so the
+  printed numbers are not meant to reconcile with the paragraph.
+- The `estimated_power` recommendation branch is deleted. Neither branch of `control_error_rate` can
+  write that key — Romano-Wolf emits an empty `power_analysis` (D8) and FDR emits `fdr_level` — so it
+  was dead, and dead code that LOOKS like it warns about low power is worse than no warning.
+- `_single_step` re-validates `alpha` at use. It is a public attribute; moved to 1.0 after
+  construction it made the budget index one past the end of the order statistic and the IndexError
+  named an array bound. `free_step_down` was already immune through the kernel's own re-guard.
+
+#### Coverage
+
+Non-finite DATA is now tested at all — the gap that let B.CRIT survive round 1 — on both the
+studentized and unstudentized paths. The kernel's degeneracy handling is parametrized over four kinds
+(NaN statistic, +inf, -inf, an all-infinite null column) in every one of four positions in the step
+order, against the triangulating property that the survivors decide EXACTLY as they do when the
+column is absent. `studentized=False` is exercised against a flat column, a constant column and an
+all-constant family.
+
+#### RED evidence
+
+36 failures in `tests/unit/test_romano_wolf_fidelity.py` before any source change, from 9 new test
+classes/cases:
+
+- `assert 'edge' in []` — the production `StrategyValidator` path, a t = 8.16 edge suppressed by a
+  never-trading strategy (A.C2, the headline)
+- 16 × `Mismatched elements: 3 / 3` on adjusted p-values, rejections and critical values (the
+  "decides exactly as if it were absent" property, 4 degeneracy kinds × 4 positions)
+- `assert 0 != 0` on `order[0]` (the all-NaN column leading the step order)
+- `DID NOT RAISE ValueError` × 5 (kernel all-degenerate refusal, `_single_step` alpha revalidation, RC
+  finiteness contract ×3)
+- `assert 1 in []` and `assert not nan` (single-step maxT)
+- `DID NOT WARN` (the panel's deliberate admission)
+- `assert 1 == 0` on `selected_index` (the exact-binary constant dropped; the DECIMAL constant passed
+  the same test, which is the discontinuity)
+- `AttributeError: 'RealityCheckResult' object has no attribute 'deterministic_edge'` ×4
+- `assert 'c/0' in <message>` (the misattributing refusal)
+- `assert 'v1' == 'v2'` ×2 (tokens)
+
+#### Runs
+
+| Command | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_romano_wolf_fidelity.py tests/unit/test_shared_index_null.py -q` | **230 passed** in 2.00s (16-case oracle bit-identical) |
+| `venv/bin/pytest tests/calibration/test_p7b_power.py -q -s` | **5 passed** in 38.58s |
+| `venv/bin/pytest tests/integration/test_romano_wolf_fwer_control.py -q` | **12 passed** in 3.30s |
+| `venv/bin/pytest -m fast -q -n auto` | **1317 passed** in 16.22s, zero failures |
+| `venv/bin/ruff check .` | All checks passed |
+| `venv/bin/ruff format --check .` | 183 files already formatted |
+
+#### Rollback boundary
+
+Five independent work units. (1) `_degenerate_hypotheses` + the kernel walk + the two result fields in
+`romano_wolf.py`, which `westfall_young.py` imports — those two revert together or the import breaks.
+(2) The panel guard's kind-matching and admission warning in `hypothesis_families.py`. (3) The RC
+finiteness contract, the c/0 convention and the two new result fields in `reality_check.py`. (4) The
+three token bumps, which revert together with the two tests that read them. (5) The dead
+`estimated_power` branch. The calibration re-orientation and the comment corrections touch no
+production code and revert independently of all five.
+
+#### Observed, NOT fixed (out of scope, for the orchestrator)
+
+`_compute_summary_statistics` counts a non-verdict hypothesis under `num_insignificant`, and
+`_generate_recommendations` lists it as "lacking statistical significance". That is absence
+travelling as a value — the same class of defect P4b closed elsewhere — but it is pre-existing
+behaviour (the hypothesis was reported that way before this round too, with a fabricated p = 1.0
+rather than a NaN) and it is not on the ratified list. Registering it here rather than fixing it.

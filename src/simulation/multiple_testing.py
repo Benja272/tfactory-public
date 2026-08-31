@@ -301,14 +301,11 @@ class StrategyValidator:
             fdr_level = summary_stats.get("fdr_level", 0.0)
             recommendations.append(f"📊 Benjamini-Hochberg FDR control with {fdr_level:.1%} estimated FDR")
 
-        # Power recommendations
-        if "estimated_power" in summary_stats:
-            power = summary_stats["estimated_power"]
-            if power < 0.8:
-                recommendations.append(
-                    f"⚡ Low statistical power ({power:.1%}). Consider: "
-                    f"(1) More data, (2) FDR control, (3) Focus on strongest signals"
-                )
+        # No power recommendation. The key it read can never be written: the
+        # Romano-Wolf branch emits an empty power_analysis (D8 — the procedure only
+        # ever sees a null, so any power number would be a size wearing power's
+        # name) and the FDR branch emits fdr_level. A dead branch that LOOKS like it
+        # warns about low power is worse than no warning: a reader trusts it to fire.
 
         # Sample size recommendations
         rejection_rate = summary_stats.get("rejection_rate", 0.0)
