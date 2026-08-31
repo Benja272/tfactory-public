@@ -96,6 +96,14 @@ class StrategyValidator:
         Returns:
             StrategyValidationResult with comprehensive validation results
         """
+        # Cleared FIRST, before anything can raise. Publishing it only on success
+        # was not enough: a run that failed anywhere — in generation, in the
+        # correction, or on the input guards below — left the PREVIOUS run's panel
+        # in place, and a caller reading `last_null_panel` after the failure would
+        # take a stale panel for the current one. `None` is the honest answer to
+        # "what did the run that just failed produce".
+        self.last_null_panel = None
+
         # Convert input to standard format
         if isinstance(returns_matrix, dict):
             strategy_names = list(returns_matrix.keys())
@@ -158,17 +166,21 @@ class StrategyValidator:
             method="residual_bootstrap",
         )
 
-        # Apply multiple testing correction
+        # The panel IS the correction's input, both sides of it (P7b task 7b.5).
+        # Romano-Wolf reads `observed_statistics` and `studentized_null_statistics`
+        # off it rather than being handed two loose arrays, so the studentization
+        # and the null cannot come from different places. `test_statistics` and
+        # `bootstrap_null_distributions` are still passed for the FDR branch, which
+        # needs per-hypothesis p-values rather than a step-down.
         result = self.controller.control_error_rate(
             test_statistics=family.test_statistics,
             bootstrap_null_distributions=null_panel.null_statistics,
             hypothesis_descriptions=family.descriptions,
             alternative="two-sided",
+            null_panel=null_panel,
         )
 
-        # Published only once the correction it fed has succeeded: a caller that
-        # reads `last_null_panel` after a failed run must not find the panel of the
-        # run that raised and take it for the current one.
+        # Published only once the correction it fed has succeeded.
         self.last_null_panel = null_panel
 
         # Analyze results
@@ -256,13 +268,6 @@ class StrategyValidator:
                     float(np.mean(strategy_returns) / np.std(strategy_returns)) if np.std(strategy_returns) > 0 else 0.0
                 )
 
-        # Add optimization metrics if available
-        if hasattr(self.parallel_engine, "last_metrics"):
-            metrics = self.parallel_engine.last_metrics
-            stats["computation_time"] = metrics.computation_time
-            stats["device_used"] = metrics.device_used
-            stats["throughput"] = metrics.throughput_hypotheses_per_second
-
         return stats
 
     def _generate_recommendations(
@@ -296,23 +301,11 @@ class StrategyValidator:
             fdr_level = summary_stats.get("fdr_level", 0.0)
             recommendations.append(f"📊 Benjamini-Hochberg FDR control with {fdr_level:.1%} estimated FDR")
 
-        # Performance recommendations
-        if "device_used" in summary_stats:
-            device = summary_stats["device_used"]
-            if device == "gpu":
-                recommendations.append("⚡ GPU acceleration enabled for optimal performance")
-            elif "throughput" in summary_stats:
-                throughput = summary_stats["throughput"]
-                recommendations.append(f"💻 CPU processing at {throughput:.0f} hypotheses/second")
-
-        # Power recommendations
-        if "estimated_power" in summary_stats:
-            power = summary_stats["estimated_power"]
-            if power < 0.8:
-                recommendations.append(
-                    f"⚡ Low statistical power ({power:.1%}). Consider: "
-                    f"(1) More data, (2) FDR control, (3) Focus on strongest signals"
-                )
+        # No power recommendation. The key it read can never be written: the
+        # Romano-Wolf branch emits an empty power_analysis (D8 — the procedure only
+        # ever sees a null, so any power number would be a size wearing power's
+        # name) and the FDR branch emits fdr_level. A dead branch that LOOKS like it
+        # warns about low power is worse than no warning: a reader trusts it to fire.
 
         # Sample size recommendations
         rejection_rate = summary_stats.get("rejection_rate", 0.0)

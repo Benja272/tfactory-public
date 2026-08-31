@@ -7,6 +7,7 @@ and best vs rest comparisons.
 """
 
 import re
+import warnings
 from dataclasses import dataclass
 from itertools import combinations
 from typing import List, Optional, Tuple
@@ -32,6 +33,13 @@ NULL_METHODS = ("permutation", "residual_bootstrap", "block_bootstrap")
 def ensure_shared_index_null_token_registered() -> None:
     """Idempotently register the P7a cache token (`shared_index_null`).
 
+    v2 since P7b: `block_bootstrap` became the CIRCULAR scheme (7b.10b), which
+    emits a different row-index stream for identical inputs, so a panel cached
+    under v1 is not the panel this generator now produces. No production path uses
+    the block variant today, which is exactly why the bump is cheap — and why
+    leaving it at v1 would be a silent correctness hole the first time one does
+    (D3/EC4).
+
     The import lives inside the function and the call site is
     `src/simulation/__init__.py` (after every submodule has loaded), following the
     P3 convention: importing `src.core` at this module's scope re-enters a
@@ -40,12 +48,20 @@ def ensure_shared_index_null_token_registered() -> None:
     """
     from src.core.cache.algo_registry import register_algo_token
 
-    register_algo_token("shared_index_null", "v1")
+    register_algo_token("shared_index_null", "v2")
 
 
 @dataclass
 class HypothesisFamily:
     """Definition of a hypothesis family for multiple testing.
+
+    ``null_values`` is the value each hypothesis is tested AGAINST, in hypothesis
+    order — 0.0 for a difference, ``null_mean`` for returns-vs-zero, the threshold
+    for a significance level. It is carried as data because the null panel needs
+    it and the only other way to get it is to parse it back out of the hypothesis
+    STRINGS, which is how a non-zero ``null_mean`` came to be unsupported: the
+    generator could not recover it, so it assumed 0 and the input guard refused
+    every matrix that disagreed.
 
     ``order_invariant_statistic`` declares whether the family's test statistic is
     invariant under a reordering of a column's rows. Every family built here
@@ -59,6 +75,7 @@ class HypothesisFamily:
     test_statistics: np.ndarray
     descriptions: List[str]
     null_hypotheses: List[str]
+    null_values: np.ndarray
     order_invariant_statistic: bool = True
 
 
@@ -126,6 +143,7 @@ class HypothesisFamilies:
             test_statistics=test_statistics,
             descriptions=descriptions,
             null_hypotheses=null_hypotheses,
+            null_values=np.full(n_strategies, float(null_mean)),
         )
 
     @staticmethod
@@ -199,6 +217,7 @@ class HypothesisFamilies:
             test_statistics=np.array(test_statistics),
             descriptions=descriptions,
             null_hypotheses=null_hypotheses,
+            null_values=np.zeros(len(test_statistics)),
         )
 
     @staticmethod
@@ -219,9 +238,11 @@ class HypothesisFamilies:
         A test that does account for the selection is a different construction
         (White's Reality Check / Hansen's SPA: impose the null in the resampling,
         re-select the argmax on every replicate, and compare ONE max-advantage
-        statistic against that null, with no Eq. 5 subtraction). It is registered
-        as a P7b follow-up and is deliberately not blended into this one — the two
-        cannot share a null.
+        statistic against that null, with no subtraction of the observed maximum).
+        It lives in ``src/simulation/reality_check.py`` and is deliberately not
+        blended into this one — the two cannot share a null, and this family's
+        p-values stay optimistic on purpose rather than being silently corrected
+        by a procedure answering a different question.
 
         Args:
             returns_matrix: Returns data (N x S) where N=observations, S=strategies
@@ -289,6 +310,7 @@ class HypothesisFamilies:
             test_statistics=np.array(test_statistics),
             descriptions=descriptions,
             null_hypotheses=null_hypotheses,
+            null_values=np.zeros(len(test_statistics)),
         )
 
     @staticmethod
@@ -325,6 +347,7 @@ class HypothesisFamilies:
         hypotheses = []
         descriptions = []
         null_hypotheses = []
+        null_values = []
 
         for i in range(n_strategies):
             strategy_returns = returns_matrix[:, i]
@@ -333,6 +356,7 @@ class HypothesisFamilies:
                 # Use scipy.stats for one-sample t-test against threshold
                 t_stat, p_value = stats.ttest_1samp(strategy_returns, threshold)
                 test_statistics.append(t_stat)
+                null_values.append(float(threshold))
 
                 hypotheses.append(f"H_{i + 1}_{threshold}: μ_{strategy_names[i]} > {threshold}")
                 descriptions.append(f"{strategy_names[i]} mean return > {threshold}")
@@ -344,6 +368,7 @@ class HypothesisFamilies:
             test_statistics=np.array(test_statistics),
             descriptions=descriptions,
             null_hypotheses=null_hypotheses,
+            null_values=np.array(null_values),
         )
 
 
@@ -365,15 +390,18 @@ class SharedIndexNullPanel:
     Two consequences worth stating, because both are load-bearing:
 
     - The null distribution of a studentized statistic does not depend on the
-      value being hypothesised, so for every family this module supports (all of
-      which test against 0) there is only ONE array to compute.
+      value being hypothesised, so there is only ONE array to compute.
       ``studentized_null_statistics`` is therefore a read-only view of
-      ``null_statistics`` rather than a second field: the two names are kept
-      because only the Eq. 5 one stays correct once a non-zero null value is
-      supported, and that is where they will diverge. Emitting the same buffer
-      under two field names instead would let an in-place write to one rewrite
-      the other. Every array this panel emits is read-only for the same reason —
-      ``frozen=True`` freezes the attribute bindings, not the buffers.
+      ``null_statistics`` rather than a second field. P7a expected the two to
+      diverge once a non-zero null value was supported; with that support now in
+      place (a family carries its own ``null_values``), they do NOT, and the reason
+      is worth stating: Eq. 5 centers the null on theta-hat, the OBSERVED estimate,
+      never on the hypothesised value. Change the null value and only the observed
+      side moves. Both names are kept because they answer different questions, and
+      the view — rather than the same buffer bound twice — is what stops an
+      in-place write to one from rewriting the other. Every array this panel emits
+      is read-only for the same reason; ``frozen=True`` freezes the attribute
+      bindings, not the buffers.
     - Because the null subtracts the observed estimate, it is invariant to a
       constant shift of the input columns. The observed side is not, which is why
       the input convention is enforced rather than merely documented.
@@ -443,6 +471,21 @@ def draw_shared_row_index(rng: np.random.Generator, n_obs: int, method: str, blo
     Row-level resampling is what makes the null exact for a panel: the
     exchangeable unit is the row, so reusing one index across columns preserves
     the cross-sectional dependence (Anderson 2001; White 2000; Hansen 2005).
+
+    ``block_bootstrap`` is the CIRCULAR scheme (Politis & Romano 1992): starts are
+    drawn on the whole of [0, n) and blocks wrap around the end of the series with
+    a modulo. The moving-block scheme it replaces drew starts on [0, n - b], so the
+    first and last b-1 rows were covered by fewer blocks than interior rows and a
+    replicate's mean was a re-weighted sample mean rather than theta-hat. That
+    displaced the null's mean by a MEAN-ZERO, data-dependent amount with standard
+    deviation sqrt(2b/3n) in t-units (0.19 at n=200) — data-dependent, so no
+    number of replicates removed it. Wrapping gives every row exactly b covering
+    block positions, and the displacement is gone rather than smaller.
+
+    The price is that a wrapped block joins the end of the series to its start, so
+    the pair straddling the seam is not a real consecutive pair. That costs one
+    spurious adjacency per wrapped block against a block length of b, and it is the
+    standard trade the circular scheme makes.
     """
     if method == "permutation":
         return rng.permutation(n_obs)
@@ -450,8 +493,8 @@ def draw_shared_row_index(rng: np.random.Generator, n_obs: int, method: str, blo
         return rng.integers(0, n_obs, size=n_obs)
     if method == "block_bootstrap":
         n_blocks = int(np.ceil(n_obs / block_size))
-        starts = rng.integers(0, n_obs - block_size + 1, size=n_blocks)
-        return (starts[:, None] + np.arange(block_size)[None, :]).ravel()[:n_obs]
+        starts = rng.integers(0, n_obs, size=n_blocks)
+        return ((starts[:, None] + np.arange(block_size)[None, :]) % n_obs).ravel()[:n_obs]
     raise ValueError(f"method must be one of {NULL_METHODS}, got {method!r}")
 
 
@@ -485,13 +528,21 @@ def studentize(estimates: np.ndarray, scales: np.ndarray, centers: np.ndarray) -
     two strategies differing by an exact constant — with an error blaming
     pre-centering.
 
-    Neither value is dropped downstream, and the consequence is worth stating: the
-    step-down consumer (``RomanoWolfProcedure.stepdown_procedure``, reached through
-    ``MultipleTestingController.control_error_rate``) takes ``np.max`` over the
-    remaining columns and then ``np.quantile`` of that maximum, and both propagate
-    NaN — so a single 0/0 column produces a NaN critical value and suppresses every
-    rejection in the family. That behaviour predates this panel and is left alone
-    here; a degenerate column is a data problem the caller has to notice.
+    Neither value is dropped here, and what happens downstream changed in P7b. It
+    used to be that the step-down consumer took ``np.max`` over the remaining
+    columns and then ``np.quantile`` of that maximum, both of which propagate NaN,
+    so a single 0/0 column produced a NaN critical value and suppressed every
+    rejection in the whole family. Removing the quantile was not enough on its own —
+    the plain ``np.max`` over the remaining columns propagated it just as
+    thoroughly, into every replicate's extremum at every step — so
+    ``romano_wolf_stepdown`` now EXCLUDES a hypothesis with no orderable statistic
+    or no finite null draw from the walk entirely and reports it as a non-verdict
+    (``_degenerate_hypotheses``). Sporadic non-finite draws inside a usable column
+    remain FAILED replicates, excluded from the count and the denominator (DG2) and
+    from the critical value's order statistic. A degenerate column therefore costs
+    itself — visibly, through the panel's admission warning and a NaN adjusted
+    p-value — instead of silently deciding the family. It is still a data problem
+    the caller has to notice; it is no longer one that hides.
     """
     shape = np.broadcast(estimates, scales).shape
     numerators = np.broadcast_to(np.asarray(estimates - centers, dtype=float), shape)
@@ -640,9 +691,10 @@ class BootstrapNullGenerator:
             else None
         )
 
-        observed_batch = batch_estimates(
-            self._family_hypothesis_series(returns_matrix, hypothesis_family, best_index)[np.newaxis, ...]
-        )
+        observed_series = self._family_hypothesis_series(returns_matrix, hypothesis_family, best_index)
+        self._reject_layout_length_mismatch(hypothesis_family, observed_series, n_strategies, n_hypotheses)
+
+        observed_batch = batch_estimates(observed_series[np.newaxis, ...])
         observed_estimates, observed_scales = observed_batch[0][0], observed_batch[1][0]
         observed_statistics = studentize(observed_estimates, observed_scales, null_values)
         self._reject_inconsistent_input(hypothesis_family, observed_statistics)
@@ -682,8 +734,11 @@ class BootstrapNullGenerator:
 
         # Eq. 5, computed once. The null distribution of a studentized statistic is
         # free of the value being hypothesised, so this one array is both the raw
-        # and the Eq. 5 quantity; they diverge only for a non-zero null value, which
-        # this generator refuses above.
+        # and the Eq. 5 quantity. They do NOT diverge for a non-zero null value
+        # either — Eq. 5 centers on the OBSERVED estimate, never on the hypothesised
+        # one, so changing the null value moves only the observed side. (The earlier
+        # wording here said the generator "refuses" a non-zero null value; it has
+        # supported one since the family started carrying its own null_values.)
         null_statistics = studentize(null_estimates, null_scales, observed_estimates[np.newaxis, :])
 
         for emitted in (
@@ -700,7 +755,7 @@ class BootstrapNullGenerator:
         return SharedIndexNullPanel(
             method=method,
             generator="shared_index_null",
-            generator_version="v1",
+            generator_version="v2",
             root_seed=self.root_seed,
             n_attempted=n_bootstrap,
             shared_row_indices=shared_row_indices,
@@ -712,6 +767,34 @@ class BootstrapNullGenerator:
             observed_statistics=observed_statistics,
         )
 
+    def _reject_layout_length_mismatch(
+        self,
+        hypothesis_family: HypothesisFamily,
+        observed_series: np.ndarray,
+        n_strategies: int,
+        n_hypotheses: int,
+    ) -> None:
+        """Refuse a matrix whose layout yields a different number of hypotheses.
+
+        The families that build DIFFERENCE series — pairwise and best-vs-rest —
+        derive their column count from the matrix they are handed, not from the
+        family. Hand over a 3-strategy matrix to a family built from 5 and the
+        series comes out with 3 columns against 10 declared hypotheses, and the
+        mismatch used to surface from inside ``studentize`` as a raw numpy
+        broadcast message naming two shapes and nothing else. Named here, before
+        any arithmetic, so the error says which family and which two counts.
+        """
+        produced = observed_series.shape[1]
+        if produced == n_hypotheses:
+            return
+        raise ValueError(
+            f"hypothesis family '{hypothesis_family.name}' declares {n_hypotheses} hypotheses, but the "
+            f"returns_matrix that was passed in has {n_strategies} strategies, from which this family's "
+            f"layout produces {produced} hypothesis series. generate_null_panel derives every hypothesis "
+            "from the family's own layout applied to the matrix it is given, so the two counts have to "
+            "agree: pass the SAME matrix the family was built from."
+        )
+
     def _reject_inconsistent_input(self, hypothesis_family: HypothesisFamily, observed_statistics: np.ndarray) -> None:
         """Refuse a matrix the panel cannot reconcile with the family's own statistics.
 
@@ -720,6 +803,14 @@ class BootstrapNullGenerator:
         was actually handed over and refuses the call when the two disagree, which
         catches both ways the convention gets broken: a pre-centered matrix (whose
         observed side collapses to 0) and a null value the panel does not derive.
+
+        The non-finite positions are matched IN KIND, not by ``equal_nan``. Both are
+        "agreement", but only one of them is a decision: ``equal_nan=True`` made a
+        degenerate hypothesis pass the guard without the guard ever noticing it had
+        no statistic, and the panel then carried it downstream as an ordinary column.
+        NaN (0/0, no statistic at all) and +/-inf (c/0, a deterministic edge) are
+        different verdicts, so matching one against the other is not agreement, and a
+        family that holds either says so out loud before the panel is used.
         """
         declared = np.asarray(hypothesis_family.test_statistics, dtype=float)
         if observed_statistics.shape != declared.shape:
@@ -729,7 +820,28 @@ class BootstrapNullGenerator:
                 "hypothesis's series and null value from the family's own layout, so a returns_matrix with a "
                 "different number of strategies than the family was built from cannot be reconciled with it."
             )
-        if np.allclose(observed_statistics, declared, rtol=1e-6, atol=1e-8, equal_nan=True):
+
+        degenerate = ~np.isfinite(observed_statistics) | ~np.isfinite(declared)
+        same_kind = (np.isnan(observed_statistics) & np.isnan(declared)) | (observed_statistics == declared)
+        finite_agree = np.allclose(
+            observed_statistics[~degenerate], declared[~degenerate], rtol=1e-6, atol=1e-8, equal_nan=False
+        )
+        if finite_agree and bool(np.all(same_kind[degenerate])):
+            if degenerate.any():
+                offenders = ", ".join(
+                    f"{index} ('{hypothesis_family.hypotheses[index]}', statistic {declared[index]})"
+                    for index in np.flatnonzero(degenerate)
+                )
+                warnings.warn(
+                    f"hypothesis family '{hypothesis_family.name}' has degenerate hypotheses admitted into "
+                    f"the null panel: {offenders}. A zero-variance series has no finite studentized "
+                    "statistic — NaN for 0/0, +/-inf for a non-zero constant — so the step-down excludes "
+                    "these hypotheses from its walk and reports them as non-verdicts (NaN adjusted "
+                    "p-value), and the rest of the family is tested normally. They are a data problem, not "
+                    "a procedure one: check whether these series ever move.",
+                    UserWarning,
+                    stacklevel=3,
+                )
             return
 
         gap = np.abs(observed_statistics - declared)
@@ -741,21 +853,33 @@ class BootstrapNullGenerator:
             f"the matrix that was passed in gives {observed_statistics[worst]:.6g}. generate_null_panel takes "
             "the RAW matrix the family was built from and imposes the null itself, so a matrix that was "
             "centered before the call is refused instead of yielding a panel whose observed side is 0. The "
-            "other cause is a null value this generator does not derive: a non-zero null_mean is currently "
-            "hardcoded to 0 for the returns-vs-zero family and is a follow-up (P7b)."
+            "other cause is a family whose declared null_values do not match the ones its test_statistics "
+            "were computed against — build the family and the panel from the same null value."
         )
 
     def _family_null_values(self, hypothesis_family: HypothesisFamily, n_strategies: int) -> np.ndarray:
-        """Null value each hypothesis is tested against, in family order."""
-        family_name = hypothesis_family.name.lower()
-        if "returns vs zero" in family_name:
-            return np.zeros(n_strategies)
-        if "pairwise" in family_name or "best vs rest" in family_name:
-            return np.zeros(len(hypothesis_family.test_statistics))
-        if "significance levels" in family_name:
-            layout = self._significance_levels_layout(hypothesis_family, n_strategies)
-            return np.array([threshold for _, threshold in layout])
-        raise ValueError(f"Unknown hypothesis family: {hypothesis_family.name}")
+        """Null value each hypothesis is tested against, in family order.
+
+        Read straight off the family. It used to be RE-DERIVED from the family's
+        name — zeros for returns-vs-zero, zeros for a difference, parsed thresholds
+        for significance levels — which is why a non-zero ``null_mean`` could not
+        work: the derivation returned 0, the observed side was then computed
+        against 0, and the input guard refused the matrix for disagreeing with the
+        family's own statistics.
+        """
+        null_values = np.asarray(hypothesis_family.null_values, dtype=float)
+        if null_values.ndim != 1:
+            raise ValueError(
+                f"hypothesis family '{hypothesis_family.name}' declares null_values with "
+                f"{null_values.ndim} dimensions; it must be one value per hypothesis"
+            )
+        if null_values.size != len(hypothesis_family.test_statistics):
+            raise ValueError(
+                f"hypothesis family '{hypothesis_family.name}' declares {null_values.size} null values for "
+                f"{len(hypothesis_family.test_statistics)} test statistics; the two must line up hypothesis "
+                "by hypothesis"
+            )
+        return null_values
 
     def _family_hypothesis_series(
         self, returns_matrix: np.ndarray, hypothesis_family: HypothesisFamily, best_index: Optional[int] = None

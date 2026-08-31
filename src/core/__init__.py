@@ -28,7 +28,7 @@ Phase 5: Comprehensive Testing Framework ✅
 Phase 6: Advanced Statistical Simulation ✅
 - Bootstrap engine with autocorrelation detection and GPU acceleration
 - Romano-Wolf FWER control and Benjamini-Hochberg FDR procedures
-- Westfall-Young enhanced FWER with correlation-aware resampling
+- Westfall-Young studentized maxT over the shared-index bootstrap null
 - Bayesian multiple testing with prior incorporation
 - Adaptive FDR procedures and hypothesis family management
 - Statistical power analysis and confidence interval methods

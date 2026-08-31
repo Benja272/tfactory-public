@@ -75,9 +75,11 @@ class TestRomanoWolfProcedures(unittest.TestCase):
         # Validate alpha
         self.assertEqual(result.alpha, self.alpha)
 
-        # Validate power estimate
-        self.assertGreaterEqual(result.power_estimate, 0.0)
-        self.assertLessEqual(result.power_estimate, 1.0)
+        # D8: the library reports no power — the number that used to be here was
+        # the rejection rate of the NULL draws, which is a size. Power against an
+        # injected alternative is measured in tests/calibration/test_p7b_power.py.
+        self.assertIsNone(result.power_estimate)
+        self.assertEqual(result.adjusted_p_values.shape, (self.n_hypotheses,))
 
     def test_romano_wolf_alternative_tests(self):
         """Test Romano-Wolf with different alternative hypotheses."""
@@ -235,17 +237,19 @@ class TestAdvancedOptimization(unittest.TestCase):
         self.assertEqual(self.config.random_state, 42)
 
     def test_parallel_bootstrap_engine(self):
-        """Test parallel bootstrap engine."""
+        """Test parallel bootstrap engine configuration.
+
+        `parallel_bootstrap_resampling` was DELETED in P7b: it resampled every
+        column against its own independently drawn index, which manufactures
+        independence between strategies, and P7a's shared-index panel replaced it
+        with no production caller left behind. What this engine still owns is
+        worker/device configuration, which is what is asserted here.
+        """
         engine = ParallelBootstrapEngine(self.config)
 
-        # Generate test data
-        data = np.random.normal(0, 1, (50, 5))
-
-        # Test bootstrap resampling
-        result = engine.parallel_bootstrap_resampling(data, n_bootstrap=100)
-
-        self.assertEqual(result.shape, (100, 5))
-        self.assertTrue(hasattr(engine, "last_metrics"))
+        self.assertFalse(hasattr(engine, "parallel_bootstrap_resampling"))
+        self.assertIsNone(engine.gpu_engine)
+        self.assertGreaterEqual(engine.max_workers, 1)
 
     def test_memory_efficient_cache(self):
         """Test memory-efficient caching."""

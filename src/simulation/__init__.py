@@ -45,6 +45,10 @@ from .hypothesis_families import BootstrapNullGenerator, HypothesisFamily
 from .monte_carlo_engine import MonteCarloEngine, MonteCarloResult
 from .multiple_testing import StrategyValidationResult, StrategyValidator
 
+# P7b: White's Reality Check / Hansen's SPA — its OWN construction, never blended
+# with the Eq-5 panel (see the module docstring).
+from .reality_check import RealityCheckResult, reality_check_p_value
+
 # Phase 6.2: Romano-Wolf FWER and Multiple Testing
 from .romano_wolf import (
     BenjaminiHochbergFDR,
@@ -53,6 +57,8 @@ from .romano_wolf import (
     MultipleTestingResult,
     RomanoWolfProcedure,
     RomanoWolfResult,
+    StepdownDecision,
+    romano_wolf_stepdown,
 )
 
 # Phase 6.3: Advanced Simulation Methods
@@ -83,6 +89,11 @@ __all__ = [
     "RomanoWolfResult",
     "FDRResult",
     "MultipleTestingResult",
+    "StepdownDecision",
+    "romano_wolf_stepdown",
+    # P7b: White's Reality Check / Hansen's SPA (its own construction)
+    "RealityCheckResult",
+    "reality_check_p_value",
     "BootstrapNullGenerator",
     "HypothesisFamily",
     "StrategyValidator",
@@ -159,7 +170,23 @@ from .hypothesis_families import (  # noqa: E402  (must run after every submodul
 from .monte_carlo_engine import (  # noqa: E402  (must run after every submodule has loaded)
     ensure_gap_permutation_token_registered as _ensure_gap_token,
 )
+from .reality_check import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_reality_check_token_registered as _ensure_reality_check_token,
+)
+from .resampling import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_resampling_pvalue_token_registered as _ensure_resampling_pvalue_token,
+)
+from .romano_wolf import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_rw_studentized_token_registered as _ensure_rw_studentized_token,
+)
+from .westfall_young import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_wy_maxt_token_registered as _ensure_wy_maxt_token,
+)
 
+_ensure_resampling_pvalue_token()
 _ensure_autocorr_tokens()
 _ensure_gap_token()
 _ensure_shared_index_null_token()
+_ensure_rw_studentized_token()
+_ensure_wy_maxt_token()
+_ensure_reality_check_token()

@@ -1,40 +1,97 @@
 """
 Westfall-Young Procedures for Advanced FWER Control
 
-This module implements the Westfall-Young step-down and step-up procedures
-for controlling Family-Wise Error Rate with enhanced power compared to
-Romano-Wolf methods. These procedures use more sophisticated resampling
-techniques and correlation-aware critical values.
+This module implements the Westfall-Young **maxT** procedures for controlling the
+Family-Wise Error Rate. The null is resampled data, not an assumed dependence
+structure: it comes from P7a's shared-index panel, where one row index is drawn
+per replicate and applied to every column, so the cross-strategy dependence that
+gives maxT its power over Bonferroni survives resampling.
+
+**What was here before, and why it is gone (task 7b.8).** The previous
+implementation drew resampled p-values from a Gaussian COPULA fitted to a
+correlation matrix which, in the common case, came from ``_rank_correlation_estimate``
+- a function that ignored its argument and returned a matrix of 0.1 off-diagonal
+entries. That is not a resampling procedure: it invents the dependence it is
+supposed to measure, and every "correlation-aware" critical value it produced was
+a function of the constant 0.1 rather than of the data. The copula, the correlation
+estimators and the step-up variant built on them have been deleted rather than
+repaired, because there was nothing in them to repair.
+
+**minP is deliberately out of scope (design D10).** The other classical
+Westfall-Young statistic ranks hypotheses by resampled p-value rather than by
+studentized statistic. It is not implemented here, and the reason is that it
+cannot be verified: no faithful native-Python oracle exists (R's
+``multtest::mt.minP`` is the only reference implementation), so a Python version
+would be a construction nobody could check. Studentized maxT is sufficient for
+every family this codebase tests - all of them studentize a mean, so the
+statistics are already on a common scale, which is the condition under which maxT
+and minP agree closely. Recording the decision here is the point: the absence is a
+choice, not an oversight, and there is no half-built branch to mistake for one.
 
 References:
 - Westfall, P. H. and Young, S. S. (1993). Resampling-Based Multiple Testing.
 - Romano, J. P. and Wolf, M. (2016). Efficient computation of adjusted p-values.
 """
 
-import warnings
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy import stats
 
-from .bootstrap_engine import BootstrapEngine
+from .hypothesis_families import SharedIndexNullPanel
+from .resampling import Alternative, resampling_p_value
+from .romano_wolf import (
+    _degenerate_hypotheses,
+    _oriented,
+    _rejection_count_budget,
+    reject_alpha_outside_the_unit_interval,
+    romano_wolf_stepdown,
+)
+
+WY_METHODS = ("free_step_down", "single_step")
+
+
+def ensure_wy_maxt_token_registered() -> None:
+    """Idempotently register the P7b Westfall-Young cache token (``wy_maxt``).
+
+    Deferred import with an external call site, following the P3 convention used
+    throughout this package.
+    """
+    from src.core.cache.algo_registry import register_algo_token
+
+    register_algo_token("wy_maxt", "v2")
 
 
 @dataclass
 class WestfallYoungResult:
-    """Results from Westfall-Young procedures."""
+    """Results from Westfall-Young maxT procedures.
+
+    ``power_estimate`` is ``Optional`` and always ``None`` (D8): power is the
+    rejection rate under an ALTERNATIVE of known effect size, and this procedure
+    only ever sees a null. The previous field held ``rejections / estimated
+    non-nulls``, with the non-null count itself estimated from the same p-values -
+    a number that rose whenever the procedure rejected more, whether or not
+    anything was true.
+
+    ``non_verdict_hypotheses`` lists the hypotheses neither branch could test — no
+    orderable statistic, or a null column with no finite draw. Their adjusted
+    p-values are NaN, which is not the same claim as "not rejected".
+    """
 
     rejected_hypotheses: List[int]
     adjusted_p_values: np.ndarray
     critical_values: np.ndarray
-    step_sequence: List[Tuple[int, float, float, bool]]  # (idx, p_val, critical, rejected)
+    step_sequence: List[Tuple[int, float, float, bool]]  # (idx, statistic, critical, rejected)
+    observed_statistics: np.ndarray
     num_hypotheses: int
     alpha: float
-    method_used: str  # 'step_down' or 'step_up'
-    correlation_aware: bool
-    power_estimate: float
+    method_used: str  # 'free_step_down' or 'single_step'
+    n_bootstrap: int
     computational_time: float
+    non_verdict_hypotheses: List[int]
+    power_estimate: Optional[float] = None
 
 
 @dataclass
@@ -54,280 +111,171 @@ class AdaptiveFDRResult:
 
 class WestfallYoungProcedure:
     """
-    Westfall-Young step-down and step-up procedures for FWER control.
+    Westfall-Young maxT procedures for FWER control over a resampled null.
 
-    These procedures offer more power than Romano-Wolf by using:
-    1. Correlation-aware resampling
-    2. More efficient step-up alternatives
-    3. Enhanced critical value computation
+    Two variants, both genuine maxT and neither minP (see the module docstring):
+
+    - ``free_step_down``: at each step the maximum is taken over the hypotheses NOT
+      YET rejected, so the threshold relaxes as hypotheses are peeled off. This is
+      the Westfall-Young free step-down procedure, and on studentized statistics it
+      IS the Romano-Wolf step-down - the two literatures describe the same
+      algorithm. It therefore delegates to the shared kernel in ``romano_wolf``
+      rather than carrying a second copy that could drift from it.
+    - ``single_step``: the maximum is taken over ALL hypotheses at every step. More
+      conservative and never more powerful, kept because it is the construction
+      whose FWER control needs no subset-pivotality argument.
     """
 
     def __init__(
         self,
         alpha: float = 0.05,
-        method: str = "step_down",
-        correlation_aware: bool = True,
+        method: str = "free_step_down",
         random_state: Optional[int] = None,
     ):
         """
         Initialize Westfall-Young procedure.
 
         Args:
-            alpha: Significance level
-            method: 'step_down' or 'step_up'
-            correlation_aware: Use correlation structure in resampling
-            random_state: Random seed for reproducibility
+            alpha: Significance level in (0, 1), exclusive at both ends
+            method: 'free_step_down' or 'single_step'
+            random_state: Retained for reproducibility bookkeeping only. This
+                procedure draws nothing: its null arrives fully formed in the
+                panel, whose own root seed is the reproducible one.
+
+        Raises:
+            ValueError: on an unknown method, or an alpha that is not a probability.
         """
+        if method not in WY_METHODS:
+            raise ValueError(f"method must be one of {WY_METHODS}, got {method!r}")
+        reject_alpha_outside_the_unit_interval(alpha, "WestfallYoungProcedure")
+
         self.alpha = alpha
         self.method = method
-        self.correlation_aware = correlation_aware
         self.random_state = random_state
 
-        if random_state is not None:
-            np.random.seed(random_state)
-
-        # Initialize bootstrap engine for advanced resampling
-        self.bootstrap_engine = BootstrapEngine(random_state=random_state)
-
-    def westfall_young_procedure(
-        self,
-        p_values: np.ndarray,
-        test_statistics: Optional[np.ndarray] = None,
-        correlation_matrix: Optional[np.ndarray] = None,
-        n_resamples: int = 10000,
-    ) -> WestfallYoungResult:
+    def maxt_procedure(self, null_panel: SharedIndexNullPanel, alternative: str = "two-sided") -> WestfallYoungResult:
         """
-        Apply Westfall-Young procedure for FWER control.
+        Apply the Westfall-Young maxT procedure to a P7a shared-index null panel.
 
         Args:
-            p_values: Original p-values for each hypothesis
-            test_statistics: Test statistics (optional, for correlation estimation)
-            correlation_matrix: Known correlation structure (optional)
-            n_resamples: Number of resampling iterations
+            null_panel: The panel ``BootstrapNullGenerator.generate_null_panel``
+                returned for the family under test. Both sides of every comparison
+                come from it: ``observed_statistics`` for the observed side and
+                ``studentized_null_statistics`` (Eq. 5, located at 0) for the null.
+                This procedure forks no null of its own — the shared row index is
+                what makes maxT beat Bonferroni under dependence, and re-drawing
+                here would throw it away.
+            alternative: 'two-sided', 'greater' or 'less'.
 
         Returns:
-            WestfallYoungResult with adjusted p-values and rejections
+            WestfallYoungResult with adjusted p-values and rejections.
+
+        Raises:
+            TypeError: if handed anything other than a ``SharedIndexNullPanel``.
         """
-        import time
+        if not isinstance(null_panel, SharedIndexNullPanel):
+            raise TypeError(
+                "WestfallYoungProcedure.maxt_procedure requires a SharedIndexNullPanel from "
+                "BootstrapNullGenerator.generate_null_panel, got "
+                f"{type(null_panel).__name__}. The Westfall-Young null must be resampled data with one "
+                "shared row index per replicate; a bare array of statistics cannot show where it came from."
+            )
 
         start_time = time.time()
 
-        if len(p_values.shape) != 1:
-            raise ValueError("p_values must be 1-dimensional")
+        observed = np.asarray(null_panel.observed_statistics, dtype=float)
+        nulls = np.asarray(null_panel.studentized_null_statistics, dtype=float)
 
-        m = len(p_values)
-
-        # Estimate correlation structure if not provided
-        if correlation_matrix is None and self.correlation_aware:
-            correlation_matrix = self._estimate_correlation(test_statistics, p_values)
-
-        # Generate correlated resampled p-values
-        resampled_p_values = self._generate_correlated_resamples(p_values, correlation_matrix, n_resamples)
-
-        if self.method == "step_down":
-            result = self._step_down_procedure(p_values, resampled_p_values)
-        elif self.method == "step_up":
-            result = self._step_up_procedure(p_values, resampled_p_values)
+        if self.method == "free_step_down":
+            decision = romano_wolf_stepdown(observed, nulls, alternative=alternative, alpha=self.alpha)
+            adjusted_p_values = decision.adjusted_p_values
+            critical_values = decision.critical_values
+            rejected = decision.rejected
+            step_sequence = list(decision.steps)
+            degenerate = decision.degenerate
         else:
-            raise ValueError("method must be 'step_down' or 'step_up'")
-
-        # Compute power estimate
-        power_estimate = self._estimate_power(p_values, resampled_p_values, result)
-
-        computational_time = time.time() - start_time
+            adjusted_p_values, critical_values, rejected, step_sequence, degenerate = self._single_step(
+                observed, nulls, alternative
+            )
 
         return WestfallYoungResult(
-            rejected_hypotheses=result["rejected"],
-            adjusted_p_values=result["adjusted_p_values"],
-            critical_values=result["critical_values"],
-            step_sequence=result["step_sequence"],
-            num_hypotheses=m,
+            rejected_hypotheses=[int(index) for index in np.where(rejected)[0]],
+            adjusted_p_values=adjusted_p_values,
+            critical_values=critical_values,
+            step_sequence=step_sequence,
+            observed_statistics=observed,
+            num_hypotheses=int(observed.size),
             alpha=self.alpha,
             method_used=self.method,
-            correlation_aware=self.correlation_aware,
-            power_estimate=power_estimate,
-            computational_time=computational_time,
+            n_bootstrap=int(nulls.shape[0]),
+            computational_time=time.time() - start_time,
+            non_verdict_hypotheses=[int(index) for index in np.where(degenerate)[0]],
         )
 
-    def _estimate_correlation(
-        self, test_statistics: Optional[np.ndarray], p_values: np.ndarray
-    ) -> Optional[np.ndarray]:
-        """Estimate correlation structure from test statistics or p-values."""
-        if test_statistics is not None and len(test_statistics.shape) == 2:
-            # Multiple observations per hypothesis
-            return np.corrcoef(test_statistics.T)
-        elif test_statistics is not None:
-            # Single test statistic per hypothesis - use bootstrap correlation
-            return self._bootstrap_correlation_estimate(test_statistics)
+    def _single_step(
+        self, observed: np.ndarray, nulls: np.ndarray, alternative: str
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[Tuple[int, float, float, bool]], np.ndarray]:
+        """Single-step maxT: one threshold, taken over ALL TESTABLE hypotheses.
+
+        Every testable hypothesis is compared to the same extremal null, so there is
+        no step order and no early termination — which is why every critical value is
+        real here and none is NaN for a hypothesis that was tested. Monotonicity is
+        automatic: the adjusted p-value is a non-decreasing function of the statistic
+        alone.
+
+        The maximum is taken over the testable columns only, for exactly the reason
+        ``romano_wolf_stepdown`` does it (``_degenerate_hypotheses``): there is ONE
+        threshold here, so a single column with no finite null draw used to make that
+        one threshold +/-inf and no hypothesis in the family could be rejected. A
+        degenerate hypothesis gets the same explicit non-verdict it gets in the
+        step-down — NaN adjusted p-value, NaN critical value, no rejection.
+
+        ``alpha`` is re-validated at use, not only at construction. It is a public
+        attribute; moved to 1.0 afterwards it made ``_rejection_count_budget`` index
+        one past the end of the order statistic, and the IndexError that came out
+        named an array bound rather than the parameter. The shared kernel already
+        re-guards, which is why the ``free_step_down`` branch was immune.
+        """
+        reject_alpha_outside_the_unit_interval(self.alpha, "WestfallYoungProcedure._single_step")
+
+        statistics, oriented_nulls, downward = _oriented(observed, nulls, alternative)
+        degenerate = _degenerate_hypotheses(statistics, oriented_nulls)
+        if degenerate.all():
+            raise ValueError(
+                f"no hypothesis in this family can be tested: all {observed.size} have either a NaN "
+                "statistic or a null column with no finite draw, so there is no extremal null to compare "
+                "anything against. Check the input series rather than the procedure."
+            )
+
+        testable = ~degenerate
+        remaining = oriented_nulls[:, testable]
+        extrema = np.max(remaining, axis=1) if downward else np.min(remaining, axis=1)
+
+        valid = extrema[np.isfinite(extrema)]
+        budget = _rejection_count_budget(int(valid.size), self.alpha)
+        if budget < 0:
+            critical = np.inf if downward else -np.inf
         else:
-            # Fallback: estimate from p-value ranks
-            return self._rank_correlation_estimate(p_values)
+            ordered = np.sort(valid)[::-1] if downward else np.sort(valid)
+            critical = float(ordered[budget])
 
-    def _bootstrap_correlation_estimate(self, test_statistics: np.ndarray) -> np.ndarray:
-        """Estimate correlation using bootstrap resampling."""
-        m = len(test_statistics)
-        n_bootstrap = min(1000, 100 * m)  # Adaptive bootstrap size
+        adjusted_p_values = np.full(observed.size, np.nan)
+        critical_values = np.full(observed.size, np.nan)
+        rejected = np.zeros(observed.size, dtype=bool)
+        step_sequence: List[Tuple[int, float, float, bool]] = []
 
-        bootstrap_stats = np.zeros((n_bootstrap, m))
+        for index in np.flatnonzero(testable):
+            adjusted_p_values[index] = resampling_p_value(
+                observed=float(statistics[index]),
+                null_stats=extrema,
+                alternative=Alternative.GREATER if downward else Alternative.LESS,
+                n_attempted=int(extrema.size),
+            ).p_value
+            critical_values[index] = critical
+            rejected[index] = bool(statistics[index] > critical) if downward else bool(statistics[index] < critical)
+            step_sequence.append((int(index), float(statistics[index]), critical, bool(rejected[index])))
 
-        for b in range(n_bootstrap):
-            # Bootstrap indices
-            indices = np.random.choice(m, size=m, replace=True)
-            bootstrap_stats[b] = test_statistics[indices]
-
-        return np.corrcoef(bootstrap_stats.T)
-
-    def _rank_correlation_estimate(self, p_values: np.ndarray) -> np.ndarray:
-        """Estimate correlation from p-value ranks (fallback method)."""
-        m = len(p_values)
-        # Use moderate correlation assumption for conservative estimate
-        correlation_matrix = np.eye(m)
-        correlation_matrix[correlation_matrix == 0] = 0.1
-        return correlation_matrix
-
-    def _generate_correlated_resamples(
-        self, p_values: np.ndarray, correlation_matrix: Optional[np.ndarray], n_resamples: int
-    ) -> np.ndarray:
-        """Generate correlated resampled p-values under null hypothesis."""
-        m = len(p_values)
-
-        if correlation_matrix is None or not self.correlation_aware:
-            # Independent resampling (standard approach)
-            return np.random.uniform(0, 1, (n_resamples, m))
-
-        try:
-            # Use multivariate normal to generate correlated uniform variables
-            # Transform to uniform via normal CDF
-            mean = np.zeros(m)
-            normal_samples = np.random.multivariate_normal(mean, correlation_matrix, size=n_resamples)
-
-            # Transform to uniform p-values
-            resampled_p_values = stats.norm.cdf(normal_samples)
-
-            return resampled_p_values
-
-        except np.linalg.LinAlgError:
-            # Fallback to independent resampling if correlation matrix is singular
-            warnings.warn("Correlation matrix is singular, falling back to independent resampling", UserWarning)
-            return np.random.uniform(0, 1, (n_resamples, m))
-
-    def _step_down_procedure(self, p_values: np.ndarray, resampled_p_values: np.ndarray) -> Dict[str, Any]:
-        """Westfall-Young step-down procedure."""
-        m = len(p_values)
-
-        # Sort hypotheses by p-values (ascending)
-        sorted_indices = np.argsort(p_values)
-        sorted_p_values = p_values[sorted_indices]
-
-        # Sort resampled p-values correspondingly
-        sorted_resampled = resampled_p_values[:, sorted_indices]
-
-        # Compute adjusted p-values using step-down method
-        adjusted_p_values = np.zeros(m)
-        critical_values = np.zeros(m)
-        step_sequence = []
-        rejected_indices = []
-
-        for i in range(m):
-            # For step i, compute minimum p-value from remaining hypotheses
-            min_remaining_p = np.min(sorted_resampled[:, i:], axis=1)
-
-            # Critical value is alpha-quantile of minimum distribution
-            critical_value = np.quantile(min_remaining_p, self.alpha)
-            critical_values[sorted_indices[i]] = critical_value
-
-            # Adjusted p-value is proportion of resamples with min p-value ≤ observed
-            adjusted_p = np.mean(min_remaining_p <= sorted_p_values[i])
-            adjusted_p_values[sorted_indices[i]] = adjusted_p
-
-            # Decision: reject if adjusted p-value ≤ alpha
-            rejected = adjusted_p <= self.alpha
-
-            step_sequence.append((sorted_indices[i], sorted_p_values[i], critical_value, rejected))
-
-            if rejected:
-                rejected_indices.append(sorted_indices[i])
-            else:
-                # Stop-early rule: if hypothesis i is not rejected,
-                # all subsequent hypotheses are also not rejected
-                break
-
-        return {
-            "rejected": rejected_indices,
-            "adjusted_p_values": adjusted_p_values,
-            "critical_values": critical_values,
-            "step_sequence": step_sequence,
-        }
-
-    def _step_up_procedure(self, p_values: np.ndarray, resampled_p_values: np.ndarray) -> Dict[str, Any]:
-        """Westfall-Young step-up procedure (more powerful alternative)."""
-        m = len(p_values)
-
-        # Sort hypotheses by p-values (ascending)
-        sorted_indices = np.argsort(p_values)
-        sorted_p_values = p_values[sorted_indices]
-        sorted_resampled = resampled_p_values[:, sorted_indices]
-
-        # Compute adjusted p-values using step-up method
-        adjusted_p_values = np.zeros(m)
-        critical_values = np.zeros(m)
-        step_sequence = []
-        rejected_indices = []
-
-        # Start from largest p-value and work down
-        for i in range(m - 1, -1, -1):
-            # For step i, consider all hypotheses from 0 to i
-            relevant_resampled = sorted_resampled[:, : (i + 1)]
-
-            # Critical value based on minimum p-value among first i+1 hypotheses
-            min_p_values = np.min(relevant_resampled, axis=1)
-            critical_value = np.quantile(min_p_values, self.alpha)
-            critical_values[sorted_indices[i]] = critical_value
-
-            # Adjusted p-value computation
-            adjusted_p = np.mean(min_p_values <= sorted_p_values[i])
-            adjusted_p_values[sorted_indices[i]] = adjusted_p
-
-            # Decision: reject if adjusted p-value ≤ alpha
-            rejected = adjusted_p <= self.alpha
-
-            step_sequence.append((sorted_indices[i], sorted_p_values[i], critical_value, rejected))
-
-            if rejected:
-                # Step-up rule: if hypothesis i is rejected, all hypotheses 0,...,i are rejected
-                rejected_indices.extend(sorted_indices[: (i + 1)])
-                break
-
-        # Reverse step sequence to maintain order
-        step_sequence.reverse()
-
-        return {
-            "rejected": list(set(rejected_indices)),  # Remove duplicates
-            "adjusted_p_values": adjusted_p_values,
-            "critical_values": critical_values,
-            "step_sequence": step_sequence,
-        }
-
-    def _estimate_power(self, p_values: np.ndarray, resampled_p_values: np.ndarray, result: Dict[str, Any]) -> float:
-        """Estimate statistical power of the procedure."""
-        # Simple power estimate: proportion of non-null hypotheses detected
-        # This is a simplified estimate - in practice would need effect sizes
-
-        m = len(p_values)
-        n_rejected = len(result["rejected"])
-
-        # Estimate proportion of null hypotheses using Storey's method
-        lambda_threshold = 0.5
-        pi0_hat = np.mean(p_values > lambda_threshold) / (1 - lambda_threshold)
-        pi0_hat = min(1.0, float(pi0_hat))  # Cap at 1 and convert to Python float
-
-        # Estimated number of non-null hypotheses
-        n_non_null = max(1, int(m * (1 - pi0_hat)))
-
-        # Power estimate: rejections / estimated non-null hypotheses
-        power_estimate = min(1.0, n_rejected / n_non_null)
-
-        return power_estimate
+        return adjusted_p_values, critical_values, rejected, step_sequence, degenerate
 
 
 class AdaptiveFDRProcedure:

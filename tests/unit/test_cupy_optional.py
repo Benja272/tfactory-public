@@ -136,15 +136,22 @@ class TestAdvancedOptimizationNoCupy:
         # When cupy is absent, GPUAcceleration must not be instantiated.
         assert engine.gpu_engine is None
 
-    def test_cpu_bootstrap_returns_finite_result(self, cupy_absent) -> None:
-        mod = cupy_absent("src.simulation.advanced_optimization")
+    def test_cpu_null_panel_returns_finite_result(self, cupy_absent) -> None:
+        # Was `parallel_bootstrap_resampling`, deleted in P7b (per-column dual
+        # path). The CPU-degradation property it covered now belongs to the
+        # shared-index generator, which is the only null builder left.
+        mod = cupy_absent("src.simulation.hypothesis_families")
         rng = np.random.default_rng(42)
         data = rng.normal(0.001, 0.01, (30, 3))
-        config = mod.OptimizationConfig(use_gpu=True, use_parallel=False)
-        engine = mod.ParallelBootstrapEngine(config)
-        result = engine.parallel_bootstrap_resampling(data, n_bootstrap=10)
-        assert result.shape == (10, 3)
-        assert np.all(np.isfinite(result))
+        generator = mod.BootstrapNullGenerator(use_gpu=True, random_state=42)
+        assert generator.use_gpu is False
+        panel = generator.generate_null_panel(
+            returns_matrix=data,
+            hypothesis_family=mod.HypothesisFamilies.returns_vs_zero(data),
+            n_bootstrap=10,
+        )
+        assert panel.null_statistics.shape == (10, 3)
+        assert np.all(np.isfinite(panel.null_statistics))
 
 
 @pytest.mark.fast
