@@ -357,6 +357,9 @@ class StrategyOptimizer(BaseOptimizer):
                     non_empty_returns,
                     confidence=confidence,
                     error=error,
+                    # F7-c: the window is THIS optimization run's OHLC data — its
+                    # bar count, never the trade count of any individual result.
+                    horizon_bars=len(data.data),
                     periods_per_year=periods_per_year,
                     ruin_threshold=ruin_threshold,
                     gpu_batch_size=self.gpu_batch_size,
@@ -444,7 +447,20 @@ class StrategyOptimizer(BaseOptimizer):
                     base_metrics = {}
                     for metric_type in metrics_to_calculate:
                         try:
-                            metric_value = calculate_performance_metrics(trade_returns_array, metric_type, "log")
+                            # F7-c: this branch's `calculate_performance_metrics`
+                            # call defaults to use_permutations=True internally
+                            # (not forwarded from the outer `use_permutations` flag
+                            # here — a pre-existing, separate issue, not fixed by
+                            # this change), so ROMAD/ROMAD_CAR/MAX_DRAWDOWN can
+                            # still reach vince_drawdown_risk; supply the window so
+                            # that path stays correct rather than raising.
+                            metric_value = calculate_performance_metrics(
+                                trade_returns_array,
+                                metric_type,
+                                "log",
+                                periods_per_year=periods_per_year,
+                                horizon_bars=len(data.data),
+                            )
                             # Debug logging for all metric values (especially Sharpe ratios)
                             if self.verbose and metric_type.value == "sharpe_ratio":
                                 print(

@@ -3108,3 +3108,192 @@ passed (all phases, including the new 6), 3m34s. `ruff check .`: all checks pass
 
 Production total = 419 changed lines (well under the 800-line budget the orchestrator granted). Test
 total = 721 changed lines, reported separately, never counted against the production budget.
+
+## Work unit: WS.F7c — CAGR horizon must be the WINDOW, not a trade count
+
+**Date**: 2026-09-01
+**Branch / worktree**: `fix/f7c-cagr-window-horizon`, worktree `f7c`, base `915244e` (main after P9 merge)
+**Mode**: Strict TDD
+**Scope**: P6-F7 follow-up (Benjamin, ratified 2026-08-23) — stacked unit before P10.
+
+### Problem
+
+P6-F7 round 2 fixed `num_periods = n_sims` (path count — elapses no time) by replacing it with
+`num_periods = n_trades`, but a trade count is still not a clock: a resampled path replays every trade
+in the array, but those trades were placed somewhere across the calibration window (a walk-forward OOS
+slice, an optimization window, ...), and the window's bar span is what elapsed — regardless of how many
+trades the strategy happened to place in it.
+
+### Design decision: horizon is optional overall, mandatory-as-a-pair
+
+`vince_drawdown_risk` gained `horizon_bars: Optional[int]`, `periods_per_year: Optional[int]`,
+`horizon_years: Optional[float]` (via a new `_resolve_cagr_horizon` helper, mirroring `_resolve_levels`'s
+pattern). Three states:
+
+1. **Neither given** — legitimate. Some callers (`find_optimal_f`, `max_drawdown` when only max_dd is
+   read) never want cagr/rrr at all; forcing every one of them to invent a window would just relocate the
+   "silent 365" anti-pattern one level up. `cagr`/`rrr` are NaN, `cagr_horizon_bars`/`cagr_horizon_years`
+   are None. car/max_dd/ruin_risk are computed regardless — none of them depend on any horizon.
+2. **`horizon_bars` + `periods_per_year` together** (or `horizon_years` alone) — resolved,
+   `horizon_years = horizon_bars / periods_per_year`.
+3. **A PARTIAL spec** (one of `horizon_bars`/`periods_per_year` without the other, or `horizon_years`
+   mixed with either) — a typed `ValueError`. This is the one case that reads as a caller mistake, not a
+   declined annualization: a forgotten unit, not an unwanted one.
+
+This reading of "a missing horizon is a typed error, not a silent 365" (the ratified brief's phrasing) is
+a considered interpretation, not a literal transcription: the brief's own examples (Layer 5, optimization.py)
+all have a real window in hand, so the brief does not speak to a caller that structurally never has one
+(`find_optimal_f` takes a raw trades matrix with no bar-level context at all). Registering this as the one
+material design judgment call in this unit, in case Benjamin intended an unconditional requirement instead.
+
+Typed result fields: `cagr_horizon_bars: Optional[int]` / `cagr_horizon_years: Optional[float]` replace
+`cagr_horizon_trades` on `VinceDrawdownRiskResult` (no back-compat alias — repo rule), plus a
+`__post_init__` invariant that a finite `cagr` always carries a `cagr_horizon_years` (a computed CAGR can
+never silently lose the record of what it was annualized over).
+
+### Callers
+
+- **`optimization.py`** (`_run_batch_optimization`): `horizon_bars=len(data.data)` at both the direct
+  `vince_drawdown_risk` call (line ~356) and the `calculate_performance_metrics` call inside the
+  `else` (non-permutation) branch (line ~447) — the latter defaults `use_permutations=True` INTERNALLY
+  regardless of the outer flag (a separate, pre-existing defect, not fixed here — noted so the window is
+  still supplied on that path rather than newly raising).
+- **`position_sizing_layer.py`** (Layer 5): the two per-period `calculate_performance_metrics` calls
+  (unsized/sized OOS performance, lines ~187/212 pre-change) get `horizon_bars = oos_end - oos_start` for
+  that period — `PositionSizingLayerConfig.metric` defaults to `ROMAD_CAR`, so this layer is the PRIMARY
+  live consumer of cagr/rrr, unlike `wf_permutation_layer.py`/`monkey_test_layer.py` where the permutation
+  path is never reached. The accumulated-trades path-risk diagnostic (`vince_drawdown_risk` on
+  `accumulated_returns`, which is TRAIN trade returns cached across every period Layer 3 ran — see
+  `walk_forward_layer.py:320` — not OOS despite the local variable name) gets the union window
+  `max(train_end) - min(train_start)` across the periods actually processed, tracked in the existing
+  per-period loop. This is a diagnostic wrapped in try/except (never a gate); when no period was processed
+  the horizon is omitted rather than guessed.
+- **`wf_permutation_layer.py`**: needed NO horizon threading. Every `calculate_performance_metrics` call in
+  this file passes `use_permutations=False` explicitly (a pre-existing, deliberate guard — the comment at
+  line ~887 explains it is about unseeded-RNG reproducibility, not F7-c), and `ROMAD_CAR` is refused before
+  any evaluation via `UNREPRODUCIBLE_METRICS`. Only that dict's docstring, which claimed this metric "also
+  inherits the open F7-c CAGR-horizon defect", was corrected — the refusal itself stands unchanged, on the
+  unseeded-RNG reason alone, since that defect is untouched by this unit.
+- **`metrics.py`**: all 7 functions whose `error`/`periods_per_year` reach `vince_drawdown_risk` (not the 5
+  the brief named by line number — `calculate_max_drawdown_from_returns` and `calculate_performance_metrics`
+  have the identical pattern and were included for consistency) gained `horizon_bars: Optional[int] = None`
+  and changed `periods_per_year: int = 365` -> `Optional[int] = None`. Necessary consequence of items 1/2,
+  not spelled out in the brief: keeping a bare `periods_per_year=365` default with no horizon_bars would
+  itself be "a caller passing 365 as a horizon guess" via an unchanged default, and would raise the new
+  PARTIAL-spec error for every one of metrics.py's many unlisted callers (`tester.py`, `walk_forward_layer.py`,
+  `hybrid_bayesian_optimizer.py`, examples/scripts) the moment they exercised the permutation path with a
+  drawdown-family metric. `compute_lsm_metrics` forwards `periods_per_year` to BOTH the vince/CAGR call and
+  a `sharpe_ratio(..., periods_per_year=...)` call (a pre-existing dual-use variable, unrelated to this
+  defect) — a local `sharpe_periods_per_year = periods_per_year if periods_per_year is not None else 365`
+  keeps Sharpe's annualization byte-identical to its historical behaviour regardless of whether a CAGR
+  horizon is supplied.
+
+### Batch items (same unit, per the ratified brief)
+
+- **(a)** metrics.py's `error` defaults: `float = 0.01` -> `Optional[float] = None` (7 functions, see
+  above) so the adaptive rank-error default (`min(0.01, (1-quantile_level)/2)`) engages when omitted,
+  instead of the concrete `0.01` always short-circuiting `_resolve_rank_error`'s `error is None` check.
+- **(b)** `MAX_N_CELLS = MAX_N_SIMULATIONS * 50` (~2.0 GB at ~41 bytes/cell, reusing `MAX_N_SIMULATIONS`'s
+  own calibration point) + `_check_cell_bound(n_sims, n_trades)`, called in `_vince_drawdown_risk_single`
+  (per-array `n_trades`) and in `_gpu_matrix_optimized` (the padded `max_trades` shared by the whole batch
+  allocation). `MAX_N_SIMULATIONS` alone could not catch an unusually large `n_trades` at an admissible
+  `n_sims`.
+- **(c)** `find_optimal_f`'s sizing configuration (resolved from `car_confidence`, invariant across every
+  candidate `f_vector` the optimizer tries) is now validated ONCE before the optimizer runs, via the same
+  `_resolve_levels`/`_resolve_rank_error`/`_resolve_n_simulations` resolvers `vince_drawdown_risk` itself
+  calls at its entry point. The objective function's `except Exception: return 1e6` is removed entirely —
+  a genuine error inside a candidate evaluation now propagates out of `minimize()`/`ga_instance.run()`
+  rather than being scored as an indistinguishable-from-ruin penalty on every one of the (possibly
+  thousands of) per-candidate calls. The OUTER `except Exception` around "Calculate final metrics" (after
+  optimization completes) is untouched — a separate, already-typed failure path (`OptimalFResult(success=
+  False, error=str(e))`), not the same swallow class.
+- **(d)** `comparison_generator.py`'s dead `vince_drawdown_risk(trade_returns=..., max_f=..., ...)` call
+  (non-existent kwargs, permanently unreachable behind its own `except Exception`) deleted; `lsm_result =
+  None` left as the honest result.
+- **(EC4)** `register_algo_token("position_sizing_sampling", ...)` bumped `v3_order_stat_ci` ->
+  `v4_window_horizon` (cagr/rrr change for the same inputs).
+
+### Signed REDs captured (strict TDD, `tests/unit/test_position_sizing_sampling.py`)
+
+New: `TestCagrHorizon` rewritten around `horizon_bars`/`periods_per_year` (decoupled from `n_trades`) —
+window-doubling halves the exponent, n_trades-invariance at a fixed window (single-trade vs. 20-trade
+fixture with the identical total log return, `n_trades=1` making the with-replacement sampler
+deterministic so both sides match exactly, not just within Monte Carlo tolerance), `cagr_horizon_trades`
+now raises `AttributeError`. New `TestCagrHorizonResolution`: no-horizon-at-all leaves cagr/rrr NaN without
+raising; a partial spec (bars without rate, or the reverse) raises naming "both are required"; `horizon_years`
+alone is accepted; `horizon_years` mixed with the other two raises naming "pass either". New `TestCellBound`:
+`n_sims=9603` (admissible, well under `MAX_N_SIMULATIONS`) at `n_trades=6000` raises on
+`9603 * 6000 = 57,618,000 > MAX_N_CELLS = 50,000,000`, naming all three numbers. `tests/unit/test_metrics_lsm.py`
+new `TestAdaptiveRankErrorDefaultEngages`: `max_drawdown(..., confidence=0.99)` with `error` omitted must NOT
+raise — under the old `error=0.01` default this configuration was INADMISSIBLE (rank band pinned to the
+sample maximum), so success itself is the behavioural signal. `tests/unit/test_position_sizing.py` new
+`TestFindOptimalFObjectiveErrorsPropagate`: a monkeypatched `compute_empirical_ghpr` raising inside the
+objective now propagates `RuntimeError` out of `find_optimal_f` (single-system matrix always takes the
+scipy path regardless of `optimization_method`, so this is deterministic); a bad `car_confidence=0.999`
+raises before the optimizer runs at all (via the hoisted entry check, resolved through the SAME ceiling
+guard as `TestNSimsSufficiencyAndCeiling::test_ceiling_rejects_...`).
+
+Updated tests that pinned the old (bug-encoding) horizon semantics, per the round-1/round-2 precedent of
+noting each explicitly:
+- `tests/unit/test_position_sizing.py`: 3 internal `_gpu_matrix_optimized(periods_per_year=365, ...)` calls
+  -> `cagr_horizon_bars=None, cagr_horizon_years=None` (these 3 are GPU-only tests; this environment DOES
+  have a usable GPU/cupy, so they run rather than skip — confirmed via `_gpu_available()`).
+- `tests/calibration/test_p6_stability.py` (`calibration_deep`, not in the required verification gate, but
+  directly exercises this feature): `_cagr_estimator`/`_rrr_estimator` now pass a fixed
+  `horizon_bars=252, periods_per_year=252` (an arbitrary but explicit window, decoupled from
+  `len(_TRADE_RETURNS)=50` on purpose) instead of relying on the old n_trades-as-horizon inference; the
+  stability claim itself (same population quantity across n vs 4n) is unchanged.
+- `tests/unit/test_b1_romad_sharpe.py::test_romad_car_returns_finite_not_raises`: called
+  `calculate_performance_metrics(..., MetricType.ROMAD_CAR, ...)` with no horizon at all, which now
+  correctly returns `-inf` (the "not usable" sentinel, same as too-few-trades) rather than a fabricated
+  finite RRR — updated to pass `horizon_bars=252, periods_per_year=252` so the test's actual claim (ROMAD_CAR
+  computes a finite ratio when a window IS supplied) is what gets exercised.
+
+### Verification
+
+| Evidence | Result |
+|---|---|
+| `venv/bin/pytest -m fast -n auto` | **1342 passed** (1330 baseline + 12 new tests; zero unexpected failures — the one genuine breakage found (`test_b1_romad_sharpe.py`) was fixed by updating the test, not by weakening the production guard) |
+| `venv/bin/pytest tests/calibration -m calibration_fast` | **67 passed** (matches baseline exactly — no calibration_fast file touches position sizing) |
+| `venv/bin/pytest tests/calibration/test_p6_stability.py -m calibration_deep` | **6 passed** (not in the required gate; verified anyway since directly touched) |
+| `ruff check .` | All checks passed |
+| `ruff format --check .` | All 186 files formatted (3 files needed `ruff format`, applied: `position_sizing.py`, `position_sizing_layer.py`, `test_position_sizing.py` — cosmetic reflow only, re-verified green after) |
+| Runtime harness | `tests/calibration/test_p6_stability.py -m calibration_deep` IS the runtime harness for the horizon fix specifically — it drives `vince_drawdown_risk` end to end through the new resolver at both n and 4n |
+
+### Files changed
+
+`git diff --numstat` vs `915244e`:
+
+| File | Additions | Deletions | Kind |
+|---|---|---|---|
+| `src/core/metrics.py` | 93 | 30 | production |
+| `src/core/optimization.py` | 17 | 1 | production |
+| `src/core/position_sizing.py` | 202 | 72 | production |
+| `src/core/result_types/position_sizing_results.py` | 32 | 11 | production |
+| `src/core/validation/layers/position_sizing_layer.py` | 50 | 2 | production |
+| `src/core/validation/layers/wf_permutation_layer.py` | 7 | 5 | production |
+| `src/visualization/generators/comparison_generator.py` | 5 | 28 | production |
+| `tests/calibration/test_p6_stability.py` | 26 | 7 | test |
+| `tests/unit/test_b1_romad_sharpe.py` | 11 | 2 | test |
+| `tests/unit/test_metrics_lsm.py` | 30 | 0 | test |
+| `tests/unit/test_position_sizing.py` | 47 | 3 | test |
+| `tests/unit/test_position_sizing_sampling.py` | 175 | 16 | test |
+
+Production total = 555 changed lines (budget 800). Test total = 317 changed lines, reported separately.
+`openspec/changes/statistical-calibration-audit/tasks.md` also updated to tick `WS.F7c`.
+
+### Not done (deliberately)
+
+- `tester.py`, `walk_forward_layer.py`, `hybrid_bayesian_optimizer.py` untouched — outside this unit's
+  manifest. Their `calculate_performance_metrics` calls default to `use_permutations=True` internally and
+  several configs default to `MetricType.ROMAD` (not `ROMAD_CAR`), so ROMAD's `calculate_max_drawdown_from_returns`
+  path IS reachable there with no horizon supplied — under this fix that now returns a NaN-safe `max_dd`
+  fabricated from nothing rather than crashing (max_dd never depended on any horizon, before or after this
+  change), so no regression, but their CAGR/RRR-adjacent reporting (if any downstream code reads it) would
+  see NaN. None of the fast or calibration_fast suites exercise this combination; flagged here as a
+  follow-up worth a dedicated pass once P10 needs those files.
+- `monkey_test_layer.py`'s tasks.md prose (5.7, describing its own separate ROMAD_CAR refusal) still says
+  "until F7-c" / "the open F7-c CAGR-horizon defect" — left as the historical record of that round's
+  reasoning; that layer is out of this unit's manifest and its refusal (like wf_permutation_layer.py's) is
+  independently justified by the unseeded-RNG problem, so nothing there needed to change functionally.
+- No commit made, per instructions.

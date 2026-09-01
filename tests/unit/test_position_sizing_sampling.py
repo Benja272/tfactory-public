@@ -472,37 +472,115 @@ _FLAT_UP_TRADES = np.full(20, np.log(1.01))
 
 
 class TestCagrHorizon:
-    """Round 2, finding 3: the CAGR horizon is the trade count, not the path count.
+    """F7-c: the CAGR horizon is the caller-supplied WINDOW (bars/years), never
+    inferred from n_trades or n_sims.
 
-    Each simulated path replays ``n_trades`` trades; ``n_sims`` is how many
-    independent paths were drawn. Using ``n_sims`` as the number of elapsed
-    periods made the reported annualization a function of the simulation budget:
-    asking for more precision silently changed the reported CAGR.
+    Round 2 (P6-F7) replaced ``num_periods = n_sims`` with ``num_periods =
+    n_trades`` — an improvement, but still not a clock: a resampled path replays
+    every trade in the array, but those trades were placed somewhere across the
+    calibration window, and the window's bar span is what elapsed, regardless of
+    how many trades the strategy placed in it. This is the F7-c follow-up fix.
     """
 
-    def test_cagr_annualizes_over_the_trade_horizon(self):
+    def test_cagr_annualizes_over_the_window_horizon(self):
         """Zero-noise closed form. 20 identical +1% trades make every path
-        identical, so mean final equity is exactly ``C * 1.01**20`` and the only
-        free quantity is the horizon: ``years = n_trades / periods_per_year``.
+        identical, so mean final equity is exactly ``C * 1.01**20``. The window is
+        252 bars at 252 bars/year (one year), decoupled from the 20-trade count.
         """
         result = vince_drawdown_risk(
-            [_FLAT_UP_TRADES], quantile_level=0.95, ci_level=0.95, periods_per_year=20, random_state=5
+            [_FLAT_UP_TRADES],
+            quantile_level=0.95,
+            ci_level=0.95,
+            horizon_bars=252,
+            periods_per_year=252,
+            random_state=5,
         )[0]
 
-        assert result.cagr_horizon_trades == 20
+        assert result.cagr_horizon_bars == 252
+        assert result.cagr_horizon_years == pytest.approx(1.0)
         assert result.cagr == pytest.approx(1.01**20 - 1, rel=1e-9)
+
+    def test_cagr_horizon_trades_attribute_is_gone(self):
+        """`cagr_horizon_trades` is replaced, not aliased (no back-compat shim)."""
+        result = vince_drawdown_risk(
+            [_FLAT_UP_TRADES], quantile_level=0.95, ci_level=0.95, horizon_bars=252, periods_per_year=252
+        )[0]
+
+        with pytest.raises(AttributeError):
+            result.cagr_horizon_trades
+
+    def test_doubling_the_window_halves_the_cagr_exponent(self):
+        """Same terminal equity multiple (20 identical +1% trades), the window
+        doubled from 1 year to 2: ``cagr_2y = E**(1/2) - 1`` vs
+        ``cagr_1y = E**(1/1) - 1``, i.e. ``(1+cagr_2y) == (1+cagr_1y)**(1/2)``.
+        """
+        one_year = vince_drawdown_risk(
+            [_FLAT_UP_TRADES],
+            quantile_level=0.95,
+            ci_level=0.95,
+            horizon_bars=252,
+            periods_per_year=252,
+            random_state=5,
+        )[0]
+        two_years = vince_drawdown_risk(
+            [_FLAT_UP_TRADES],
+            quantile_level=0.95,
+            ci_level=0.95,
+            horizon_bars=504,
+            periods_per_year=252,
+            random_state=5,
+        )[0]
+
+        terminal_multiple = 1.01**20
+        assert one_year.cagr == pytest.approx(terminal_multiple ** (1 / 1.0) - 1, rel=1e-9)
+        assert two_years.cagr == pytest.approx(terminal_multiple ** (1 / 2.0) - 1, rel=1e-9)
+        assert (1 + two_years.cagr) == pytest.approx((1 + one_year.cagr) ** (1 / 2.0), rel=1e-9)
+
+    def test_cagr_and_rrr_are_invariant_to_n_trades_for_a_fixed_window(self):
+        """Same terminal equity multiple, same window, different trade counts:
+        one array holds it as a single trade, the other spreads it across 20
+        identical trades. With n_trades=1 the with-replacement sampler is
+        degenerate (every path is that one trade repeated once), so both are
+        zero-Monte-Carlo-noise and must match exactly.
+        """
+        single_trade = np.array([np.log(1.01) * 20])  # same total log return as 20x +1%
+
+        many_trades = vince_drawdown_risk(
+            [_FLAT_UP_TRADES], quantile_level=0.95, ci_level=0.95, horizon_bars=252, periods_per_year=252
+        )[0]
+        one_trade = vince_drawdown_risk(
+            [single_trade], quantile_level=0.95, ci_level=0.95, horizon_bars=252, periods_per_year=252
+        )[0]
+
+        assert one_trade.cagr == pytest.approx(many_trades.cagr, rel=1e-9)
+        # Both fixtures never draw down (strictly positive returns), so car=0 and
+        # rrr is NaN by construction (rrr = cagr/car, undefined at car=0) on BOTH
+        # sides -- nan_ok=True asserts that shared undefinedness rather than a value.
+        assert one_trade.rrr == pytest.approx(many_trades.rrr, rel=1e-9, nan_ok=True)
 
     def test_cagr_and_rrr_are_invariant_to_n_sims(self):
         """error 0.02 -> 0.01 quadruples n_sims (2401 -> 9603). The reported CAGR
         is an estimate of the same population quantity at both budgets, so it may
         only move by Monte Carlo error (~1.5% here), never by the 4x factor the
-        n_sims horizon imposed.
+        n_sims horizon used to impose.
         """
         coarse = vince_drawdown_risk(
-            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.95, error=0.02, periods_per_year=50, random_state=7
+            [_HORIZON_TRADES],
+            quantile_level=0.95,
+            ci_level=0.95,
+            error=0.02,
+            horizon_bars=50,
+            periods_per_year=50,
+            random_state=7,
         )[0]
         fine = vince_drawdown_risk(
-            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.95, error=0.01, periods_per_year=50, random_state=7
+            [_HORIZON_TRADES],
+            quantile_level=0.95,
+            ci_level=0.95,
+            error=0.01,
+            horizon_bars=50,
+            periods_per_year=50,
+            random_state=7,
         )[0]
 
         assert fine.n_simulations > 3.9 * coarse.n_simulations
@@ -515,12 +593,93 @@ class TestCagrHorizon:
         the old horizon moved the reported CAGR by the same factor.
         """
         at_95 = vince_drawdown_risk(
-            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.95, error=0.01, periods_per_year=50, random_state=7
+            [_HORIZON_TRADES],
+            quantile_level=0.95,
+            ci_level=0.95,
+            error=0.01,
+            horizon_bars=50,
+            periods_per_year=50,
+            random_state=7,
         )[0]
         at_99 = vince_drawdown_risk(
-            [_HORIZON_TRADES], quantile_level=0.95, ci_level=0.99, error=0.01, periods_per_year=50, random_state=7
+            [_HORIZON_TRADES],
+            quantile_level=0.95,
+            ci_level=0.99,
+            error=0.01,
+            horizon_bars=50,
+            periods_per_year=50,
+            random_state=7,
         )[0]
 
         assert at_99.n_simulations > at_95.n_simulations
         assert at_99.cagr == pytest.approx(at_95.cagr, rel=0.05)
         assert at_99.rrr == pytest.approx(at_95.rrr, rel=0.10)
+
+
+class TestCagrHorizonResolution:
+    """F7-c: the horizon spec itself -- both ways to give it, and the two error
+    shapes (partial spec, ambiguous spec)."""
+
+    def test_no_horizon_at_all_leaves_cagr_and_rrr_nan_without_raising(self):
+        """A caller that only wants car/max_dd/ruin_risk (e.g. find_optimal_f)
+        must not be forced to invent a horizon."""
+        result = vince_drawdown_risk([_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, random_state=1)[0]
+
+        assert np.isnan(result.cagr)
+        assert np.isnan(result.rrr)
+        assert result.cagr_horizon_bars is None
+        assert result.cagr_horizon_years is None
+
+    def test_horizon_bars_without_periods_per_year_raises(self):
+        with pytest.raises(ValueError, match="both are required"):
+            vince_drawdown_risk(
+                [_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, horizon_bars=252, random_state=1
+            )
+
+    def test_periods_per_year_without_horizon_bars_raises(self):
+        with pytest.raises(ValueError, match="both are required"):
+            vince_drawdown_risk(
+                [_TWO_TRADE_FIXTURE], quantile_level=0.95, ci_level=0.95, periods_per_year=252, random_state=1
+            )
+
+    def test_horizon_years_directly_is_accepted(self):
+        result = vince_drawdown_risk(
+            [_FLAT_UP_TRADES], quantile_level=0.95, ci_level=0.95, horizon_years=1.0, random_state=5
+        )[0]
+
+        assert result.cagr_horizon_bars is None
+        assert result.cagr_horizon_years == pytest.approx(1.0)
+        assert result.cagr == pytest.approx(1.01**20 - 1, rel=1e-9)
+
+    def test_horizon_years_together_with_horizon_bars_is_ambiguous_and_raises(self):
+        with pytest.raises(ValueError, match="pass either"):
+            vince_drawdown_risk(
+                [_TWO_TRADE_FIXTURE],
+                quantile_level=0.95,
+                ci_level=0.95,
+                horizon_bars=252,
+                periods_per_year=252,
+                horizon_years=1.0,
+                random_state=1,
+            )
+
+
+class TestCellBound:
+    """F7-c batch item b: MAX_N_SIMULATIONS caps PATHS only; a large n_trades at a
+    path count under that ceiling must still be refused on n_sims x n_trades cells.
+    """
+
+    def test_a_large_n_trades_at_an_admissible_n_sims_still_raises(self):
+        """quantile_level=0.95 with the default adaptive error resolves
+        n_sims=9603 (well under MAX_N_SIMULATIONS=1_000_000), but 9603 * 6000 =
+        57,618,000 cells exceeds MAX_N_CELLS = 1_000_000 * 50 = 50,000,000.
+        """
+        large_trades = np.random.default_rng(2026).normal(0.0, 0.01, 6000)
+
+        with pytest.raises(ValueError) as excinfo:
+            vince_drawdown_risk([large_trades], quantile_level=0.95, ci_level=0.95, random_state=1)
+
+        message = str(excinfo.value)
+        assert "9603" in message, f"message must name the resolved n_sims, got: {message}"
+        assert "6000" in message, f"message must name n_trades, got: {message}"
+        assert "50000000" in message, f"message must name MAX_N_CELLS, got: {message}"

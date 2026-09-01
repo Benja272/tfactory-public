@@ -167,8 +167,9 @@ def max_drawdown(
     log_returns_array: np.ndarray,
     use_permutations: bool = True,
     confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
+    error: Optional[float] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
 ) -> float:
     """
@@ -178,8 +179,14 @@ def max_drawdown(
         log_returns_array: Series or array of equity values over time
         use_permutations: If True, use Monte Carlo permutations; if False, use historical max
         confidence: Confidence level for permutation-based max drawdown (percentile)
-        error: Error margin for Monte Carlo simulation
-        periods_per_year: Number of periods per year for annualization
+        error: Error margin for Monte Carlo simulation. Omitted resolves to the
+            adaptive rank-error default (see vince_drawdown_risk._resolve_rank_error).
+        periods_per_year: F7-c: bars per year, required together with horizon_bars
+            (or omit both). max_dd never reads the CAGR horizon itself, but every
+            call still reaches vince_drawdown_risk, so a partial (bars, no rate) or
+            (rate, no bars) spec is still rejected there.
+        horizon_bars: F7-c: number of bars the calibration window spans. See
+            periods_per_year; pass both or neither.
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
 
     Returns:
@@ -214,6 +221,7 @@ def max_drawdown(
         log_returns_array=[log_returns_array],
         confidence=confidence,
         error=error,
+        horizon_bars=horizon_bars,
         periods_per_year=periods_per_year,
         initial_capital=1.0,
         is_log_returns=True,  # Log returns, not P&L
@@ -341,8 +349,9 @@ def compute_lsm_metrics(
     largest_log_loss: Optional[float] = None,
     use_permutations: bool = True,
     confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
+    error: Optional[float] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
 ) -> LSMMetricsResult:
     """
@@ -354,8 +363,15 @@ def compute_lsm_metrics(
         largest_log_loss: Largest single-trade log loss magnitude (calculated if not provided)
         use_permutations: If True, use Monte Carlo permutations for max drawdown calculation
         confidence: Confidence level for permutation-based max drawdown
-        error: Error margin for Monte Carlo simulation
-        periods_per_year: Number of periods per year for annualization
+        error: Error margin for Monte Carlo simulation. Omitted resolves to the
+            adaptive rank-error default.
+        periods_per_year: BARS per year. Also drives the Sharpe-ratio annualization
+            below (unaffected by whether a CAGR horizon is supplied) — defaults to
+            365 for THAT purpose only when omitted, matching historical behaviour;
+            for max_dd's vince_drawdown_risk call it is forwarded as-is (pass it
+            together with horizon_bars, or omit both).
+        horizon_bars: F7-c: number of bars the calibration window spans. See
+            periods_per_year; pass both or neither.
         ruin_threshold: Ruin threshold for vince_drawdown_risk
 
     Returns:
@@ -377,12 +393,18 @@ def compute_lsm_metrics(
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
+        horizon_bars=horizon_bars,
         ruin_threshold=ruin_threshold,
     )
 
     romad_value = romad(egm_value, max_dd_value)
     pf_value = profit_factor(log_returns_array)  # Note: profit_factor should handle log returns
-    sharpe_value = sharpe_ratio(log_returns_array, annualize=True, periods_per_year=periods_per_year)
+    # Sharpe's annualization rate is independent of the (possibly omitted) CAGR
+    # horizon above — historically this call always got a concrete periods_per_year
+    # (the function-level default was 365), so an omitted rate here still resolves
+    # to 365 rather than silently de-annualizing Sharpe.
+    sharpe_periods_per_year = periods_per_year if periods_per_year is not None else 365
+    sharpe_value = sharpe_ratio(log_returns_array, annualize=True, periods_per_year=sharpe_periods_per_year)
 
     return LSMMetricsResult(
         f_fraction=f,
@@ -411,8 +433,9 @@ def compute_portfolio_lsm_metrics(
     ruin_threshold: float = 0.5,
     use_permutations: bool = True,
     confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
+    error: Optional[float] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_bars: Optional[int] = None,
 ) -> PortfolioLSMMetricsResult:
     """
     LSM analysis for portfolio of trading systems using empirical distributions and log returns with permutation-based drawdown
@@ -426,8 +449,13 @@ def compute_portfolio_lsm_metrics(
         ruin_threshold: Fraction of initial capital defining ruin
         use_permutations: If True, use Monte Carlo permutations for max drawdown calculation
         confidence: Confidence level for permutation-based max drawdown
-        error: Error margin for Monte Carlo simulation
-        periods_per_year: Number of periods per year for annualization
+        error: Error margin for Monte Carlo simulation. Omitted resolves to the
+            adaptive rank-error default.
+        periods_per_year: F7-c: bars per year, required together with horizon_bars
+            (or omit both) — drives both the max_dd and (when use_car) the CAR/CAGR
+            vince_drawdown_risk calls below.
+        horizon_bars: F7-c: number of bars the calibration window spans. See
+            periods_per_year; pass both or neither.
 
     Returns:
         PortfolioLSMMetricsResult with portfolio-level LSM metrics using permutation-based drawdown
@@ -485,6 +513,7 @@ def compute_portfolio_lsm_metrics(
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
+        horizon_bars=horizon_bars,
         ruin_threshold=ruin_threshold,
     )
 
@@ -492,6 +521,8 @@ def compute_portfolio_lsm_metrics(
         [vince_result] = vince_drawdown_risk(
             log_returns_array=[portfolio_log_returns],
             confidence=car_confidence,
+            horizon_bars=horizon_bars,
+            periods_per_year=periods_per_year,
             is_log_returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold,
         )
@@ -556,8 +587,9 @@ def calculate_romad_from_returns(
     return_type: str = "log",
     use_permutations: bool = True,
     confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
+    error: Optional[float] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
 ) -> float:
     """
@@ -568,8 +600,12 @@ def calculate_romad_from_returns(
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
         use_permutations: If True, use Monte Carlo permutations for drawdown; if False, use historical
         confidence: Confidence level for permutation-based max drawdown (percentile)
-        error: Error margin for Monte Carlo simulation
-        periods_per_year: Number of periods per year for annualization
+        error: Error margin for Monte Carlo simulation. Omitted resolves to the
+            adaptive rank-error default.
+        periods_per_year: F7-c: bars per year, required together with horizon_bars
+            (or omit both).
+        horizon_bars: F7-c: number of bars the calibration window spans. See
+            periods_per_year; pass both or neither.
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
 
     Returns:
@@ -596,6 +632,7 @@ def calculate_romad_from_returns(
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
+            horizon_bars=horizon_bars,
             ruin_threshold=ruin_threshold,
         )
 
@@ -612,6 +649,7 @@ def calculate_romad_from_returns(
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
+            horizon_bars=horizon_bars,
             ruin_threshold=ruin_threshold,
         )
 
@@ -626,8 +664,9 @@ def calculate_romad_car_from_returns(
     returns: Union[pd.Series, np.ndarray],
     return_type: str = "log",
     confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
+    error: Optional[float] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
 ) -> float:
     """
@@ -642,12 +681,20 @@ def calculate_romad_car_from_returns(
         returns: Series or array of per-trade returns
         return_type: 'log' for log returns, 'simple' for arithmetic returns
         confidence: Quantile for the CAR estimate
-        error: Error margin for the Monte Carlo CAR estimate
-        periods_per_year: Bars per year for annualization
+        error: Error margin for the Monte Carlo CAR estimate. Omitted resolves to
+            the adaptive rank-error default.
+        periods_per_year: F7-c: bars per year, required together with horizon_bars
+            (or omit both). This function's whole purpose is the CAGR/CAR ratio,
+            so an omitted horizon here means the reported RRR is -inf (the same
+            "not usable" sentinel already returned for fewer than 2 trades or a
+            NaN rrr) rather than a fabricated ratio.
+        horizon_bars: F7-c: number of bars the calibration window spans. See
+            periods_per_year; pass both or neither.
         ruin_threshold: Fraction of initial equity defining ruin
 
     Returns:
-        Vince RRR (CAGR/CAR ratio); -inf if it cannot be computed (fewer than 2 trades or NaN)
+        Vince RRR (CAGR/CAR ratio); -inf if it cannot be computed (fewer than 2
+        trades, no horizon supplied, or a NaN rrr)
     """
     from .position_sizing import vince_drawdown_risk
 
@@ -660,6 +707,7 @@ def calculate_romad_car_from_returns(
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
+        horizon_bars=horizon_bars,
         is_log_returns=(return_type == "log"),
         ruin_threshold=ruin_threshold,
     )
@@ -727,8 +775,9 @@ def calculate_max_drawdown_from_returns(
     return_type: str = "log",
     use_permutations: bool = True,
     confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
+    error: Optional[float] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
 ) -> float:
     """
@@ -739,8 +788,12 @@ def calculate_max_drawdown_from_returns(
         return_type: Type of returns ('log' for log returns, 'simple' for arithmetic returns)
         use_permutations: If True, use Monte Carlo permutations; if False, use historical max
         confidence: Confidence level for permutation-based max drawdown (percentile)
-        error: Error margin for Monte Carlo simulation
-        periods_per_year: Number of periods per year for annualization
+        error: Error margin for Monte Carlo simulation. Omitted resolves to the
+            adaptive rank-error default.
+        periods_per_year: F7-c: bars per year, required together with horizon_bars
+            (or omit both).
+        horizon_bars: F7-c: number of bars the calibration window spans. See
+            periods_per_year; pass both or neither.
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
 
     Returns:
@@ -777,6 +830,7 @@ def calculate_max_drawdown_from_returns(
         confidence=confidence,
         error=error,
         periods_per_year=periods_per_year,
+        horizon_bars=horizon_bars,
         initial_capital=1.0,  # Normalized starting point
         is_log_returns=is_log,
         ruin_threshold=ruin_threshold,
@@ -793,8 +847,9 @@ def calculate_performance_metrics(
     risk_free_rate: float = 0.0,
     use_permutations: bool = True,
     confidence: float = 0.95,
-    error: float = 0.01,
-    periods_per_year: int = 365,
+    error: Optional[float] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
 ) -> float:
     """
@@ -807,8 +862,13 @@ def calculate_performance_metrics(
         risk_free_rate: Risk-free rate for Sharpe ratio calculation
         use_permutations: If True, use Monte Carlo permutations for drawdown calculations
         confidence: Confidence level for permutation-based calculations
-        error: Error margin for Monte Carlo simulation
-        periods_per_year: Number of periods per year for annualization
+        error: Error margin for Monte Carlo simulation. Omitted resolves to the
+            adaptive rank-error default.
+        periods_per_year: F7-c: bars per year, required together with horizon_bars
+            (or omit both) — feeds the ROMAD/ROMAD_CAR/MAX_DRAWDOWN branches only;
+            SHARPE_RATIO and TOTAL_RETURN never touch vince_drawdown_risk.
+        horizon_bars: F7-c: number of bars the calibration window spans. See
+            periods_per_year; pass both or neither.
         ruin_threshold: Ruin threshold for vince_drawdown_risk
 
     Returns:
@@ -822,6 +882,7 @@ def calculate_performance_metrics(
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
+            horizon_bars=horizon_bars,
             ruin_threshold=ruin_threshold,
         )
     elif metric == MetricType.ROMAD_CAR:
@@ -831,6 +892,7 @@ def calculate_performance_metrics(
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
+            horizon_bars=horizon_bars,
             ruin_threshold=ruin_threshold,
         )
     elif metric == MetricType.SHARPE_RATIO:
@@ -845,6 +907,7 @@ def calculate_performance_metrics(
             confidence=confidence,
             error=error,
             periods_per_year=periods_per_year,
+            horizon_bars=horizon_bars,
             ruin_threshold=ruin_threshold,
         )
     else:

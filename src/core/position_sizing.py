@@ -30,7 +30,9 @@ from .result_types.position_sizing_results import (
 # D3/EC4 (P6, 6.8/F7): with-replacement sampling + p99 quantile + per-target
 # n_sims sizing + exact order-statistic CI fields changed this algorithm's cached
 # OUTPUT for the same inputs — bump its token.
-register_algo_token("position_sizing_sampling", "v3_order_stat_ci")
+# F7-c/EC4: the CAGR horizon is now the caller-supplied window (bars/years),
+# never n_trades or n_sims — changes cagr/rrr for the same inputs — bump again.
+register_algo_token("position_sizing_sampling", "v4_window_horizon")
 
 # R#4b: max_dd reports this quantile of the per-path max-drawdown distribution,
 # never the raw maximum (DG12).
@@ -45,6 +47,35 @@ MAX_DD_QUANTILE_LEVEL = 0.99
 # 3.84M would be ~7.9 GB, discovered as an OOM kill mid-run rather than as the
 # configuration error it is.
 MAX_N_SIMULATIONS = 1_000_000
+
+# F7-c batch item b: MAX_N_SIMULATIONS caps PATHS only. A single array with far
+# more than the ~50-trade reference the constant above was calibrated at can
+# still blow memory at a path count under the ceiling, since the six dense
+# arrays scale with n_sims * n_trades CELLS, not n_sims alone. Reuses that
+# constant's own calibration point (~41 bytes/cell, 1e6 paths x 50 trades ~
+# 2.0 GB) rather than introducing a second, independent memory budget.
+MAX_N_CELLS = MAX_N_SIMULATIONS * 50
+
+
+def _check_cell_bound(n_sims: int, n_trades: int) -> None:
+    """Refuse a (n_sims, n_trades) pair that would allocate unbounded memory.
+
+    ``MAX_N_SIMULATIONS`` alone cannot catch this: a request with n_sims well
+    under the ceiling but an unusually large n_trades (e.g. a bar-level series
+    mistakenly passed as a trade array) still allocates six dense
+    ``(n_sims, n_trades)`` arrays and can OOM exactly like an over-large
+    n_sims would.
+    """
+    n_cells = n_sims * n_trades
+    if n_cells > MAX_N_CELLS:
+        raise ValueError(
+            f"n_simulations={n_sims} x n_trades={n_trades} = {n_cells} cells exceeds "
+            f"MAX_N_CELLS={MAX_N_CELLS} (~41 bytes/cell, see MAX_N_CELLS). "
+            f"n_simulations is within MAX_N_SIMULATIONS={MAX_N_SIMULATIONS}, but n_trades={n_trades} "
+            f"is far larger than the ~50-trade reference that ceiling was calibrated at. "
+            f"Reduce n_trades (check the input is a trade array, not a bar-level series), "
+            f"lower `error`'s admissible range, or lower `ci_level`."
+        )
 
 
 @dataclass
@@ -112,7 +143,9 @@ def vince_drawdown_risk(
     error: Optional[float] = None,
     quantile_level: Optional[float] = None,
     ci_level: Optional[float] = None,
-    periods_per_year: int = 365,
+    horizon_bars: Optional[int] = None,
+    periods_per_year: Optional[int] = None,
+    horizon_years: Optional[float] = None,
     initial_capital: float = 10000.0,
     is_log_returns: bool = True,
     ruin_threshold: float = 0.5,
@@ -147,13 +180,27 @@ def vince_drawdown_risk(
             When omitted it resolves to ``min(0.01, (1 - quantile_level)/2)``, which
             keeps the historical 0.01 for p<=0.98 and stays strictly inside the
             admissibility guard for tighter quantiles.
-        periods_per_year: TRADES per year, the unit in which the reported ``cagr``
-            is annualized. Each simulated path replays exactly ``n_trades`` trades,
-            so the elapsed horizon of a path is ``n_trades / periods_per_year``
-            years — it is a property of the trade series, never of how many paths
-            were drawn. Pass the strategy's realized trade frequency (e.g. 50 for
-            a strategy that trades ~50 times a year); the 365 default only makes
-            sense for a series whose "trades" are daily bars.
+        horizon_bars: F7-c: number of bars the calibration window spans (e.g. the
+            OOS window's row count) — the WINDOW's elapsed time, never inferred
+            from ``n_trades`` (how many trades happened to land in it) or
+            ``n_sims`` (how many paths were drawn, which elapses no time at all).
+            Requires ``periods_per_year`` alongside it; ``horizon_years =
+            horizon_bars / periods_per_year``. Mutually exclusive with
+            ``horizon_years``.
+        periods_per_year: BARS per year (e.g. 252 for equity trading days, 365
+            for daily crypto/FX bars) — required together with ``horizon_bars``,
+            meaningless alone. There is no default: an omitted rate paired with a
+            real ``horizon_bars`` is a caller mistake (a forgotten unit), not a
+            request for cagr to go unreported, so it raises rather than guessing
+            365.
+        horizon_years: the elapsed horizon directly, in years, when the caller
+            already has it (skips the bars/rate decomposition). Mutually
+            exclusive with ``horizon_bars``/``periods_per_year``.
+            When NONE of ``horizon_bars``, ``periods_per_year``, ``horizon_years``
+            are supplied, the caller is not asking for an annualized figure at
+            all: ``cagr``/``rrr``/``cagr_horizon_bars``/``cagr_horizon_years`` are
+            reported as NaN/None rather than guessed. car/max_dd/ruin_risk are
+            always computed — they do not depend on any horizon.
         initial_capital: starting equity per simulation
         is_log_returns: if True, treat data as log returns (use exp); else as simple returns (use 1+r)
         ruin_threshold: fraction of initial equity defining ruin (e.g., 0.5)
@@ -173,6 +220,9 @@ def vince_drawdown_risk(
     # per-array call, where it used to be the deepest of several failure modes.
     error = _resolve_rank_error(quantile_level, error)
     _resolve_n_simulations(quantile_level, error, ci_level)
+    # F7-c: the CAGR horizon is likewise resolved once, here, from the caller's
+    # inputs only — never from n_trades or n_sims (see _resolve_cagr_horizon).
+    cagr_horizon_bars, cagr_horizon_years = _resolve_cagr_horizon(horizon_bars, periods_per_year, horizon_years)
     n_combinations = len(log_returns_array)
 
     if n_combinations > 1000:
@@ -183,7 +233,8 @@ def vince_drawdown_risk(
             quantile_level,
             ci_level,
             error,
-            periods_per_year,
+            cagr_horizon_bars,
+            cagr_horizon_years,
             initial_capital,
             is_log_returns,
             ruin_threshold,
@@ -198,7 +249,8 @@ def vince_drawdown_risk(
             quantile_level,
             ci_level,
             error,
-            periods_per_year,
+            cagr_horizon_bars,
+            cagr_horizon_years,
             initial_capital,
             is_log_returns,
             ruin_threshold,
@@ -211,7 +263,8 @@ def vince_drawdown_risk(
             quantile_level,
             ci_level,
             error,
-            periods_per_year,
+            cagr_horizon_bars,
+            cagr_horizon_years,
             initial_capital,
             is_log_returns,
             ruin_threshold,
@@ -238,6 +291,58 @@ def _resolve_levels(
         if not 0.0 < value < 1.0:
             raise ValueError(f"{name} must be in (0, 1), got {value}")
     return float(resolved_quantile), float(resolved_ci)
+
+
+def _resolve_cagr_horizon(
+    horizon_bars: Optional[int], periods_per_year: Optional[int], horizon_years: Optional[float]
+) -> Tuple[Optional[int], Optional[float]]:
+    """F7-c: resolve the CAGR annualization horizon, never inferring it from
+    ``n_trades`` or ``n_sims``.
+
+    Two ways to specify it, and they are mutually exclusive:
+      * ``horizon_bars`` + ``periods_per_year`` (bars/year) -- both required
+        together, since a rate alone or a bar count alone is not a horizon.
+      * ``horizon_years`` directly.
+
+    Neither supplied at all is a legitimate, non-error case: the caller is not
+    asking for an annualized figure (e.g. ``find_optimal_f`` only ever reads
+    car/max_dd/ruin_risk), so ``(None, None)`` is returned and the caller reports
+    NaN/None cagr fields rather than a fabricated one. A PARTIAL spec (one of the
+    two bars/rate knobs given without the other, or a rate/bar-count given
+    alongside an explicit ``horizon_years``) IS an error: it reads as a caller
+    that meant to supply a horizon and got it wrong, not as one declining to.
+
+    Returns:
+        (cagr_horizon_bars, cagr_horizon_years) -- both None, or both resolved.
+    """
+    if horizon_years is not None:
+        if horizon_bars is not None or periods_per_year is not None:
+            raise ValueError(
+                f"horizon_years={horizon_years} was supplied together with "
+                f"horizon_bars={horizon_bars}/periods_per_year={periods_per_year}: pass either "
+                f"horizon_years alone, or horizon_bars+periods_per_year, not both -- an ambiguous "
+                f"horizon is worse than a missing one."
+            )
+        if horizon_years <= 0:
+            raise ValueError(f"horizon_years must be positive, got {horizon_years}")
+        return None, float(horizon_years)
+
+    if horizon_bars is None and periods_per_year is None:
+        return None, None
+
+    if horizon_bars is None or periods_per_year is None:
+        raise ValueError(
+            f"horizon_bars={horizon_bars} and periods_per_year={periods_per_year}: both are required "
+            f"together (horizon_years = horizon_bars / periods_per_year), or neither -- a horizon "
+            f"cannot be resolved from a bar count alone or a rate alone. Supply both, or omit both "
+            f"and cagr/rrr will be reported as NaN."
+        )
+    if horizon_bars <= 0:
+        raise ValueError(f"horizon_bars must be positive, got {horizon_bars}")
+    if periods_per_year <= 0:
+        raise ValueError(f"periods_per_year must be positive, got {periods_per_year}")
+
+    return int(horizon_bars), float(horizon_bars) / float(periods_per_year)
 
 
 def _resolve_rank_error(quantile_level: float, error: Optional[float]) -> float:
@@ -512,7 +617,8 @@ def _cpu_sequential_processing(
     quantile_level: float,
     ci_level: float,
     error: float,
-    periods_per_year: int,
+    cagr_horizon_bars: Optional[int],
+    cagr_horizon_years: Optional[float],
     initial_capital: float,
     is_log_returns: bool,
     ruin_threshold: float,
@@ -536,7 +642,8 @@ def _cpu_sequential_processing(
             quantile_level,
             ci_level,
             error,
-            periods_per_year,
+            cagr_horizon_bars,
+            cagr_horizon_years,
             initial_capital,
             is_log_returns,
             ruin_threshold,
@@ -552,7 +659,8 @@ def _cpu_batch_processing(
     quantile_level: float,
     ci_level: float,
     error: float,
-    periods_per_year: int,
+    cagr_horizon_bars: Optional[int],
+    cagr_horizon_years: Optional[float],
     initial_capital: float,
     is_log_returns: bool,
     ruin_threshold: float,
@@ -571,7 +679,8 @@ def _cpu_batch_processing(
             quantile_level,
             ci_level,
             error,
-            periods_per_year,
+            cagr_horizon_bars,
+            cagr_horizon_years,
             initial_capital,
             is_log_returns,
             ruin_threshold,
@@ -587,7 +696,8 @@ def _gpu_matrix_optimized(
     quantile_level: float,
     ci_level: float,
     error: float,
-    periods_per_year: int,
+    cagr_horizon_bars: Optional[int],
+    cagr_horizon_years: Optional[float],
     initial_capital: float,
     is_log_returns: bool,
     ruin_threshold: float,
@@ -619,6 +729,10 @@ def _gpu_matrix_optimized(
 
         # Create validity mask for padded values
         max_trades = gpu_matrix.shape[1]
+        # F7-c batch item b: n_permutations x max_trades is the shared allocation
+        # for the WHOLE batch, so the padded max, not any single strategy's count,
+        # is the cell-bound-relevant n_trades here.
+        _check_cell_bound(n_permutations, max_trades)
         valid_mask = cp.arange(max_trades)[None, :] < valid_counts[:, None]
 
         # R#4a (DG12, Vince eq. 5.04/5.05): sample sequences WITH replacement —
@@ -697,14 +811,16 @@ def _gpu_matrix_optimized(
             ruin_count = cp.sum(min_equity < initial_capital * ruin_threshold)
             ruin_risk = float(ruin_count / n_permutations)
 
-            # Calculate CAGR — horizon is this strategy's TRADE count, not the path
-            # count (which is what len(strategy_drawdowns) was). Mirrors the CPU path.
-            num_periods = valid_count
-            years = num_periods / periods_per_year
-            start_val, end_val = initial_capital, float(cp.mean(equity_curves[i, :, -1]))
-            cagr = (end_val / start_val) ** (1 / years) - 1
+            # F7-c: CAGR is annualized over the caller-supplied window horizon,
+            # never this strategy's trade count (valid_count) or the path count —
+            # neither is a clock. Mirrors the CPU path.
+            if cagr_horizon_years is not None:
+                start_val, end_val = initial_capital, float(cp.mean(equity_curves[i, :, -1]))
+                cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
+            else:
+                cagr = float("nan")
 
-            rrr = float(cagr / car) if car > 0 else np.nan
+            rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
 
             results.append(
                 VinceDrawdownRiskResult(
@@ -730,7 +846,8 @@ def _gpu_matrix_optimized(
                     max_dd_ci_lower=max_dd_ci_lower,
                     max_dd_ci_upper=max_dd_ci_upper,
                     cagr=float(cagr),
-                    cagr_horizon_trades=valid_count,
+                    cagr_horizon_bars=cagr_horizon_bars,
+                    cagr_horizon_years=cagr_horizon_years,
                 )
             )
 
@@ -748,7 +865,8 @@ def _gpu_matrix_optimized(
             quantile_level,
             ci_level,
             error,
-            periods_per_year,
+            cagr_horizon_bars,
+            cagr_horizon_years,
             initial_capital,
             is_log_returns,
             ruin_threshold,
@@ -761,7 +879,8 @@ def _vince_drawdown_risk_single(
     quantile_level: float,
     ci_level: float,
     error: float,
-    periods_per_year: int,
+    cagr_horizon_bars: Optional[int],
+    cagr_horizon_years: Optional[float],
     initial_capital: float,
     is_log_returns: bool,
     ruin_threshold: float,
@@ -787,6 +906,9 @@ def _vince_drawdown_risk_single(
             "log_returns_array is empty: a drawdown/ruin distribution cannot be simulated from zero trades. "
             "Filter empty series at the call site rather than reporting max_dd=0/ruin_risk=0 for them."
         )
+    # F7-c batch item b: MAX_N_SIMULATIONS caps paths only; this catches an
+    # unusually large n_trades at a path count that alone stays under it.
+    _check_cell_bound(n_sims, n_trades)
 
     # 2) Generate equity curves and record minima
     if random_state is not None:
@@ -834,21 +956,21 @@ def _vince_drawdown_risk_single(
     peaks = running_max[worst_idx]
     dd = drawdowns_matrix[worst_idx]
 
-    # 6) CAGR — the horizon is the TRADE count, not the path count. Every simulated
-    # path replays exactly n_trades trades, so one path spans
-    # n_trades / periods_per_year years; n_sims is how many such paths were drawn
-    # in parallel and elapses no time at all. Using n_sims here made the reported
-    # CAGR a function of the simulation budget: asking for more precision (a
-    # smaller `error`, a higher `ci_level`) silently stretched the horizon and
-    # shrank the annualized return, so cagr and rrr were not comparable between
-    # two runs of the same strategy.
-    num_periods = n_trades
-    years = num_periods / periods_per_year
-    start_val, end_val = initial_capital, float(np.mean(equity[:, -1]))
-    cagr = (end_val / start_val) ** (1 / years) - 1
+    # 6) F7-c: CAGR is annualized over the caller-supplied WINDOW horizon, never
+    # n_trades (how many trades this array happens to hold — a property of the
+    # trade series, not a clock) or n_sims (how many paths were drawn, which
+    # elapses no time at all). A resampled path replays every trade in the
+    # array once, but those trades were placed somewhere across the calibration
+    # window; the window's bar span is what elapsed. When the caller supplied
+    # no horizon at all, cagr/rrr are reported as NaN rather than guessed.
+    if cagr_horizon_years is not None:
+        start_val, end_val = initial_capital, float(np.mean(equity[:, -1]))
+        cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
+    else:
+        cagr = float("nan")
 
     # 7) RRR
-    rrr = float(cagr / car) if car > 0 else np.nan
+    rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
 
     # 8) Ruin risk — minimum trade equity per path (exclude the prepended start col)
     min_equity = equity[:, 1:].min(axis=1)
@@ -891,7 +1013,8 @@ def _vince_drawdown_risk_single(
         max_dd_ci_lower=max_dd_ci_lower,
         max_dd_ci_upper=max_dd_ci_upper,
         cagr=float(cagr),
-        cagr_horizon_trades=n_trades,
+        cagr_horizon_bars=cagr_horizon_bars,
+        cagr_horizon_years=cagr_horizon_years,
     )
 
 
@@ -1223,52 +1346,73 @@ def find_optimal_f(
     scenario_combinations = generate_scenario_combinations(empirical_distributions, max_combinations=10000)
     print(f"Generated {len(scenario_combinations)} scenario combinations")
 
+    # F7-c batch item c: the sizing configuration derived from car_confidence
+    # (quantile_level/ci_level/error/n_simulations) is INVARIANT across every
+    # candidate f_vector the optimizer tries -- only the DATA (portfolio_log_returns)
+    # changes per candidate, never car_confidence, ruin_threshold or random_state.
+    # Validating it ONCE here, through the same resolvers vince_drawdown_risk runs
+    # at its own entry point, surfaces a bad car_confidence immediately instead of
+    # being caught inside the loop and silently downgrading every one of the
+    # (possibly thousands of) per-candidate calls to a 1e6 penalty.
+    #
+    # F7-c fix (b): this must resolve the EXACT (quantile_level, ci_level) pair
+    # the loop's vince_drawdown_risk calls resolve at runtime. The loop below
+    # (:1388-1394 and :1473-1479) passes only quantile_level=car_confidence and
+    # never an explicit confidence/ci_level, so ci_level resolves from vince's
+    # own `confidence` default -- NOT from car_confidence itself. Resolving
+    # (car_confidence, car_confidence) here instead validates a pair the loop
+    # never actually runs, and can falsely reject an admissible car_confidence
+    # (e.g. 0.998 resolves to a legal ci=0.95 pair at runtime, but an illegal
+    # ci=0.998 pair under the old self-conflated pre-check).
+    _quantile_level, _ci_level = _resolve_levels(0.95, car_confidence, None)
+    _resolved_error = _resolve_rank_error(_quantile_level, None)
+    _resolved_n_sims = _resolve_n_simulations(_quantile_level, _resolved_error, _ci_level)[0]
+    # F7-c fix (c): MAX_N_SIMULATIONS alone caps PATHS, not (paths x trades)
+    # CELLS -- see _check_cell_bound. n_trades is already known here, so an
+    # over-cell configuration must raise upfront too, as promised above.
+    _check_cell_bound(_resolved_n_sims, n_trades)
+
     # Define objective function
     def objective_function(f_vector: np.ndarray) -> float:
         """
         Objective: maximize empirical GHPR = ∏ₖ HPRₖ^probₖ
         Returns negative value for minimization algorithms
+
+        No try/except here (F7-c): the sizing configuration was already validated
+        once above, so anything raised inside this loop is a genuine error, not an
+        admissibility question, and must propagate rather than be scored as a 1e6
+        penalty indistinguishable from a real ruin/constraint violation.
         """
         # Normalize f_vector if sum > 1
         f_sum = np.sum(f_vector)
         if f_sum > 1.0:
             f_vector = f_vector / f_sum
 
-        try:
-            # Calculate empirical GHPR
-            ghpr = compute_empirical_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
+        # Calculate empirical GHPR
+        ghpr = compute_empirical_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
 
-            if ghpr <= 0:
-                return 1e6  # Large penalty for ruin
+        if ghpr <= 0:
+            return 1e6  # Large penalty for ruin
 
-            # Validate risk constraints
-            # Use CAR constraint with portfolio log returns
-            portfolio_log_returns = np.sum(
-                log_returns_matrix * f_vector, axis=1
-            )  # Weighted portfolio log returns per trade
-            vince_results = vince_drawdown_risk(
-                [portfolio_log_returns],  # Wrap in list for new interface
-                quantile_level=car_confidence,
-                is_log_returns=True,  # Log returns, not P&L values
-                ruin_threshold=ruin_threshold,
-                random_state=random_state,  # Use consistent random state
-            )
-            vince_result = vince_results[0]  # Extract single result
+        # Validate risk constraints
+        # Use CAR constraint with portfolio log returns
+        portfolio_log_returns = np.sum(
+            log_returns_matrix * f_vector, axis=1
+        )  # Weighted portfolio log returns per trade
+        vince_results = vince_drawdown_risk(
+            [portfolio_log_returns],  # Wrap in list for new interface
+            quantile_level=car_confidence,
+            is_log_returns=True,  # Log returns, not P&L values
+            ruin_threshold=ruin_threshold,
+            random_state=random_state,  # Use consistent random state
+        )
+        vince_result = vince_results[0]  # Extract single result
 
-            if (
-                use_car
-                and vince_result.car < max_dd_threshold
-                or not use_car
-                and vince_result.max_dd < max_dd_threshold
-            ):
-                return 1e6
-
-            # Return negative GHPR (for minimization)
-            return -(ghpr - 1.0)
-
-        except Exception as e:
-            print(f"Error in objective function: {e}")
+        if use_car and vince_result.car < max_dd_threshold or not use_car and vince_result.max_dd < max_dd_threshold:
             return 1e6
+
+        # Return negative GHPR (for minimization)
+        return -(ghpr - 1.0)
 
     # Optimization
     success = False

@@ -414,7 +414,17 @@ class WalkForwardLayer(BaseValidationLayer):
             # Min-trades filter: mark period as not validatable if insufficient trades
             if oos_detailed.num_trades >= config.min_trades_per_oos_period:
                 trade_returns = oos_detailed.trade_returns
-                oos_performance = calculate_performance_metrics(trade_returns, config.metric, "log")
+                # F7-c: the OOS window's own bar span is the honest CAGR horizon --
+                # never inferred from num_trades. Without it, ROMAD_CAR (a legal
+                # config.metric here) reports rrr=NaN for every period, which
+                # metrics.py maps to -inf (see calculate_romad_car_from_returns).
+                oos_performance = calculate_performance_metrics(
+                    trade_returns,
+                    config.metric,
+                    "log",
+                    horizon_bars=oos_end - oos_start,
+                    periods_per_year=365,
+                )
                 validatable = True
             else:
                 if oos_detailed.num_trades == 0:

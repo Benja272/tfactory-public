@@ -264,7 +264,8 @@ class TestPositionSizingVectorization:
             quantile_level=0.95,
             ci_level=0.95,
             error=0.01,
-            periods_per_year=365,
+            cagr_horizon_bars=None,
+            cagr_horizon_years=None,
             initial_capital=10000.0,
             is_log_returns=True,
             ruin_threshold=0.5,
@@ -299,7 +300,8 @@ class TestPositionSizingVectorization:
             quantile_level=0.95,
             ci_level=0.95,
             error=0.01,
-            periods_per_year=365,
+            cagr_horizon_bars=None,
+            cagr_horizon_years=None,
             initial_capital=10000.0,
             is_log_returns=True,
             ruin_threshold=0.5,
@@ -337,7 +339,8 @@ class TestPositionSizingVectorization:
             quantile_level=0.95,
             ci_level=0.95,
             error=0.01,
-            periods_per_year=365,
+            cagr_horizon_bars=None,
+            cagr_horizon_years=None,
             initial_capital=10000.0,
             is_log_returns=True,
             ruin_threshold=0.5,
@@ -611,3 +614,138 @@ class TestResultTypeValidation:
         )
 
         assert ps_results.path_risk_diagnostic is None
+
+
+class TestFindOptimalFObjectiveErrorsPropagate:
+    """F7-c batch item c: the objective function's ``except Exception: return
+    1e6`` was the last broad swallow inside ``find_optimal_f``. Entry/validity
+    checks (the sizing configuration derived from ``car_confidence``, invariant
+    across every candidate) now run ONCE before the optimizer loop; a genuine
+    error raised from inside a candidate evaluation must propagate, not be
+    scored as an indistinguishable-from-ruin 1e6 penalty.
+    """
+
+    def test_objective_internal_error_propagates_instead_of_scoring_a_penalty(self, monkeypatch):
+        """A single-system matrix always takes the scipy path regardless of
+        ``optimization_method`` (n_systems == 1), so ``compute_empirical_ghpr``
+        raising on the very first candidate propagates out of ``minimize()`` and
+        out of ``find_optimal_f`` itself.
+        """
+        import src.core.position_sizing as position_sizing_module
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("synthetic failure for RED test")
+
+        monkeypatch.setattr(position_sizing_module, "compute_empirical_ghpr", _boom)
+
+        log_returns_matrix = np.random.default_rng(2026).normal(0.002, 0.01, 30).reshape(-1, 1)
+
+        with pytest.raises(RuntimeError, match="synthetic failure"):
+            position_sizing_module.find_optimal_f(log_returns_matrix, optimization_method="scipy", random_state=1)
+
+    def test_a_bad_car_confidence_raises_before_the_optimizer_runs(self):
+        """The entry-checks hoist: an inadmissible ``car_confidence`` (rank band
+        reaching the sample maximum) is now caught ONCE at the top of
+        ``find_optimal_f``, before a single candidate is evaluated -- not
+        discovered, then swallowed, thousands of times inside the loop.
+        """
+        from src.core.position_sizing import find_optimal_f
+
+        log_returns_matrix = np.random.default_rng(2026).normal(0.002, 0.01, 30).reshape(-1, 1)
+
+        with pytest.raises(ValueError):
+            find_optimal_f(log_returns_matrix, car_confidence=0.999, use_car=True)
+
+
+class TestFindOptimalFPrecheckMatchesRuntimePair:
+    """F7-c fix (b): the upfront pre-check (position_sizing.py ~:1357) must
+    resolve the EXACT (quantile_level, ci_level) pair the loop's
+    ``vince_drawdown_risk`` calls resolve at runtime -- ``quantile_level=
+    car_confidence``, ``ci_level`` from vince's own ``confidence=0.95``
+    default (the loop never passes ``confidence`` or ``ci_level`` explicitly,
+    see :1388-1394 and :1473-1479). Resolving (car_confidence, car_confidence)
+    instead falsely rejects an admissible car_confidence upfront.
+    """
+
+    def test_car_confidence_0_998_does_not_raise_upfront_and_reaches_the_optimizer(self, monkeypatch):
+        """Judge A's hand derivation: car_confidence=0.998 resolved as
+        (ci=0.998) needs 2,387,025 sims (> MAX_N_SIMULATIONS=1,000,000), but the
+        runtime pair (ci=0.95) needs 960,364 (legal). The buggy pre-check raises
+        before the optimizer ever runs; the fixed pre-check must not.
+        """
+        import src.core.position_sizing as position_sizing_module
+        from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
+
+        calls = []
+
+        def _stub_vince_drawdown_risk(log_returns_array, **kwargs):
+            calls.append(kwargs)
+            return [
+                VinceDrawdownRiskResult(
+                    peaks=np.array([0.0]),
+                    drawdowns=np.array([0.0]),
+                    max_dd=0.01,
+                    car=1.0,
+                    rrr=1.0,
+                    ruin_risk=0.0,
+                    quantile_level=kwargs.get("quantile_level", 0.998),
+                    ci_level=0.95,
+                    n_simulations=1,
+                    initial_capital=10000.0,
+                    ruin_threshold=kwargs.get("ruin_threshold", 0.5),
+                    returns_mode=True,
+                )
+            ]
+
+        # Stubbed so the test stays fast regardless of the pre-check outcome:
+        # the loop's real vince_drawdown_risk call would run ~960K paths per
+        # objective evaluation, which this test does not need to exercise --
+        # only that the pre-check lets execution REACH that call.
+        monkeypatch.setattr(position_sizing_module, "vince_drawdown_risk", _stub_vince_drawdown_risk)
+
+        log_returns_matrix = np.random.default_rng(2026).normal(0.002, 0.01, 30).reshape(-1, 1)
+
+        result = position_sizing_module.find_optimal_f(
+            log_returns_matrix,
+            car_confidence=0.998,
+            use_car=True,
+            optimization_method="scipy",
+            random_state=1,
+        )
+
+        assert result is not None
+        assert len(calls) > 0, (
+            "vince_drawdown_risk was never called -- the optimizer loop did not run, "
+            "meaning the pre-check raised (or otherwise blocked execution) for an "
+            "admissible car_confidence"
+        )
+
+
+class TestFindOptimalFCellBoundPrecheck:
+    """F7-c fix (c): the upfront pre-check must also call ``_check_cell_bound``
+    so an over-cell (n_sims * n_trades) configuration raises BEFORE the first
+    objective evaluation, matching the promise made by the surrounding comment.
+    ``_resolve_n_simulations`` alone cannot catch this: n_sims can sit well
+    under MAX_N_SIMULATIONS while n_trades is unusually large.
+    """
+
+    def test_over_cell_bound_raises_before_first_objective_call(self, monkeypatch):
+        import src.core.position_sizing as position_sizing_module
+
+        def _boom(*args, **kwargs):
+            raise AssertionError(
+                "compute_empirical_ghpr was called -- the cell-bound pre-check "
+                "did not raise before the first objective evaluation"
+            )
+
+        monkeypatch.setattr(position_sizing_module, "compute_empirical_ghpr", _boom)
+
+        # n_trades chosen so n_sims (well under MAX_N_SIMULATIONS at the default
+        # car_confidence=0.95) still breaches MAX_N_CELLS = MAX_N_SIMULATIONS * 50
+        # once multiplied by n_trades -- exactly the gap _check_cell_bound closes.
+        n_trades = position_sizing_module.MAX_N_CELLS // 100 + 1
+        rng = np.random.default_rng(2026)
+        log_returns_matrix = rng.normal(0.002, 0.01, n_trades).reshape(-1, 1)
+
+        with pytest.raises(ValueError, match="MAX_N_CELLS"):
+            position_sizing_module.find_optimal_f(log_returns_matrix, use_car=True)
