@@ -229,6 +229,77 @@ class TestSearchProcedureAndBudgetMirrored:
         assert len(received_kwargs) == 1
         assert "min_trades_for_metric" in received_kwargs[0]
 
+    def test_budget_is_none_and_declared_unknown_when_layer1_result_is_unavailable(self):
+        """P9 fix (b): `search_budget=0` used to mean BOTH "the original run
+        evaluated zero param sets" and "Layer 1's cached result is
+        unavailable" — indistinguishable. Absence must read as absence, and
+        the rendered compound-null sentence must say so in plain language
+        rather than interpolate a misleading `budget=0 evaluations`."""
+        df = _make_prices(300)
+        insample_ohlc = _make_ohlc(df)
+        ctx = _make_context(insample_ohlc, best_performance=1.2, original_optimization_result=None)
+
+        replicate_results = [_opt_result(best_metric_value=v) for v in [0.1, 0.2, 0.3, 0.4, 0.5]]
+        ctx.optimizer.optimize_multiple.return_value = replicate_results
+
+        config = PermutationLayerConfig(n_permutations=5, metric=MetricType.SHARPE_RATIO)
+        result = _run_layer_with_mocked_engine(ctx, config, n_permutations=5)
+
+        assert result.search_budget is None
+        assert "budget=0" not in result.compound_null_declaration
+        assert "unknown" in result.compound_null_declaration.lower()
+
+
+# ---------------------------------------------------------------------------
+# P9 fix (a): the adaptive min-trades filter must state whether it actually
+# ran, rather than always reporting a threshold as if it had silently
+# filtered zero param sets when the optimizer never received it (DG17).
+# ---------------------------------------------------------------------------
+
+
+class TestMinTradesFilterHonesty:
+    def test_filter_not_applied_reports_none_threshold_and_false_flag(self):
+        """A Bayesian-shaped optimizer never receives `min_trades_for_metric`
+        (see `_resolve_optimizer_kwargs`) — the result must say the adaptive
+        filter did NOT run, not report a threshold as if it had run and
+        filtered zero param sets."""
+        df = _make_prices(300)
+        insample_ohlc = _make_ohlc(df)
+        original_result = _opt_result(best_metric_value=1.5, n_evaluations=1234)
+        ctx = _make_context(insample_ohlc, original_optimization_result=original_result)
+
+        fake_optimizer = _BayesianStyleFakeOptimizer(
+            strategy_class=_DummyStrategy, backtester=MagicMock(), bo_iterations=50, bo_batch_size=5
+        )
+        ctx.optimizer = fake_optimizer
+
+        config = PermutationLayerConfig(n_permutations=7, metric=MetricType.SHARPE_RATIO)
+        result = _run_layer_with_mocked_engine(ctx, config, n_permutations=7)
+
+        assert result.min_trades_filter_applied is False
+        assert result.min_trades_threshold is None
+
+    def test_filter_applied_reports_threshold_and_true_flag(self):
+        """Regression: a grid-search optimizer that DOES accept
+        `min_trades_for_metric` must still report the threshold that was
+        actually enforced, with the flag set."""
+        df = _make_prices(300)
+        insample_ohlc = _make_ohlc(df)
+        original_result = _opt_result(best_metric_value=1.0, n_evaluations=20)
+        ctx = _make_context(insample_ohlc, best_n_trades=40, original_optimization_result=original_result)
+        # `inspect.signature` must see a real `min_trades_for_metric` parameter,
+        # which a bare MagicMock method does not expose by name.
+        ctx.optimizer.optimize = lambda data, min_trades_for_metric=0: None
+        ctx.optimizer.optimize_multiple.return_value = [
+            _opt_result(best_metric_value=0.1 + 0.01 * i, n_evaluations=20) for i in range(5)
+        ]
+
+        config = PermutationLayerConfig(n_permutations=5, metric=MetricType.SHARPE_RATIO)
+        result = _run_layer_with_mocked_engine(ctx, config, n_permutations=5)
+
+        assert result.min_trades_filter_applied is True
+        assert result.min_trades_threshold is not None
+
 
 # ---------------------------------------------------------------------------
 # DG18/M5: decomposition sums to total, scenario "Decomposition is reported"

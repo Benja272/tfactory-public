@@ -46,6 +46,7 @@ is, so a reader never mistakes a bar-drift number for a Sharpe-scale one.
 """
 
 from dataclasses import dataclass
+from typing import Optional
 
 from src.core.result_types.tester_results import PermutationResults
 
@@ -62,17 +63,28 @@ class PermutationFidelityResults(PermutationResults):
     search_procedure: str = ""
     """The optimizer class the ORIGINAL run and every replicate both ran
     through (``type(context.optimizer).__name__``) — the same object, so the
-    same procedure by construction. Empty only when Layer 1's cached result
-    was unavailable."""
-    search_budget: int = 0
+    same procedure by construction. This is always populated (the class name
+    is read straight off ``context.optimizer``, regardless of whether Layer
+    1's cached result is available)."""
+    search_budget: Optional[int] = None
     """Evaluations the ORIGINAL in-sample run performed
     (``OptimizationResult.n_evaluations`` from Layer 1's cached result) — the
     budget every replicate mirrors because it shares the same configured
-    optimizer instance. 0 only when Layer 1's cached result was unavailable."""
+    optimizer instance. ``None`` when Layer 1's cached result is unavailable
+    (the budget is genuinely UNKNOWN, never reported as ``0``)."""
     compound_null_declaration: str = ""
     """Plain-language statement of what a rejection means (VT3): genuine
     in-sample edge, OR an equally powerful search finding it anyway on
     pattern-broken data."""
+
+    min_trades_filter_applied: bool = False
+    """Whether the adaptive min-trades threshold (``min_trades_threshold``)
+    was actually passed to the optimizer for every replicate. ``False`` when
+    the optimizer's own ``optimize`` signature does not accept
+    ``min_trades_for_metric`` (see ``_resolve_optimizer_kwargs`` in
+    ``permutation_layer.py``, DG17) — in that case the filter never ran, and
+    ``min_trades_threshold`` is ``None`` rather than a value that looks like
+    it ran and filtered nothing."""
 
     trend: float = float("nan")
     training_bias: float = float("nan")

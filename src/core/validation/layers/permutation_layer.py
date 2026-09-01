@@ -37,7 +37,13 @@ MAX_INVALID_PERMUTATION_FRACTION = 0.5
 # (DG18). Both change what the layer computes for the SAME inputs whenever the
 # original run used a non-grid-search optimizer or the decomposition fields
 # are consumed, so both cache tokens are bumped/introduced here (EC4).
-register_algo_token("l2_replicate_search", "v1")
+#
+# v1 -> v2 (P9 judge round 1): min_trades_threshold and search_budget used to
+# report a value (a threshold "enforced", a "budget=0") even when the
+# adaptive filter never ran / Layer 1's cached result was unavailable — now
+# they report None/unknown honestly (min_trades_filter_applied added). Same
+# inputs, different output for the same result fields (EC4).
+register_algo_token("l2_replicate_search", "v2")
 register_algo_token("m5_decomposition", "v1")
 
 
@@ -82,27 +88,37 @@ def _resolve_optimizer_kwargs(optimizer: object, min_trades_threshold: int) -> d
 
 def _resolve_search_procedure_and_budget(
     optimizer: object, original_optimization_result: Optional[object]
-) -> Tuple[str, int]:
+) -> Tuple[str, Optional[int]]:
     """The optimizer class and evaluation budget the ORIGINAL run used
     (DG17), read from Layer 1's cached result rather than assumed.
 
     Every replicate runs through the SAME ``context.optimizer`` instance, so
     the procedure is mirrored by construction once ``_resolve_optimizer_kwargs``
-    stops crashing non-grid-search optimizers.
+    stops crashing non-grid-search optimizers. The budget is ``None`` — not
+    ``0`` — when Layer 1's cached result is unavailable: the original run's
+    evaluation count is genuinely UNKNOWN in that case, not zero.
     """
     search_procedure = type(optimizer).__name__
     if isinstance(original_optimization_result, OptimizationResult):
         return search_procedure, int(original_optimization_result.n_evaluations)
-    return search_procedure, 0
+    return search_procedure, None
 
 
 def _build_compound_null_declaration(
-    config: PermutationLayerConfig, search_procedure: str, search_budget: int, n_permutations_attempted: int
+    config: PermutationLayerConfig,
+    search_procedure: str,
+    search_budget: Optional[int],
+    n_permutations_attempted: int,
 ) -> str:
     """VT3: plain-language statement of what a rejection actually means."""
+    budget_clause = (
+        f"budget={search_budget} evaluations"
+        if search_budget is not None
+        else "budget unknown — Layer 1's cached result was unavailable"
+    )
     return (
         f"Compound null: in-sample {config.metric.value} performance is no better than what the SAME search "
-        f"procedure ({search_procedure}, budget={search_budget} evaluations) finds when run "
+        f"procedure ({search_procedure}, {budget_clause}) finds when run "
         f"{n_permutations_attempted} times on permutation-shuffled (pattern-broken) versions of the same window. "
         "A significant result means EITHER the strategy found genuine in-sample structure OR an equally powerful "
         "search would have found comparable performance on random data anyway; on its own it does not certify which."
@@ -396,6 +412,7 @@ class PermutationLayer(BaseValidationLayer):
             # unconditionally used to crash every replicate silently — see
             # `_resolve_optimizer_kwargs`.
             optimizer_kwargs = _resolve_optimizer_kwargs(context.optimizer, min_trades_threshold)
+            min_trades_filter_applied = "min_trades_for_metric" in optimizer_kwargs
             optimization_results = context.optimizer.optimize_multiple(permuted_datasets, **optimizer_kwargs)
             # Extract metric values, filtering for successful optimizations
             for result in optimization_results:
@@ -537,7 +554,13 @@ class PermutationLayer(BaseValidationLayer):
             n_samples=resampling_result.n_valid,
             method=f"in_sample_overfitting_test_{'trend_preserving' if config.preserve_trend else 'full_shuffle'}",
             observed_metric_name=config.metric.value,
-            min_trades_threshold=min_trades_threshold,
+            # P9 fix (a): a threshold is only "enforced" when it was actually
+            # passed to the optimizer (`min_trades_filter_applied`). When the
+            # optimizer's signature doesn't accept it (DG17), the filter never
+            # ran, so the threshold must read as absent (None), never as "ran
+            # and filtered 0".
+            min_trades_threshold=min_trades_threshold if min_trades_filter_applied else None,
+            min_trades_filter_applied=min_trades_filter_applied,
             n_filtered_param_sets=total_filtered_param_sets,
             iterations_fully_filtered=iterations_fully_filtered,
             recommendation="NOT_VALIDATABLE" if degenerate_null else ("PASS" if is_significant else "FAIL"),
