@@ -425,11 +425,20 @@ class TestCalculatePerformanceMetricsSupportsConfigDefaults:
         self.returns = np.array([0.02, -0.01, 0.015, -0.008, 0.025, -0.012, 0.018, 0.005, -0.003, 0.02])
 
     def test_romad_car_returns_finite_not_raises(self):
-        """ROMAD_CAR must return a finite value (Vince RRR) for both log and simple returns."""
+        """ROMAD_CAR must return a finite value (Vince RRR) for both log and simple returns.
+
+        F7-c: ROMAD_CAR's RRR is CAGR/CAR, so it needs an explicit calibration
+        window (horizon_bars + periods_per_year) to compute a finite CAGR at all
+        — a caller that supplies neither is deliberately not asking for an
+        annualized figure and gets -inf, the same "not usable" sentinel already
+        returned for too few trades.
+        """
         from src.core.metrics import calculate_performance_metrics
 
         for return_type, data in (("log", self.returns), ("simple", np.exp(self.returns) - 1)):
-            value = calculate_performance_metrics(data, MetricType.ROMAD_CAR, return_type)
+            value = calculate_performance_metrics(
+                data, MetricType.ROMAD_CAR, return_type, horizon_bars=252, periods_per_year=252
+            )
             assert np.isfinite(value), f"ROMAD_CAR must be finite for {return_type} returns, got {value}"
 
     def test_all_layer_config_default_metrics_are_computable(self):

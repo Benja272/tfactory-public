@@ -122,11 +122,13 @@ panel exactly as it would have inverted the test."""
 
 UNREPRODUCIBLE_METRICS = {
     MetricType.ROMAD_CAR: (
-        "calculate_performance_metrics does not forward use_permutations to the romad_car branch, so the metric "
-        "re-enters the UNSEEDED Vince Monte Carlo drawdown: the observed statistic and every replicate would each "
-        "be scored against a different random sample, and no p-value derived from them is reproducible from this "
-        "layer's seed. It also inherits the open F7-c CAGR-horizon defect. metrics.py is outside this change's "
-        "manifest, so the metric is refused rather than silently scored"
+        "calculate_performance_metrics's romad_car branch (calculate_romad_car_from_returns) has no "
+        "use_permutations parameter at all -- CAGR/CAR has no historical/non-stochastic analogue -- so it always "
+        "re-enters the Vince Monte Carlo drawdown with an UNSEEDED random_state: the observed statistic and every "
+        "replicate would each be scored against a different random sample, and no p-value derived from them is "
+        "reproducible from this layer's seed. (The separate F7-c CAGR-horizon defect this metric used to also "
+        "inherit is fixed; the refusal stands on the unseeded-RNG reason alone.) The metric is refused rather "
+        "than silently scored"
     )
 }
 """Metrics this layer refuses because scoring them is not reproducible.

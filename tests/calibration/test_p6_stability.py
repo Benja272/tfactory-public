@@ -71,8 +71,19 @@ def _ruin_risk_estimator(n_sim: int, seed: int) -> float:
 
 def _cagr_estimator(n_sim: int, seed: int) -> float:
     error = _error_for_n_sims(n_sim)
+    # F7-c: horizon_bars/periods_per_year now must be supplied explicitly for
+    # cagr/rrr to be computed at all (vince_drawdown_risk never infers a horizon
+    # from n_trades or n_sims). A fixed, arbitrary window -- decoupled from
+    # len(_TRADE_RETURNS) on purpose -- keeps this study's meaning intact: it is
+    # still checking stability of the SAME population quantity across n vs 4n.
     result = vince_drawdown_risk(
-        [_TRADE_RETURNS], quantile_level=_CONFIDENCE, ci_level=_CONFIDENCE, error=error, random_state=seed
+        [_TRADE_RETURNS],
+        quantile_level=_CONFIDENCE,
+        ci_level=_CONFIDENCE,
+        error=error,
+        horizon_bars=252,
+        periods_per_year=252,
+        random_state=seed,
     )[0]
     return result.cagr
 
@@ -80,7 +91,13 @@ def _cagr_estimator(n_sim: int, seed: int) -> float:
 def _rrr_estimator(n_sim: int, seed: int) -> float:
     error = _error_for_n_sims(n_sim)
     result = vince_drawdown_risk(
-        [_TRADE_RETURNS], quantile_level=_CONFIDENCE, ci_level=_CONFIDENCE, error=error, random_state=seed
+        [_TRADE_RETURNS],
+        quantile_level=_CONFIDENCE,
+        ci_level=_CONFIDENCE,
+        error=error,
+        horizon_bars=252,
+        periods_per_year=252,
+        random_state=seed,
     )[0]
     return result.rrr
 
@@ -109,14 +126,16 @@ def test_ruin_risk_is_stable_n_vs_4n():
 
 
 def test_cagr_is_stable_n_vs_4n():
-    """GREEN only after the round-2 CAGR-horizon fix.
+    """GREEN after the round-2 CAGR-horizon fix, and again after F7-c.
 
-    Before it, ``years = n_sims / periods_per_year`` made the annualization
+    Round 2: ``years = n_sims / periods_per_year`` made the annualization
     exponent a function of the simulation budget, so the reported CAGR moved by a
     factor of ~4 between n and 4n — an estimator that changes when you buy more
-    precision, which is exactly what SC6 forbids. After the fix the horizon is
-    ``n_trades / periods_per_year``, identical at both scales, and only Monte
-    Carlo error on the mean final equity remains.
+    precision, which is exactly what SC6 forbids. Its fix used
+    ``n_trades / periods_per_year`` instead, stable across n/4n but still not a
+    real clock (F7-c). This estimator now supplies a fixed, explicit
+    horizon_bars/periods_per_year window, identical at both scales, and only
+    Monte Carlo error on the mean final equity remains.
     """
     assert_stable_n_vs_4n(_cagr_estimator, n=_N, seed=_SEED, method="vince_cagr")
 

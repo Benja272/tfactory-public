@@ -5,6 +5,7 @@ This module defines proper typed result objects to replace dictionary returns
 from position sizing functions, providing type safety and clear interfaces.
 """
 
+import math
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -99,16 +100,29 @@ class VinceDrawdownRiskResult:
     max_dd_ci_upper: Optional[float] = None
 
     # Round 2, finding 3: rrr = cagr / car, but cagr itself used to be computed and
-    # discarded, so the numerator of the reported ratio was unauditable. Both it and
-    # the horizon it was annualized over are now reported.
+    # discarded, so the numerator of the reported ratio was unauditable.
+    #
+    # F7-c: the horizon `cagr` was annualized over used to be `cagr_horizon_trades
+    # / periods_per_year` — the trade COUNT, not a clock. A resampled path replays
+    # every trade in the array exactly once, but its trades were placed somewhere
+    # across the calibration WINDOW (a walk-forward OOS slice, an optimization
+    # window, ...): the window's bar span is what elapsed, regardless of how many
+    # trades the strategy happened to place in it. `cagr_horizon_bars` /
+    # `cagr_horizon_years` now carry that window explicitly, supplied by the
+    # caller (never inferred from `n_trades` or `n_simulations`). When the caller
+    # does not supply a horizon at all, `cagr`/`rrr` are NaN and both horizon
+    # fields are None — an honest "not computed", not a fabricated one.
     cagr: float = float("nan")
-    """Annualized growth of the MEAN final equity across simulated paths, over a
-    horizon of `cagr_horizon_trades / periods_per_year` years."""
-    cagr_horizon_trades: Optional[int] = None
-    """Number of trades in one simulated path — the elapsed horizon `cagr` is
-    annualized over. It is a property of the trade series, NOT of `n_simulations`:
-    drawing more paths samples the same horizon more finely, it does not make time
-    pass. Reported so a reader can check which of the two the annualization used."""
+    """Annualized growth of the MEAN final equity across simulated paths, over
+    `cagr_horizon_years`. NaN when the caller supplied no horizon."""
+    cagr_horizon_bars: Optional[int] = None
+    """Number of bars the calibration window spans, as supplied by the caller.
+    None when the caller specified the horizon via `horizon_years` directly, or
+    supplied no horizon at all."""
+    cagr_horizon_years: Optional[float] = None
+    """The elapsed horizon `cagr` is annualized over, in years. Always populated
+    together with a finite `cagr` (and only then) — a typed invariant enforced in
+    `__post_init__`, so the two fields can never silently drift apart."""
 
     def __post_init__(self):
         """Validate result fields after initialization."""
@@ -137,8 +151,15 @@ class VinceDrawdownRiskResult:
             raise ValueError(f"n_sims_target_car must be >= 0, got {self.n_sims_target_car}")
         if self.rank_error is not None and not (0 < self.rank_error < 1):
             raise ValueError(f"rank_error must be in (0,1), got {self.rank_error}")
-        if self.cagr_horizon_trades is not None and self.cagr_horizon_trades <= 0:
-            raise ValueError(f"cagr_horizon_trades must be positive, got {self.cagr_horizon_trades}")
+        if self.cagr_horizon_bars is not None and self.cagr_horizon_bars <= 0:
+            raise ValueError(f"cagr_horizon_bars must be positive, got {self.cagr_horizon_bars}")
+        if self.cagr_horizon_years is not None and self.cagr_horizon_years <= 0:
+            raise ValueError(f"cagr_horizon_years must be positive, got {self.cagr_horizon_years}")
+        if not math.isnan(self.cagr) and self.cagr_horizon_years is None:
+            raise ValueError(
+                "cagr is finite but cagr_horizon_years is None: a computed CAGR must always carry "
+                "the horizon it was annualized over, so a reader can audit the annualization."
+            )
 
 
 @dataclass

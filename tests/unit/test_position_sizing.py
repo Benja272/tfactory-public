@@ -264,7 +264,8 @@ class TestPositionSizingVectorization:
             quantile_level=0.95,
             ci_level=0.95,
             error=0.01,
-            periods_per_year=365,
+            cagr_horizon_bars=None,
+            cagr_horizon_years=None,
             initial_capital=10000.0,
             is_log_returns=True,
             ruin_threshold=0.5,
@@ -299,7 +300,8 @@ class TestPositionSizingVectorization:
             quantile_level=0.95,
             ci_level=0.95,
             error=0.01,
-            periods_per_year=365,
+            cagr_horizon_bars=None,
+            cagr_horizon_years=None,
             initial_capital=10000.0,
             is_log_returns=True,
             ruin_threshold=0.5,
@@ -337,7 +339,8 @@ class TestPositionSizingVectorization:
             quantile_level=0.95,
             ci_level=0.95,
             error=0.01,
-            periods_per_year=365,
+            cagr_horizon_bars=None,
+            cagr_horizon_years=None,
             initial_capital=10000.0,
             is_log_returns=True,
             ruin_threshold=0.5,
@@ -611,3 +614,44 @@ class TestResultTypeValidation:
         )
 
         assert ps_results.path_risk_diagnostic is None
+
+
+class TestFindOptimalFObjectiveErrorsPropagate:
+    """F7-c batch item c: the objective function's ``except Exception: return
+    1e6`` was the last broad swallow inside ``find_optimal_f``. Entry/validity
+    checks (the sizing configuration derived from ``car_confidence``, invariant
+    across every candidate) now run ONCE before the optimizer loop; a genuine
+    error raised from inside a candidate evaluation must propagate, not be
+    scored as an indistinguishable-from-ruin 1e6 penalty.
+    """
+
+    def test_objective_internal_error_propagates_instead_of_scoring_a_penalty(self, monkeypatch):
+        """A single-system matrix always takes the scipy path regardless of
+        ``optimization_method`` (n_systems == 1), so ``compute_empirical_ghpr``
+        raising on the very first candidate propagates out of ``minimize()`` and
+        out of ``find_optimal_f`` itself.
+        """
+        import src.core.position_sizing as position_sizing_module
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("synthetic failure for RED test")
+
+        monkeypatch.setattr(position_sizing_module, "compute_empirical_ghpr", _boom)
+
+        log_returns_matrix = np.random.default_rng(2026).normal(0.002, 0.01, 30).reshape(-1, 1)
+
+        with pytest.raises(RuntimeError, match="synthetic failure"):
+            position_sizing_module.find_optimal_f(log_returns_matrix, optimization_method="scipy", random_state=1)
+
+    def test_a_bad_car_confidence_raises_before_the_optimizer_runs(self):
+        """The entry-checks hoist: an inadmissible ``car_confidence`` (rank band
+        reaching the sample maximum) is now caught ONCE at the top of
+        ``find_optimal_f``, before a single candidate is evaluated -- not
+        discovered, then swallowed, thousands of times inside the loop.
+        """
+        from src.core.position_sizing import find_optimal_f
+
+        log_returns_matrix = np.random.default_rng(2026).normal(0.002, 0.01, 30).reshape(-1, 1)
+
+        with pytest.raises(ValueError):
+            find_optimal_f(log_returns_matrix, car_confidence=0.999, use_car=True)

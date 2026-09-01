@@ -229,5 +229,35 @@ class TestLSMMathematicalCorrectness:
         assert np.all(computed_curve > 0), "All equity values should be positive"
 
 
+class TestAdaptiveRankErrorDefaultEngages:
+    """F7-c batch item a: metrics.py's ``error: float = 0.01`` defaults used to
+    short-circuit vince_drawdown_risk's adaptive rank-error resolution (an
+    explicit 0.01 always overrides the ``error is None`` check inside
+    ``_resolve_rank_error``). Now ``error: Optional[float] = None`` throughout,
+    so an omitted error reaches vince_drawdown_risk as None and the adaptive
+    default (``min(0.01, (1 - quantile_level) / 2)``) engages.
+
+    At confidence=0.99 the fixed 0.01 default is INADMISSIBLE (the rank band
+    [0.98, 1.00] is pinned to the sample maximum) — the old code could not even
+    request this confidence level without raising. This is the clean behavioural
+    signal: it must now succeed.
+    """
+
+    def test_max_drawdown_at_a_tight_confidence_no_longer_raises(self):
+        """Regression pin at the metrics.py boundary for the adaptive default
+        already unit-tested directly on vince_drawdown_risk (see
+        test_position_sizing_sampling.py::TestAdaptiveDefaultRankError).
+        """
+        rng = np.random.default_rng(20260901)
+        trades = rng.normal(-0.001, 0.02, 500)
+
+        # Must NOT raise: with the old error=0.01 default, this failed with
+        # "reaches 1.0 (the sample maximum)" before a single trade was touched.
+        dd = max_drawdown(trades, use_permutations=True, confidence=0.99)
+
+        assert dd >= 0.0
+        assert np.isfinite(dd)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

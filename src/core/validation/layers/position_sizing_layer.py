@@ -98,12 +98,31 @@ class PositionSizingLayer(BaseValidationLayer):
         enhanced_oos_results = []
         position_sizing_evolution = []
 
+        # F7-c: bar span this walk-forward run's periods actually cover (train
+        # start of the first period through train end of the last), tracked as
+        # the loop below visits each cached period. `accumulated_returns` is the
+        # TRAIN trade returns cached across every period Layer 3 ran (see
+        # walk_forward_layer.py), so this is the honest window basis for the
+        # accumulated-trades path-risk diagnostic further down — never the trade
+        # count, which is what the pre-F7-c code silently defaulted to via
+        # vince_drawdown_risk's old periods_per_year=365 default.
+        min_train_start: Optional[int] = None
+        max_train_end: Optional[int] = None
+
         # Process each cached period for position sizing
         print(f"   Processing {len(optimization_cache)} cached periods...")
 
         for period_idx in sorted(optimization_cache.keys()):
             cached_opt = optimization_cache[period_idx]
             cached_trades = trade_returns_cache.get(period_idx, [])
+            min_train_start = (
+                cached_opt["train_start"]
+                if min_train_start is None
+                else min(min_train_start, cached_opt["train_start"])
+            )
+            max_train_end = (
+                cached_opt["train_end"] if max_train_end is None else max(max_train_end, cached_opt["train_end"])
+            )
 
             print(
                 f"   Period {period_idx + 1}: {len(accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
@@ -162,6 +181,9 @@ class PositionSizingLayer(BaseValidationLayer):
             oos_start = cached_opt["oos_start"]
             oos_end = cached_opt["oos_end"]
             best_params = cached_opt["best_params"]
+            # F7-c: this period's OOS window bar span — the honest CAGR horizon
+            # for whatever it takes to place its trades, never their count.
+            period_horizon_bars = oos_end - oos_start
 
             # Get OOS trade returns from cache or extract them
             cached_oos_returns = oos_trade_returns_cache.get(period_idx, None)
@@ -184,7 +206,13 @@ class PositionSizingLayer(BaseValidationLayer):
 
             # Calculate unsized performance (f=1, 100% capital)
             if len(oos_trade_returns) > 0:
-                unsized_performance = calculate_performance_metrics(oos_trade_returns, config.metric, "log")
+                unsized_performance = calculate_performance_metrics(
+                    oos_trade_returns,
+                    config.metric,
+                    "log",
+                    horizon_bars=period_horizon_bars,
+                    periods_per_year=365,
+                )
             else:
                 unsized_performance = np.nan
 
@@ -209,7 +237,13 @@ class PositionSizingLayer(BaseValidationLayer):
 
                     # Convert HPRs to simple returns for metric calculation
                     sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
-                    sized_performance = calculate_performance_metrics(sized_simple_returns, config.metric, "simple")
+                    sized_performance = calculate_performance_metrics(
+                        sized_simple_returns,
+                        config.metric,
+                        "simple",
+                        horizon_bars=period_horizon_bars,
+                        periods_per_year=365,
+                    )
 
                     print(
                         f"   Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
@@ -338,6 +372,18 @@ class PositionSizingLayer(BaseValidationLayer):
         if config.compute_path_risk_diagnostic and len(accumulated_returns) >= 2:
             try:
                 accumulated_oos_array = np.array(accumulated_returns)
+                # F7-c: `accumulated_returns` is the TRAIN trade returns cached
+                # across every period Layer 3 ran (walk_forward_layer.py), so its
+                # window is the union of every processed period's train span —
+                # `max(train_end) - min(train_start)`, tracked in the loop above.
+                # This is a diagnostic (wrapped in try/except below, never a gate),
+                # so when no period was processed the horizon is simply omitted
+                # rather than guessed, and cagr/rrr on this result are NaN.
+                accumulated_horizon_bars = (
+                    (max_train_end - min_train_start)
+                    if min_train_start is not None and max_train_end is not None
+                    else None
+                )
                 vince_results = vince_drawdown_risk(
                     [accumulated_oos_array],
                     # F7: `confidence` used to set both roles; the CAR quantile is
@@ -348,6 +394,8 @@ class PositionSizingLayer(BaseValidationLayer):
                     # many paths are simulated. `error` is likewise left to resolve
                     # adaptively from car_confidence.
                     quantile_level=config.car_confidence,
+                    horizon_bars=accumulated_horizon_bars,
+                    periods_per_year=365 if accumulated_horizon_bars is not None else None,
                     random_state=42,
                 )
                 vr = vince_results[0]

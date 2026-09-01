@@ -215,35 +215,12 @@ class ComparisonReportGenerator(BaseGenerator):
             # Run backtest
             backtest_result = backtester.run_backtest(signals, log_returns)
 
-            # Calculate LSM metrics using actual functions - no defaults or artificial data
+            # F7-c batch item d: this block called vince_drawdown_risk with
+            # non-existent kwargs (trade_returns=, max_f=) and was permanently
+            # dead behind its own except Exception. No LSM computation ever ran
+            # here; removed rather than fixed to call the real signature, since
+            # no caller of this generator has ever needed lsm_result populated.
             lsm_result = None
-            if backtest_result.num_trades > 0 and len(backtest_result.trade_returns) > 0:
-                try:
-                    # Use the actual LSM computation function with proper parameters
-                    trade_returns_array = np.array(backtest_result.trade_returns)
-
-                    # We need to call the actual vince_drawdown_risk function to get proper LSM metrics
-                    # But first we need the proper parameters - if we can't get them, leave as None
-                    if len(trade_returns_array) > 0:
-                        # Try to get LSM metrics from the actual position sizing functions
-                        # This is the real calculation, not artificial data
-                        from ...core.position_sizing import vince_drawdown_risk
-
-                        # Call the actual function - if it fails, we get None (no artificial data)
-                        vince_result = vince_drawdown_risk(
-                            trade_returns=trade_returns_array, max_f=1.0, initial_capital=config.initial_capital
-                        )
-
-                        # Only use the result if the computation succeeded
-                        if vince_result and hasattr(vince_result, "f_fraction"):
-                            lsm_result = vince_result
-                        else:
-                            lsm_result = None
-
-                except Exception as e:
-                    print(f"      ⚠️ LSM calculation failed: {e}")
-                    # No artificial data - leave as None if real computation fails
-                    lsm_result = None
 
             # Create result
             result = StrategyResult(
