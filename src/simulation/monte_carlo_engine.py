@@ -34,13 +34,20 @@ from .statistical_tests import StatisticalTests
 def ensure_gap_permutation_token_registered() -> None:
     """Idempotently register this module's P3 cache token (`gap_permutation`).
     Retries once immediately on `ImportError` — see the module note above.
+
+    Bumped v1 -> v2 (P9, WS.P3-W3): `preserve_trend`'s default block length
+    now routes through `AutocorrelationDetector.optimal_block_length` (DG9)
+    instead of the ad-hoc `max(5, sqrt(n_movements))` heuristic. A cached
+    `preserve_trend=True` null generated with the old heuristic used a
+    different, generally SMALLER block size for the same input, so it is not
+    interchangeable with output produced under this change.
     """
     try:
         from ..core.cache.algo_registry import register_algo_token
     except ImportError:
         from ..core.cache.algo_registry import register_algo_token  # retry: see module note
 
-    register_algo_token("gap_permutation", "v1")
+    register_algo_token("gap_permutation", "v2")
 
 
 # NOTE (import-cycle fix, 2026-08-25): the module-scope call to ensure_gap_permutation_token_registered()
@@ -62,13 +69,18 @@ class MonteCarloResult:
         effect_size: Cohen's d effect size
         statistical_power: Estimated statistical power
         permutation_distribution: Array of permutation statistics
-        autocorrelation: Autocorrelation pre-flight ladder decision (DG8, VT1) —
-            typed, never a bare float or dict. `None` only when the ladder was
-            never consulted for this result.
         method_used: Permutation method used ('full_shuffle', 'block', 'trend_preserving')
         n_permutations: Number of permutations performed
         failed_permutations: Number of failed permutations
         computation_device: Device used for computation ('cpu' or 'gpu')
+
+    P9/WS.P4a-W1b (2026-09-01): `autocorrelation` was retired. It had no
+    producer anywhere in production code — nothing ever constructs a
+    `MonteCarloResult` (Layer 4 consumes `generate_permutation_batch`'s
+    `List[OHLCData]` directly and records the DG8 ladder decision typed on
+    `WindowNullResult` instead). A field with no producer and no consumer is
+    not evidence of anything; carrying it forward would only invite a future
+    reader to assume it is populated.
     """
 
     statistic: float
@@ -77,7 +89,6 @@ class MonteCarloResult:
     effect_size: float
     statistical_power: float
     permutation_distribution: np.ndarray
-    autocorrelation: Optional[AutocorrLadderDecision]
     method_used: str
     n_permutations: int = 0
     failed_permutations: int = 0
@@ -225,7 +236,15 @@ class MonteCarloEngine:
         # reused for both.
         if preserve_trend:
             if block_size is None:
-                block_size = max(5, int(np.sqrt(n_movements)))
+                # DG9 (registry item 8, WS.P3-W3): `AutocorrelationDetector.
+                # optimal_block_length` is the SINGLE block-length provider for
+                # every resampling path — this replaces the ad-hoc
+                # `max(5, sqrt(n_movements))` heuristic, which ignored the
+                # series' own autocorrelation entirely. The close-relative-to-
+                # open movement is the primary reconstructed price series (the
+                # gap and intrabar movements are independently shuffled around
+                # it), so it is the representative series passed here.
+                block_size = AutocorrelationDetector.optimal_block_length(movements["close"])
 
             intrabar_indices = self._generate_block_permutation_indices(
                 n_movements, n_permutations, block_size, use_gpu
@@ -385,18 +404,11 @@ class MonteCarloEngine:
     def convert_to_bootstrap_result(self, mc_result: MonteCarloResult) -> BootstrapResult:
         """Convert MonteCarloResult to BootstrapResult for compatibility.
 
-        `BootstrapResult.autocorrelation` is a bare `float` (unchanged by this
-        phase, DG8 governs `MonteCarloResult` only); the Ljung-Box statistic of
-        the typed ladder decision is the natural scalar summary when one is
-        present. `ljung_box_statistic` is itself `Optional` (the NOT_VALIDATABLE
-        "series too short to test at all" case carries no statistic), so both
-        levels of absence fall back to `0.0`.
+        `BootstrapResult.autocorrelation` is a bare `float`. `MonteCarloResult`
+        carries no autocorrelation field (retired, P9/WS.P4a-W1b — it had no
+        producer), so this conversion always reports `0.0`: there is no typed
+        ladder decision on the source object to summarize.
         """
-        autocorrelation_summary = (
-            mc_result.autocorrelation.ljung_box_statistic
-            if mc_result.autocorrelation is not None and mc_result.autocorrelation.ljung_box_statistic is not None
-            else 0.0
-        )
         return BootstrapResult(
             statistic=mc_result.statistic,
             p_value=mc_result.p_value,
@@ -404,7 +416,7 @@ class MonteCarloEngine:
             effect_size=mc_result.effect_size,
             statistical_power=mc_result.statistical_power,
             bootstrap_distribution=mc_result.permutation_distribution,
-            autocorrelation=autocorrelation_summary,
+            autocorrelation=0.0,
             method_used=mc_result.method_used,
             sample_size_recommendation=0,  # Not applicable for permutation tests
             computation_device=mc_result.computation_device,

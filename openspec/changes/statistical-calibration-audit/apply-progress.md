@@ -2953,3 +2953,158 @@ production code and revert independently of all five.
 travelling as a value — the same class of defect P4b closed elsewhere — but it is pre-existing
 behaviour (the hypothesis was reported that way before this round too, with a fabricated p = 1.0
 rather than a NaN) and it is not on the ratified list. Registering it here rather than fixing it.
+
+---
+
+## P9 — Wave 5: Layer 2 fidelity + M5 decomposition (PR 12, 2026-09-01)
+
+Worktree `.claude/worktrees/p9`, branch `feat/p9-l2-fidelity`, base `cc7472d` (origin/main). Strict TDD.
+Tasks 9.1-9.9 done; 9.10 (adversarial dual-judge review) is a later SDD phase, not this apply batch.
+WS.P4a-W1b done (decided: retire). WS.P3-W3 partially done (the `monte_carlo_engine.py`/P9 half only —
+`bootstrap_engine.py`'s GARCH path remains open, owned by P4a or a standalone follow-up as originally
+routed).
+
+### DG17 — the real defect, and why it wasn't "grid search is hardcoded"
+
+`permutation_layer.py` already ran every replicate through `context.optimizer` — the SAME configured
+optimizer object Layer 1 used, via `context.optimizer.optimize_multiple(permuted_datasets,
+min_trades_for_metric=min_trades_threshold)`. Grepping the codebase found NO production call site that
+ever constructs a `HybridBayesianOptimizer` — `context.optimizer` in practice is always `StrategyOptimizer`
+(grid search), so the "hardcoded grid search" framing in the task text is a simplification of a subtler
+bug: `min_trades_for_metric` is `StrategyOptimizer.optimize()`-SPECIFIC. `HybridBayesianOptimizer.optimize(self,
+data: OHLCData)` takes no extra kwargs at all. `BaseOptimizer.optimize_multiple`'s default per-dataset loop
+(`self.optimize(data, **kwargs)`, wrapped in `except Exception`) means plugging in ANY optimizer shaped
+like `HybridBayesianOptimizer` made EVERY replicate silently crash and come back as a FAILED
+`OptimizationResult` — 100% invalid_fraction, forced `NOT_VALIDATABLE`, reported as a confident "cannot
+assess overfitting" verdict instead of the crash that was actually happening. A search "substituted with
+something cheaper" is, concretely, no search at all.
+
+Fix (`_resolve_optimizer_kwargs`, `permutation_layer.py`): `inspect.signature(optimizer.optimize).parameters`
+decides, per optimizer, whether to include `min_trades_for_metric` — passed only when the target accepts
+it by name or via `**kwargs`. `optimization.py` and `hybrid_bayesian_optimizer.py` are UNTOUCHED (outside
+the manifest this wave); the fix lives entirely in the one file P9 owns. Verified against a MagicMock
+(`inspect.signature(MagicMock())` returns `(*args, **kwargs)`, so existing mocked tests are unaffected —
+confirmed empirically, not assumed) and against a real `BaseOptimizer` subclass with a strict two-argument
+signature.
+
+`search_procedure` = `type(context.optimizer).__name__` (the literal class of the SAME object that ran
+Layer 1 — mirrored by construction once the crash stops). `search_budget` = Layer 1's OWN cached
+`OptimizationResult.n_evaluations` (`isinstance`-guarded against `layer1_result.optimization_result`, never
+a `hasattr` on a test double), i.e. "read from the original run's configuration" taken literally rather than
+reconstructed from private optimizer internals (no per-optimizer-type isinstance ladder needed).
+
+### DG18/M5 — the decomposition, and the adaptation it required
+
+Read the vendored oracle in full (`research/reference-implementations/MCPT_TRN.CPP:344-406`) before
+implementing, per the design's explicit "verify... rather than assumed" instruction. Two adaptations,
+both recorded on the result object and in `permutation_results.py`'s module docstring rather than silently
+assumed:
+
+1. **Bars, not trades.** MCPT's `nlong`/`nshort` are TRADE counts from its own trading-rule internals. Layer
+   2 only has `OptimizationResult.best_signals` (a per-bar position series both `StrategyOptimizer` and
+   `HybridBayesianOptimizer` populate) — no trade list. `n_long_bars`/`n_short_bars` count IN-MARKET BARS
+   instead. `decomposition_metric_is_return_scale` flags the one real scale hazard this creates: MCPT's whole
+   decomposition is designed for a RETURN objective (`opt_return`); `PermutationLayerConfig.metric` defaults
+   to Sharpe. `trend`/`training_bias` are return-scale numbers regardless of the configured metric (the sum
+   identity still closes by construction — `skill` is a residual — but for a non-return metric it absorbs a
+   scale mismatch rather than being a metric-scale skill estimate). Recorded, not silently computed as if it
+   were exact.
+2. **Permutation invariance, verified not assumed.** Confirmed `trend_per_return` is genuinely permutation-
+   invariant for THIS codebase's `MonteCarloEngine.generate_permutation_batch`, not just for MCPT's simpler
+   shuffle: both `preserve_trend=True` (block shuffle) and `False` (full shuffle) are pure REORDERINGS of the
+   same bar-to-bar movement arrays, and summation is commutative — so `close[-1]-close[0]` over the evaluated
+   window is identical for the observed run and every replicate regardless of which permutation mode is
+   configured. Computed once from `insample_ohlc`'s own close prices in log space.
+
+Degenerate-null and missing-signal paths both return NaN with a `decomposition_definition` string naming
+WHY (never a fabricated number) — mirrors DG2's "excluded, never filled with 0.0" convention already
+established elsewhere in this file.
+
+### Result type: extends, does not replace
+
+`PermutationFidelityResults(PermutationResults)` in `src/core/validation/results/permutation_results.py`
+follows the SAME pattern as `MonkeyPlacementResults(MonkeyTestResults)` and
+`PooledOOSPermutationResult(PooledPermutationResult)`: a NEW file in `validation/results/` that subclasses
+the shared type from `result_types/tester_results.py` rather than moving it. `isinstance(result,
+PermutationResults)` still holds for every existing caller/test.
+
+### Calibration test (9.3) — why it does NOT use `StrategyOptimizer`
+
+Measured `StrategyOptimizer.optimize_multiple` at the tier's own `b=99`: ~0.25-0.3s per call, dominated by
+`ProcessPoolExecutor` submission/pickling overhead (confirmed by varying the price-series length 60->150
+bars, cost unchanged; and by comparing against `BaseOptimizer`'s sequential fallback, which was SLOWER at
+0.67s — so this is not "avoid multiprocessing", it's specifically the per-call POOL SPAWN cost, paid 200
+times). Projected total for a full `n_sim=200` study: ~60s, right at `CALIBRATION_FAST.max_wall_clock_seconds`
+before accounting for CI variance — too tight to accept.
+
+`_AlternatingWindowOptimizer` (test-local, in `test_p9_l2_size.py`) replaces it for this ONE study: a tiny
+grid (`window in {3,5,8,12}`) of a deterministic long/flat alternation, scored directly on the run's own log
+returns via plain numpy (no `Backtester`, no multiprocessing). This preserves the exact phenomenon being
+calibrated (a multiple-comparisons search that can manufacture apparent edge from noise, since which window
+"wins" depends on the actual random draw) while running in ~15s measured (~14.5s for the 6-test file,
+~0.07s/simulation). `optimize(self, data)` takes no extra kwargs, so this ALSO re-exercises DG17's
+crash-avoidance fix under 200 independent real runs of the production layer, not just the one controlled
+unit-test scenario. What SC2 is calibrating is `permutation_layer.py`'s statistical logic — correct for ANY
+`BaseOptimizer` plugged in, which is the entire point of DG17 — not `StrategyOptimizer`'s specific behavior;
+`StrategyOptimizer`'s path is covered by the REGRESSION unit test
+(`test_grid_search_optimizer_still_receives_min_trades_for_metric`) instead.
+
+Also could not route Layer 1 through the real `OptimizationLayer` for this study: `optimization_layer.py`
+unconditionally calls `context.optimizer.optimize(insample_data, min_trades_for_metric=adaptive_min_trades)`
+— the SAME DG17-shaped gap Layer 2 had, just in a file P9 does not own this wave (not in the manifest, not
+extended). Worked around with a test-local `_FakeLayer1Result` NamedTuple built directly from
+`context.optimizer.optimize(context.get_insample_data())` (no kwarg), keeping the study scoped to
+`permutation_layer.py` — the file actually under test — without silently masking a bug in a file that isn't
+P9's to fix. Registering this as an observed-not-fixed item for the orchestrator, matching the convention
+P6-F7 and others already use in this file.
+
+### Phase gate (9.9) — before/after
+
+BEFORE (B1, `tests/calibration/baselines/B1.json`, `layer_2_in_sample_permutation`): n_sim=150, b=99,
+n_reject=9, measured_level=0.06, CI [0.0151, 0.1507], WITHIN_CP_INTERVAL.
+AFTER (P9, this phase, `tests/calibration/test_p9_l2_size.py`): n_sim=200, b=99, n_reject=10,
+measured_level=0.0500 (exactly nominal alpha=0.05), Verdict.PASS. Size moved toward alpha (SC11
+satisfied) even though the AFTER study exercises a genuinely different (non-grid-search) optimizer than
+the BEFORE study likely did — the grid-search path itself is unchanged by construction (same kwargs
+still passed when the optimizer accepts them; regression-tested).
+
+#### TDD Cycle Evidence
+
+| Task | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| 9.1 (search mirroring) | `TestSearchProcedureAndBudgetMirrored::test_bayesian_style_optimizer_runs_the_same_search_for_every_replicate` failed with 7/7 replicates crashed (NOT_VALIDATABLE) before the fix | `_resolve_optimizer_kwargs` + `_resolve_search_procedure_and_budget` added; all 3 tests in the class pass | `ruff format` applied; no further restructuring |
+| 9.2 (M5 sum) | `TestM5DecompositionSumsToTotal` (3 tests) failed with `AttributeError: 'PermutationResults' object has no attribute 'trend'` | `PermutationFidelityResults` + `_compute_m5_decomposition` added; hand-worked fixture matches to `pytest.approx` | none |
+| WS.P3-W3 (block length) | `test_default_block_size_calls_optimal_block_length` failed (`spy.called == False`) | routed `preserve_trend`'s default through `AutocorrelationDetector.optimal_block_length`; both tests pass | `gap_permutation` token bumped v1->v2 |
+| WS.P4a-W1b (retire field) | `test_montecarloresult_has_no_autocorrelation_field` / `test_convert_to_bootstrap_result_still_works_without_the_field` failed (field present / required) | field removed; `convert_to_bootstrap_result` reports `0.0` | none |
+| 9.3 (calibration) | N/A — new study, no prior baseline for THIS optimizer/fixture combination | `test_l2_permutation_size_contains_alpha` PASS at first correct run (fixture required 3 timing iterations to land under budget, no logic RED) | none |
+
+#### Work Unit Evidence
+
+| Evidence | Value |
+|---|---|
+| Focused test command and result | `venv/bin/pytest tests/unit/test_l2_replicate_fidelity.py -q` -> 10 passed |
+| Runtime harness command/scenario and result | `venv/bin/pytest tests/calibration/test_p9_l2_size.py -q` -> 6 passed in ~15s (real production `PermutationLayer._execute_layer`, 200 full runs) |
+| Rollback boundary | Two independent units: (1) `permutation_layer.py` + `permutation_results.py` (new file) + `results/__init__.py` export — revert together, restores the pre-P9 crash-prone kwarg behavior for non-grid optimizers. (2) `monte_carlo_engine.py`'s two WS follow-ups (block-length routing + `autocorrelation` retirement + `gap_permutation` token bump) — independent of (1), revert separately. |
+
+#### Full-suite verification
+
+`venv/bin/pytest -m fast -n auto`: 1327 passed. `venv/bin/pytest tests/calibration -m calibration_fast`: 67
+passed (all phases, including the new 6), 3m34s. `ruff check .`: all checks passed. `ruff format --check .`:
+186 files already formatted (2 reformatted during this phase: `permutation_layer.py`,
+`test_l2_replicate_fidelity.py`).
+
+#### Files changed
+
+`git diff --numstat cc7472d` (additions/deletions):
+
+| File | Action | Additions | Deletions | Changed lines |
+|---|---|---|---|---|
+| `src/core/validation/results/permutation_results.py` | Created | 87 | 0 | 87 (production) |
+| `src/core/validation/results/__init__.py` | Modified | 2 | 0 | 2 (production) |
+| `src/core/validation/layers/permutation_layer.py` | Modified | 270 | 12 | 282 (production) |
+| `src/simulation/monte_carlo_engine.py` | Modified | 30 | 18 | 48 (production) |
+| `tests/unit/test_l2_replicate_fidelity.py` | Created | 415 | 0 | 415 (test) |
+| `tests/calibration/test_p9_l2_size.py` | Created | 306 | 0 | 306 (test) |
+
+Production total = 419 changed lines (well under the 800-line budget the orchestrator granted). Test
+total = 721 changed lines, reported separately, never counted against the production budget.

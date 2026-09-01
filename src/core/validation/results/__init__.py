@@ -15,6 +15,7 @@ from .monkey_test_results import (
     ScoringProvenance,
     SegmentDecomposition,
 )
+from .permutation_results import PermutationFidelityResults
 from .walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
 from .wf_permutation_results import (
     COMPOSITE_NULL_DECLARATION,
@@ -40,6 +41,7 @@ __all__ = [
     "OOSWindowArtifact",
     "POOLED_STATISTIC",
     "PlacementAlgorithm",
+    "PermutationFidelityResults",
     "PooledOOSPermutationResult",
     "PooledOOSVerdict",
     "PooledRefusalReason",
