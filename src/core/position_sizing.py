@@ -1354,9 +1354,23 @@ def find_optimal_f(
     # at its own entry point, surfaces a bad car_confidence immediately instead of
     # being caught inside the loop and silently downgrading every one of the
     # (possibly thousands of) per-candidate calls to a 1e6 penalty.
-    _quantile_level, _ci_level = _resolve_levels(car_confidence, None, None)
+    #
+    # F7-c fix (b): this must resolve the EXACT (quantile_level, ci_level) pair
+    # the loop's vince_drawdown_risk calls resolve at runtime. The loop below
+    # (:1388-1394 and :1473-1479) passes only quantile_level=car_confidence and
+    # never an explicit confidence/ci_level, so ci_level resolves from vince's
+    # own `confidence` default -- NOT from car_confidence itself. Resolving
+    # (car_confidence, car_confidence) here instead validates a pair the loop
+    # never actually runs, and can falsely reject an admissible car_confidence
+    # (e.g. 0.998 resolves to a legal ci=0.95 pair at runtime, but an illegal
+    # ci=0.998 pair under the old self-conflated pre-check).
+    _quantile_level, _ci_level = _resolve_levels(0.95, car_confidence, None)
     _resolved_error = _resolve_rank_error(_quantile_level, None)
-    _resolve_n_simulations(_quantile_level, _resolved_error, _ci_level)
+    _resolved_n_sims = _resolve_n_simulations(_quantile_level, _resolved_error, _ci_level)[0]
+    # F7-c fix (c): MAX_N_SIMULATIONS alone caps PATHS, not (paths x trades)
+    # CELLS -- see _check_cell_bound. n_trades is already known here, so an
+    # over-cell configuration must raise upfront too, as promised above.
+    _check_cell_bound(_resolved_n_sims, n_trades)
 
     # Define objective function
     def objective_function(f_vector: np.ndarray) -> float:
