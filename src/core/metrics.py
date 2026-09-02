@@ -10,14 +10,25 @@ from typing import List, Optional, Union
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
+from scipy.stats import norm
 
 from ..preprocessing import MetricType
 
 # Import result objects for type safety
-from .result_types.metrics_results import LSMMetricsResult, PortfolioLSMMetricsResult
+from .result_types.metrics_results import (
+    DeflatedSharpeResult,
+    LSMMetricsResult,
+    MinBtlResult,
+    ParticipationRatioResult,
+    PortfolioLSMMetricsResult,
+)
 from .result_types.position_sizing_results import ScenarioCombination
 
 # Note: position_sizing imports moved inside functions to avoid circular imports
+
+# Euler-Mascheroni constant, used by expected_max_std_normal (D9, Pseudo-Mathematics
+# preprint Prop 2.1 Eq 2.4).
+EULER_MASCHERONI_GAMMA = 0.5772156649015329
 
 
 def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> np.ndarray:
@@ -341,6 +352,319 @@ def sharpe_ratio(
     if annualize:
         return per_period * float(np.sqrt(periods_per_year))
     return per_period
+
+
+def skewness(returns: Union[pd.Series, ArrayLike]) -> float:
+    """
+    Calculate sample skewness (population/biased third standardized moment).
+
+    Args:
+        returns: Series or array of per-period returns
+
+    Returns:
+        Skewness (0.0 for a symmetric distribution; requires >= 2 points)
+
+    Formula:
+        skew = mean((x - mean(x))^3) / mean((x - mean(x))^2)^1.5
+    """
+    returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns, dtype=float)
+    if len(returns_array) < 2:
+        return 0.0
+
+    mean = float(np.mean(returns_array))
+    m2 = float(np.mean((returns_array - mean) ** 2))
+    if m2 == 0:
+        return 0.0
+
+    m3 = float(np.mean((returns_array - mean) ** 3))
+    return m3 / m2**1.5
+
+
+def kurtosis_raw(returns: Union[pd.Series, ArrayLike]) -> float:
+    """
+    Calculate RAW (Pearson) sample kurtosis (population/biased fourth standardized
+    moment; normal distribution = 3.0). This is NOT excess kurtosis (normal = 0.0).
+
+    Passing excess kurtosis into probabilistic_sharpe_ratio/deflated_sharpe_ratio
+    silently biases PSR/DSR -- this is the exact defect that disqualified
+    quantstats, quantstats-lumi and vectorbt as PSR/DSR oracles (D9).
+
+    Args:
+        returns: Series or array of per-period returns
+
+    Returns:
+        Raw kurtosis (3.0 -- the normal value -- for a degenerate <2-point or
+        zero-variance sample, never 0.0, since raw kurtosis is never 0 for any
+        real distribution)
+
+    Formula:
+        kurtosis_raw = mean((x - mean(x))^4) / mean((x - mean(x))^2)^2
+    """
+    returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns, dtype=float)
+    if len(returns_array) < 2:
+        return 3.0
+
+    mean = float(np.mean(returns_array))
+    m2 = float(np.mean((returns_array - mean) ** 2))
+    if m2 == 0:
+        return 3.0
+
+    m4 = float(np.mean((returns_array - mean) ** 4))
+    return m4 / m2**2
+
+
+def expected_max_std_normal(n: int) -> float:
+    """
+    Expected maximum of N i.i.d. standard normal draws (Gumbel-MDA approximation).
+
+    Shared primitive (D9, Pseudo-Mathematics preprint Prop 2.1 Eq 2.4). Two
+    consumers: deflated_sharpe_ratio (SR0 = sqrt(V[SR_hat]) * E_N) and
+    minimum_backtest_length (MinBTL = (E_N / SR_target)^2) -- E_N is SR0 at V = 1,
+    which is why one primitive serves both.
+
+    Args:
+        n: Number of i.i.d. trials (must be > 1)
+
+    Returns:
+        E_N, the expected maximum of N standard normal draws
+
+    Raises:
+        ValueError: If n <= 1 (Phi^-1(0) is undefined)
+
+    Formula:
+        E_N = (1 - gamma) * Phi^-1(1 - 1/N) + gamma * Phi^-1(1 - 1/(N*e))
+        gamma = Euler-Mascheroni constant (~0.5772156649)
+    """
+    if n <= 1:
+        raise ValueError(f"n must be > 1 to define the expected maximum, got {n}")
+
+    quantile_1 = float(norm.ppf(1.0 - 1.0 / n))
+    quantile_2 = float(norm.ppf(1.0 - 1.0 / (n * np.e)))
+    return (1.0 - EULER_MASCHERONI_GAMMA) * quantile_1 + EULER_MASCHERONI_GAMMA * quantile_2
+
+
+def sharpe_variance_factor(sr_hat: float, skew: float, kurtosis_raw_value: float) -> float:
+    """
+    Variance factor shared by probabilistic_sharpe_ratio and deflated_sharpe_ratio's
+    default (in-sample) variance term (Bailey & Lopez de Prado 2014, Eq 2).
+
+    Args:
+        sr_hat: Non-annualized (per-period) sample Sharpe ratio
+        skew: Sample skewness (gamma3)
+        kurtosis_raw_value: RAW (Pearson) sample kurtosis (gamma4, normal = 3)
+
+    Returns:
+        1 - skew * sr_hat + (kurtosis_raw_value - 1) / 4 * sr_hat^2
+
+    Formula reference:
+        vc = 1 - gamma3 * SR_hat + ((gamma4 - 1) / 4) * SR_hat^2
+    """
+    return 1.0 - skew * sr_hat + (kurtosis_raw_value - 1.0) / 4.0 * sr_hat**2
+
+
+def probabilistic_sharpe_ratio(
+    sr_hat: float,
+    sr_benchmark: float,
+    skew: float,
+    kurtosis_raw_value: float,
+    n_periods: int,
+) -> float:
+    """
+    Probabilistic Sharpe Ratio (Bailey & Lopez de Prado 2014): the probability that
+    the true Sharpe ratio exceeds sr_benchmark, given the observed sample.
+
+    Args:
+        sr_hat: Non-annualized (per-period) sample Sharpe ratio (ddof=1)
+        sr_benchmark: Benchmark Sharpe ratio (SR*). Pass sr0 (from
+            deflated_sharpe_ratio's expected_max_std_normal scaling) to get DSR.
+        skew: Sample skewness (gamma3)
+        kurtosis_raw_value: RAW (Pearson) sample kurtosis (gamma4, normal = 3) --
+            NEVER excess kurtosis
+        n_periods: Number of return observations (T) used to estimate sr_hat
+
+    Returns:
+        PSR(sr_benchmark), a probability in [0, 1]
+
+    Raises:
+        ValueError: If n_periods < 2, or if the variance factor is <= 0 (the
+            moments/Sharpe combination makes the variance of the estimator
+            undefined -- never clamped to a fabricated value)
+
+    Formula:
+        PSR(SR*) = Phi[(SR_hat - SR*) * sqrt(T-1) / sqrt(vc)]
+        vc = sharpe_variance_factor(SR_hat, gamma3, gamma4)
+    """
+    if n_periods < 2:
+        raise ValueError(f"n_periods must be >= 2, got {n_periods}")
+
+    variance_component = sharpe_variance_factor(sr_hat, skew, kurtosis_raw_value)
+    if variance_component <= 0:
+        raise ValueError(
+            f"variance factor {variance_component:.6g} <= 0 -- PSR is undefined for this "
+            "moments/Sharpe combination (never clamped to a fabricated value)"
+        )
+
+    std_sr = np.sqrt(variance_component / (n_periods - 1))
+    z_score = (sr_hat - sr_benchmark) / std_sr
+    return float(norm.cdf(z_score))
+
+
+def deflated_sharpe_ratio(
+    sr_hat: float,
+    skew: float,
+    kurtosis_raw_value: float,
+    n_periods: int,
+    n_trials: int,
+    sr_variance: Optional[float] = None,
+) -> DeflatedSharpeResult:
+    """
+    Deflated Sharpe Ratio (Bailey & Lopez de Prado 2014, D9): PSR evaluated at the
+    expected maximum Sharpe ratio achievable by chance across n_trials.
+
+    Args:
+        sr_hat: Non-annualized (per-period) sample Sharpe ratio of the SELECTED
+            (best) strategy (ddof=1)
+        skew: Sample skewness (gamma3) of the selected strategy's returns
+        kurtosis_raw_value: RAW (Pearson) sample kurtosis (gamma4, normal = 3) of
+            the selected strategy's returns
+        n_periods: Number of return observations (T) for the selected strategy
+        n_trials: Number of independent trials (N) searched (e.g. grid size, or
+            the D5 participation-ratio N_eff for a correlated grid)
+        sr_variance: V[SR_hat], the variance of the Sharpe ratio estimator used to
+            scale expected_max_std_normal(n_trials) into SR0. This is a PLUGGABLE
+            component (tracked for a future 2025 Lopez de Prado-Lipton-Zoonekynd
+            variant, not implemented here): when omitted, defaults to the 2014
+            in-sample estimate sharpe_variance_factor(sr_hat, skew,
+            kurtosis_raw_value) / (n_periods - 1).
+
+    Returns:
+        DeflatedSharpeResult with sr0 (the deflation benchmark) and dsr
+
+    Raises:
+        ValueError: If n_periods < 2, n_trials <= 1, sr_variance <= 0 (explicit or
+            derived), or the derived variance factor is <= 0
+
+    Formula:
+        E_N = expected_max_std_normal(n_trials)
+        SR0 = sqrt(sr_variance) * E_N
+        DSR = probabilistic_sharpe_ratio(sr_hat, SR0, skew, kurtosis_raw_value, n_periods)
+    """
+    if sr_variance is None:
+        variance_component = sharpe_variance_factor(sr_hat, skew, kurtosis_raw_value)
+        if variance_component <= 0:
+            raise ValueError(
+                f"variance factor {variance_component:.6g} <= 0 -- the default in-sample "
+                "sr_variance is undefined for this moments/Sharpe combination; pass sr_variance "
+                "explicitly if a different estimate is intended"
+            )
+        sr_variance = variance_component / (n_periods - 1)
+    elif sr_variance <= 0:
+        raise ValueError(f"sr_variance must be positive, got {sr_variance}")
+
+    expected_max_sr = expected_max_std_normal(n_trials)
+    sr0 = float(np.sqrt(sr_variance) * expected_max_sr)
+    dsr = probabilistic_sharpe_ratio(sr_hat, sr0, skew, kurtosis_raw_value, n_periods)
+
+    return DeflatedSharpeResult(
+        sr_hat=sr_hat,
+        skew=skew,
+        kurtosis_raw=kurtosis_raw_value,
+        n_periods=n_periods,
+        n_trials=n_trials,
+        sr_variance=sr_variance,
+        expected_max_sr=expected_max_sr,
+        sr0=sr0,
+        dsr=dsr,
+    )
+
+
+def minimum_backtest_length(n_trials: int, sr_target: float = 1.0) -> MinBtlResult:
+    """
+    Minimum Backtest Length (M3): the track record length (in years) needed before
+    the expected maximum Sharpe ratio achievable by chance across n_trials falls
+    below sr_target (Bailey/Borwein/Lopez de Prado/Zhu, AMS Notices 61(5), Thm 3.1
+    Eq 3.2). WARNING only -- never a validation gate.
+
+    Args:
+        n_trials: Number of independent trials searched (N)
+        sr_target: Target (annualized) Sharpe ratio the backtest should be able to
+            distinguish from chance. Default 1.0 (the preprint's Fig. 2 setting).
+
+    Returns:
+        MinBtlResult with the estimate (min_btl_years) and the paper's loose upper
+        bound (upper_bound_years); min_btl_years <= upper_bound_years always
+
+    Raises:
+        ValueError: If n_trials <= 1 or sr_target <= 0
+
+    Formula:
+        E_N = expected_max_std_normal(n_trials)
+        MinBTL = (E_N / SR_target)^2 years  <  2 * ln(N) / SR_target^2
+    """
+    if n_trials <= 1:
+        raise ValueError(f"n_trials must be > 1, got {n_trials}")
+    if sr_target <= 0:
+        raise ValueError(f"sr_target must be positive, got {sr_target}")
+
+    expected_max_sr = expected_max_std_normal(n_trials)
+    min_btl_years = float((expected_max_sr / sr_target) ** 2)
+    upper_bound_years = float(2.0 * np.log(n_trials) / sr_target**2)
+
+    return MinBtlResult(
+        n_trials=n_trials,
+        sr_target=sr_target,
+        expected_max_sr=expected_max_sr,
+        min_btl_years=min_btl_years,
+        upper_bound_years=upper_bound_years,
+    )
+
+
+def participation_ratio(correlation_matrix: np.ndarray) -> ParticipationRatioResult:
+    """
+    N_eff = participation ratio of a (symmetric) correlation matrix (D5), computed
+    in the Frobenius form -- no eigendecomposition, O(N^2):
+
+        N_eff = (sum lambda)^2 / sum(lambda^2) = tr(R)^2 / ||R||_F^2
+
+    using the identities sum(lambda) = tr(R) = N and sum(lambda^2) = ||R||_F^2
+    (both hold because R is symmetric). This is the PARTICIPATION RATIO, NOT the
+    Roy-Vetterli "effective rank" (a different, Shannon-entropy quantity) -- and it
+    is NEVER clamped by min(N, T): by Cauchy-Schwarz, N_eff <= rank(R) <= T-1
+    already, so a clamp there could only hide a bug (assert the invariant at the
+    call site, where T is known, instead).
+
+    Args:
+        correlation_matrix: Square, symmetric correlation matrix (N x N)
+
+    Returns:
+        ParticipationRatioResult with n_eff and the average pairwise correlation
+
+    Raises:
+        ValueError: If correlation_matrix is not square, is empty, or has a zero
+            Frobenius norm
+    """
+    r = np.asarray(correlation_matrix, dtype=float)
+    if r.ndim != 2 or r.shape[0] != r.shape[1]:
+        raise ValueError(f"correlation_matrix must be square, got shape {r.shape}")
+
+    n = r.shape[0]
+    if n == 0:
+        raise ValueError("correlation_matrix must be non-empty")
+
+    trace = float(np.trace(r))
+    frobenius_sq = float(np.sum(r * r))
+    if frobenius_sq <= 0:
+        raise ValueError("correlation_matrix has zero Frobenius norm")
+
+    n_eff = trace * trace / frobenius_sq
+
+    if n == 1:
+        avg_pairwise_correlation = 1.0
+    else:
+        off_diagonal_sum = float(r.sum()) - trace
+        avg_pairwise_correlation = off_diagonal_sum / (n * (n - 1))
+
+    return ParticipationRatioResult(n_eff=n_eff, n_measured=n, avg_pairwise_correlation=avg_pairwise_correlation)
 
 
 def compute_lsm_metrics(

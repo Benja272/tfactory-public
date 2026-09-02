@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 import pandas as pd
 
 from .backtest_results import BacktestResult
+from .metrics_results import DeflatedSharpeResult, MinBtlResult, ParticipationRatioResult
 
 
 @dataclass
@@ -107,6 +108,15 @@ class OptimizationResult:
     # Number of param sets filtered by min_trades_for_metric threshold
     n_filtered_by_min_trades: int = 0
 
+    # P10 (D9/D5): deflation diagnostics for the L1 grid search. REPORTING ONLY --
+    # never gated on, never read by is_significant anywhere. None when the best
+    # result has too few trades, the correlation matrix is degenerate, or
+    # sharpe_variance_factor(sr_hat, skew, kurtosis_raw) <= 0 (deflated_sharpe
+    # is skipped silently in that case -- see optimization.py:589).
+    deflated_sharpe: Optional[DeflatedSharpeResult] = None
+    min_btl: Optional[MinBtlResult] = None
+    participation_ratio: Optional[ParticipationRatioResult] = None
+
     @property
     def is_successful(self) -> bool:
         """Check if the optimization was successful."""
@@ -140,6 +150,10 @@ class OptimizationResult:
             error=self.error,
             all_results=self.all_results.copy() if self.all_results is not None else None,
             timings=self.timings,
+            n_filtered_by_min_trades=self.n_filtered_by_min_trades,
+            deflated_sharpe=self.deflated_sharpe,
+            min_btl=self.min_btl,
+            participation_ratio=self.participation_ratio,
         )
 
 
