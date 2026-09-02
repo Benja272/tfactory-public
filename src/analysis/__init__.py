@@ -41,6 +41,20 @@ from .cross_timeframe import (
 # Feature engineering
 from .features import FeatureConfig, FeatureEngineer
 
+# Walk-forward macro regime detection (macro-pipeline macro matrix input)
+from .macro_regime import (
+    DEFAULT_FEATURES,
+    EXPECTED_MATRIX_COLUMNS,
+    MacroRegimeResult,
+    MacroRegimeWalkForward,
+    RefitRecord,
+    RegimeStateProfile,
+    WalkForwardConfig,
+    WalkForwardEvent,
+    load_macro_matrix,
+    select_features,
+)
+
 # Transition analysis
 from .persistence_analysis import TransitionAnalysisResult, TransitionAnalyzer
 
@@ -258,6 +272,17 @@ __all__ = [
     "RegimeDetector",
     "RegimeAnalysisResult",
     "RegimeConfig",
+    # Walk-forward macro regime detection
+    "MacroRegimeWalkForward",
+    "MacroRegimeResult",
+    "WalkForwardConfig",
+    "WalkForwardEvent",
+    "RefitRecord",
+    "RegimeStateProfile",
+    "load_macro_matrix",
+    "select_features",
+    "DEFAULT_FEATURES",
+    "EXPECTED_MATRIX_COLUMNS",
     # Feature engineering classes
     "FeatureEngineer",
     "FeatureConfig",
