@@ -3109,6 +3109,111 @@ passed (all phases, including the new 6), 3m34s. `ruff check .`: all checks pass
 Production total = 419 changed lines (well under the 800-line budget the orchestrator granted). Test
 total = 721 changed lines, reported separately, never counted against the production budget.
 
+## Work unit: P10 — deflated Sharpe reporting with measured N_eff (tasks 10.0-10.10)
+
+**Date**: 2026-09-02
+**Branch / worktree**: `feat/p10-deflated-sharpe`, worktree `p10`, base `e108f80` (main after WS.F7c merge)
+**Mode**: Strict TDD
+**Scope**: PSR/DSR/MinBTL (D9) and the participation-ratio N_eff (D5) diagnostics, reported at the L1
+grid-search point (`OptimizationResult`). Reporting only — never gated on, never read by
+`is_significant` anywhere in the pipeline.
+
+### Fixture protocol runs (10.0, 10.2a)
+
+Two frozen oracles, both generated in a THROWAWAY scratch venv and never added as a repo dependency:
+
+- **`tests/fixtures/deflated_sharpe_ml4t_0_1_2.json`** — `ml4t-diagnostic==0.1.2` pinned, 20 seeded
+  cases (RNG seed 20260902, `vc > 0.05` margin pinned away from the library's `vc <= 0 -> 0.01` clamp),
+  generated from `probabilistic_sharpe_ratio`/`compute_expected_max_sharpe` ONLY — its
+  `deflated_sharpe_ratio*` entry points implement the 2025 variant (paper example 0.9992 vs this
+  codebase's 0.9004) and were never used as an oracle. `TestMl4tDiagnosticFixtureCrossCheck` matches at
+  abs 1e-15 (20/20 cases).
+- **`tests/fixtures/participation_ratio_skdim.json`** — scikit-dimension's `lPCA(ver=
+  "participation_ratio", fit_explained_variance=True)`, 7 battery matrices' eigenvalues fed through.
+  `TestParticipationRatioSkdimCrossCheck` matches at abs 1e-6 (7/7 cases).
+
+### Paper anchors (D9)
+
+Closed-form worked examples bound the implementation to the source paper rather than to an
+approximate library port: paper worked example `SR0 = 0.1132`, `DSR = 0.9004` at N=100; `DSR = 0.9505`
+at N=46; `DSR = 0.9505` under normality at N=88 — all within abs 1e-3
+(`TestProbabilisticAndDeflatedSharpeRatio`). `gamma4` is RAW (Pearson) kurtosis (normal = 3), NOT
+excess — the defect that disqualified quantstats / quantstats-lumi / vectorbt as candidate oracles. SR
+is non-annualized (per-period mean/std, `ddof=1`), with `V[SR_hat]` in the same per-period units.
+
+### Two safety-net bugs caught during wiring (10.6/10.7)
+
+Strict TDD's RED-first discipline surfaced two real defects while wiring the closed forms into
+`StrategyOptimizer._run_batch_optimization`, neither anticipated by the task text:
+
+1. **Signals/log-returns index mismatch.** `all_signals` (T_bars x N_trials) and `log_returns` (one bar
+   shorter — `compute_log_returns()` drops the first bar via `diff().dropna()`) do not share a length.
+   A raw numpy multiply crashed on the mismatch where pandas would have silently union-aligned (filling
+   the gap with NaN) — the crash was strictly preferable, so `aligned_signals =
+   all_signals.reindex(log_returns.index)` was added rather than suppressing the error by falling back
+   to pandas' silent alignment.
+2. **Missing `n_trials <= 1` guard on the DSR branch.** A single-parameter-combination grid has no
+   multiple-testing pressure to deflate against; the guard `len(best_trade_returns) >= 2 and
+   len(results) > 1` (deflated_sharpe) and `len(results) > 1` (min_btl) leaves all three diagnostic
+   fields `None` rather than computing a meaningless one-trial DSR/N_eff.
+
+### MinBTL 1e-4 tolerance deviation (10.8a)
+
+The task spec text calls for abs 1e-6 against the reference table. Measured true deviation against the
+reference's own 4-decimal-rounded table values is up to 4.3e-5 — a tighter tolerance than 1e-6 is
+unattainable against a rounded target, not a precision defect in this implementation. Documented in the
+test docstring; all 5 rows match at the achievable abs 1e-4.
+
+### Real-run evidence (10.6/10.7, T labels corrected in this Judgment Day round)
+
+`StrategyOptimizer._run_batch_optimization` verified on a real 25-trial grid: `sr_hat=0.287,
+dsr=0.098, min_btl=3.99y`; N_eff=16.5 <= raw N=25 <= T-1=598. The run used 600 bars in `data.data`,
+which yields T=599 `log_returns` (one bar dropped via `diff().dropna()`), so the true bound is T-1=598
+— NOT T-1=599 as tasks.md 10.7/10.10 originally (and incorrectly) recorded; both entries were
+corrected to the true values in this round. The same off-by-one was live in the wiring's own invariant
+assert (`optimization.py`, `_run_batch_optimization`): it bounded `N_eff` against `len(data.data) - 1`
+= `600 - 1 = 599`, one bar too loose (the correct bound, `T-1`, is 598 — one less than `len(data.data)
+- 1`, precisely because `data.data` is one bar longer than `log_returns`). Fixed to derive the bound
+from `grid_returns.shape[0] - 1` — the actual row count fed into `np.corrcoef()` — so it can never
+drift from the data again regardless of future changes to how bars are counted elsewhere in the
+method.
+
+### This Judgment Day round (round 1)
+
+Both judges independently confirmed the `N_eff <= T-1` bound above was off by one (`optimization.py`
+computed it from `len(data.data)` instead of the corrcoef row count). Fixed the bound, corrected the
+two mislabeled `T-1=599` evidence notes in tasks.md 10.7/10.10 to `T=599, T-1=598`, added a wiring test
+class (`TestOptimizerWiring` in `tests/unit/test_deflated_sharpe.py`) exercising a real
+`StrategyOptimizer` grid end to end, and added the third `None`-reason
+(`sharpe_variance_factor(...) <= 0`) to `OptimizationResult`'s docstring. See the fix agent's own report
+for the full RED/GREEN evidence and file diff.
+
+### Verification
+
+| Evidence | Result |
+|---|---|
+| `venv/bin/pytest tests/unit/test_deflated_sharpe.py tests/calibration/test_p10_neff.py tests/unit/test_optimization.py -q` | 80 passed |
+| `venv/bin/pytest -m fast -n auto` | baseline 1398 (P10 merge state) |
+| `ruff check .` / `ruff format .` | clean |
+
+### Files changed (P10 commit `e108f80`, `git diff --numstat f344027..e108f80`)
+
+| File | Additions | Deletions | Kind |
+|---|---|---|---|
+| `docs/STATISTICAL_AUDIT_REVIEW.md` | 4 | 2 | docs |
+| `openspec/changes/statistical-calibration-audit/tasks.md` | 16 | 16 | docs |
+| `src/core/metrics.py` | 325 | 1 | production |
+| `src/core/optimization.py` | 64 | 1 | production |
+| `src/core/result_types/metrics_results.py` | 75 | 0 | production |
+| `src/core/result_types/optimization_results.py` | 12 | 0 | production |
+| `tests/calibration/test_p10_neff.py` | 141 | 0 | test |
+| `tests/fixtures/deflated_sharpe_ml4t_0_1_2.json` | 244 | 0 | test fixture |
+| `tests/fixtures/participation_ratio_skdim.json` | 864 | 0 | test fixture |
+| `tests/unit/test_deflated_sharpe.py` | 395 | 0 | test |
+
+Production total = 478 changed lines. This Judgment Day round's own delta is reported separately by the
+fix agent.
+
 ## Work unit: WS.F7c — CAGR horizon must be the WINDOW, not a trade count
 
 **Date**: 2026-09-01

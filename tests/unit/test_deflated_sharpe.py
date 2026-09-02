@@ -8,8 +8,10 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from src.core.backtest import Backtester
 from src.core.metrics import (
     deflated_sharpe_ratio,
     expected_max_std_normal,
@@ -19,6 +21,9 @@ from src.core.metrics import (
     probabilistic_sharpe_ratio,
     skewness,
 )
+from src.core.optimization import StrategyOptimizer
+from src.core.strategies import MovingAverageCrossStrategy
+from src.preprocessing import MetricType, create_ohlc_data
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
 
@@ -393,3 +398,132 @@ class TestCorrelatedGridWeakerDeflation:
         dsr_at_raw_n = deflated_sharpe_ratio(n_trials=n_raw, **common_kwargs).dsr
 
         assert dsr_at_n_eff > dsr_at_raw_n, "N_eff deflation must be weaker (higher DSR) than raw-N deflation"
+
+
+class TestOptimizerWiring:
+    """P10 (10.5/10.6): end-to-end wiring test through the real StrategyOptimizer
+    grid search, not the closed forms in isolation. Verifies deflated_sharpe /
+    min_btl / participation_ratio populate on OptimizationResult for a real
+    multi-trial grid, that the guards leave them None for a 1-combo grid, and
+    that the N_eff <= T-1 bound the wiring asserts is tied to the number of
+    rows actually fed into corrcoef (len(log_returns), NOT len(data.data) --
+    optimization.py:601-619 drops the first bar via diff().dropna())."""
+
+    def setup_method(self):
+        np.random.seed(42)
+        dates = pd.date_range("2024-01-01", periods=300, freq="D")
+
+        # Same construction as tests/unit/test_optimization.py: alternating
+        # trend segments guarantee MA crossovers (and therefore trades) for
+        # every combination in the grid below.
+        returns = np.random.normal(0.001, 0.02, len(dates))
+        returns[:100] += 0.005
+        returns[100:200] -= 0.005
+        returns[200:] += 0.003
+        closes = 100 * np.cumprod(1 + returns)
+        opens = closes * np.random.normal(1, 0.001, len(dates))
+        highs = np.maximum(opens, closes) * np.random.normal(1, 0.001, len(dates))
+        lows = np.minimum(opens, closes) * np.random.normal(1, 0.001, len(dates))
+        volumes = np.random.randint(10000, 100000, len(dates))
+
+        self.price_data = pd.DataFrame(
+            {"Open": opens, "High": highs, "Low": lows, "Close": closes, "Volume": volumes}, index=dates
+        )
+        self.ohlc_data = create_ohlc_data(self.price_data, "TEST", "1d", log_space=False)
+        self.backtester = Backtester()
+
+    def test_multi_trial_grid_populates_deflation_diagnostics(self):
+        """A grid with 4 combinations and enough bars/trades must populate all
+        three P10 diagnostic fields (never gated on, reporting only)."""
+        param_grid = {"fast_window": [5, 10], "slow_window": [20, 30]}
+        optimizer = StrategyOptimizer(
+            MovingAverageCrossStrategy, param_grid, self.backtester, objective_metric=MetricType.ROMAD
+        )
+        result = optimizer.optimize(self.ohlc_data, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
+
+        assert result.deflated_sharpe is not None, "deflated_sharpe must populate for a >=2-trade, multi-trial grid"
+        assert result.min_btl is not None, "min_btl must populate for a multi-trial grid (len(results) > 1)"
+        assert result.participation_ratio is not None, "participation_ratio must populate with >=2 active columns"
+
+        n_eff = result.participation_ratio.n_eff
+        raw_n = len(param_grid["fast_window"]) * len(param_grid["slow_window"])
+        assert n_eff <= raw_n + 1e-6, f"N_eff={n_eff:.4f} must not exceed the raw trial count N={raw_n}"
+
+        # T-1 bound (corrected 10.7/10.10): T is len(log_returns), i.e. the
+        # number of rows actually multiplied into grid_returns and passed to
+        # corrcoef -- one shorter than len(data.data) because
+        # compute_log_returns() drops the first bar.
+        log_returns = self.ohlc_data.compute_log_returns()
+        t_obs = len(log_returns)
+        assert n_eff <= (t_obs - 1) + 1e-6, (
+            f"N_eff={n_eff:.4f} exceeded the corrected T-1={t_obs - 1} invariant "
+            f"(T={t_obs} log returns, NOT len(data.data)={len(self.ohlc_data.data)})"
+        )
+
+    def test_bound_the_wiring_computes_equals_corrcoef_row_count_minus_one(self):
+        """Direct RED on the arithmetic itself (10.5): by Cauchy-Schwarz the
+        true N_eff <= T-1 invariant can never bind on real data, so a
+        numeric-only test cannot distinguish the corrected bound
+        (grid_returns.shape[0] - 1, i.e. len(log_returns) - 1) from the
+        pre-fix stale bound (len(data.data) - 1, one bar too many because
+        compute_log_returns() drops the first bar via diff().dropna()) --
+        both are loose enough that neither ever fires. This inspects the
+        wiring's own source to assert the bound is actually derived from the
+        matrix passed to corrcoef. FAILS pre-fix (bound derived from
+        len(data.data)), PASSES post-fix (bound derived from
+        grid_returns.shape[0])."""
+        import inspect
+
+        source = inspect.getsource(StrategyOptimizer._run_batch_optimization)
+
+        # Isolate just the N_eff bound block (between the corrcoef call and its
+        # assert) -- `len(data.data)` also appears legitimately elsewhere in
+        # this method (e.g. `horizon_bars=len(data.data)` for MinBTL), so a
+        # blanket search over the whole method would false-positive there.
+        assert "grid_correlation = np.corrcoef" in source, "N_eff wiring block moved or was renamed"
+        block_start = source.index("grid_correlation = np.corrcoef")
+        block_end = source.index("t_metrics = time.perf_counter()")
+        n_eff_block = source[block_start:block_end]
+
+        assert "len(data.data)" not in n_eff_block, (
+            "the N_eff T-1 bound must not be derived from len(data.data) -- it is one bar "
+            "longer than log_returns (compute_log_returns() drops the first bar via "
+            "diff().dropna()), so a bound built from it is off by one (too loose)"
+        )
+        assert "grid_returns.shape[0]" in n_eff_block, (
+            "the N_eff T-1 bound must be derived from grid_returns.shape[0] -- the actual "
+            "row count fed into np.corrcoef() above, so the bound can never drift from the data"
+        )
+
+    def test_multi_trial_grid_never_hits_the_t_minus_one_bound_in_practice(self):
+        """Companion numeric evidence: on real strategy data the true
+        Cauchy-Schwarz invariant N_eff <= T-1 (T = len(log_returns)) holds
+        comfortably, confirming the corrected bound is not merely
+        theoretically right but also consistent with the measured value."""
+        param_grid = {"fast_window": [5, 10], "slow_window": [20, 30]}
+        optimizer = StrategyOptimizer(
+            MovingAverageCrossStrategy, param_grid, self.backtester, objective_metric=MetricType.ROMAD
+        )
+        result = optimizer.optimize(self.ohlc_data, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
+
+        assert result.participation_ratio is not None
+        n_eff = result.participation_ratio.n_eff
+        log_returns = self.ohlc_data.compute_log_returns()
+        correct_bound = len(log_returns) - 1
+        assert n_eff <= correct_bound + 1e-6, (
+            f"N_eff={n_eff:.4f} must respect the corrected bound T-1={correct_bound} (T={len(log_returns)})"
+        )
+
+    def test_single_combination_grid_leaves_diagnostics_none(self):
+        """The guards (len(results) > 1, >=2 active columns) must leave all
+        three fields None for a 1-combo grid -- no trial-count comparison is
+        meaningful with a single point."""
+        param_grid = {"fast_window": [5], "slow_window": [20]}
+        optimizer = StrategyOptimizer(
+            MovingAverageCrossStrategy, param_grid, self.backtester, objective_metric=MetricType.ROMAD
+        )
+        result = optimizer.optimize(self.ohlc_data, metrics_to_calculate=[MetricType.ROMAD], use_permutations=False)
+
+        assert result.deflated_sharpe is None, "single-combo grid must not populate deflated_sharpe"
+        assert result.min_btl is None, "single-combo grid must not populate min_btl"
+        assert result.participation_ratio is None, "single-combo grid has no correlation matrix to measure"

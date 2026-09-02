@@ -611,9 +611,15 @@ class StrategyOptimizer(BaseOptimizer):
         if int(active_columns.sum()) >= 2:
             grid_correlation = np.corrcoef(grid_returns[:, active_columns], rowvar=False)
             participation_ratio_result = participation_ratio(grid_correlation)
-            n_bars = len(data.data)
-            assert participation_ratio_result.n_eff <= (n_bars - 1) + 1e-6, (
-                f"N_eff={participation_ratio_result.n_eff:.4f} exceeded the T-1={n_bars - 1} "
+            # T-1 bound: T is the number of rows fed into corrcoef above
+            # (grid_returns.shape[0]), i.e. the length of log_returns, NOT the
+            # bar count in data.data (which is one longer, since
+            # compute_log_returns() drops the first bar via diff().dropna()).
+            # Deriving the bound from grid_returns.shape[0] keeps it tied to
+            # the matrix actually passed to corrcoef so it can never drift.
+            t_obs = grid_returns.shape[0]
+            assert participation_ratio_result.n_eff <= (t_obs - 1) + 1e-6, (
+                f"N_eff={participation_ratio_result.n_eff:.4f} exceeded the T-1={t_obs - 1} "
                 "invariant -- by Cauchy-Schwarz this can never bind, so the grid correlation "
                 "matrix construction above is likely wrong"
             )

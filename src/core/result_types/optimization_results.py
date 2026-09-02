@@ -110,7 +110,9 @@ class OptimizationResult:
 
     # P10 (D9/D5): deflation diagnostics for the L1 grid search. REPORTING ONLY --
     # never gated on, never read by is_significant anywhere. None when the best
-    # result has too few trades, or the correlation matrix is degenerate.
+    # result has too few trades, the correlation matrix is degenerate, or
+    # sharpe_variance_factor(sr_hat, skew, kurtosis_raw) <= 0 (deflated_sharpe
+    # is skipped silently in that case -- see optimization.py:589).
     deflated_sharpe: Optional[DeflatedSharpeResult] = None
     min_btl: Optional[MinBtlResult] = None
     participation_ratio: Optional[ParticipationRatioResult] = None
