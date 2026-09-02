@@ -17,10 +17,26 @@ import pandas as pd
 from ..logger_instance import validation_logger
 from ..preprocessing import MetricType, OHLCData
 from .backtest import Backtester
-from .metrics import calculate_performance_metrics
+from .cache.algo_registry import register_algo_token
+from .metrics import (
+    calculate_performance_metrics,
+    deflated_sharpe_ratio,
+    kurtosis_raw,
+    minimum_backtest_length,
+    participation_ratio,
+    sharpe_ratio,
+    sharpe_variance_factor,
+    skewness,
+)
 from .position_sizing import vince_drawdown_risk  # Phase 1 integration
 from .result_types.optimization_results import OptimizationResult, OptimizationTimings
 from .strategies import Strategy
+
+# P10 (D9/D5, EC4): OptimizationResult now carries deflated_sharpe/min_btl/
+# participation_ratio for the SAME inputs — a cached result computed before this
+# phase would silently lack these fields, so bump the token to force a MISS
+# rather than a stale HIT.
+register_algo_token("deflated_sharpe", "v1")
 
 # Absolute floor for minimum trades — with fewer trades, mean/std ratio
 # becomes unstable and produces inflated Sharpe values.
@@ -558,6 +574,50 @@ class StrategyOptimizer(BaseOptimizer):
         else:
             best_strategy_returns = None
 
+        # P10 (D9/D5): deflation diagnostics at the L1 reporting point. REPORTING
+        # ONLY -- never a gate, never read by is_significant anywhere.
+        deflated_sharpe = None
+        min_btl = None
+        participation_ratio_result = None
+
+        best_idx = int(results_df[objective_metric.value].idxmax())
+        best_trade_returns = all_trade_returns[best_idx]
+        if len(best_trade_returns) >= 2 and len(results) > 1:
+            sr_hat_nonannualized = sharpe_ratio(best_trade_returns, annualize=False)
+            best_skew = skewness(best_trade_returns)
+            best_kurtosis_raw = kurtosis_raw(best_trade_returns)
+            if sharpe_variance_factor(sr_hat_nonannualized, best_skew, best_kurtosis_raw) > 0:
+                deflated_sharpe = deflated_sharpe_ratio(
+                    sr_hat=sr_hat_nonannualized,
+                    skew=best_skew,
+                    kurtosis_raw_value=best_kurtosis_raw,
+                    n_periods=len(best_trade_returns),
+                    n_trials=len(results),
+                )
+
+        if len(results) > 1:
+            min_btl = minimum_backtest_length(n_trials=len(results))
+
+        # N_eff (D5): participation ratio of the grid's per-bar returns matrix
+        # (all_signals is T_bars x N_trials; multiplying by log_returns gives the
+        # per-bar strategy return of every trial). log_returns.diff().dropna()
+        # drops the first bar, so reindex to its (shorter) index before the raw
+        # numpy multiply -- log_returns.index is always a subset of all_signals'.
+        # Degenerate (never-triggering) columns are excluded -- a constant-zero
+        # column has undefined correlation and carries no independent information.
+        aligned_signals = all_signals.reindex(log_returns.index)
+        grid_returns = aligned_signals.to_numpy(dtype=float) * log_returns.to_numpy(dtype=float)[:, None]
+        active_columns = np.std(grid_returns, axis=0, ddof=1) > 0
+        if int(active_columns.sum()) >= 2:
+            grid_correlation = np.corrcoef(grid_returns[:, active_columns], rowvar=False)
+            participation_ratio_result = participation_ratio(grid_correlation)
+            n_bars = len(data.data)
+            assert participation_ratio_result.n_eff <= (n_bars - 1) + 1e-6, (
+                f"N_eff={participation_ratio_result.n_eff:.4f} exceeded the T-1={n_bars - 1} "
+                "invariant -- by Cauchy-Schwarz this can never bind, so the grid correlation "
+                "matrix construction above is likely wrong"
+            )
+
         t_metrics = time.perf_counter()
 
         # Build timing breakdown
@@ -589,6 +649,9 @@ class StrategyOptimizer(BaseOptimizer):
             all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
             timings=timings,
             n_filtered_by_min_trades=insufficient_trades_count,
+            deflated_sharpe=deflated_sharpe,
+            min_btl=min_btl,
+            participation_ratio=participation_ratio_result,
         )
 
     def optimize(

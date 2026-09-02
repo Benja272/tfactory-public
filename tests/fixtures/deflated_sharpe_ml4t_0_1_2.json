@@ -1,0 +1,244 @@
+{
+  "schema": "deflated_sharpe_ml4t_oracle/v1",
+  "purpose": "Seeded PSR-level values from ml4t-diagnostic 0.1.2's 2014-faithful entry points (probabilistic_sharpe_ratio with benchmark_sharpe=SR0, compute_expected_max_sharpe). Cross-checks the production probabilistic_sharpe_ratio/expected_max_std_normal implementation at <= 1e-15 (task 10.1). Says nothing about the closed-form paper worked example, which is bound directly in test_deflated_sharpe.py.",
+  "oracle": {
+    "package": "ml4t-diagnostic",
+    "version": "0.1.2",
+    "functions": [
+      "ml4t.diagnostic.evaluation.stats.sharpe_inference.probabilistic_sharpe_ratio",
+      "ml4t.diagnostic.evaluation.stats.sharpe_inference.compute_expected_max_sharpe"
+    ],
+    "python_version": "3.12.3 (main, Jul 15 2026, 23:46:41) [GCC 13.3.0]",
+    "numpy_version": "2.5.2"
+  },
+  "provenance": {
+    "generated_at": "2026-09-02T13:52:14.608953+00:00",
+    "generator_script_name": "generate_deflated_sharpe_ml4t_fixture.py",
+    "generator_script_source": "\"\"\"Freeze ml4t-diagnostic 0.1.2 PSR-level values as a JSON oracle (P10 task 10.0).\n\nRun this in a THROWAWAY virtualenv. `ml4t-diagnostic` must NEVER enter the repo's\nrequirements.txt: the whole point of freezing values is that a reviewer can check\nthe arithmetic without installing anything.\n\n    python3 -m venv /tmp/scratch_venv\n    /tmp/scratch_venv/bin/pip install ml4t-diagnostic==0.1.2\n    /tmp/scratch_venv/bin/python generate_deflated_sharpe_ml4t_fixture.py <output.json>\n\nUses ONLY probabilistic_sharpe_ratio and compute_expected_max_sharpe (the\n2014-faithful entry points) -- NEVER deflated_sharpe_ratio*/deflated_sharpe_ratio_\nfrom_statistics, which implement the 2025 Lopez de Prado-Lipton-Zoonekynd variant\n(paper worked example 0.9992 vs the 2014 paper's 0.9004). Sampled parameters are\nrejected/resampled to stay a margin above the `variance_component <= 0 -> 0.01`\nclamp inside probabilistic_sharpe_ratio, which fabricates a PSR value instead of\nraising.\n\"\"\"\n\nimport datetime\nimport inspect\nimport json\nimport sys\n\nimport numpy as np\nfrom ml4t.diagnostic.evaluation.stats.sharpe_inference import (\n    compute_expected_max_sharpe,\n    probabilistic_sharpe_ratio,\n)\n\nSEED = 20260902\nN_CASES = 20\nVC_MARGIN = 0.05  # keep variance_component this far above the clamp threshold (0)\n\n\ndef sample_case(rng: np.random.Generator) -> dict:\n    while True:\n        n_periods = int(rng.integers(30, 2000))\n        skew = float(rng.uniform(-1.5, 1.5))\n        kurtosis_raw = float(rng.uniform(2.5, 8.0))\n        sr_hat = float(rng.uniform(-0.3, 0.3))\n        n_trials = int(rng.integers(2, 500))\n        sr_variance = float(rng.uniform(1e-5, 1e-2))\n\n        vc = 1 - skew * sr_hat + (kurtosis_raw - 1) / 4 * sr_hat**2\n        if vc > VC_MARGIN:\n            return {\n                \"n_periods\": n_periods,\n                \"skew\": skew,\n                \"kurtosis_raw\": kurtosis_raw,\n                \"sr_hat\": sr_hat,\n                \"n_trials\": n_trials,\n                \"sr_variance\": sr_variance,\n            }\n\n\ndef build_cases() -> list:\n    rng = np.random.default_rng(SEED)\n    cases = []\n    for i in range(N_CASES):\n        case = sample_case(rng)\n        sr0 = compute_expected_max_sharpe(case[\"n_trials\"], case[\"sr_variance\"])\n        psr_at_sr0 = probabilistic_sharpe_ratio(\n            observed_sharpe=case[\"sr_hat\"],\n            benchmark_sharpe=sr0,\n            n_samples=case[\"n_periods\"],\n            skewness=case[\"skew\"],\n            kurtosis=case[\"kurtosis_raw\"],\n        )\n        cases.append({\"name\": f\"seeded_case_{i:02d}\", **case, \"sr0\": sr0, \"psr_at_sr0\": psr_at_sr0})\n    return cases\n\n\ndef main(output_path: str) -> None:\n    fixture = {\n        \"schema\": \"deflated_sharpe_ml4t_oracle/v1\",\n        \"purpose\": (\n            \"Seeded PSR-level values from ml4t-diagnostic 0.1.2's 2014-faithful entry points \"\n            \"(probabilistic_sharpe_ratio with benchmark_sharpe=SR0, compute_expected_max_sharpe). \"\n            \"Cross-checks the production probabilistic_sharpe_ratio/expected_max_std_normal \"\n            \"implementation at <= 1e-15 (task 10.1). Says nothing about the closed-form paper \"\n            \"worked example, which is bound directly in test_deflated_sharpe.py.\"\n        ),\n        \"oracle\": {\n            \"package\": \"ml4t-diagnostic\",\n            \"version\": \"0.1.2\",\n            \"functions\": [\n                \"ml4t.diagnostic.evaluation.stats.sharpe_inference.probabilistic_sharpe_ratio\",\n                \"ml4t.diagnostic.evaluation.stats.sharpe_inference.compute_expected_max_sharpe\",\n            ],\n            \"python_version\": sys.version,\n            \"numpy_version\": np.__version__,\n        },\n        \"provenance\": {\n            \"generated_at\": datetime.datetime.now(datetime.timezone.utc).isoformat(),\n            \"generator_script_name\": \"generate_deflated_sharpe_ml4t_fixture.py\",\n            \"generator_script_source\": inspect.getsource(sys.modules[__name__]),\n            \"install_note\": \"pip install ml4t-diagnostic==0.1.2 in a throwaway venv; never added to requirements.txt\",\n            \"seed\": SEED,\n            \"vc_margin\": VC_MARGIN,\n        },\n        \"cases\": build_cases(),\n    }\n\n    with open(output_path, \"w\") as f:\n        json.dump(fixture, f, indent=2)\n    print(f\"Wrote {len(fixture['cases'])} cases to {output_path}\")\n\n\nif __name__ == \"__main__\":\n    main(sys.argv[1] if len(sys.argv) > 1 else \"deflated_sharpe_ml4t_0_1_2.json\")\n",
+    "install_note": "pip install ml4t-diagnostic==0.1.2 in a throwaway venv; never added to requirements.txt",
+    "seed": 20260902,
+    "vc_margin": 0.05
+  },
+  "cases": [
+    {
+      "name": "seeded_case_00",
+      "n_periods": 279,
+      "skew": 0.37673576880517223,
+      "kurtosis_raw": 3.5010126129906216,
+      "sr_hat": 0.27112424734523405,
+      "n_trials": 461,
+      "sr_variance": 0.008193933904085298,
+      "sr0": 0.2740983166532128,
+      "psr_at_sr0": 0.47964596037768265
+    },
+    {
+      "name": "seeded_case_01",
+      "n_periods": 1055,
+      "skew": 0.26029778046917285,
+      "kurtosis_raw": 7.428327947437341,
+      "sr_hat": -0.17280290918120247,
+      "n_trials": 261,
+      "sr_variance": 0.00703789250772715,
+      "sr0": 0.23921200204448517,
+      "psr_at_sr0": 8.779106509828323e-38
+    },
+    {
+      "name": "seeded_case_02",
+      "n_periods": 1068,
+      "skew": -0.8278111714444356,
+      "kurtosis_raw": 6.656819039962136,
+      "sr_hat": -0.24364277033134912,
+      "n_trials": 330,
+      "sr_variance": 0.005553523975774656,
+      "sr0": 0.21800236897463313,
+      "psr_at_sr0": 2.665397092653663e-58
+    },
+    {
+      "name": "seeded_case_03",
+      "n_periods": 1621,
+      "skew": -0.081115261871465,
+      "kurtosis_raw": 3.8983064545652466,
+      "sr_hat": 0.2979405483563579,
+      "n_trials": 274,
+      "sr_variance": 0.0031619897129848886,
+      "sr0": 0.16120878651108583,
+      "psr_at_sr0": 0.9999999335902906
+    },
+    {
+      "name": "seeded_case_04",
+      "n_periods": 778,
+      "skew": -0.8553619912123255,
+      "kurtosis_raw": 5.225684307951476,
+      "sr_hat": -0.06702979633024589,
+      "n_trials": 450,
+      "sr_variance": 0.0002200762115376765,
+      "sr0": 0.04481215514696925,
+      "psr_at_sr0": 0.0006802128344488938
+    },
+    {
+      "name": "seeded_case_05",
+      "n_periods": 507,
+      "skew": -1.4506824214228036,
+      "kurtosis_raw": 5.8335460920091045,
+      "sr_hat": -0.03692539412979989,
+      "n_trials": 364,
+      "sr_variance": 0.008580924342968036,
+      "sr0": 0.27380354439731014,
+      "psr_at_sr0": 3.52375289845179e-13
+    },
+    {
+      "name": "seeded_case_06",
+      "n_periods": 1376,
+      "skew": 0.3630776700899778,
+      "kurtosis_raw": 3.6204905587810208,
+      "sr_hat": 0.10821794373597043,
+      "n_trials": 424,
+      "sr_variance": 0.0025743204717685545,
+      "sr0": 0.15234584704353968,
+      "psr_at_sr0": 0.048175639267073425
+    },
+    {
+      "name": "seeded_case_07",
+      "n_periods": 1665,
+      "skew": -1.0241967098059241,
+      "kurtosis_raw": 3.9789183373317925,
+      "sr_hat": -0.011471136432657458,
+      "n_trials": 238,
+      "sr_variance": 0.008894937291903287,
+      "sr0": 0.2661422516588769,
+      "psr_at_sr0": 2.3181986801415624e-30
+    },
+    {
+      "name": "seeded_case_08",
+      "n_periods": 642,
+      "skew": 1.4314586962886726,
+      "kurtosis_raw": 3.3742634628388823,
+      "sr_hat": 0.21419598812172608,
+      "n_trials": 172,
+      "sr_variance": 0.0007676498363930263,
+      "sr0": 0.07524663265580255,
+      "psr_at_sr0": 0.9999829439875174
+    },
+    {
+      "name": "seeded_case_09",
+      "n_periods": 1135,
+      "skew": -0.8808957350863174,
+      "kurtosis_raw": 5.444884286832064,
+      "sr_hat": 0.20969974280227827,
+      "n_trials": 379,
+      "sr_variance": 0.006580875794991642,
+      "sr0": 0.24079100340901777,
+      "psr_at_sr0": 0.17292484505166728
+    },
+    {
+      "name": "seeded_case_10",
+      "n_periods": 581,
+      "skew": 1.0316186189293721,
+      "kurtosis_raw": 6.641893237202761,
+      "sr_hat": -0.09222471894675258,
+      "n_trials": 287,
+      "sr_variance": 0.006133067920910654,
+      "sr0": 0.2256647891892486,
+      "psr_at_sr0": 1.720012766056252e-13
+    },
+    {
+      "name": "seeded_case_11",
+      "n_periods": 1719,
+      "skew": 1.3698203549426413,
+      "kurtosis_raw": 6.480699745713892,
+      "sr_hat": 0.017788597889085045,
+      "n_trials": 195,
+      "sr_variance": 0.007282104313640241,
+      "sr0": 0.23528953734241703,
+      "psr_at_sr0": 3.586697965466182e-20
+    },
+    {
+      "name": "seeded_case_12",
+      "n_periods": 428,
+      "skew": -0.12182773276734427,
+      "kurtosis_raw": 3.09986998576069,
+      "sr_hat": 0.03046622798437404,
+      "n_trials": 186,
+      "sr_variance": 0.006844728089290969,
+      "sr0": 0.22683000863475616,
+      "psr_at_sr0": 2.5700371749186808e-05
+    },
+    {
+      "name": "seeded_case_13",
+      "n_periods": 1297,
+      "skew": 0.09785832736267608,
+      "kurtosis_raw": 5.216674290870367,
+      "sr_hat": 0.1568184554529341,
+      "n_trials": 120,
+      "sr_variance": 0.005730984660844028,
+      "sr0": 0.1963816434563384,
+      "psr_at_sr0": 0.0782705712345631
+    },
+    {
+      "name": "seeded_case_14",
+      "n_periods": 1277,
+      "skew": 0.09848269080268146,
+      "kurtosis_raw": 7.848348758654086,
+      "sr_hat": -0.16882142469927755,
+      "n_trials": 462,
+      "sr_variance": 0.0006130928575655364,
+      "sr0": 0.07499241236920873,
+      "psr_at_sr0": 1.6185237292955565e-17
+    },
+    {
+      "name": "seeded_case_15",
+      "n_periods": 1455,
+      "skew": -1.4838339662463014,
+      "kurtosis_raw": 6.335623691157584,
+      "sr_hat": 0.1707523849696005,
+      "n_trials": 255,
+      "sr_variance": 0.0030956937912519954,
+      "sr0": 0.15823751520699783,
+      "psr_at_sr0": 0.6626810904432813
+    },
+    {
+      "name": "seeded_case_16",
+      "n_periods": 1176,
+      "skew": 0.5014572191034059,
+      "kurtosis_raw": 6.933073461208585,
+      "sr_hat": -0.20873535848707978,
+      "n_trials": 187,
+      "sr_variance": 0.0036630761643293404,
+      "sr0": 0.16604464538276506,
+      "psr_at_sr0": 7.478605708451724e-33
+    },
+    {
+      "name": "seeded_case_17",
+      "n_periods": 1528,
+      "skew": -0.9541737513712073,
+      "kurtosis_raw": 6.1380923854208405,
+      "sr_hat": 0.25327124882729063,
+      "n_trials": 150,
+      "sr_variance": 0.0005130752912984332,
+      "sr0": 0.06048101949105061,
+      "psr_at_sr0": 0.9999999999706715
+    },
+    {
+      "name": "seeded_case_18",
+      "n_periods": 204,
+      "skew": 1.4112958542101723,
+      "kurtosis_raw": 5.338706033567757,
+      "sr_hat": -0.07280173610235566,
+      "n_trials": 320,
+      "sr_variance": 0.001833314351291119,
+      "sr0": 0.12484376196865113,
+      "psr_at_sr0": 0.0037402705471546375
+    },
+    {
+      "name": "seeded_case_19",
+      "n_periods": 272,
+      "skew": -1.246057394518568,
+      "kurtosis_raw": 3.587559549851668,
+      "sr_hat": 0.0025831267590027407,
+      "n_trials": 4,
+      "sr_variance": 0.002185539774361964,
+      "sr0": 0.04918648630652224,
+      "psr_at_sr0": 0.22185160931288905
+    }
+  ]
+}

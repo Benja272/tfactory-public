@@ -96,6 +96,81 @@ class LSMMetricsResult:
         return pd.DataFrame(metrics_data)
 
 
+@dataclass(frozen=True)
+class DeflatedSharpeResult:
+    """PSR/DSR per Bailey & Lopez de Prado (2014), D9.
+
+    All Sharpe values are NON-ANNUALIZED (per-period mean/std, ddof=1).
+    `kurtosis_raw` is RAW (Pearson) kurtosis, normal = 3 -- NEVER pass excess
+    kurtosis here (that defect disqualified quantstats / quantstats-lumi /
+    vectorbt as PSR/DSR oracles). `sr_variance` is V[SR_hat] in the SAME
+    per-period units as `sr_hat`, used to scale `expected_max_sr` (E_N) into
+    `sr0`; `dsr` is PSR evaluated at that `sr0` benchmark.
+    """
+
+    sr_hat: float
+    skew: float
+    kurtosis_raw: float
+    n_periods: int
+    n_trials: int
+    sr_variance: float
+    expected_max_sr: float
+    sr0: float
+    dsr: float
+
+    def __post_init__(self):
+        if self.n_periods < 2:
+            raise ValueError("n_periods must be >= 2")
+        if self.n_trials <= 1:
+            raise ValueError("n_trials must be > 1")
+        if self.sr_variance <= 0:
+            raise ValueError("sr_variance must be positive")
+        if not (0.0 <= self.dsr <= 1.0):
+            raise ValueError(f"dsr must be a probability in [0, 1], got {self.dsr}")
+
+
+@dataclass(frozen=True)
+class MinBtlResult:
+    """Minimum Backtest Length (M3), Bailey/Borwein/Lopez de Prado/Zhu Thm 3.1 Eq 3.2.
+
+    `min_btl_years` is the estimate `(E_N / SR_target) ** 2`; `upper_bound_years`
+    is the paper's LOOSE bound `2 * ln(N) / SR_target ** 2` (the estimate is
+    always <= the bound). Reporting only -- MinBTL is a WARNING, never a gate.
+    """
+
+    n_trials: int
+    sr_target: float
+    expected_max_sr: float
+    min_btl_years: float
+    upper_bound_years: float
+
+    def __post_init__(self):
+        if self.n_trials <= 1:
+            raise ValueError("n_trials must be > 1")
+        if self.sr_target <= 0:
+            raise ValueError("sr_target must be positive")
+        if self.min_btl_years > self.upper_bound_years + 1e-9:
+            raise ValueError("min_btl_years must not exceed the closed-form upper bound")
+
+
+@dataclass(frozen=True)
+class ParticipationRatioResult:
+    """N_eff = participation ratio of a grid correlation matrix (D5), computed in
+    the Frobenius form N_eff = (sum lambda) ** 2 / sum(lambda ** 2) = tr(R) ** 2 /
+    ||R||_F ** 2 -- no eigendecomposition. This is the PARTICIPATION RATIO, not the
+    Roy-Vetterli "effective rank" (a different, Shannon-entropy quantity)."""
+
+    n_eff: float
+    n_measured: int
+    avg_pairwise_correlation: float
+
+    def __post_init__(self):
+        if self.n_measured < 1:
+            raise ValueError("n_measured must be >= 1")
+        if not (0.0 < self.n_eff <= self.n_measured + 1e-9):
+            raise ValueError(f"n_eff={self.n_eff} must be in (0, n_measured={self.n_measured}]")
+
+
 @dataclass
 class PortfolioLSMMetricsResult:
     """Results from portfolio-level LSM metrics calculation."""
