@@ -127,7 +127,9 @@ class OptimizationLayer(BaseValidationLayer):
                         f"param sets filtered (<{adaptive_min_trades} trades)"
                     )
 
-                # Build result object
+                # Build result object. A non-finite best metric means no parameter
+                # set was measurable: the optimizer ran fine, but there is no winner
+                # for the dependent layers to test.
                 result = OptimizationLayerResult(
                     best_params=best_in_sample_params,
                     best_performance=best_in_sample_performance,
@@ -138,6 +140,7 @@ class OptimizationLayer(BaseValidationLayer):
                     best_n_trades=best_n_trades,
                     adaptive_min_trades=adaptive_min_trades,
                     min_trades_filter_applied=min_trades_filter_applied,
+                    recommendation="PASS" if np.isfinite(best_in_sample_performance) else "NOT_VALIDATABLE",
                 )
 
                 # Generate Phase 1 detailed report if enabled and output directory available

@@ -176,6 +176,11 @@ class OptimizationLayerResult:
     # `optimize()` does not accept the kwarg, so the adaptive threshold above
     # was computed but never enforced.
     min_trades_filter_applied: bool = False
+    # "PASS" when the best metric is finite, "NOT_VALIDATABLE" when no parameter
+    # set produced a measurable metric (nothing for layers 2-6 to consume). None
+    # only on legacy construction paths (tester.py), which resolve through
+    # optimization_success instead.
+    recommendation: Optional[str] = None
 
 
 # Backward compatibility alias

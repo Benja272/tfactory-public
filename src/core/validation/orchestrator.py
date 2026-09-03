@@ -538,6 +538,39 @@ class ValidationOrchestrator:
 
         return "FAIL"
 
+    def _layer_1_cuts_run(
+        self,
+        layer_number: int,
+        result: Any,
+        layer_numbers: List[int],
+        progressive_generator: Optional[Any],
+    ) -> bool:
+        """
+        Stop the run when Layer 1 produced no measurable parameter set.
+
+        Every later layer optimizes or tests the Layer 1 winner. Run on a
+        non-finite best metric they yield 0 valid walk-forward windows, a
+        NOT_VALIDATABLE pooled OOS test and f=1.0 fallback sizing — noise
+        dressed as results. The dependents are marked SKIPPED instead.
+        """
+        if layer_number != 1 or self._resolve_layer_status(result) != "NOT_VALIDATABLE":
+            return False
+
+        skipped_layers = [n for n in sorted(layer_numbers) if n > 1]
+        print(
+            "Layer 1 Result: NOT VALIDATABLE — no parameter set produced a measurable metric; "
+            f"skipping layers {skipped_layers}"
+        )
+        if progressive_generator:
+            # Deferred import: breaks the core -> visualization -> core import cycle
+            from ...visualization.generators.progressive_generator import LayerState
+
+            for skipped_layer in skipped_layers:
+                progressive_generator.update_layer_state(
+                    skipped_layer, LayerState.SKIPPED, "Layer 1 not validatable: nothing to test"
+                )
+        return True
+
     def _run_layers_interactive(
         self,
         layer_numbers: List[int],
@@ -659,6 +692,9 @@ class ValidationOrchestrator:
                     if detailed_path:
                         layer_info = progressive_generator.layers[layer_number]
                         layer_info.set_detailed_report(detailed_path)
+
+                if self._layer_1_cuts_run(layer_number, result, layer_numbers, progressive_generator):
+                    break
 
                 # Show brief result summary
                 recommendation = getattr(result, "recommendation", None)
@@ -792,6 +828,9 @@ class ValidationOrchestrator:
                         layer_info = progressive_generator.layers[layer_number]
                         layer_info.set_detailed_report(detailed_path)
 
+                if self._layer_1_cuts_run(layer_number, result, layer_numbers, progressive_generator):
+                    break
+
             except Exception as e:
                 print(f"❌ Layer {layer_number} failed with error: {e}")
                 if progressive_generator:
@@ -803,7 +842,7 @@ class ValidationOrchestrator:
                 # Do not swallow — surface the error loudly
                 raise
 
-        print(f"All requested layers completed: {list(results.keys())}")
+        print(f"Layers executed: {list(results.keys())}")
 
         # Finalize progressive report if enabled
         if progressive_generator:

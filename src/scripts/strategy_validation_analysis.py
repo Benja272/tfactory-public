@@ -98,10 +98,10 @@ def get_default_strategies() -> List[Dict[str, Any]]:
         {
             "name": "BreakoutStrategy",
             "strategy_class": BreakoutStrategy,
-            "parameters": {"lookback_window": 20, "breakout_threshold": 0.02},
+            "parameters": {"lookback_window": 20, "breakout_threshold": 1.0},
             "optimization_grid": {
                 "lookback_window": [10, 15, 20, 25, 30, 40],
-                "breakout_threshold": [0.005, 0.01, 0.015, 0.02, 0.025, 0.03],  # fraction of price
+                "breakout_threshold": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],  # multiples of rolling volatility
             },
             "description": "Price breakout strategy",
             "color": "#ff7f0e",

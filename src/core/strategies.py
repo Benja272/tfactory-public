@@ -439,10 +439,16 @@ class BreakoutStrategy(Strategy):
     """
     Breakout strategy using simple price data.
 
-    Uses direct price comparisons for:
-    - Traditional breakout detection
-    - Absolute price level analysis
-    - Clear support/resistance levels
+    A bar breaks out when its Close clears the highest High (or lowest Low) of the
+    PREVIOUS `lookback_window` bars by a volatility-scaled band. The current bar is
+    excluded from the window: Close <= High on every valid bar, so a window that
+    included it could never be exceeded and the strategy would be structurally silent.
+
+    Parameters:
+        lookback_window: number of previous bars defining the range
+        breakout_threshold: band width as a MULTIPLE of the rolling return volatility
+            (band = breakout_threshold * rolling_std(pct_change) * Close), not a
+            fraction of price. 1.0 means "one daily sigma beyond the range".
     """
 
     def _validate_parameters(self) -> None:
@@ -488,16 +494,15 @@ class BreakoutStrategy(Strategy):
         low_prices = ohlc_data["Low"]
         close_prices = ohlc_data["Close"]
 
-        # Calculate rolling max/min on prices
-        rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max()
-        rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min()
+        # Range of the PREVIOUS lookback_window bars (the current bar cannot break its own High/Low)
+        rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max().shift(1)
+        rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min().shift(1)
 
         # Calculate price-based volatility for dynamic thresholding
         price_returns = close_prices.pct_change()
         rolling_vol = price_returns.rolling(window=lookback_window, min_periods=lookback_window).std()
 
-        # Adaptive threshold based on percentage volatility
-        # Convert percentage threshold to absolute price threshold
+        # Band in price units: threshold is a multiple of the rolling return volatility
         adaptive_threshold = breakout_threshold * rolling_vol * close_prices
 
         # Initialize signals
@@ -540,8 +545,8 @@ class BreakoutStrategy(Strategy):
         low_prices = ohlc_data["Low"]
         close_prices = ohlc_data["Close"]
 
-        rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max()
-        rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min()
+        rolling_max = high_prices.rolling(window=lookback_window, min_periods=lookback_window).max().shift(1)
+        rolling_min = low_prices.rolling(window=lookback_window, min_periods=lookback_window).min().shift(1)
 
         price_returns = close_prices.pct_change()
         rolling_vol = price_returns.rolling(window=lookback_window, min_periods=lookback_window).std()

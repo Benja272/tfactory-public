@@ -162,8 +162,11 @@ class TestBreakoutStrategy:
 
         closes = np.concatenate([sideways_prices, breakout_prices])
         opens = closes * np.random.normal(1, 0.001, len(dates))
-        highs = np.maximum(opens, closes) * np.random.normal(1, 0.001, len(dates))
-        lows = np.minimum(opens, closes) * np.random.normal(1, 0.001, len(dates))
+        # Valid OHLC: High >= max(Open, Close) and Low <= min(Open, Close) on every bar.
+        # Signed noise here used to push High below Close on half the bars, which is
+        # the only way the unshifted breakout window ever produced a signal.
+        highs = np.maximum(opens, closes) * (1 + np.abs(np.random.normal(0, 0.001, len(dates))))
+        lows = np.minimum(opens, closes) * (1 - np.abs(np.random.normal(0, 0.001, len(dates))))
         volumes = np.random.randint(10000, 100000, len(dates))
 
         self.price_data = pd.DataFrame(
@@ -202,6 +205,48 @@ class TestBreakoutStrategy:
         # Test breakout logic - should detect upward breakout in later periods
         breakout_signals = signals[signals != 0]
         assert len(breakout_signals) > 0, "Should detect breakout in test data"
+
+    def test_fixture_is_valid_ohlc(self):
+        assert (self.price_data["High"] >= self.price_data[["Open", "Close"]].max(axis=1)).all()
+        assert (self.price_data["Low"] <= self.price_data[["Open", "Close"]].min(axis=1)).all()
+
+    def test_breakout_is_measured_against_the_previous_window(self):
+        """
+        A bar can never break out against its own High/Low (Close <= High always), so the
+        rolling extremes must exclude the current bar. Expected signals are computed by hand.
+        """
+        lookback, threshold = 20, 0.1
+        strategy = BreakoutStrategy({"lookback_window": lookback, "breakout_threshold": threshold})
+        signals = strategy.generate_signals(self.ohlc_data)
+
+        high, low, close = self.price_data["High"], self.price_data["Low"], self.price_data["Close"]
+        prev_max = high.rolling(lookback, min_periods=lookback).max().shift(1)
+        prev_min = low.rolling(lookback, min_periods=lookback).min().shift(1)
+        vol = close.pct_change().rolling(lookback, min_periods=lookback).std()
+        band = threshold * vol * close
+        expected = pd.Series(0, index=close.index, dtype=int)
+        expected[close > prev_max + band] = 1
+        expected[close < prev_min - band] = -1
+
+        pd.testing.assert_series_equal(signals, expected, check_names=False)
+        assert (expected == 1).sum() > 0, "the linspace climb must register as upward breakouts"
+
+    def test_every_bar_closing_at_its_high_still_breaks_out(self):
+        """Close == High on every bar: the unshifted window made this strategy structurally silent."""
+        dates = pd.date_range("2024-01-01", periods=60, freq="D")
+        closes = 100.0 + np.arange(60, dtype=float) * (1 + 0.1 * np.sin(np.arange(60)))
+        frame = pd.DataFrame(
+            {"Open": closes * 0.99, "High": closes, "Low": closes * 0.98, "Close": closes, "Volume": 1000},
+            index=dates,
+        )
+        ohlc = create_ohlc_data(frame, "TEST", "1d", log_space=False)
+
+        signals = BreakoutStrategy({"lookback_window": 10, "breakout_threshold": 0.5}).generate_signals(ohlc)
+        holding = BreakoutStrategy({"lookback_window": 10, "breakout_threshold": 0.5}).generate_holding_signals(ohlc)
+
+        assert (signals == 1).sum() > 0
+        assert (holding["position"] == 1).sum() > 0
+        assert signals.iloc[:10].sum() == 0, "no previous window exists before lookback bars"
 
 
 class TestMeanReversionStrategy:
