@@ -20,6 +20,11 @@ designated label feature (default ``vix_level``) in original units, ascending:
 state 0 is always the calmest regime, state k-1 the most stressed. ``vix_level``
 is chosen because it is present in every preset with deep history, is monotone
 in risk appetite, and its per-state mean is directly interpretable.
+
+Presets: ``GLOBAL_CHANGE_FEATURES`` with ``global_config()`` (label feature
+``nasdaq_rvol21``, start ``GLOBAL_START``) is the preferred configuration;
+``DEFAULT_FEATURES`` / ``DEFAULT_START`` is the original level-based preset,
+kept for backward compatibility.
 """
 
 import json
@@ -33,17 +38,27 @@ import pandas as pd
 from hmmlearn import hmm
 from sklearn.preprocessing import StandardScaler
 
-# Contract with macro-pipeline's matrix builder (docs/plans/macro-regime-feature-matrix.md).
+# Contract with macro-pipeline's matrix builder, schema v2 (22 columns, exact on-disk order
+# after the date index; docs/plans/macro-regime-feature-matrix.md). A v1 (14-column)
+# matrix is rejected by ``load_macro_matrix`` because the v2-only columns are missing.
 EXPECTED_MATRIX_COLUMNS: Tuple[str, ...] = (
     "ust_10y2y_level",
     "ust_10y3m_level",
     "dfii10_level",
     "dfii10_d21",
     "t10yie_level",
+    "t10yie_d21",
     "hy_oas_level",
     "hy_oas_d21",
+    "baa10y_level",
+    "baa10y_d21",
     "vix_level",
+    "nasdaq_logret21",
+    "nasdaq_rvol21",
     "dtwexbgs_logchg21",
+    "wti_logchg21",
+    "brl_logchg21",
+    "mxn_logchg21",
     "riesgo_pais_level",
     "riesgo_pais_d21",
     "paridad_avg_level",
@@ -51,10 +66,14 @@ EXPECTED_MATRIX_COLUMNS: Tuple[str, ...] = (
     "brecha_level",
 )
 
-# Deep-history preset. hy_oas_level/hy_oas_d21 are deliberately excluded: they only
-# start 2023-09, and under the any-NaN row-drop policy including them would collapse
-# the window to 2023+ instead of 2013 (brecha_level start). Pass them explicitly for
-# subsets that start after 2023-10.
+# Deep-history level preset (v1 era), kept for backward compatibility. Prefer
+# ``GLOBAL_CHANGE_FEATURES`` / ``global_config()`` for new runs: on the v1 run this
+# preset's level features made the HMM segment the sample into eras (a level like
+# ``dfii10_level`` drifts for years) and settle into an absorbing state.
+# hy_oas_level/hy_oas_d21 are deliberately excluded: they only start 2023-09, and
+# under the any-NaN row-drop policy including them would collapse the window to
+# 2023+ instead of 2013 (brecha_level start). Pass them explicitly for subsets that
+# start after 2023-10.
 DEFAULT_FEATURES: Tuple[str, ...] = (
     "dfii10_level",
     "dfii10_d21",
@@ -65,6 +84,27 @@ DEFAULT_FEATURES: Tuple[str, ...] = (
 )
 
 DEFAULT_START: str = "2013-01-01"
+
+# Global change/vol preset (preferred). Global-only block: no Argentina columns, so
+# the window is not truncated by brecha_level (2013) or riesgo_pais. Uses 21-day
+# changes, log-returns and realized vol instead of levels, so the HMM tracks
+# stress/calm cycles rather than secular eras. ``ust_10y2y_level`` is the one level
+# kept: the curve slope is mean-reverting and bounded, so it does not create an
+# absorbing state. States are labeled by ``nasdaq_rvol21`` (see ``global_config``).
+# Verified 2026-09-03 on macro-pipeline data/matrix/2026-09-03/r1: 220 refits, 111 regime
+# runs, median run length 23 days.
+GLOBAL_CHANGE_FEATURES: Tuple[str, ...] = (
+    "ust_10y2y_level",
+    "dfii10_d21",
+    "baa10y_d21",
+    "nasdaq_logret21",
+    "nasdaq_rvol21",
+    "dtwexbgs_logchg21",
+)
+
+# Effective start of the global preset: dtwexbgs_logchg21 first valid 2006-01-31
+# (nasdaq_rvol21 starts 2000-02, the rest earlier), so the first full row is 2006-02-01.
+GLOBAL_START: str = "2006-02-01"
 
 
 def load_macro_matrix(path: Union[str, Path]) -> pd.DataFrame:
@@ -136,6 +176,18 @@ class WalkForwardConfig:
             raise ValueError("refit_every must be a positive integer")
         if self.n_states_range[0] < 2 or self.n_states_range[0] > self.n_states_range[1]:
             raise ValueError("n_states_range must satisfy 2 <= min <= max")
+
+
+def global_config() -> WalkForwardConfig:
+    """
+    Walk-forward config for the ``GLOBAL_CHANGE_FEATURES`` preset.
+
+    States are relabeled by the training-window mean of ``nasdaq_rvol21``
+    (realized 21-day Nasdaq volatility): it is part of the preset, monotone in
+    stress, and its per-state mean reads directly as an annualized vol level.
+    Every other knob keeps the ``WalkForwardConfig`` defaults.
+    """
+    return WalkForwardConfig(label_feature="nasdaq_rvol21")
 
 
 @dataclass

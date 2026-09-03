@@ -8,6 +8,7 @@ carry-forward, and export/report surfaces.
 """
 
 import json
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -17,14 +18,61 @@ from hmmlearn import hmm
 from src.analysis.macro_regime import (
     DEFAULT_FEATURES,
     EXPECTED_MATRIX_COLUMNS,
+    GLOBAL_CHANGE_FEATURES,
+    GLOBAL_START,
     MacroRegimeResult,
     MacroRegimeWalkForward,
     RefitRecord,
     RegimeStateProfile,
     WalkForwardConfig,
     WalkForwardEvent,
+    global_config,
     load_macro_matrix,
     select_features,
+)
+
+# macro-pipeline matrix schema v1 (14 columns): what a pre-v2 matrix file looks like on disk.
+V1_MATRIX_COLUMNS = (
+    "ust_10y2y_level",
+    "ust_10y3m_level",
+    "dfii10_level",
+    "dfii10_d21",
+    "t10yie_level",
+    "hy_oas_level",
+    "hy_oas_d21",
+    "vix_level",
+    "dtwexbgs_logchg21",
+    "riesgo_pais_level",
+    "riesgo_pais_d21",
+    "paridad_avg_level",
+    "ar_curve_slope_level",
+    "brecha_level",
+)
+
+# macro-pipeline matrix schema v2 (22 columns), exact order after the date index.
+V2_MATRIX_COLUMNS = (
+    "ust_10y2y_level",
+    "ust_10y3m_level",
+    "dfii10_level",
+    "dfii10_d21",
+    "t10yie_level",
+    "t10yie_d21",
+    "hy_oas_level",
+    "hy_oas_d21",
+    "baa10y_level",
+    "baa10y_d21",
+    "vix_level",
+    "nasdaq_logret21",
+    "nasdaq_rvol21",
+    "dtwexbgs_logchg21",
+    "wti_logchg21",
+    "brl_logchg21",
+    "mxn_logchg21",
+    "riesgo_pais_level",
+    "riesgo_pais_d21",
+    "paridad_avg_level",
+    "ar_curve_slope_level",
+    "brecha_level",
 )
 
 # ---------------------------------------------------------------------------
@@ -33,7 +81,7 @@ from src.analysis.macro_regime import (
 
 
 def build_matrix_frame(n_days: int = 30, start: str = "2013-01-01") -> pd.DataFrame:
-    """Full 14-column macro matrix with seeded random values."""
+    """Full v2 macro matrix (all expected columns) with seeded random values."""
     rng = np.random.default_rng(42)
     dates = pd.bdate_range(start, periods=n_days)
     data = {col: rng.normal(0.0, 1.0, n_days) for col in EXPECTED_MATRIX_COLUMNS}
@@ -94,10 +142,39 @@ def full_run(regime_data: pd.DataFrame) -> MacroRegimeResult:
 # ---------------------------------------------------------------------------
 
 
+class TestMatrixSchema:
+    def test_expected_columns_match_v2_order(self):
+        assert EXPECTED_MATRIX_COLUMNS == V2_MATRIX_COLUMNS
+
+    def test_v2_is_a_superset_of_v1(self):
+        assert set(V1_MATRIX_COLUMNS) <= set(EXPECTED_MATRIX_COLUMNS)
+
+
 class TestLoadMacroMatrix:
     def setup_method(self):
         np.random.seed(42)
         self.frame = build_matrix_frame()
+
+    def test_load_v2_matrix_does_not_warn(self, tmp_path):
+        path = tmp_path / "macro_matrix.csv"
+        self.frame.to_csv(path)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            loaded = load_macro_matrix(path)
+
+        assert list(loaded.columns) == list(V2_MATRIX_COLUMNS)
+
+    def test_load_v1_matrix_raises_listing_missing_columns(self, tmp_path):
+        path = tmp_path / "macro_matrix.csv"
+        self.frame[list(V1_MATRIX_COLUMNS)].to_csv(path)
+        missing_in_v1 = [col for col in V2_MATRIX_COLUMNS if col not in V1_MATRIX_COLUMNS]
+
+        with pytest.raises(ValueError) as excinfo:
+            load_macro_matrix(path)
+
+        for col in missing_in_v1:
+            assert col in str(excinfo.value)
 
     def test_load_returns_date_indexed_frame(self, tmp_path):
         path = tmp_path / "macro_matrix.csv"
@@ -240,6 +317,44 @@ class TestWalkForwardValidation:
 
         with pytest.raises(ValueError, match="label_feature"):
             MacroRegimeWalkForward(fast_config(label_feature="missing_col")).run(data)
+
+
+# ---------------------------------------------------------------------------
+# Global change/vol preset
+# ---------------------------------------------------------------------------
+
+
+class TestGlobalChangePreset:
+    def test_global_features_are_expected_columns(self):
+        assert set(GLOBAL_CHANGE_FEATURES) <= set(EXPECTED_MATRIX_COLUMNS)
+
+    def test_global_features_are_global_only_changes_and_vol(self):
+        assert GLOBAL_CHANGE_FEATURES == (
+            "ust_10y2y_level",
+            "dfii10_d21",
+            "baa10y_d21",
+            "nasdaq_logret21",
+            "nasdaq_rvol21",
+            "dtwexbgs_logchg21",
+        )
+
+    def test_global_start(self):
+        assert GLOBAL_START == "2006-02-01"
+
+    def test_global_config_label_feature_is_in_preset(self):
+        config = global_config()
+
+        assert isinstance(config, WalkForwardConfig)
+        assert config.label_feature in GLOBAL_CHANGE_FEATURES
+        assert config.label_feature == "nasdaq_rvol21"
+
+    def test_select_features_with_global_preset(self):
+        matrix = build_matrix_frame(n_days=40, start=GLOBAL_START)
+
+        selected = select_features(matrix, GLOBAL_CHANGE_FEATURES, start=GLOBAL_START)
+
+        assert list(selected.columns) == list(GLOBAL_CHANGE_FEATURES)
+        assert len(selected) == 40
 
 
 # ---------------------------------------------------------------------------
