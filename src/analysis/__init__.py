@@ -44,13 +44,17 @@ from .features import FeatureConfig, FeatureEngineer
 # Walk-forward macro regime detection (macro-pipeline macro matrix input)
 from .macro_regime import (
     DEFAULT_FEATURES,
+    DEFAULT_START,
     EXPECTED_MATRIX_COLUMNS,
+    GLOBAL_CHANGE_FEATURES,
+    GLOBAL_START,
     MacroRegimeResult,
     MacroRegimeWalkForward,
     RefitRecord,
     RegimeStateProfile,
     WalkForwardConfig,
     WalkForwardEvent,
+    global_config,
     load_macro_matrix,
     select_features,
 )
@@ -281,8 +285,12 @@ __all__ = [
     "RegimeStateProfile",
     "load_macro_matrix",
     "select_features",
+    "global_config",
     "DEFAULT_FEATURES",
+    "DEFAULT_START",
     "EXPECTED_MATRIX_COLUMNS",
+    "GLOBAL_CHANGE_FEATURES",
+    "GLOBAL_START",
     # Feature engineering classes
     "FeatureEngineer",
     "FeatureConfig",
