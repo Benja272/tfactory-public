@@ -703,4 +703,5 @@ class TestAutocorrTierProminence:
         gen.generate_phase_report(results, output_path, make_strategy_info())
 
         html = output_path.read_text(encoding="utf-8")
-        assert "tier-unknown" in html
+        assert 'class="autocorr-badge tier-unknown"' in html
+        assert 'class="autocorr-badge tier-proceed"' not in html
