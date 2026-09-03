@@ -43,6 +43,7 @@ class SummaryGenerator(BaseGenerator):
               - strategy_name: str
               - deployment_ready: bool
               - overall_score: float  (fraction 0-1)
+              - error: str  (present only when validation crashed; the fields below are then absent)
               - backtest_result: object with .total_return (log return) and .num_trades
               - validation_results: object with .layers_passed, .total_layers, .robustness_rating
               - validation_report_path: Optional[Path]
@@ -61,6 +62,18 @@ class SummaryGenerator(BaseGenerator):
 
         strategies = []
         for r in sorted(validation_results, key=lambda x: x["overall_score"], reverse=True):
+            # A strategy whose validation crashed has no metrics — only the error to show
+            if "error" in r:
+                strategies.append(
+                    {
+                        "strategy_name": r["strategy_name"],
+                        "deployment_ready": False,
+                        "overall_score": r["overall_score"],
+                        "error": r["error"],
+                    }
+                )
+                continue
+
             # Convert log return to simple return for display
             log_ret = r["backtest_result"].total_return
             simple_ret = np.exp(log_ret) - 1

@@ -148,6 +148,18 @@
 <!-- Strategy Cards -->
 <div class="summary-grid">
 {% for s in strategies %}
+{% if s.error %}
+<div class="strategy-card not-ready">
+    <h3>{{ s.strategy_name }}</h3>
+    <div>
+        <span class="ready-badge badge-not-ready">Validation Failed</span>
+    </div>
+    <div class="metric-row">
+        <span class="metric-label">Error</span>
+        <span class="metric-value">{{ s.error }}</span>
+    </div>
+</div>
+{% else %}
 <div class="strategy-card {{ 'ready' if s.deployment_ready else 'not-ready' }}">
     <h3>{{ s.strategy_name }}</h3>
     <div class="card-score">{{ s.overall_score | percentage }}</div>
@@ -185,6 +197,7 @@
     </div>
     {% endif %}
 </div>
+{% endif %}
 {% endfor %}
 </div>
 

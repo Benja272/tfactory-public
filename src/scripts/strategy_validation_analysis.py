@@ -77,12 +77,21 @@ class ValidationConfig:
 
 
 def get_default_strategies() -> List[Dict[str, Any]]:
-    """Get default strategy configurations for validation."""
+    """
+    Get default strategy configurations for validation.
+
+    Each strategy owns its optimization grid, expressed in its own parameter
+    units (bars, price fractions, z-scores). The script never infers units.
+    """
     return [
         {
             "name": "MovingAverageCross",
             "strategy_class": MovingAverageCrossStrategy,
             "parameters": {"fast_window": 20, "slow_window": 50},
+            "optimization_grid": {
+                "fast_window": [5, 8, 10, 12, 15, 20],
+                "slow_window": [25, 30, 40, 50, 60, 75],
+            },
             "description": "Moving average crossover strategy",
             "color": "#1f77b4",
         },
@@ -90,6 +99,10 @@ def get_default_strategies() -> List[Dict[str, Any]]:
             "name": "BreakoutStrategy",
             "strategy_class": BreakoutStrategy,
             "parameters": {"lookback_window": 20, "breakout_threshold": 0.02},
+            "optimization_grid": {
+                "lookback_window": [10, 15, 20, 25, 30, 40],
+                "breakout_threshold": [0.005, 0.01, 0.015, 0.02, 0.025, 0.03],  # fraction of price
+            },
             "description": "Price breakout strategy",
             "color": "#ff7f0e",
         },
@@ -97,6 +110,11 @@ def get_default_strategies() -> List[Dict[str, Any]]:
             "name": "MeanReversion",
             "strategy_class": MeanReversionStrategy,
             "parameters": {"lookback_window": 20, "entry_threshold": 2.0, "exit_threshold": 1.0},
+            "optimization_grid": {
+                "lookback_window": [10, 15, 20, 25, 30, 40],
+                "entry_threshold": [1.5, 2.0, 2.5, 3.0],  # z-score; must exceed every exit_threshold
+                "exit_threshold": [0.25, 0.5, 0.75, 1.0],  # z-score
+            },
             "description": "Mean reversion strategy",
             "color": "#2ca02c",
         },
@@ -236,64 +254,19 @@ def calculate_lsm_metrics(backtest_result, comprehensive_results=None):
     return None
 
 
-def create_optimized_param_grid(strategy_params: Dict[str, Any]) -> Dict[str, List]:
-    """Create optimized parameter grid for better coverage and faster convergence."""
-    param_grid = {}
+def resolve_param_grid(strategy_config: Dict[str, Any]) -> Dict[str, List]:
+    """
+    Return the optimization grid declared by the strategy config.
 
-    for param_name, param_value in strategy_params.items():
-        if isinstance(param_value, (int, float)):
-            if isinstance(param_value, int):
-                # For integer parameters - optimized ranges
-                if param_name in ["fast_window", "short_window"]:
-                    # Fast windows: focus on short-term signals
-                    param_grid[param_name] = [5, 8, 10, 12, 15, 20]
-                elif param_name in ["slow_window", "long_window"]:
-                    # Slow windows: focus on medium to long-term trends
-                    param_grid[param_name] = [25, 30, 40, 50, 60, 75]
-                elif param_name in ["lookback_window", "window", "period"]:
-                    # Lookback periods: balanced distribution
-                    base = param_value
-                    param_grid[param_name] = [
-                        max(5, base // 2),
-                        max(8, int(base * 0.75)),
-                        base,
-                        int(base * 1.25),
-                        int(base * 1.5),
-                        min(100, base * 2),
-                    ]
-                else:
-                    # Other integer parameters
-                    param_grid[param_name] = [
-                        max(1, param_value - 3),
-                        max(1, param_value - 1),
-                        param_value,
-                        param_value + 1,
-                        param_value + 3,
-                    ]
-            else:
-                # For float parameters - optimized ranges
-                if param_name in ["breakout_threshold", "entry_threshold"]:
-                    # Threshold parameters: focus on practical ranges
-                    param_grid[param_name] = [0.005, 0.01, 0.015, 0.02, 0.025, 0.03]
-                elif param_name in ["exit_threshold"]:
-                    # Exit thresholds: typically smaller than entry
-                    param_grid[param_name] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
-                elif param_name in ["factor", "multiplier"]:
-                    # Factor parameters: reasonable multipliers
-                    param_grid[param_name] = [0.8, 1.0, 1.2, 1.5, 2.0, 2.5]
-                else:
-                    # General float parameters
-                    param_grid[param_name] = [
-                        param_value * 0.6,
-                        param_value * 0.8,
-                        param_value,
-                        param_value * 1.2,
-                        param_value * 1.4,
-                    ]
-        else:
-            # For non-numeric values, use single value
-            param_grid[param_name] = [param_value]
-
+    Parameter units (bars, price fractions, z-scores) are strategy-specific, so
+    a grid is never inferred from parameter names: a missing grid is an error.
+    """
+    param_grid = strategy_config.get("optimization_grid")
+    if not param_grid:
+        raise ValueError(
+            f"Strategy '{strategy_config['name']}' declares no optimization_grid; "
+            "add one to its config in the strategy's own parameter units"
+        )
     return param_grid
 
 
@@ -313,13 +286,7 @@ def run_strategy_validation(
     print(f"\n🧪 Running 5-Layer validation for {strategy_name}")
     print("-" * 60)
 
-    # Create parameter grid - use custom optimization grid if available
-    if "optimization_grid" in strategy_config and strategy_config["optimization_grid"]:
-        param_grid = strategy_config["optimization_grid"]
-        print("   🎯 Using custom optimization grid from strategy config")
-    else:
-        param_grid = create_optimized_param_grid(strategy_config["parameters"])
-        print("   🔧 Using auto-generated parameter grid")
+    param_grid = resolve_param_grid(strategy_config)
 
     print("   🔧 Initializing ValidationOrchestrator for comprehensive validation...")
     print(f"   📊 Optimized parameter grid: {param_grid}")
@@ -527,20 +494,23 @@ def create_summary_report(validation_results: List[Dict[str, Any]], output_dir: 
     print("\n📊 Creating Summary Report")
     print("-" * 40)
 
+    # Failed strategies stay in the summary so a crash is never mistaken for "not tested"
+    failed_validations = [r for r in validation_results if "error" in r]
     successful_validations = [
         r
         for r in validation_results
         if "error" not in r and (r.get("validation_report_path") or r.get("strategy_report_path"))
     ]
+    summarized = successful_validations + failed_validations
 
-    if not successful_validations:
-        print("   ⚠️  No successful validations to summarize")
+    if not summarized:
+        print("   ⚠️  No validations to summarize")
         return
 
     summary_path = output_dir / "validation_summary.html"
-    SummaryGenerator().generate_summary_report(successful_validations, summary_path, symbol=symbol)
+    SummaryGenerator().generate_summary_report(summarized, summary_path, symbol=symbol)
 
-    export_summary_json(successful_validations, output_dir)
+    export_summary_json(summarized, output_dir)
 
     print(f"   ✅ Summary report saved: {summary_path.name}")
 
@@ -578,12 +548,16 @@ def export_summary_json(validation_results: List[Dict[str, Any]], output_dir: Pa
             "name": result["strategy_name"],
             "deployment_ready": result["deployment_ready"],
             "overall_score": result["overall_score"],
-            "total_return": result["backtest_result"].total_return,
-            "num_trades": result["backtest_result"].num_trades,
-            "layers_passed": result["validation_results"].layers_passed,
-            "total_layers": result["validation_results"].total_layers,
-            "robustness_rating": result["validation_results"].robustness_rating,
         }
+        if "error" in result:
+            strategy_data["robustness_rating"] = "ERROR"
+            strategy_data["error"] = result["error"]
+        else:
+            strategy_data["total_return"] = result["backtest_result"].total_return
+            strategy_data["num_trades"] = result["backtest_result"].num_trades
+            strategy_data["layers_passed"] = result["validation_results"].layers_passed
+            strategy_data["total_layers"] = result["validation_results"].total_layers
+            strategy_data["robustness_rating"] = result["validation_results"].robustness_rating
         summary_data["strategies"].append(strategy_data)
 
     json_path = output_dir / "validation_summary.json"
