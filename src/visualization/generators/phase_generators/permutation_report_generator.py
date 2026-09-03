@@ -13,10 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 import numpy as np
-import pandas as pd
 import plotly.graph_objects as go
-
-from src.visualization.core.chart_factory import ChartFactory
 
 from .base_phase_generator import BasePhaseGenerator
 
@@ -84,6 +81,7 @@ class PermutationReportGenerator(BasePhaseGenerator):
                 "effect_size_analysis": phase_results.get_effect_size_analysis(),
                 "power_analysis": phase_results.get_statistical_power_analysis(),
                 "confidence_interval_display": self._format_confidence_interval(phase_results),
+                "fidelity_panel": self._create_fidelity_panel(phase_results),
             }
         )
 
@@ -150,6 +148,47 @@ class PermutationReportGenerator(BasePhaseGenerator):
             "n_filtered_param_sets": result.n_filtered_param_sets,
             "iterations_fully_filtered": result.iterations_fully_filtered,
             "threshold_caption": threshold_caption,
+        }
+
+    def _create_fidelity_panel(self, result: "PermutationResults") -> Dict[str, Any]:
+        """P9 replicate-fidelity evidence (VT1/VT2/VT3/VT6/RS5/VT8), consumed verbatim.
+
+        `result` may be a legacy (pre-P9) `PermutationResults` with none of these
+        fields — `getattr` with an explicit default degrades gracefully instead of
+        raising, matching the convention already used for `alpha`/`recommendation`
+        elsewhere in this generator. Every value here comes straight off the typed
+        result; nothing is recomputed.
+        """
+        series_kind = getattr(result, "series_kind", None)
+        search_budget = getattr(result, "search_budget", None)
+        n_valid = result.n_samples
+        n_attempted = getattr(result, "n_permutations_attempted", None)
+
+        trend = getattr(result, "trend", float("nan"))
+        training_bias = getattr(result, "training_bias", float("nan"))
+        skill = getattr(result, "skill", float("nan"))
+        decomposition_computed = all(np.isfinite(v) for v in (trend, training_bias, skill))
+
+        def fmt(value: float) -> str:
+            return f"{value:.4f}" if decomposition_computed else "Not computed"
+
+        return {
+            "series_kind": series_kind.value if series_kind is not None else None,
+            "series_label": getattr(result, "series_label", None),
+            "search_procedure": getattr(result, "search_procedure", ""),
+            "search_budget": search_budget,
+            "search_budget_display": str(search_budget) if search_budget is not None else "Unknown",
+            "compound_null_declaration": getattr(result, "compound_null_declaration", ""),
+            "min_trades_filter_applied": getattr(result, "min_trades_filter_applied", False),
+            "n_valid": n_valid,
+            "n_attempted": n_attempted if n_attempted is not None else n_valid,
+            "n_failed": (n_attempted - n_valid) if n_attempted is not None else 0,
+            "decomposition_computed": decomposition_computed,
+            "trend_fmt": fmt(trend),
+            "training_bias_fmt": fmt(training_bias),
+            "skill_fmt": fmt(skill),
+            "decomposition_definition": getattr(result, "decomposition_definition", ""),
+            "decomposition_metric_is_return_scale": getattr(result, "decomposition_metric_is_return_scale", False),
         }
 
     def _create_significance_verdict(self, result: "PermutationResults") -> Dict[str, Any]:

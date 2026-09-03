@@ -196,6 +196,18 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             "autocorr_tiers": [d.tier.value for d in verdict.autocorr_decisions],
         }
 
+    @staticmethod
+    def _autocorr_tier_class(tier_value: str) -> str:
+        """VT5: an escalation must be visually distinguishable from the clean
+        case, not just a different word inside an otherwise identical table
+        cell — a reader scanning the table must be able to SEE it, not read
+        every row to find it."""
+        return {
+            "proceed": "tier-proceed",
+            "escalate_block": "tier-escalate",
+            "not_validatable": "tier-refused",
+        }.get(tier_value, "tier-proceed")
+
     def _build_period_table(self, permutation_results: List[Any]) -> List[Dict[str, Any]]:
         """Per-window DESCRIPTIVE rows.
 
@@ -216,13 +228,15 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             n_valid = _get_period_field(period, "n_valid_permutations", 0)
             failed = _get_period_field(period, "failed_permutations", 0)
             period_num = _get_period_field(period, "period", i + 1)
+            autocorr_tier = _get_period_field(period, "autocorr_tier", "unknown")
 
             rows.append(
                 {
                     "period": period_num,
                     "is_refused": refusal is not None,
                     "refusal_reason": _refusal_label(period),
-                    "autocorr_tier": _get_period_field(period, "autocorr_tier", "unknown"),
+                    "autocorr_tier": autocorr_tier,
+                    "autocorr_tier_class": self._autocorr_tier_class(autocorr_tier),
                     "effect_size": effect,
                     "effect_size_fmt": _fmt4(effect),
                     "original_oos_performance": oos_perf,

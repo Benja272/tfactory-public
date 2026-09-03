@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+
+{% block extra_css %}
+<style>
+    .phase-header {
+        background: linear-gradient(135deg, #455A64 0%, #90A4AE 100%);
+        color: white;
+        padding: 30px;
+        border-radius: 10px;
+        margin-bottom: 30px;
+        text-align: center;
+    }
+
+    .phase-badge {
+        background: rgba(255, 255, 255, 0.2);
+        padding: 5px 15px;
+        border-radius: 20px;
+        font-size: 0.9em;
+        margin-bottom: 10px;
+        display: inline-block;
+    }
+
+    .verdict-banner {
+        padding: 25px 30px;
+        border-radius: 10px;
+        margin-bottom: 30px;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+    }
+
+    .verdict-banner.positive { background: #e8f5e9; border-left: 6px solid #28a745; }
+    .verdict-banner.negative { background: #fce4ec; border-left: 6px solid #dc3545; }
+    .verdict-banner.neutral { background: #eceff1; border-left: 6px solid #90A4AE; }
+
+    .section-card {
+        background: white;
+        border-radius: 10px;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        margin-bottom: 30px;
+        overflow: hidden;
+    }
+
+    .section-header {
+        background: #f8f9fa;
+        padding: 18px 24px;
+        border-bottom: 1px solid #e9ecef;
+    }
+
+    .section-header h2 { margin: 0 0 4px 0; font-size: 1.2em; font-weight: 600; color: #333; }
+    .section-header p { margin: 0; color: #666; font-size: 0.9em; }
+    .section-body { padding: 20px 24px; }
+
+    .metric-item {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 12px 0;
+        border-bottom: 1px solid #f0f0f0;
+    }
+    .metric-item:last-child { border-bottom: none; }
+    .metric-name { font-weight: 600; color: #333; }
+    .metric-value {
+        font-family: 'Courier New', monospace;
+        background: #f8f9fa;
+        padding: 4px 10px;
+        border-radius: 4px;
+        color: #455A64;
+        font-weight: bold;
+    }
+
+    .positive { color: #28a745; }
+    .negative { color: #dc3545; }
+    .neutral  { color: #607d8b; }
+</style>
+{% endblock %}
+
+{% block content %}
+<!-- Phase Header -->
+<div class="phase-header">
+    <div class="phase-badge">Optional Diagnostic</div>
+    <h1>{{ title }}</h1>
+    <p>Exposure-segment placement monkey test — never a gate, never part of the 4-formal-gate count.</p>
+</div>
+
+<!-- Verdict Banner -->
+<div class="verdict-banner {{ monkey_summary.verdict_class }}">
+    <div class="verdict-icon">
+        {% if monkey_summary.verdict == 'PASS' %}✅{% elif monkey_summary.verdict == 'NOT_VALIDATABLE' %}⚠️{% else %}❌{% endif %}
+    </div>
+    <div class="verdict-text">
+        <h2>
+            {% if monkey_summary.verdict == 'NOT_VALIDATABLE' %}
+            Not Validatable
+            {% else %}
+            {{ monkey_summary.verdict }}
+            {% endif %}
+        </h2>
+        <p>Observed performance percentile rank: {{ monkey_summary.percentile_rank_fmt }} (p = {{ monkey_summary.p_value_fmt }})</p>
+    </div>
+</div>
+
+<!-- Compound Null Declaration (VT3) -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>What the Null Says</h2>
+        <p>Rejecting this null is evidence for the disjunction below, not for edge alone.</p>
+    </div>
+    <div class="section-body">
+        <p>{{ monkey_summary.compound_null_declaration }}</p>
+        {% if monkey_summary.series_label %}
+        <div class="metric-item">
+            <div class="metric-name">Series</div>
+            <div class="metric-value">{{ monkey_summary.series_label }} ({{ monkey_summary.series_kind }})</div>
+        </div>
+        {% endif %}
+        <div class="metric-item">
+            <div class="metric-name">Placement Algorithm</div>
+            <div class="metric-value">{{ monkey_summary.placement_algorithm }}</div>
+        </div>
+    </div>
+</div>
+
+<!-- Reduced-Evidence Accounting (VT8) -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Replicate Accounting</h2>
+        <p>Valid vs attempted replicates and the smallest attainable p-value.</p>
+    </div>
+    <div class="section-body">
+        <div class="metric-item">
+            <div class="metric-name">Valid / Attempted Replicates</div>
+            <div class="metric-value">
+                {{ monkey_summary.n_valid }} / {{ monkey_summary.n_attempted }}
+                {% if monkey_summary.n_failed %}({{ monkey_summary.n_failed }} failed){% endif %}
+            </div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Attainable p-value Floor (p_min)</div>
+            <div class="metric-value">{{ monkey_summary.p_min_fmt }}</div>
+        </div>
+        {% if monkey_summary.granularity_distinct is not none %}
+        <div class="metric-item">
+            <div class="metric-name">Null Granularity (distinct values)</div>
+            <div class="metric-value">
+                {{ monkey_summary.granularity_distinct }}
+                ({{ 'resolves' if monkey_summary.granularity_resolves_alpha else 'does NOT resolve' }} α)
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Layout Structure -->
+<div class="section-card">
+    <div class="section-header">
+        <h2>Exposure Layout (preserved exactly across every replicate)</h2>
+    </div>
+    <div class="section-body">
+        <div class="metric-item">
+            <div class="metric-name">Segments / Trades / Reversals</div>
+            <div class="metric-value">
+                {{ monkey_summary.n_segments }} / {{ monkey_summary.n_trades }} / {{ monkey_summary.n_reversals }}
+            </div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Time in Market (layout window)</div>
+            <div class="metric-value">{{ monkey_summary.time_in_market_layout_pct }}%</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Trade Duration (min / median / max, bars)</div>
+            <div class="metric-value">
+                {{ monkey_summary.trade_durations_summary[0] }} /
+                {{ monkey_summary.trade_durations_summary[1] }} /
+                {{ monkey_summary.trade_durations_summary[2] }}
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

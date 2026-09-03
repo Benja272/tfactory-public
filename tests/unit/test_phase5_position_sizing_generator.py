@@ -347,9 +347,7 @@ class TestPositionSizingReportGenerator:
         """Custom title must appear in report if provided."""
         output = tmp_path / "test_custom_title.html"
         custom_title = "My Custom Phase 5 Report"
-        result = self.generator.generate_phase_report(
-            self.results, output, self.strategy_info, title=custom_title
-        )
+        result = self.generator.generate_phase_report(self.results, output, self.strategy_info, title=custom_title)
         content = result.read_text(encoding="utf-8")
         assert custom_title in content
 

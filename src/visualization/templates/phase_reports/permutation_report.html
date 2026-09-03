@@ -378,6 +378,68 @@
     </div>
 </div>
 
+<!-- P9 Fidelity Panel: what the search actually did, and what a rejection means -->
+{% if fidelity_panel %}
+<div class="section-card">
+    <div class="section-header">
+        <h2>Replicate Fidelity &amp; Null Declaration</h2>
+        <p>What the original search procedure was, what it means to reject the compound null, and
+        what the in-sample performance decomposes into.</p>
+    </div>
+    <div class="section-body">
+        {% if fidelity_panel.series_label %}
+        <div class="metric-item">
+            <div class="metric-name">Series</div>
+            <div class="metric-value">{{ fidelity_panel.series_label }} ({{ fidelity_panel.series_kind }})</div>
+        </div>
+        {% endif %}
+        {% if fidelity_panel.search_procedure %}
+        <div class="metric-item">
+            <div class="metric-name">Search Procedure</div>
+            <div class="metric-value">{{ fidelity_panel.search_procedure }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Search Budget (evaluations)</div>
+            <div class="metric-value">{{ fidelity_panel.search_budget_display }}</div>
+        </div>
+        {% endif %}
+        <div class="metric-item">
+            <div class="metric-name">Valid / Attempted Replicates</div>
+            <div class="metric-value">
+                {{ fidelity_panel.n_valid }} / {{ fidelity_panel.n_attempted }}
+                {% if fidelity_panel.n_failed %}<span class="perm-stat-caption">({{ fidelity_panel.n_failed }} failed)</span>{% endif %}
+            </div>
+        </div>
+        {% if fidelity_panel.compound_null_declaration %}
+        <p style="margin: 8px 0; color:#555; font-size:0.9em;">
+            <strong>What the null says:</strong> {{ fidelity_panel.compound_null_declaration }}.
+        </p>
+        {% endif %}
+        {% if fidelity_panel.decomposition_definition %}
+        <h3 style="margin-top:16px;">Performance Decomposition (total = trend + training bias + skill)</h3>
+        <div class="metric-item">
+            <div class="metric-name">Trend</div>
+            <div class="metric-value">{{ fidelity_panel.trend_fmt }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Training Bias</div>
+            <div class="metric-value">{{ fidelity_panel.training_bias_fmt }}</div>
+        </div>
+        <div class="metric-item">
+            <div class="metric-name">Skill</div>
+            <div class="metric-value">{{ fidelity_panel.skill_fmt }}</div>
+        </div>
+        {% if not fidelity_panel.decomposition_metric_is_return_scale %}
+        <p style="color:#856404; font-size:0.85em;">
+            The configured criterion is not a return-scale metric — trend/training bias are on the
+            return scale and are not directly comparable to the total above.
+        </p>
+        {% endif %}
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+
 <!-- Effect Size Analysis -->
 {% if effect_size_analysis %}
 <div class="section-card">

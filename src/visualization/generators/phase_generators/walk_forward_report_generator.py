@@ -117,7 +117,9 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
         stats = results.summary_stats
 
         # Convert log returns to simple returns for display
-        mean_simple = np.exp(stats.mean_oos_performance) - 1 if np.isfinite(stats.mean_oos_performance) else float("nan")
+        mean_simple = (
+            np.exp(stats.mean_oos_performance) - 1 if np.isfinite(stats.mean_oos_performance) else float("nan")
+        )
         min_simple = np.exp(stats.min_oos_performance) - 1 if np.isfinite(stats.min_oos_performance) else float("nan")
         max_simple = np.exp(stats.max_oos_performance) - 1 if np.isfinite(stats.max_oos_performance) else float("nan")
 
@@ -156,7 +158,9 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
             is_simple = np.exp(is_log) - 1 if np.isfinite(is_log) else float("nan")
             oos_simple = np.exp(oos_log) - 1 if np.isfinite(oos_log) else float("nan")
 
-            degradation = is_simple - oos_simple if (np.isfinite(is_simple) and np.isfinite(oos_simple)) else float("nan")
+            degradation = (
+                is_simple - oos_simple if (np.isfinite(is_simple) and np.isfinite(oos_simple)) else float("nan")
+            )
 
             rows.append(
                 {
@@ -188,8 +192,14 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
             return self.serialize_chart(fig)
 
         periods = [r.period for r in results.oos_results]
-        is_pct = [(np.exp(r.train_performance) - 1) * 100 if np.isfinite(r.train_performance) else 0.0 for r in results.oos_results]
-        oos_pct = [(np.exp(r.oos_performance) - 1) * 100 if np.isfinite(r.oos_performance) else 0.0 for r in results.oos_results]
+        is_pct = [
+            (np.exp(r.train_performance) - 1) * 100 if np.isfinite(r.train_performance) else 0.0
+            for r in results.oos_results
+        ]
+        oos_pct = [
+            (np.exp(r.oos_performance) - 1) * 100 if np.isfinite(r.oos_performance) else 0.0
+            for r in results.oos_results
+        ]
 
         fig = go.Figure()
         fig.add_trace(
@@ -236,10 +246,7 @@ class WalkForwardReportGenerator(BasePhaseGenerator):
             fig = ChartFactory.create_line_chart(dummy, title="Cumulative OOS Equity (no data)", y_label="Equity (%)")
             return self.serialize_chart(fig)
 
-        oos_log_returns = [
-            r.oos_performance if np.isfinite(r.oos_performance) else 0.0
-            for r in results.oos_results
-        ]
+        oos_log_returns = [r.oos_performance if np.isfinite(r.oos_performance) else 0.0 for r in results.oos_results]
         periods = [r.period for r in results.oos_results]
 
         # Cumulative equity: exp(cumsum(log_returns)) - 1

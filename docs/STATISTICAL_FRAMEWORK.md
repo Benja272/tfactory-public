@@ -190,6 +190,24 @@ Corrección vía `RomanoWolf` / `WestfallYoung` / `BenjaminiHochberg`. **Todo es
 
 ## 5. Cheat-sheet de asunciones y trampas
 
+### 5.0 Niveles MEDIDOS por gate (P11, reemplaza los niveles asumidos)
+
+Cada fila es un nivel empírico medido en `tests/calibration/` bajo los generadores
+de nulo N1-N6 (ver §5 más abajo para su alcance), nunca un nivel asumido. `B0` es
+el motor pre-fix (antes de P1/Contract A); `B1` es el motor post-fix con
+configuración por lo demás idéntica; "post-fix" en la columna Nivel medido es el
+estado final tras la fase que corrigió el gate.
+
+| Gate | B0 (pre-fix) | Nivel medido post-fix | Veredicto |
+|---|---|---|---|
+| Capa 1 (optimización) | Sin gate PASS/FAIL formal | Sin gate formal — `deflated_sharpe`/`min_btl`/`participation_ratio` son solo reporte (D9/D5), nunca gatean | N/A |
+| Capa 2 (permutación in-sample) | 0.0333 (5/150), CP[0.999] contiene α | 0.0500 (10/200, P9 con búsqueda espejada), CP contiene α | Verdict.PASS — nivel exacto en α (SC11: se movió HACIA α) |
+| Capa 3 (walk-forward, panel descriptivo) | 0.19 (19/100) — **MAL CALIBRADO** (~3.8× nominal) como t-test PASS/FAIL | Sin nivel: P4b eliminó el t-test de consistencia; `ConsistencyPanel` no emite PASS/FAIL (DG7) | N/A — descriptivo por diseño |
+| Capa 4 (OOS agrupado, pooled verdict) | 0.19 (19/100) — **MAL CALIBRADO** (~3.8× nominal) como regla compuesta `significance_rate>0.5 AND mean_p<α` | 0.0450, CP[0.999]=(0.0113,0.1144) (P4b, tier DEEP B=999) vs B1 0.11 CP=(0.0332,0.2469) | Verdict.PASS — dentro del CP que contiene α |
+| Capa 5 (position sizing) | Sin nivel nominal — umbral de factibilidad, no test de hipótesis nula | n-vs-4n estable (P6: `max_dd`, `car`, `ruin_risk` no divergen entre n y 4n simulaciones) | N/A — estabilidad confirmada, no hay α que comparar |
+| Monkey test (diagnóstico opcional) | No existía la null actual (re-placement de segmentos, D4) | TOTAL_RETURN 0.0600 (12/200); ROMAD por defecto 0.0500 (10/200) (P5, N1) | Verdict.PASS en ambos criterios — nunca gatea el veredicto de despliegue |
+| Familia de tests múltiples (Romano-Wolf/Westfall-Young) | Sin estudio de calibración previo | FWER 0.0450 / 0.0500 / 0.0700 en ρ ∈ {0, 0.5, 0.9}; power maxT supera Bonferroni en ρ ≥ 0.5 (P7a, N6) | FWER controlado (cota superior); power recuperado |
+
 | Asunción | Dónde aplica | Si se viola |
 |---|---|---|
 | Intercambiabilidad bajo H0 | tests de permutación (Capas 2, 4, monkey) | p-value sesgado si hay estructura serial no usada por la estrategia |
