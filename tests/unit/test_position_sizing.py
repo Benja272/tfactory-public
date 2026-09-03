@@ -559,6 +559,45 @@ class TestResultTypeValidation:
                 n_simulations=100,
             )
 
+    def test_path_risk_diagnostic_carries_the_ci_fields(self):
+        """11.17: PathRiskDiagnostic threads P6's exact-order-statistic CI
+        fields (car_ci_lower/upper, max_dd_ci_lower/upper) — previously
+        discarded, keeping only the point estimates."""
+        diagnostic = PathRiskDiagnostic(
+            path_risk_percentile=0.5,
+            realized_max_dd=0.18,
+            car_95=0.22,
+            tuw_p50=5.0,
+            tuw_p95=12.0,
+            tuw_max=20.0,
+            n_simulations=500,
+            car_ci_lower=0.19,
+            car_ci_upper=0.25,
+            max_dd_ci_lower=0.15,
+            max_dd_ci_upper=0.21,
+        )
+        assert diagnostic.car_ci_lower == pytest.approx(0.19)
+        assert diagnostic.car_ci_upper == pytest.approx(0.25)
+        assert diagnostic.max_dd_ci_lower == pytest.approx(0.15)
+        assert diagnostic.max_dd_ci_upper == pytest.approx(0.21)
+
+    def test_path_risk_diagnostic_ci_fields_default_to_none(self):
+        """Absence must read as absence: a caller that never populated the CI
+        fields (e.g. a diagnostic built before P6) gets None, never 0.0."""
+        diagnostic = PathRiskDiagnostic(
+            path_risk_percentile=0.5,
+            realized_max_dd=0.18,
+            car_95=0.22,
+            tuw_p50=5.0,
+            tuw_p95=12.0,
+            tuw_max=20.0,
+            n_simulations=500,
+        )
+        assert diagnostic.car_ci_lower is None
+        assert diagnostic.car_ci_upper is None
+        assert diagnostic.max_dd_ci_lower is None
+        assert diagnostic.max_dd_ci_upper is None
+
     def test_position_sizing_results_diagnostic_is_none_by_default(self):
         """PositionSizingResults.path_risk_diagnostic defaults to None."""
         from src.core.result_types.tester_results import (
@@ -749,3 +788,135 @@ class TestFindOptimalFCellBoundPrecheck:
 
         with pytest.raises(ValueError, match="MAX_N_CELLS"):
             position_sizing_module.find_optimal_f(log_returns_matrix, use_car=True)
+
+
+class TestPositionSizingLayerThreadsPathRiskCIFields:
+    """11.17: `position_sizing_layer.py` must thread `car_ci_lower/upper` and
+    `max_dd_ci_lower/upper` from the vince result into `PathRiskDiagnostic`,
+    not discard them and keep only the point estimates."""
+
+    class _DummyStrategy:
+        pass
+
+    def _make_context(self):
+        import pandas as pd
+
+        from src.core.validation.base.execution_context import LayerExecutionContext
+        from src.preprocessing import OHLCData
+
+        dates = pd.date_range("2020-01-01", periods=10, freq="D")
+        df = pd.DataFrame(
+            {
+                "Open": np.full(10, 100.0),
+                "High": np.full(10, 101.0),
+                "Low": np.full(10, 99.0),
+                "Close": np.full(10, 100.0),
+                "Volume": np.full(10, 1000),
+            },
+            index=dates,
+        )
+        ohlc = OHLCData(df, symbol="TEST", timeframe="1d", is_log_space=False)
+
+        rng = np.random.default_rng(7)
+        accumulated_returns = list(rng.normal(0.001, 0.01, 20))
+
+        memory_cache = {
+            "_base_walk_forward_complete": True,
+            "_optimization_cache": {
+                0: {
+                    "train_start": 0,
+                    "train_end": 5,
+                    "oos_start": 5,
+                    "oos_end": 10,
+                    "best_params": {},
+                    "best_metric_value": 1.0,
+                }
+            },
+            "_trade_returns_cache": {},
+            "_oos_trade_returns_cache": {0: [0.01, -0.02, 0.015, -0.01, 0.02]},
+            "_accumulated_returns": accumulated_returns,
+        }
+
+        class _Optimizer:
+            def get_id(self):
+                return "test-optimizer"
+
+        return LayerExecutionContext(
+            data=ohlc,
+            strategy_class=self._DummyStrategy,
+            optimizer=_Optimizer(),
+            memory_cache=memory_cache,
+            random_state=42,
+            enable_phase_reports=False,
+            output_dir=None,
+        )
+
+    def _make_vince_result(self, **overrides):
+        base = dict(
+            peaks=np.array([10000.0, 10100.0]),
+            drawdowns=np.array([0.0, 0.0]),
+            max_dd=0.20,
+            car=0.22,
+            rrr=1.1,
+            ruin_risk=0.01,
+            quantile_level=0.95,
+            ci_level=0.95,
+            n_simulations=5,
+            initial_capital=10000.0,
+            ruin_threshold=0.5,
+            returns_mode=True,
+            path_max_dds_distribution=np.array([0.10, 0.15, 0.20, 0.25, 0.30]),
+            tuw_p50=5.0,
+            tuw_p95=12.0,
+            tuw_max=20.0,
+            car_ci_lower=0.19,
+            car_ci_upper=0.25,
+            max_dd_ci_lower=0.15,
+            max_dd_ci_upper=0.21,
+        )
+        base.update(overrides)
+        return VinceDrawdownRiskResult(**base)
+
+    def test_the_layer_threads_the_ci_fields_from_the_vince_result(self, monkeypatch):
+        from src.core.validation.base.config_classes import PositionSizingLayerConfig
+        from src.core.validation.layers import position_sizing_layer as layer_module
+        from src.preprocessing import MetricType
+
+        vince_result = self._make_vince_result()
+        monkeypatch.setattr(layer_module, "vince_drawdown_risk", lambda *args, **kwargs: [vince_result])
+
+        context = self._make_context()
+        config = PositionSizingLayerConfig(metric=MetricType.TOTAL_RETURN, compute_path_risk_diagnostic=True)
+
+        result = layer_module.PositionSizingLayer()._execute_layer(context, config)
+
+        diagnostic = result.path_risk_diagnostic
+        assert diagnostic is not None
+        assert diagnostic.car_ci_lower == pytest.approx(vince_result.car_ci_lower)
+        assert diagnostic.car_ci_upper == pytest.approx(vince_result.car_ci_upper)
+        assert diagnostic.max_dd_ci_lower == pytest.approx(vince_result.max_dd_ci_lower)
+        assert diagnostic.max_dd_ci_upper == pytest.approx(vince_result.max_dd_ci_upper)
+
+    def test_the_layer_honestly_threads_none_ci_fields(self, monkeypatch):
+        """When the vince result carries no CI (e.g. legacy call), the
+        diagnostic must report None too -- never 0.0 or the point estimate."""
+        from src.core.validation.base.config_classes import PositionSizingLayerConfig
+        from src.core.validation.layers import position_sizing_layer as layer_module
+        from src.preprocessing import MetricType
+
+        vince_result = self._make_vince_result(
+            car_ci_lower=None, car_ci_upper=None, max_dd_ci_lower=None, max_dd_ci_upper=None
+        )
+        monkeypatch.setattr(layer_module, "vince_drawdown_risk", lambda *args, **kwargs: [vince_result])
+
+        context = self._make_context()
+        config = PositionSizingLayerConfig(metric=MetricType.TOTAL_RETURN, compute_path_risk_diagnostic=True)
+
+        result = layer_module.PositionSizingLayer()._execute_layer(context, config)
+
+        diagnostic = result.path_risk_diagnostic
+        assert diagnostic is not None
+        assert diagnostic.car_ci_lower is None
+        assert diagnostic.car_ci_upper is None
+        assert diagnostic.max_dd_ci_lower is None
+        assert diagnostic.max_dd_ci_upper is None

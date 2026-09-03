@@ -5,7 +5,6 @@ This layer performs bar permutation testing to detect overfitting in in-sample o
 Extracted from TesterCore.run_bar_permutation_test() lines 900-1049.
 """
 
-import inspect
 import traceback
 import warnings
 from pathlib import Path
@@ -25,6 +24,7 @@ from ...return_series import ReturnSeriesKind
 from ..base.config_classes import PermutationLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+from ..base.optimizer_compat import resolve_optimizer_kwargs
 from ..results.permutation_results import PermutationFidelityResults
 
 # Maximum fraction of permutation iterations allowed to be invalidated by the
@@ -59,31 +59,6 @@ class _M5DecompositionOutcome(NamedTuple):
     trend_per_return: float
     original_long_bars: int
     original_short_bars: int
-
-
-def _resolve_optimizer_kwargs(optimizer: object, min_trades_threshold: int) -> dict:
-    """Only pass ``min_trades_for_metric`` when the optimizer's own
-    ``optimize`` accepts it (DG17).
-
-    Before this guard, the layer passed it unconditionally.
-    ``StrategyOptimizer.optimize()`` accepts it, but an optimizer shaped like
-    ``HybridBayesianOptimizer`` (``optimize(self, data)``, no extra kwargs)
-    does not — every replicate call then raised inside
-    ``BaseOptimizer.optimize_multiple``'s per-dataset ``except Exception`` and
-    silently came back as a FAILED result. The search never actually ran; the
-    layer reported a confident NOT_VALIDATABLE degenerate-null verdict
-    instead of the crash that was actually happening.
-    """
-    try:
-        parameters = inspect.signature(optimizer.optimize).parameters
-    except (TypeError, ValueError):
-        # No introspectable signature: fall back to the historical behavior
-        # rather than silently dropping a threshold an optimizer might need.
-        return {"min_trades_for_metric": min_trades_threshold}
-    accepts_kwarg = "min_trades_for_metric" in parameters or any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
-    )
-    return {"min_trades_for_metric": min_trades_threshold} if accepts_kwarg else {}
 
 
 def _resolve_search_procedure_and_budget(
@@ -410,8 +385,8 @@ class PermutationLayer(BaseValidationLayer):
             # it. A grid-search optimizer always does; a Bayesian-shaped one
             # (optimize(self, data), no extra kwargs) does not, and passing it
             # unconditionally used to crash every replicate silently — see
-            # `_resolve_optimizer_kwargs`.
-            optimizer_kwargs = _resolve_optimizer_kwargs(context.optimizer, min_trades_threshold)
+            # `resolve_optimizer_kwargs`.
+            optimizer_kwargs = resolve_optimizer_kwargs(context.optimizer, min_trades_threshold)
             min_trades_filter_applied = "min_trades_for_metric" in optimizer_kwargs
             optimization_results = context.optimizer.optimize_multiple(permuted_datasets, **optimizer_kwargs)
             # Extract metric values, filtering for successful optimizations

@@ -201,6 +201,21 @@ class TestPathRiskDiagnosticGuards:
             tuw_p95=12.0,
             tuw_max=20.0,
             n_simulations=500,
+            car_ci_lower=0.19,
+            car_ci_upper=0.25,
+            max_dd_ci_lower=0.15,
+            max_dd_ci_upper=0.21,
+        )
+
+    def _make_diag_finite_no_ci(self):
+        return PathRiskDiagnostic(
+            path_risk_percentile=0.62,
+            realized_max_dd=0.18,
+            car_95=0.22,
+            tuw_p50=5.0,
+            tuw_p95=12.0,
+            tuw_max=20.0,
+            n_simulations=500,
         )
 
     def test_nan_tuw_fields_become_none_in_context(self):
@@ -238,6 +253,49 @@ class TestPathRiskDiagnosticGuards:
 
         html = path.read_text(encoding="utf-8")
         assert "20.0" in html or "20" in html  # tuw_max
+
+    def test_finite_ci_fields_render_in_the_section_context(self):
+        """11.17: car_ci_lower/upper and max_dd_ci_lower/upper from the vince
+        result must reach the section context, not be dropped."""
+        results = _make_position_sizing_results(path_risk_diagnostic=self._make_diag_finite())
+        section = self.generator._create_path_risk_section(results)
+
+        assert section["car_ci_lower_pct"] == pytest.approx(19.0)
+        assert section["car_ci_upper_pct"] == pytest.approx(25.0)
+        assert section["max_dd_ci_lower_pct"] == pytest.approx(15.0)
+        assert section["max_dd_ci_upper_pct"] == pytest.approx(21.0)
+
+    def test_absent_ci_fields_render_as_none_not_zero_or_point_estimate(self):
+        """Honest absence: a diagnostic with no CI must never render 0.0 or
+        repeat the point estimate as if it were the interval bound."""
+        results = _make_position_sizing_results(path_risk_diagnostic=self._make_diag_finite_no_ci())
+        section = self.generator._create_path_risk_section(results)
+
+        assert section["car_ci_lower_pct"] is None
+        assert section["car_ci_upper_pct"] is None
+        assert section["max_dd_ci_lower_pct"] is None
+        assert section["max_dd_ci_upper_pct"] is None
+
+    def test_report_html_renders_the_ci_interval_alongside_the_point_estimate(self, tmp_path):
+        results = _make_position_sizing_results(path_risk_diagnostic=self._make_diag_finite())
+        output_path = tmp_path / "phase5_report.html"
+
+        path = self.generator.generate_phase_report(results, output_path, _make_strategy_info())
+        html = path.read_text(encoding="utf-8")
+
+        assert "19.0" in html or "19.00" in html  # car CI lower
+        assert "25.0" in html or "25.00" in html  # car CI upper
+        assert "15.0" in html or "15.00" in html  # max_dd CI lower
+        assert "21.0" in html or "21.00" in html  # max_dd CI upper
+
+    def test_report_html_with_no_ci_shows_na_not_a_fabricated_interval(self, tmp_path):
+        results = _make_position_sizing_results(path_risk_diagnostic=self._make_diag_finite_no_ci())
+        output_path = tmp_path / "phase5_report.html"
+
+        path = self.generator.generate_phase_report(results, output_path, _make_strategy_info())
+        html = path.read_text(encoding="utf-8")
+
+        assert "nan" not in html.lower()
 
     def test_report_html_with_nan_dd_not_marked_positive(self, tmp_path):
         """F3 regression: realized_max_dd is None (not computable) must render a

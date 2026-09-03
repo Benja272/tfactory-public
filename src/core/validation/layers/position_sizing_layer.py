@@ -12,6 +12,7 @@ from typing import Optional
 import numpy as np
 
 from ....logger_instance import validation_logger
+from ...cache.algo_registry import register_algo_token
 from ...metrics import calculate_performance_metrics, compute_hpr, max_drawdown
 from ...position_sizing import find_optimal_f, vince_drawdown_risk
 from ...result_types.tester_results import (
@@ -29,6 +30,14 @@ from ...return_series import ReturnSeriesKind, ReturnSeriesProducer
 from ..base.config_classes import PositionSizingLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+
+# 11.17: the path-risk diagnostic now carries P6's car_ci_lower/upper and
+# max_dd_ci_lower/upper CI fields (previously discarded), so a persistently
+# cached PositionSizingResults from before this fix would silently report no
+# CI forever. The underlying vince_drawdown_risk computation is unchanged —
+# only what this layer copies out of it — so this is a NEW token guarding
+# PathRiskDiagnostic's field set, not a bump of position_sizing_sampling.
+register_algo_token("path_risk_diagnostic_fields", "v1")
 
 
 class PositionSizingLayer(BaseValidationLayer):
@@ -415,6 +424,13 @@ class PositionSizingLayer(BaseValidationLayer):
                         tuw_p95=vr.tuw_p95 if vr.tuw_p95 is not None else 0.0,
                         tuw_max=vr.tuw_max if vr.tuw_max is not None else 0.0,
                         n_simulations=n_sims,
+                        # 11.17: P6's exact-order-statistic CIs, threaded through
+                        # honestly — None stays None rather than becoming 0.0 or
+                        # a repeated point estimate.
+                        car_ci_lower=vr.car_ci_lower,
+                        car_ci_upper=vr.car_ci_upper,
+                        max_dd_ci_lower=vr.max_dd_ci_lower,
+                        max_dd_ci_upper=vr.max_dd_ci_upper,
                     )
                     print(
                         f"   Path-risk diagnostic: percentile={path_risk_percentile:.3f}, "

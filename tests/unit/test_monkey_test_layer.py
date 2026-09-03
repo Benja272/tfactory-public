@@ -212,6 +212,36 @@ class TestPValueFloor:
         assert alternative_for_metric(MetricType.ROMAD) is Alternative.GREATER
 
 
+class TestPhaseReportWiring:
+    """11.16: the layer must call MonkeyTestReportGenerator, mirroring every
+    other layer's `enable_phase_reports`/`output_dir`-gated wiring."""
+
+    def test_the_layer_publishes_the_report_path_when_reports_are_enabled(self, tmp_path):
+        context = _make_context()
+        context.enable_phase_reports = True
+        context.output_dir = tmp_path
+        context.strategy_name = "TestStrategy"
+        config = MonkeyTestLayerConfig(n_monkey_strategies=20, metric=MetricType.TOTAL_RETURN)
+
+        result = MonkeyTestLayer()._execute_layer(context, config)
+
+        assert result.detailed_report_path, "the layer produced no monkey-test report path"
+        from pathlib import Path
+
+        assert Path(result.detailed_report_path).exists()
+
+    def test_no_report_is_generated_when_reports_are_disabled(self, tmp_path):
+        context = _make_context()
+        context.enable_phase_reports = False
+        context.output_dir = tmp_path
+        config = MonkeyTestLayerConfig(n_monkey_strategies=20, metric=MetricType.TOTAL_RETURN)
+
+        result = MonkeyTestLayer()._execute_layer(context, config)
+
+        assert result.detailed_report_path is None
+        assert not any(tmp_path.iterdir())
+
+
 class TestReproducibility:
     """The whole null is a pure function of the context seed."""
 

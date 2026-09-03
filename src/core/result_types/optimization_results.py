@@ -170,6 +170,12 @@ class OptimizationLayerResult:
     detailed_report_path: Optional[str] = None
     best_n_trades: int = 0  # Trade count of best strategy
     adaptive_min_trades: int = 0  # Adaptive threshold used for filtering
+    # 9.11: mirrors PermutationFidelityResults.min_trades_filter_applied — True
+    # only when `min_trades_for_metric` actually reached the optimizer
+    # (`resolve_optimizer_kwargs`). False means the configured optimizer's
+    # `optimize()` does not accept the kwarg, so the adaptive threshold above
+    # was computed but never enforced.
+    min_trades_filter_applied: bool = False
 
 
 # Backward compatibility alias

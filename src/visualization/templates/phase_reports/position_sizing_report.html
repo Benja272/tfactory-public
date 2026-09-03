@@ -516,6 +516,23 @@
             </span>
             <span class="metric-value info">{% if path_risk.car_95_pct is not none %}{{ path_risk.car_95_pct }}%{% else %}N/A{% endif %}</span>
         </div>
+        <!-- 11.17: P6's exact-order-statistic confidence intervals, next to the point estimates -->
+        <div class="metric-row">
+            <span class="metric-label">CAR confidence interval</span>
+            <span class="metric-value neutral">
+                {% if path_risk.car_ci_lower_pct is not none and path_risk.car_ci_upper_pct is not none %}
+                [{{ path_risk.car_ci_lower_pct }}%, {{ path_risk.car_ci_upper_pct }}%]
+                {% else %}N/A{% endif %}
+            </span>
+        </div>
+        <div class="metric-row">
+            <span class="metric-label">Max Drawdown confidence interval</span>
+            <span class="metric-value neutral">
+                {% if path_risk.max_dd_ci_lower_pct is not none and path_risk.max_dd_ci_upper_pct is not none %}
+                [{{ path_risk.max_dd_ci_lower_pct }}%, {{ path_risk.max_dd_ci_upper_pct }}%]
+                {% else %}N/A{% endif %}
+            </span>
+        </div>
 
         <!-- TUW bars -->
         <div class="metric-row">

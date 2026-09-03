@@ -372,6 +372,16 @@ class PathRiskDiagnostic:
     n_simulations: int
     """Number of Monte Carlo paths used to build the distribution."""
 
+    # 11.17: P6's exact-order-statistic confidence intervals for car_95 and
+    # max_dd (VinceDrawdownRiskResult.car_ci_lower/upper, max_dd_ci_lower/upper)
+    # — previously discarded when this diagnostic was built, keeping only the
+    # point estimates. None means the vince result carried no CI (never
+    # rendered as 0.0 or the point estimate repeated).
+    car_ci_lower: Optional[float] = None
+    car_ci_upper: Optional[float] = None
+    max_dd_ci_lower: Optional[float] = None
+    max_dd_ci_upper: Optional[float] = None
+
     def __post_init__(self) -> None:
         """Validate field ranges after initialization."""
         if not (0.0 <= self.path_risk_percentile <= 1.0):
@@ -382,6 +392,14 @@ class PathRiskDiagnostic:
             raise ValueError(f"tuw_p95 must be non-negative, got {self.tuw_p95}")
         if self.tuw_max < 0.0:
             raise ValueError(f"tuw_max must be non-negative, got {self.tuw_max}")
+        if self.car_ci_lower is not None and self.car_ci_upper is not None and self.car_ci_lower > self.car_ci_upper:
+            raise ValueError(f"car CI is inverted: [{self.car_ci_lower}, {self.car_ci_upper}]")
+        if (
+            self.max_dd_ci_lower is not None
+            and self.max_dd_ci_upper is not None
+            and self.max_dd_ci_lower > self.max_dd_ci_upper
+        ):
+            raise ValueError(f"max_dd CI is inverted: [{self.max_dd_ci_lower}, {self.max_dd_ci_upper}]")
 
 
 @dataclass
@@ -1182,6 +1200,10 @@ class MonkeyTestResults:
     series_kind: Optional[ReturnSeriesKind] = None
     # RS5 (P2): scale-sensitive label for reporting. P11 renders it.
     series_label: Optional[str] = None
+    # 11.16: path to the rendered detailed HTML report, set by the producing
+    # layer when phase reports are enabled. None means no report was generated
+    # (reports disabled, no output_dir, or generation failed).
+    detailed_report_path: Optional[str] = None
 
 
 @dataclass
