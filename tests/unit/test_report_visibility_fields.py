@@ -316,6 +316,24 @@ class TestPermutationFidelityRendering:
         assert "fidelity_panel" in captured
         assert captured["fidelity_panel"]["compound_null_declaration"] == result.compound_null_declaration
 
+    def test_generate_phase_report_renders_the_compound_null_declaration_in_html(self, tmp_path):
+        """End-to-end: the compound-null declaration in the panel dict must
+        actually reach the produced HTML, not just the context passed to the
+        template engine."""
+        from src.visualization.generators.phase_generators.permutation_report_generator import (
+            PermutationReportGenerator,
+        )
+
+        gen = PermutationReportGenerator()
+        declaration = "a very specific and identifiable declaration string 67890"
+        result = make_fidelity_result(compound_null_declaration=declaration)
+        output_path = tmp_path / "permutation_report.html"
+
+        gen.generate_phase_report(result, output_path, make_strategy_info())
+
+        html = output_path.read_text(encoding="utf-8")
+        assert declaration in html
+
 
 # ---------------------------------------------------------------------------
 # VT6/RS5 — Layer 1 (optimization) DSR/N_eff triplet next to raw Sharpe
@@ -370,6 +388,35 @@ class TestOptimizationDeflationRendering:
         assert panel["deflated_sharpe_available"] is False
         assert panel["min_btl_available"] is False
         assert panel["participation_ratio_available"] is False
+
+    def test_generate_phase_report_renders_deflation_panel_context_in_html(self, tmp_path):
+        """End-to-end: MinBTL's sr_target and upper bound, and the DSR inputs
+        (expected_max_sr, skew, kurtosis_raw, n_periods), must actually reach
+        the produced HTML — a dead context key a template never references
+        stays invisible to a reader no matter how faithfully the panel dict
+        is built."""
+        from src.visualization.generators.phase_generators.optimization_report_generator import (
+            OptimizationReportGenerator,
+        )
+
+        gen = OptimizationReportGenerator()
+        result = make_optimization_result(
+            deflated_sharpe=make_deflated_sharpe(
+                expected_max_sr=0.4321, skew=-0.6789, kurtosis_raw=5.4321, n_periods=777
+            ),
+            min_btl=make_min_btl(sr_target=1.2345, upper_bound_years=9.8765),
+        )
+        output_path = tmp_path / "optimization_report.html"
+
+        gen.generate_phase_report(result, output_path, make_strategy_info())
+
+        html = output_path.read_text(encoding="utf-8")
+        assert "1.2345" in html  # MinBTL sr_target
+        assert "9.8765" in html  # MinBTL upper_bound_years
+        assert "0.4321" in html  # DSR expected_max_sr
+        assert "-0.6789" in html  # DSR skew
+        assert "5.4321" in html  # DSR kurtosis_raw
+        assert "777" in html  # DSR n_periods
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +504,21 @@ class TestValidationSummaryGatePanel:
         gen = ValidationReportGenerator()
         assert gen._gate_panel_summary() == "4 formal gates + 1 descriptive consistency panel"
 
+    def test_generate_validation_report_renders_the_gate_panel_phrase_in_html(self, tmp_path):
+        """End-to-end: the exact grep-able phrase must reach the produced HTML,
+        not just the context dict the template may or may not consume."""
+        from src.core.result_types.tester_results import ComprehensiveResults
+        from src.visualization.generators.validation_generator import ValidationReportGenerator
+
+        gen = ValidationReportGenerator()
+        result = ComprehensiveResults()
+        output_path = tmp_path / "validation_report.html"
+
+        gen.generate_validation_report(result, output_path)
+
+        html = output_path.read_text(encoding="utf-8")
+        assert "4 formal gates + 1 descriptive consistency panel" in html
+
 
 # ---------------------------------------------------------------------------
 # VT9/EC7 — standing limitations surfaced on every report
@@ -475,6 +537,25 @@ class TestStandingLimitations:
         assert "N1" in limitations["calibration_coverage_caveat"] and "N6" in limitations["calibration_coverage_caveat"]
         assert "Contract A" in limitations["reproducibility_break"]
         assert "non-exchangeable" in limitations["non_exchangeable_distortion"].lower()
+
+    def test_generate_validation_report_renders_all_three_caveats_in_html(self, tmp_path):
+        """End-to-end: all three standing-limitations strings must reach the
+        produced HTML, not just the context dict the template may drop."""
+        from src.core.result_types.tester_results import ComprehensiveResults
+        from src.visualization.generators.validation_generator import ValidationReportGenerator
+
+        gen = ValidationReportGenerator()
+        result = ComprehensiveResults()
+        output_path = tmp_path / "validation_report.html"
+
+        gen.generate_validation_report(result, output_path)
+
+        # The Jinja env auto-escapes HTML (quotes/apostrophes), so match on
+        # substrings the caveat strings carry that survive escaping intact.
+        html = output_path.read_text(encoding="utf-8")
+        assert "N1-N6" in html and "null_generators.py" in html
+        assert "Contract A" in html and "signal-to-position timing by one bar" in html
+        assert "non-exchangeable dynamics" in html and "distortion_ratio" in html
 
 
 # ---------------------------------------------------------------------------
@@ -511,3 +592,115 @@ class TestAutocorrTierProminence:
 
         assert table[0]["autocorr_tier_class"] == "tier-proceed"
         assert table[1]["autocorr_tier_class"] == "tier-escalate"
+
+    def test_missing_autocorr_tier_gets_neutral_class_not_green(self):
+        """A legacy record with no autocorr_tier field must never render as
+        the clean-window green (tier-proceed) — that would silently claim a
+        pre-flight tier the producer never recorded."""
+        from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
+            WFPermutationReportGenerator,
+        )
+
+        gen = WFPermutationReportGenerator()
+        rows = [{"period": 1, "refusal_reason": None}]  # no autocorr_tier key
+
+        table = gen._build_period_table(rows)
+
+        assert table[0]["autocorr_tier_class"] == "tier-unknown"
+        assert table[0]["autocorr_tier_class"] != "tier-proceed"
+        assert gen._autocorr_tier_class("unknown") == "tier-unknown"
+
+    def test_generate_phase_report_renders_the_unknown_tier_badge_class_in_html(self, tmp_path):
+        """End-to-end: a legacy window with no autocorr_tier field must render
+        with the neutral badge class in the produced HTML, not the green
+        tier-proceed class."""
+        from conftest import make_pooled_verdict
+
+        from src.core.result_types.tester_results import (
+            PermutationInterpretation,
+            WalkForwardPermutationResults,
+            WalkForwardResults,
+            WalkForwardStatisticalTests,
+            WalkForwardSummaryStats,
+        )
+        from src.core.validation.results.wf_permutation_results import (
+            COMPOSITE_NULL_DECLARATION,
+            PooledOOSPermutationResult,
+            PooledVerdict,
+        )
+        from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
+            WFPermutationReportGenerator,
+        )
+
+        verdict = make_pooled_verdict(verdict=PooledVerdict.PASS, p_value=0.0476)
+        wf_results = WalkForwardResults(
+            oos_results=[],
+            n_periods=1,
+            window_type="rolling",
+            summary_stats=WalkForwardSummaryStats(
+                mean_oos_performance=0.05,
+                std_oos_performance=0.02,
+                min_oos_performance=-0.01,
+                max_oos_performance=0.12,
+                positive_periods=1,
+                total_periods=1,
+                valid_periods=1,
+                nan_periods=0,
+            ),
+            statistical_tests=WalkForwardStatisticalTests(),
+            parameter_stability=[],
+            recommendation="DESCRIPTIVE",
+        )
+        pooled = PooledOOSPermutationResult(
+            observed_statistic=verdict.observed_statistic,
+            pooled_p_value=verdict.p_value,
+            n_permutations=20,
+            pooled_statistic_name=verdict.statistic_name,
+            n_windows=verdict.n_windows_pooled,
+            is_significant=verdict.is_significant,
+            null_statistics=list(np.random.default_rng(1).normal(0.0, 0.05, 20)),
+            n_valid_permutations=verdict.n_valid_replicates,
+            n_attempted_permutations=verdict.n_attempted_replicates,
+            p_min=verdict.p_min,
+            series_kind=verdict.series_kind,
+            autocorr_decisions=list(verdict.autocorr_decisions),
+            verdict=verdict,
+        )
+        interpretation = PermutationInterpretation(
+            recommendation=verdict.verdict.value,
+            interpretation="Pooled OOS total_return",
+            robustness_score=0.95,
+            statistical_confidence=0.95,
+        )
+        # A legacy window record with no "autocorr_tier" key at all.
+        legacy_window = {
+            "period": 1,
+            "original_oos_performance": 0.01,
+            "permuted_performances": [0.0] * 20,
+            "permuted_mean": 0.0,
+            "permuted_std": 0.01,
+            "effect_size": 0.5,
+            "refusal_reason": None,
+            "n_permutations": 20,
+            "n_valid_permutations": 20,
+            "failed_permutations": 0,
+            "degenerate_permutations": 0,
+            "oos_size": 60,
+            "observed_total_return": 0.02,
+            "permuted_total_returns": [0.0] * 20,
+            "composite_null_declaration": COMPOSITE_NULL_DECLARATION,
+        }
+        results = WalkForwardPermutationResults(
+            original_walk_forward=wf_results,
+            permutation_results=[legacy_window],
+            aggregate_analysis=None,
+            interpretation=interpretation,
+            pooled_analysis=pooled,
+        )
+
+        gen = WFPermutationReportGenerator()
+        output_path = tmp_path / "wf_permutation_report.html"
+        gen.generate_phase_report(results, output_path, make_strategy_info())
+
+        html = output_path.read_text(encoding="utf-8")
+        assert "tier-unknown" in html

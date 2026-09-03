@@ -3496,8 +3496,10 @@ max_dd_quantile_level}` — the exact-order-statistic CI fields the weak-spots v
 
 - `docs/STATISTICAL_FRAMEWORK.md` — new §5.0 table of MEASURED levels per gate (replacing "assumed"),
   pulled from the calibration evidence already recorded in `tasks.md`: B0 pre-fix L2=0.0333/L3=0.19
-  MISCALIBRATED/L4=0.19 MISCALIBRATED; post-fix L2=0.0500 (P9), L4=0.0450 CP(0.0113,0.1144) (P4b DEEP
-  tier) vs B1=0.11, L5 n-vs-4n stable (P6, no nominal level), monkey TOTAL_RETURN=0.0600/ROMAD=0.0500
+  MISCALIBRATED/L4=0.19 MISCALIBRATED; post-fix L2=0.0500 (P9), L4=0.0450 CP(0.0113,0.1144) (P4b FAST
+  tier, B=99/n_sim=200; the separate DEEP run at B=999/n_sim=1420 confirmed both assertions
+  qualitatively, no distinct size/CP recorded) vs B1=0.11, L5 n-vs-4n stable (P6, no nominal level),
+  monkey TOTAL_RETURN=0.0600/ROMAD=0.0500
   (P5), RW/WY family FWER 0.045/0.050/0.070 at ρ∈{0,0.5,0.9} (P7a).
 - `docs/FACTORY_RISKS.md` — R4 left as-is (already APLICADO, accurate); R6 updated with the P6 CI-field
   addition AND the manifest-boundary finding above; R8 updated to point at the now-existing harness and

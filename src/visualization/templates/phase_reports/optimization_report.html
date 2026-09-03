@@ -465,6 +465,22 @@
             <div class="parameter-name">Trials Deflated Over</div>
             <div class="parameter-value">{{ deflation_panel.n_trials }}</div>
         </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Expected Max SR under H0 (E_N)</div>
+            <div class="parameter-value">{{ deflation_panel.expected_max_sr_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Skew</div>
+            <div class="parameter-value">{{ deflation_panel.skew_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Kurtosis (raw, normal=3)</div>
+            <div class="parameter-value">{{ deflation_panel.kurtosis_raw_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Periods</div>
+            <div class="parameter-value">{{ deflation_panel.n_periods }}</div>
+        </div>
         {% else %}
         <p style="color:#856404;">Not computed for this run — too few trades, a degenerate
         correlation matrix, or a non-positive variance factor. No value is shown in its place.</p>
@@ -485,6 +501,14 @@
         <div class="parameter-item">
             <div class="parameter-name">MinBTL (years, WARNING only)</div>
             <div class="parameter-value">{{ deflation_panel.min_btl_years_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">MinBTL SR Target</div>
+            <div class="parameter-value">{{ deflation_panel.sr_target_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">MinBTL Upper Bound (years, loose)</div>
+            <div class="parameter-value">{{ deflation_panel.upper_bound_years_fmt }}</div>
         </div>
         {% endif %}
     </div>

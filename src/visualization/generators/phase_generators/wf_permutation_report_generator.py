@@ -206,7 +206,7 @@ class WFPermutationReportGenerator(BasePhaseGenerator):
             "proceed": "tier-proceed",
             "escalate_block": "tier-escalate",
             "not_validatable": "tier-refused",
-        }.get(tier_value, "tier-proceed")
+        }.get(tier_value, "tier-unknown")
 
     def _build_period_table(self, permutation_results: List[Any]) -> List[Dict[str, Any]]:
         """Per-window DESCRIPTIVE rows.
