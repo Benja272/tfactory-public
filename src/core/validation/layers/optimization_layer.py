@@ -15,9 +15,20 @@ from src.core.optimization import compute_adaptive_min_trades
 from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
 
 from ....logger_instance import validation_logger
+from ...cache.algo_registry import register_algo_token
 from ..base.config_classes import OptimizationLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+from ..base.optimizer_compat import resolve_optimizer_kwargs
+
+# 9.11: OptimizationLayerResult now carries min_trades_filter_applied. A
+# persistently cached grid-path result from before this fix would unpickle
+# with that field missing and fall back to its class default (False) — a lie
+# for a cache entry whose threshold actually WAS enforced at compute time
+# (the pre-fix code always passed min_trades_for_metric unconditionally to
+# any optimizer it could run to completion). This token forces recomputation
+# so the field is honest rather than silently wrong for stale caches.
+register_algo_token("l1_optimizer_kwarg_resolution", "v1")
 
 
 class OptimizationLayer(BaseValidationLayer):
@@ -68,10 +79,14 @@ class OptimizationLayer(BaseValidationLayer):
                     f"data period={len(insample_data.data)} bars)",
                 )
 
-                # Use existing optimizer for in-sample optimization
-                optimization_result = context.optimizer.optimize(
-                    insample_data, min_trades_for_metric=adaptive_min_trades
-                )
+                # 9.11/DG17: only pass min_trades_for_metric to optimizers that
+                # accept it. A grid-search optimizer always does; a
+                # Bayesian-shaped one (optimize(self, data), no extra kwargs)
+                # does not, and passing it unconditionally used to crash Layer 1
+                # outright — the identical defect P9 fixed in Layer 2.
+                optimizer_kwargs = resolve_optimizer_kwargs(context.optimizer, adaptive_min_trades)
+                min_trades_filter_applied = "min_trades_for_metric" in optimizer_kwargs
+                optimization_result = context.optimizer.optimize(insample_data, **optimizer_kwargs)
 
                 if optimization_result.error is not None:
                     raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
@@ -92,9 +107,20 @@ class OptimizationLayer(BaseValidationLayer):
                 ):
                     best_idx = optimization_result.all_results[optimization_result.objective_metric].idxmax()
                     best_n_trades = int(optimization_result.all_results.loc[best_idx, "n_trades"])
-                validation_logger.log_result(
-                    "Best Strategy Trades", f"{best_n_trades} trades (adaptive threshold: {adaptive_min_trades})"
-                )
+                if min_trades_filter_applied:
+                    validation_logger.log_result(
+                        "Best Strategy Trades", f"{best_n_trades} trades (adaptive threshold: {adaptive_min_trades})"
+                    )
+                else:
+                    # 9.11: the configured optimizer's optimize() does not accept
+                    # min_trades_for_metric, so the adaptive threshold below was
+                    # computed but never enforced — say so rather than presenting
+                    # it as an applied filter.
+                    validation_logger.log_result(
+                        "Best Strategy Trades",
+                        f"{best_n_trades} trades (adaptive threshold {adaptive_min_trades} NOT enforced: "
+                        f"{type(context.optimizer).__name__}.optimize() does not accept min_trades_for_metric)",
+                    )
                 if optimization_result.n_filtered_by_min_trades > 0:
                     validation_logger.log_progress(
                         f"Phase 1 trade filter: {optimization_result.n_filtered_by_min_trades}/{n_combinations} "
@@ -111,6 +137,7 @@ class OptimizationLayer(BaseValidationLayer):
                     optimization_result=optimization_result,
                     best_n_trades=best_n_trades,
                     adaptive_min_trades=adaptive_min_trades,
+                    min_trades_filter_applied=min_trades_filter_applied,
                 )
 
                 # Generate Phase 1 detailed report if enabled and output directory available
@@ -120,7 +147,11 @@ class OptimizationLayer(BaseValidationLayer):
                         report_path = self._generate_phase_report(
                             context,
                             optimization_result,
-                            adaptive_min_trades=adaptive_min_trades,
+                            # 9.11: a threshold is only "enforced" when it was
+                            # actually passed to the optimizer. Reporting it
+                            # unconditionally would present an unenforced filter
+                            # as applied (mirrors P9's Layer 2 fix).
+                            adaptive_min_trades=adaptive_min_trades if min_trades_filter_applied else None,
                             best_n_trades=best_n_trades,
                         )
                         if report_path:

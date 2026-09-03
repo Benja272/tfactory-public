@@ -84,7 +84,9 @@ and the report still read — is never replaced by the monkey run.
 """
 
 import math
+import traceback
 from collections import Counter
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -652,7 +654,9 @@ class MonkeyTestLayer(BaseValidationLayer):
         decomposition = extract_exposure_segments(observed_layout)
 
         if decomposition.n_segments < MIN_SEGMENTS_FOR_PLACEMENT:
-            return self._not_validatable_result(decomposition, config, random_seed)
+            not_validatable_result = self._not_validatable_result(decomposition, config, random_seed)
+            self._generate_phase_report_if_enabled(context, not_validatable_result)
+            return not_validatable_result
 
         rng = np.random.default_rng(random_seed)
         monkeys = generate_placement_null(
@@ -757,7 +761,71 @@ class MonkeyTestLayer(BaseValidationLayer):
         print(f"   P-value: {result.p_value:.4f} (p_min={result.p_min:.4f}, n_valid={result.n_valid})")
         print(f"   Null granularity: {granularity.distinct_count} distinct values (recorded, not a gate)")
 
+        self._generate_phase_report_if_enabled(context, result)
         return result
+
+    def _generate_phase_report_if_enabled(self, context: LayerExecutionContext, result: MonkeyPlacementResults) -> None:
+        """Generate the Phase 6 monkey-test detailed report, gated exactly like
+        every other layer's `enable_phase_reports`/`output_dir` check (11.16).
+        """
+        if context.enable_phase_reports and context.output_dir:
+            print("   Generating Phase 6 monkey-test report...")
+            try:
+                report_path = self._generate_phase_report(context, result)
+                if report_path:
+                    print(f"   Phase 6 report generated: {report_path}")
+                    result.detailed_report_path = str(report_path)
+                else:
+                    print("   Phase 6 report generation returned None")
+            except Exception as e:
+                print(f"   Phase 6 report generation failed with error: {e}")
+                traceback.print_exc()
+
+    def _generate_phase_report(
+        self, context: LayerExecutionContext, monkey_result: MonkeyPlacementResults
+    ) -> Optional[Path]:
+        """Generate the detailed Phase 6 monkey-test report.
+
+        Args:
+            context: Execution context with strategy info and output directory.
+            monkey_result: Result from the exposure-segment placement test.
+
+        Returns:
+            Path to the generated report, or None on failure.
+        """
+        if context.output_dir is None:
+            return None
+
+        try:
+            from ....visualization.generators.phase_generators.monkey_test_report_generator import (
+                MonkeyTestReportGenerator,
+            )
+
+            report_generator = MonkeyTestReportGenerator()
+
+            strategy_info = {
+                "name": context.strategy_name or "Unknown Strategy",
+                "description": "Phase 6 monkey test — exposure-segment placement null",
+                "parameters": {},
+            }
+
+            strategy_safe_name = (context.strategy_name or "strategy").replace(" ", "_").lower()
+            report_path = context.output_dir / f"{strategy_safe_name}_phase6_monkey_test.html"
+
+            generated_path = report_generator.generate_phase_report(
+                monkey_results=monkey_result,
+                output_path=report_path,
+                strategy_info=strategy_info,
+                title=f"{strategy_info['name']} - Phase 6: Monkey Test",
+            )
+
+            print(f"   Generated Phase 6 report: {generated_path.name}")
+            return generated_path
+
+        except Exception as e:
+            print(f"   Failed to generate Phase 6 report: {str(e)}")
+            traceback.print_exc()
+            return None
 
     @staticmethod
     def _resolve_seed(context: LayerExecutionContext) -> int:

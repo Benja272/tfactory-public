@@ -15,10 +15,8 @@ This diagnostic is OPTIONAL — it never contributes to `deployment_ready` or
 the 4-gate count (VT7) — so its verdict renders as neutral information, never
 a red FAIL banner, mirroring the NOT_VALIDATABLE styling used elsewhere.
 
-NOTE (P11 manifest boundary): this generator is not yet called from
-`src/core/validation/layers/monkey_test_layer.py` (out of `src/visualization/**`,
-out of this phase's manifest). See `apply-progress.md` for the wiring gap this
-leaves open for a follow-up phase.
+Wired into the live pipeline by `monkey_test_layer.py` (11.16), gated by the
+same `enable_phase_reports`/`output_dir` check every other layer uses.
 """
 
 import math

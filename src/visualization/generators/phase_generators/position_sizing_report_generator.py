@@ -273,6 +273,12 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
         tuw_p95_finite = np.isfinite(diag.tuw_p95)
         tuw_max_finite = np.isfinite(diag.tuw_max)
 
+        def _ci_bound_pct(bound: Optional[float]) -> Optional[float]:
+            """11.17: honest absence — None (and NaN) stay None, never 0.0."""
+            if bound is None or not np.isfinite(bound):
+                return None
+            return round(bound * 100, 2)
+
         return {
             "path_risk_percentile": diag.path_risk_percentile,
             "path_risk_percentile_pct": round(diag.path_risk_percentile * 100, 1),
@@ -280,6 +286,10 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
             "realized_max_dd_pct": round(diag.realized_max_dd * 100, 2) if realized_max_dd_finite else None,
             "car_95": diag.car_95 if car_95_finite else None,
             "car_95_pct": round(diag.car_95 * 100, 2) if car_95_finite else None,
+            "car_ci_lower_pct": _ci_bound_pct(diag.car_ci_lower),
+            "car_ci_upper_pct": _ci_bound_pct(diag.car_ci_upper),
+            "max_dd_ci_lower_pct": _ci_bound_pct(diag.max_dd_ci_lower),
+            "max_dd_ci_upper_pct": _ci_bound_pct(diag.max_dd_ci_upper),
             "tuw_p50": diag.tuw_p50 if tuw_p50_finite else None,
             "tuw_p95": diag.tuw_p95 if tuw_p95_finite else None,
             "tuw_max": diag.tuw_max if tuw_max_finite else None,
