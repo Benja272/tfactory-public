@@ -24,6 +24,7 @@ from src.core.result_types.tester_results import (
 # Helpers — minimal synthetic objects
 # ---------------------------------------------------------------------------
 
+
 def _make_aggregate_analysis(
     significance_rate: float = 0.75,
     mean_p_value: float = 0.03,
@@ -81,6 +82,7 @@ def _make_comprehensive_results_with_layer4() -> ComprehensiveResults:
 # Change 1 — Layer 4 AttributeError fix
 # ===========================================================================
 
+
 class TestGetValidationLayerDetailsLayer4:
     """
     get_validation_layer_details() must not raise AttributeError when
@@ -118,9 +120,7 @@ class TestGetValidationLayerDetailsLayer4:
     def test_layer4_detail_is_significant_matches_is_robust(self):
         """is_significant must reflect AggregateAnalysis.is_robust."""
         # is_robust: significance_rate > 0.5 AND mean_p_value < alpha_level
-        aggregate = _make_aggregate_analysis(
-            significance_rate=0.75, mean_p_value=0.03, alpha_level=0.05
-        )
+        aggregate = _make_aggregate_analysis(significance_rate=0.75, mean_p_value=0.03, alpha_level=0.05)
         cr = _make_comprehensive_results_with_layer4()
         cr.walk_forward_permutation_test.aggregate_analysis = aggregate
 
@@ -131,9 +131,7 @@ class TestGetValidationLayerDetailsLayer4:
 
     def test_layer4_detail_not_significant_when_not_robust(self):
         """is_significant=False when significance_rate <= 0.5."""
-        aggregate = _make_aggregate_analysis(
-            significance_rate=0.3, mean_p_value=0.08, alpha_level=0.05
-        )
+        aggregate = _make_aggregate_analysis(significance_rate=0.3, mean_p_value=0.08, alpha_level=0.05)
         cr = _make_comprehensive_results_with_layer4()
         cr.walk_forward_permutation_test.aggregate_analysis = aggregate
 
@@ -155,6 +153,7 @@ class TestGetValidationLayerDetailsLayer4:
 # ===========================================================================
 # Change 2 — Error propagation in strategy_validation_analysis.py
 # ===========================================================================
+
 
 class TestValidationReportErrorPropagation:
     """
@@ -203,6 +202,7 @@ class TestValidationReportErrorPropagation:
 # ===========================================================================
 # Change 3 — Progressive reporting in non-interactive mode
 # ===========================================================================
+
 
 class TestProgressiveReportingNonInteractive:
     """
@@ -288,9 +288,7 @@ class TestProgressiveReportingNonInteractive:
             for c in mock_gen.update_layer_state.call_args_list
             if "RUNNING" in str(c) or (len(c.args) > 1 and "RUNNING" in str(c.args[1]))
         ]
-        assert len(running_calls) >= 1, (
-            "update_layer_state(..., RUNNING) was never called in non-interactive mode"
-        )
+        assert len(running_calls) >= 1, "update_layer_state(..., RUNNING) was never called in non-interactive mode"
 
         # update_layer_result must have been called for each layer
         assert mock_gen.update_layer_result.call_count >= 1, (
@@ -311,9 +309,7 @@ class TestProgressiveReportingNonInteractive:
         dummy_result.recommendation = "PASS"
         dummy_result.detailed_report_path = None
 
-        with patch(
-            "src.visualization.generators.progressive_generator.ProgressiveValidationGenerator"
-        ) as MockGen:
+        with patch("src.visualization.generators.progressive_generator.ProgressiveValidationGenerator") as MockGen:
             with patch.object(orchestrator, "run_layer", return_value=dummy_result):
                 orchestrator.run_comprehensive(
                     interactive=False,

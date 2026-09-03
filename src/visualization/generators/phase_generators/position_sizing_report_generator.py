@@ -307,7 +307,9 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
             return '<div class="chart-loading">No period data available</div>'
 
         periods = [str(d["period"]) for d in period_details]
-        unsized_vals = [d["unsized_performance"] if d["unsized_performance"] is not None else 0.0 for d in period_details]
+        unsized_vals = [
+            d["unsized_performance"] if d["unsized_performance"] is not None else 0.0 for d in period_details
+        ]
         sized_vals = [d["sized_performance"] if d["sized_performance"] is not None else 0.0 for d in period_details]
 
         fig = go.Figure()

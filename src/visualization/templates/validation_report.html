@@ -136,7 +136,13 @@
             <p>Issues found in {{ validation_summary.failed_layers | length }} validation layers</p>
         </div>
         {% endif %}
-        
+        {% if gate_panel_summary %}
+        <p style="margin-top: 12px; color: #4a5568; font-size: 0.9em;">
+            This run reports <strong>{{ gate_panel_summary }}</strong>: Layer 3 (walk-forward) is
+            descriptive and carries no PASS/FAIL verdict of its own.
+        </p>
+        {% endif %}
+
         <!-- Main validation dashboard chart -->
         <div class="chart-container">
             {{ main_dashboard_chart | safe }}
@@ -445,5 +451,19 @@
         </div>
         {% endif %}
     </div>
+
+    <!-- Standing Limitations (VT9/EC7) — apply to every report, regardless of run -->
+    {% if standing_limitations %}
+    <div class="validation-section">
+        <div class="validation-header">
+            <h2>Standing Limitations</h2>
+        </div>
+        <ul>
+            <li><strong>Calibration coverage:</strong> {{ standing_limitations.calibration_coverage_caveat }}</li>
+            <li><strong>Reproducibility break:</strong> {{ standing_limitations.reproducibility_break }}</li>
+            <li><strong>Non-exchangeable dynamics:</strong> {{ standing_limitations.non_exchangeable_distortion }}</li>
+        </ul>
+    </div>
+    {% endif %}
 </div>
 {% endblock %}

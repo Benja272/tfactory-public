@@ -18,7 +18,6 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-
 from conftest import make_ladder_decision, make_pooled_verdict
 
 from src.core.result_types.tester_results import (
@@ -31,15 +30,12 @@ from src.core.result_types.tester_results import (
 from src.core.return_series import ReturnSeriesKind
 from src.core.validation.results.wf_permutation_results import (
     COMPOSITE_NULL_DECLARATION,
-    NARROW_NULL_SCOPE,
-    POOLED_STATISTIC,
     PooledOOSPermutationResult,
     PooledOOSVerdict,
     PooledVerdict,
     WindowRefusalReason,
 )
-from src.simulation.autocorr_detection import AutocorrLadderDecision, AutocorrTier
-from src.simulation.calibration.report_types import GranularityResult
+from src.simulation.autocorr_detection import AutocorrTier
 from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
     REFUSED_LABEL,
     WFPermutationReportGenerator,

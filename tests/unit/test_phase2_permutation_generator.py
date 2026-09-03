@@ -5,16 +5,10 @@ Strict TDD: tests written before implementation.
 Uses synthetic data per tfactory-testing skill.
 """
 
-import re
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-
-import numpy as np
-import pandas as pd
-import pytest
+from unittest.mock import MagicMock
 
 from src.core.result_types.tester_results import PermutationResults
-
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures

@@ -79,6 +79,8 @@ class ValidationReportGenerator(BaseGenerator):
                 "main_dashboard_chart": self._create_main_dashboard_chart(comprehensive_results),
                 "failure_analysis": self._extract_failure_analysis(comprehensive_results),
                 "failure_analysis_chart": self._create_failure_analysis_chart(comprehensive_results),
+                "gate_panel_summary": self._gate_panel_summary(),
+                "standing_limitations": self._extract_standing_limitations(),
             }
         )
 
@@ -104,6 +106,56 @@ class ValidationReportGenerator(BaseGenerator):
 
         # Generate and save report
         return self.generate_report("validation_report.html", output_path, context)
+
+    @staticmethod
+    def _gate_panel_summary() -> str:
+        """VT7: the exact framing of what the pipeline reports.
+
+        A fixed narrative label, not a computed statistic — the layer count
+        (4 formal gates: L1/L2/L4/L5; 1 descriptive panel: L3) is architectural
+        and does not vary per run, so it is safe to state literally here
+        alongside the run-specific `layers_passed_note` (`LAYERS_PASSED_NOTE`).
+        """
+        return "4 formal gates + 1 descriptive consistency panel"
+
+    @staticmethod
+    def _extract_standing_limitations() -> Dict[str, str]:
+        """VT9/EC7: the three caveats that apply to every report, regardless of
+        which strategy or run produced it — declared once here, in plain
+        language, rather than left for a reader to reconstruct.
+
+        Each string restates a fact already declared elsewhere in the
+        codebase/docs (this generator computes nothing): calibration coverage
+        is `src/simulation/calibration/null_generators.py` (N1-N6); the
+        reproducibility break is P1's Contract A fix, recorded in
+        `docs/FACTORY_RISKS.md` (R4) and `docs/STATISTICAL_FRAMEWORK.md` Section 1.1;
+        the non-exchangeable-dynamics caveat is the `distortion_ratio`/
+        `GranularityResult` characterization in `src/simulation/calibration/`.
+        """
+        return {
+            "calibration_coverage_caveat": (
+                "Every measured level in this report was verified only under the six calibration null "
+                "generators N1-N6 (src/simulation/calibration/null_generators.py). A strategy whose "
+                "actual data-generating process falls outside that envelope is not covered by these "
+                "guarantees — the measured levels describe the null generators tested, not every "
+                "possible market process."
+            ),
+            "reproducibility_break": (
+                "P1's execution-contract fix (Contract A) shifts signal-to-position timing by one bar "
+                "relative to the pre-fix engine. Metrics computed before this fix are NOT reproducible "
+                "under the corrected engine and must be re-evaluated; momentum strategies in particular "
+                "are expected to show LOWER metrics post-fix. See docs/FACTORY_RISKS.md (R4) and "
+                'docs/STATISTICAL_FRAMEWORK.md Section 1.1 ("Contrato de ejecucion (Contract A)").'
+            ),
+            "non_exchangeable_distortion": (
+                "Resampling and permutation tests assume exchangeability under their stated null. Where "
+                "a series carries autocorrelation or regime structure the pre-flight ladder (DG8) escalates "
+                "or refuses rather than silently proceeding; where it cannot fully neutralize the structure, "
+                "the calibration reports record a CHARACTERIZED distortion under non-exchangeable dynamics "
+                "(see the granularity/distortion_ratio fields in src/simulation/calibration/report_types.py), "
+                "never an assumed-exact level."
+            ),
+        }
 
     def _extract_validation_summary(self, comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
         """Extract overall validation summary for template display.

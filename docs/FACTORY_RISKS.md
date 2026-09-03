@@ -70,12 +70,20 @@ que tradea poco por diseño (medido: cvx_rsi_range tope 4-5.5 trades/año en cua
 estadísticamente honesta; hasta que exista, esas estrategias reciben NOT_VALIDATABLE o fallan
 la capa 1 — correcto pero limitante.
 
-## R6 — La búsqueda del f óptimo (capa 5) es una selección sin corrección
+## R6 — La búsqueda del f óptimo (capa 5) es una selección sin corrección — ACTUALIZADO (P6/P11, 2026-09-02)
 
 Optimizar f (grid/GA sobre el espacio de apalancamiento) es también elegir-el-mejor, y ninguna
-capa corrige esa multiplicidad (el equivalente de DSR/PBO para el espacio de f no existe).
+capa corrige esa multiplicidad (el equivalente de DSR/PBO para el espacio de f no existe). Este
+riesgo sigue ABIERTO tal cual — P6 no agregó esa corrección. Lo que P6 SÍ agregó es una cuantificación
+más honesta del riesgo de cola una vez elegido el f: `vince_drawdown_risk` ahora reporta intervalos de
+confianza de estadístico de orden exactos para el CAR p95 y el max_dd p99 (`car_ci_lower/upper`,
+`max_dd_ci_lower/upper`, con `quantile_level` y `ci_level` separados — antes conflacionados en un solo
+`confidence`). **Nota P11**: esos campos existen en `VinceDrawdownRiskResult` pero `position_sizing_layer.py`
+todavía NO los reenvía a `PathRiskDiagnostic` (que solo copia el punto `car`) — el reporte de capa 5 no
+los muestra hoy; ver el hallazgo registrado en `apply-progress.md` (P11) para el seguimiento.
 **Severidad**: menor que la grilla de params (espacio de búsqueda chico, objetivo suave), pero
-registrada. **Mitigación futura**: sensibilidad de f (meseta vs punto) en el reporte de capa 5.
+registrada. **Mitigación futura**: sensibilidad de f (meseta vs punto) en el reporte de capa 5, y
+cablear los campos de CI recién agregados hasta el reporte.
 
 ## R7 — Calidad y disponibilidad de datos
 
@@ -83,12 +91,15 @@ Fuentes: Tiingo/Yahoo diarios (Alpha Vantage intermitente). Sin validación cruz
 entre fuentes, sin manejo de splits/dividendos verificado formalmente, barras diarias solamente.
 **Mitigación**: pre-flight de datos como mejora futura; los fetches se registran en logs.
 
-## R8 — Cobertura de la calibración
+## R8 — Cobertura de la calibración — ACTUALIZADO (P0-P10/P11, 2026-09-02)
 
-El harness de calibración (cuando exista) verifica las promesas BAJO LAS NULAS QUE SIMULA (N1-N6).
-Una promesa puede cumplirse bajo N1-N6 y fallar bajo dinámicas de mercado no representadas.
-**Mitigación**: N5 (bloques de retornos reales) acota el gap; la limitación se documenta en el
-propio reporte de calibración.
+El harness de calibración (`src/simulation/calibration/`, `tests/calibration/`) YA EXISTE y verifica
+las promesas BAJO LAS NULAS QUE SIMULA (N1-N6). Una promesa puede cumplirse bajo N1-N6 y fallar bajo
+dinámicas de mercado no representadas. Los niveles medidos por gate (reemplazando los niveles antes
+asumidos) están tabulados en `STATISTICAL_FRAMEWORK.md` §5.0. **Mitigación**: N5 (bloques de retornos
+reales) acota el gap; la limitación se renderiza ahora explícitamente en CADA reporte HTML de
+validación (P11, "Standing Limitations" en `validation_report.html`) en vez de vivir solo en este
+documento.
 
 ## R9 — Ítems Tier S pendientes de verificación primaria
 

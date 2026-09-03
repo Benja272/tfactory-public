@@ -13,14 +13,6 @@ exclude = [
     "examples",
     "comparison_analysis_output",
     "test_outputs",
-    # User work-in-progress (untracked) — DO NOT lint/format. Owned by the user, handled separately.
-    "src/visualization/generators/phase_generators",
-    "src/visualization/templates/phase_reports",
-    "tests/unit/test_phase2_permutation_generator.py",
-    "tests/unit/test_phase3_walk_forward_generator.py",
-    "tests/unit/test_phase4_wf_permutation_generator.py",
-    "tests/unit/test_phase5_position_sizing_generator.py",
-    "tests/unit/test_stage0_fixes.py",
 ]
 
 [tool.ruff.lint]

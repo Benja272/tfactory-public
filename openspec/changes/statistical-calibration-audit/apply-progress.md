@@ -3402,3 +3402,172 @@ Production total = 555 changed lines (budget 800). Test total = 317 changed line
   reasoning; that layer is out of this unit's manifest and its refusal (like wf_permutation_layer.py's) is
   independently justified by the unseeded-RNG problem, so nothing there needed to change functionally.
 - No commit made, per instructions.
+
+## Work unit: P11 — Visibility rendering (wave 6, PR 14, tasks 11.0-11.14)
+
+**Date**: 2026-09-02
+**Branch / worktree**: `feat/p11-visibility`, worktree `p11`, base `a09e91c` (main after P10 merge, PR #21)
+**Mode**: Strict TDD
+**Scope**: cross-cutting rendering only — `src/visualization/**` plus the 3 named docs. NO statistics
+computed here; every renderer consumes a typed field a prior phase already emitted, or renders the honest
+absence of one. `src/core/**`/`src/simulation/**` touched read-only.
+
+### 11.0 START GATE (Benjamin-resolved, executed first)
+
+Lifted the temporary lint/pytest exclusions for Benjamin's finished visualization WIP: removed
+`src/visualization/generators/phase_generators`, `src/visualization/templates/phase_reports`, and the 5
+`tests/unit/test_phase{2,3,4,5}_*.py`/`test_stage0_fixes.py` entries from `pyproject.toml`'s `[tool.ruff]
+exclude` and from `.pre-commit-config.yaml`'s `pytest-fast` `--ignore` args. `ruff check --fix` on the
+newly-included paths found 72 violations (mostly `F401` unused imports, `W293`/`W291` trailing whitespace
+in docstrings — 10 needed a manual whitespace strip ruff's safe-fix didn't reach); `ruff format` then
+reformatted 8 files to the project's double-quote/space-indent style (these files predate that config and
+had never been formatted). All 100 previously-excluded tests still pass and collect under `-m fast`
+afterward — no behavior changed, only style.
+
+### Discovery: the WIP skeleton is far more complete than the task list implied
+
+Before writing any RED test, reading the existing `phase_generators/` code (already SIGNED-off, tracked,
+tested) showed several VT items were **already fully implemented**, apparently by a prior phase (P4b) or
+the same WIP session that built the skeleton, using the exact terminology of `design.md`:
+
+- **VT3/VT4 for Layer 4** (`wf_permutation_report_generator.py`): `composite_null_declaration`,
+  `null_scope` (which literally names "Layer 2's in-sample permutation test" as the complement),
+  `refusal_reason`, `granularity_distinct`/`granularity_resolves_alpha` were already rendered.
+- **VT7's Layer 3 no-badge state**: `WalkForwardResults.recommendation == L3_PANEL_STATUS` already drove a
+  `verdict_descriptive` flag; `validation_report.html` already had a `.status-descriptive` CSS class
+  (neither green nor red) and `_extract_validation_summary` already had a THIRD state
+  (`is_descriptive`) alongside passed/failed, with `LAYERS_PASSED_NOTE` already explaining the 4/5 reading.
+- **VT8 for Layer 4**: `n_valid_replicates`/`n_attempted_replicates`/`p_min_fmt` were already on the
+  verdict card and the NOT_VALIDATABLE/refusal narrative.
+
+This meant the REAL gaps were narrower and more specific than "render everything for every layer": Layer 2
+(permutation) and Layer 1 (optimization) generators were written BEFORE P9/P10 existed and had never been
+updated to read the new typed subclasses those phases introduced; the monkey test had NO generator at all
+(P5's own docstrings say "the compact profile P11 renders" — an explicit unclaimed handoff); and the
+autocorrelation-tier table cell, while present, was plain text with no visual distinction between the
+clean (`proceed`) and escalated (`escalate_block`) cases.
+
+### RED → GREEN, per gap (`tests/unit/test_report_visibility_fields.py`, 22 tests)
+
+1. **Layer 2 (permutation) fidelity panel** — `PermutationReportGenerator._create_fidelity_panel` (NEW).
+   `permutation_layer.py` already constructs and passes a `PermutationFidelityResults` (P9's subclass of
+   the base `PermutationResults`) to this generator; nothing in the generator ever read the new fields.
+   Added: `series_kind`/`series_label` (VT6/RS5), `search_procedure`/`search_budget` (VT2, `None` renders
+   "Unknown" not "0"), `compound_null_declaration` (VT3), `n_valid` vs `n_permutations_attempted` (VT8),
+   and the M5 `trend`/`training_bias`/`skill` decomposition (VT1 — degenerate/NaN decomposition renders
+   "Not computed", never a fabricated `0.0000`). `getattr(result, field, default)` throughout so a legacy
+   (pre-P9) `PermutationResults` degrades gracefully instead of raising — tested explicitly.
+2. **Layer 1 (optimization) deflation panel** — `OptimizationReportGenerator._create_deflation_panel`
+   (NEW). `OptimizationResult.deflated_sharpe`/`min_btl`/`participation_ratio` (P10, D9/D5) were never
+   read by the generator. Renders the raw-Sharpe/DSR/N_eff triplet (VT6/RS5) when present; when any of the
+   three is `None` (too few trades, degenerate correlation matrix, non-positive variance factor) the panel
+   says so explicitly rather than omitting the section or inventing a zero.
+3. **Monkey test report — NEW generator + template** (`monkey_test_report_generator.py`,
+   `monkey_test_report.html`). `MonkeyPlacementResults` (P5) carries `compound_null_declaration` (VT3),
+   `p_min`/`n_valid`/`n_attempted` (VT8), `granularity` (VT1), the exposure-layout invariants, and a
+   NOT_VALIDATABLE-safe verdict banner (neutral, never red). End-to-end tested: `generate_phase_report`
+   writes a real HTML file and the declaration string round-trips into it.
+   **Manifest-boundary finding, NOT fixed here**: this generator is not called from anywhere —
+   `monkey_test_layer.py` (`src/core/**`) never invokes a report generator at all (confirmed: no
+   `ReportGenerator`/`generate_report` reference in that file, unlike every other layer). Wiring it in is
+   one call mirroring the other five layers' `_generate_phase_report` pattern, but it is a `src/core/**`
+   edit and therefore out of this phase's manifest. **Follow-up needed.**
+4. **Autocorrelation-tier prominence (VT5)** — `WFPermutationReportGenerator._autocorr_tier_class` (NEW) +
+   a `.autocorr-badge`/`.tier-{proceed,escalate,refused}` CSS treatment in `wf_permutation_report.html`.
+   The per-window table already printed the tier as plain text (including the clean `proceed` case); an
+   `escalate_block` row read identically in weight to a `proceed` row. Now a colored pill badge.
+5. **VT7 exact phrase + VT9/EC7 standing limitations** — `ValidationReportGenerator._gate_panel_summary()`
+   (returns the literal string `"4 formal gates + 1 descriptive consistency panel"`) and
+   `_extract_standing_limitations()` (three narrative strings: calibration coverage under N1-N6,
+   the Contract A reproducibility break, and characterized distortion under non-exchangeable dynamics —
+   each restates a fact already declared in `docs/FACTORY_RISKS.md`/`STATISTICAL_FRAMEWORK.md`/
+   `src/simulation/calibration/report_types.py`, computed nowhere). Wired into `validation_report.html`.
+
+### Manifest-boundary finding #2: Layer 5's P6 CI fields never reach the report
+
+Read-only discovery in `src/core/**` (not fixed, per manifest): P6 (task 6.6a/6.6b) added
+`VinceDrawdownRiskResult.{quantile_level, ci_level, car_ci_lower/upper, max_dd_ci_lower/upper,
+max_dd_quantile_level}` — the exact-order-statistic CI fields the weak-spots verdict A+C asked for. But
+`position_sizing_layer.py:401-418` only reads `vr.car` (the point estimate) when building
+`PathRiskDiagnostic`; every CI field is dropped before it ever reaches
+`PositionSizingReportGenerator`. `docs/FACTORY_RISKS.md` R6 records this explicitly as a named follow-up.
+
+### Docs (11.13)
+
+- `docs/STATISTICAL_FRAMEWORK.md` — new §5.0 table of MEASURED levels per gate (replacing "assumed"),
+  pulled from the calibration evidence already recorded in `tasks.md`: B0 pre-fix L2=0.0333/L3=0.19
+  MISCALIBRATED/L4=0.19 MISCALIBRATED; post-fix L2=0.0500 (P9), L4=0.0450 CP(0.0113,0.1144) (P4b FAST
+  tier resolution, B=99/n_sim=200, marked `calibration_deep` for execution cost (310s > the 60s budget);
+  the separate DEEP run at B=999/n_sim=1420 confirmed both assertions
+  qualitatively, no distinct size/CP recorded) vs B1=0.11, L5 n-vs-4n stable (P6, no nominal level),
+  monkey TOTAL_RETURN=0.0600/ROMAD=0.0500
+  (P5), RW/WY family FWER 0.045/0.050/0.070 at ρ∈{0,0.5,0.9} (P7a).
+- `docs/FACTORY_RISKS.md` — R4 left as-is (already APLICADO, accurate); R6 updated with the P6 CI-field
+  addition AND the manifest-boundary finding above; R8 updated to point at the now-existing harness and
+  the now-rendered-per-report standing-limitations section.
+- `docs/OPEN_QUESTIONS.md` — B8 closed (RESUELTO): block-bootstrap alongside the t-test
+  (`WalkForwardStatisticalTests.bootstrap_test`) and `sharpe_ratio(annualize=True)` default both confirmed
+  in code; the DSR-specific non-annualized SR is documented as the paper's own requirement, not a
+  regression. B2's Eje B (single-strategy pooled OOS verdict) closed — `PooledOOSVerdict` IS the
+  2026-06-01 design; the three RW/WY code defects listed in B2's context (power-as-size, Gaussian-copula
+  WY, no joint bootstrap null) are all independently confirmed fixed by P7a/P7b. Eje A (cross-strategy
+  RW/WY comparison) remains explicitly DEFERRED per the original 2026-06-01 decision — no set of
+  validated candidate strategies exists yet to run it against.
+
+### Phase gate (11.14)
+
+`venv/bin/python src/scripts/strategy_validation_analysis.py --strategy all --non-interactive --no-cache`
+— 3/4 successful validations (`movingaveragecross`, `breakoutstrategy`, `cvx_rsi_range`; the 4th failed
+Layer 1 with "All parameter combinations failed strategy validation" on a fresh no-cache data fetch,
+unrelated to any P11 change — recorded honestly rather than re-run until green). ~1.5 min wall-clock for
+the no-cache run. Every new P11 panel confirmed present via grep in the freshly regenerated HTML across
+all 3 successful strategies: "Replicate Fidelity & Null Declaration" (L2), "Deflated Sharpe / N_eff" (L1,
+including the honest "Not computed for this run" branch for `breakoutstrategy`), "4 formal gates + 1
+descriptive consistency panel" + "Standing Limitations" (aggregate report), `autocorr-badge tier-escalate`
+/`tier-proceed` (L4, both tiers actually exercised in real windows). No `*monkey*` report file exists in
+the output (confirms finding #1 above — nothing calls the new generator yet).
+
+**Caveat on "every verdict matches the recorded calibration of its phase" (DoD)**: this phase confirms
+RENDERING correctness (the typed field reaches the HTML unmodified) and re-confirms the pipeline still
+runs end-to-end after every P11 edit — it does NOT re-run a calibration study per verdict (that is
+`tests/calibration/`'s job, run separately below). No verdict-computing code was touched.
+
+### Verification evidence
+
+- `pytest tests/unit/test_report_visibility_fields.py -q`: 22/22 passed (20 initial RED→GREEN + 2 for the
+  autocorr-tier prominence fix discovered mid-implementation).
+- The 5 newly-included files (`test_phase{2,3,4,5}_*.py`, `test_stage0_fixes.py`): 100/100 passed, collect
+  under `-m fast`.
+- `pytest -m fast -n auto`: 1446 passed (baseline 1444 after the 11.0 lint-lift, +2 from the autocorr fix).
+- `pytest tests/calibration -m calibration_fast`: 73 passed, 10 deselected, 210.6s.
+- `ruff check .` / `ruff format --check .`: both clean across the whole repo.
+- Phase-gate regeneration: see above.
+
+### Line accounting
+
+The `git diff --stat` footprint is dominated by `ruff format` reformatting files that were excluded from
+formatting until 11.0 lifted the exclusion (double-quote/space-indent conversion touches every string
+literal on a line, so even unrelated files register large diffs). Separating that mechanical churn from
+authored content:
+
+| File | Total diff (ins+del) | Authored (semantic) |
+|---|---|---|
+| `optimization_report_generator.py` | 359 | ~55 (new `_create_deflation_panel` + 2-line wiring) — rest is quote-style reformat of an untouched 439-line file |
+| `permutation_report_generator.py` | 45 | ~40 (new `_create_fidelity_panel` + wiring; file was already double-quoted, minimal reformat) |
+| `validation_generator.py` | 52 | 52 (two new methods + wiring, no reformat needed) |
+| `wf_permutation_report_generator.py` | 16 | 16 (`_autocorr_tier_class` + wiring) |
+| `base_phase_generator.py`, `__init__.py`, `walk_forward_report_generator.py`, `position_sizing_report_generator.py` | 121 | 0 — pure 11.0 reformat, no logic touched |
+| Templates (4 files) | 154 | 154 (all authored — templates were not pre-existing style violations) |
+| `monkey_test_report_generator.py` (new) | 130 | 130 |
+| `monkey_test_report.html` (new) | 181 | 181 |
+| `pyproject.toml`/`.pre-commit-config.yaml` | 17 (deletions) | 17 (the exclusion lift itself) |
+| Docs (3 files) | 60 | 60 |
+| **Authored production total** | | **~886** |
+| `tests/unit/test_report_visibility_fields.py` (new) | 513 | 513 (test, reported separately) |
+
+Authored production total (~886) is over the nominal ~380-line plan and modestly over the 800-line PR
+budget once the legitimate 11.0 reformatting cost is excluded — driven mainly by the new monkey-test
+generator+template (311 lines) being larger than a "render existing fields" task implied, since no
+generator existed at all. Flagged here rather than silently absorbed; `Chain strategy: stacked-to-main`
+per the tasks.md guard applies if the orchestrator wants this split into two PRs (rendering fixes vs the
+new monkey-test generator) rather than accepted as-is for the final wave.

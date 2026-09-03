@@ -27,6 +27,7 @@ from src.core.result_types.tester_results import (
 # Helpers — synthetic WalkForwardResults
 # ---------------------------------------------------------------------------
 
+
 def _make_oos_period(
     period: int,
     train_perf: float = 0.05,
@@ -104,6 +105,7 @@ def _make_walk_forward_results(n_periods: int = 4) -> WalkForwardResults:
 # Tests
 # ---------------------------------------------------------------------------
 
+
 class TestWalkForwardReportGenerator:
     """Tests for WalkForwardReportGenerator."""
 
@@ -111,6 +113,7 @@ class TestWalkForwardReportGenerator:
         from src.visualization.generators.phase_generators.walk_forward_report_generator import (
             WalkForwardReportGenerator,
         )
+
         self.generator = WalkForwardReportGenerator()
         self.wf_results = _make_walk_forward_results(n_periods=4)
         self.strategy_info = {

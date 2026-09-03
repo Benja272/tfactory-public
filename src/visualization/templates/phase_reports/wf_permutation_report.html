@@ -163,6 +163,22 @@
         margin-left: 4px;
     }
 
+    /* VT5: autocorrelation pre-flight tier must be scannable, not just a word
+       identical in weight to every other table cell. */
+    .autocorr-badge {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 10px;
+        font-size: 0.82em;
+        font-weight: bold;
+        text-transform: uppercase;
+    }
+
+    .tier-proceed { background: #e8f5e9; color: #1b5e20; }
+    .tier-escalate { background: #fff3cd; color: #856404; }
+    .tier-refused { background: #eceff1; color: #37474f; }
+    .tier-unknown { background: #f5f5f5; color: #757575; }
+
     /* Chart grid */
     .chart-grid {
         display: grid;
@@ -473,7 +489,7 @@
                     <td class="sig-no">REFUSED</td>
                     {% else %}
                     <td>{{ row.contribution_fmt }}</td>
-                    <td>{{ row.autocorr_tier }}</td>
+                    <td><span class="autocorr-badge {{ row.autocorr_tier_class }}">{{ row.autocorr_tier }}</span></td>
                     {% endif %}
                     <td>{{ row.n_valid_permutations }}/{{ row.n_permutations }}
                         {% if row.failed_permutations > 0 %}

@@ -438,6 +438,83 @@
 </div>
 {% endif %}
 
+<!-- P10 Deflation Triplet: raw Sharpe next to its DSR and measured N_eff -->
+{% if deflation_panel %}
+<div class="parameters-section">
+    <div class="parameters-header">
+        <h2>📉 Deflated Sharpe / N_eff (reporting only — never a gate)</h2>
+        <p>Multiple-testing correction for the grid search: the raw Sharpe next to the
+        Deflated Sharpe Ratio (DSR) and the measured effective number of independent
+        trials (N_eff, participation ratio of the grid correlation matrix).</p>
+    </div>
+    <div class="parameters-content">
+        {% if deflation_panel.deflated_sharpe_available %}
+        <div class="parameter-item">
+            <div class="parameter-name">Raw Sharpe (SR&#770;, non-annualized)</div>
+            <div class="parameter-value">{{ deflation_panel.sr_hat_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Deflated Sharpe Ratio (DSR)</div>
+            <div class="parameter-value">{{ deflation_panel.dsr_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Benchmark SR0</div>
+            <div class="parameter-value">{{ deflation_panel.sr0_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Trials Deflated Over</div>
+            <div class="parameter-value">{{ deflation_panel.n_trials }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Expected Max SR under H0 (E_N)</div>
+            <div class="parameter-value">{{ deflation_panel.expected_max_sr_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Skew</div>
+            <div class="parameter-value">{{ deflation_panel.skew_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Kurtosis (raw, normal=3)</div>
+            <div class="parameter-value">{{ deflation_panel.kurtosis_raw_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Periods</div>
+            <div class="parameter-value">{{ deflation_panel.n_periods }}</div>
+        </div>
+        {% else %}
+        <p style="color:#856404;">Not computed for this run — too few trades, a degenerate
+        correlation matrix, or a non-positive variance factor. No value is shown in its place.</p>
+        {% endif %}
+
+        {% if deflation_panel.participation_ratio_available %}
+        <div class="parameter-item">
+            <div class="parameter-name">N_eff (participation ratio)</div>
+            <div class="parameter-value">{{ deflation_panel.n_eff_fmt }} / {{ deflation_panel.n_measured }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">Avg Pairwise Correlation</div>
+            <div class="parameter-value">{{ deflation_panel.avg_pairwise_correlation_fmt }}</div>
+        </div>
+        {% endif %}
+
+        {% if deflation_panel.min_btl_available %}
+        <div class="parameter-item">
+            <div class="parameter-name">MinBTL (years, WARNING only)</div>
+            <div class="parameter-value">{{ deflation_panel.min_btl_years_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">MinBTL SR Target</div>
+            <div class="parameter-value">{{ deflation_panel.sr_target_fmt }}</div>
+        </div>
+        <div class="parameter-item">
+            <div class="parameter-name">MinBTL Upper Bound (years, loose)</div>
+            <div class="parameter-value">{{ deflation_panel.upper_bound_years_fmt }}</div>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
+
 <!-- Signal Legend -->
 {% if signal_legend %}
 <div class="parameters-section">
