@@ -91,7 +91,7 @@ Depends on nothing beyond merged `main`. Budget: ~330 lines.
 - [x] 1.17 Extend `src/simulation/calibration/null_generators.py`: expose the N6 asset-panel entry point at `rho ∈ {0, 0.5, 0.9}` consumed by `N6PanelOHLCAdapter`; implements 1.14/1.15. `SC12`
 - [x] 1.18 Register the Slice-1 algo token (e.g. `portfolio_permutation_joint`, v1) via `register_algo_token()` called from `monte_carlo_engine.py` at import time, per the merged D3 cache-invalidation pattern — never editing `algo_registry.py` directly. `EC4`
 - [x] 1.19 Phase gate: 1.1–1.17 green; `TIME_ALIGNED_JOINT` size asserted at `calibration_fast`; `INDEPENDENT_PER_ASSET` failure measured on drawdown, not asserted by principle. DoD 1–3.
-- [ ] 1.20 Adversarial dual-judge review of Slice 1 PR. DoD 4.
+- [x] 1.20 **DONE 2026-09-04** — judgment day on ebd4dfa: both judges independently confirmed the pooled-total-return drop rested on a false linear→nonlinear generalization (B built the numeric counter-example); fix round 1 (61600f4, Benjamin-ratified 4 items) reinstated and MEASURED the statistic (non-degenerate under INDEPENDENT_PER_ASSET, miscalibration on the LOW side — Jensen/volatility drag, 200/200 — direction asserted as measured; inert under the joint scheme on the zero-gap adapter, proven analytically and in code by both judges); per-asset block evidence, reproducible digest provenance (MATCH), apply-progress.md created. Scoped re-judgment: BOTH judges empty findings — APPROVED. Adversarial dual-judge review of Slice 1 PR. DoD 4.
 
 ## Slice 2 — Execution seam
 
