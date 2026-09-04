@@ -5,19 +5,21 @@ This module provides Monte Carlo permutation testing specifically designed for
 trading strategies, handling OHLC bar permutation and strategy re-optimization.
 """
 
+import hashlib
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 import numpy as np
 
 from ..logger_instance import validation_logger
-from ..preprocessing import OHLCData
+from ..preprocessing import MultiMarketOHLC, OHLCData
 from .autocorr_detection import AutocorrelationDetector, AutocorrLadderDecision, AutocorrTier
 
 # Import simulation module components
 from .bootstrap_engine import BootstrapResult
 from .confidence_intervals import ConfidenceIntervals
 from .gpu_backend import cp, gpu_device_available
+from .permutation_scheme import PermutationScheme
 from .statistical_tests import StatisticalTests
 
 # D3 cache-token registration (Judgment Day P3 round 1+2, Judge B CRITICAL).
@@ -57,6 +59,65 @@ def ensure_gap_permutation_token_registered() -> None:
 # sys.modules and later imports of src.visualization failed with KeyError: 'src.core'.
 
 
+def ensure_portfolio_permutation_token_registered() -> None:
+    """Idempotently register the Slice-1 portfolio permutation cache token
+    (`portfolio_permutation_joint`, EC4). Retries once immediately on
+    `ImportError` — see the module note above
+    `ensure_gap_permutation_token_registered`.
+    """
+    try:
+        from ..core.cache.algo_registry import register_algo_token
+    except ImportError:
+        from ..core.cache.algo_registry import register_algo_token  # retry: see module note
+
+    register_algo_token("portfolio_permutation_joint", "v1")
+
+
+def draw_random_permutation_indices(n_movements: int, n_permutations: int, rng) -> np.ndarray:
+    """Pure index-generation helper (design §2, C5): `rng` is any object
+    exposing `.permutation(n)` — an `np.random.Generator`, the global
+    `np.random` module, or a `default_rng(seed)` instance. Extracted from
+    `MonteCarloEngine._generate_random_permutation_indices` so the panel path
+    (`generate_portfolio_permutation_batch`) can share one draw across N
+    assets via an explicit LOCAL generator, while the single-asset method
+    keeps feeding it the global module unchanged.
+    """
+    indices = np.zeros((n_permutations, n_movements), dtype=int)
+    for i in range(n_permutations):
+        indices[i] = rng.permutation(n_movements)
+    return indices
+
+
+def _zip_universe_replicates(per_asset_replicates, n_assets: int, n_permutations: int) -> List["MultiMarketOHLC"]:
+    """Transpose N per-asset permuted-batch lists into `n_permutations` panel
+    replicates: replicate `b` pairs asset `i`'s b-th permuted `OHLCData` for
+    every asset, sharing that replicate's index (both TIME_ALIGNED_JOINT and
+    INDEPENDENT_PER_ASSET produce this same shape, just with different draws).
+    """
+    return [MultiMarketOHLC([per_asset_replicates[i][b] for i in range(n_assets)]) for b in range(n_permutations)]
+
+
+def draw_block_permutation_indices(n_movements: int, n_permutations: int, block_size: int, rng) -> np.ndarray:
+    """Pure block-index-generation helper (design §2, C5). See
+    `draw_random_permutation_indices` for the `rng` duck-typing contract.
+    """
+    n_blocks = int(np.ceil(n_movements / block_size))
+    indices = np.zeros((n_permutations, n_movements), dtype=int)
+
+    for perm_i in range(n_permutations):
+        block_order = rng.permutation(n_blocks)
+        pos = 0
+        for block_idx in block_order:
+            start_idx = block_idx * block_size
+            end_idx = min(start_idx + block_size, n_movements)
+            block_length = end_idx - start_idx
+            if pos + block_length <= n_movements:
+                indices[perm_i, pos : pos + block_length] = np.arange(start_idx, end_idx)
+                pos += block_length
+
+    return indices
+
+
 @dataclass
 class MonteCarloResult:
     """
@@ -93,6 +154,33 @@ class MonteCarloResult:
     n_permutations: int = 0
     failed_permutations: int = 0
     computation_device: str = "cpu"
+
+
+@dataclass(frozen=True)
+class PortfolioPermutationEvidence:
+    """Testable proof of a panel permutation draw's scheme and sharing (design
+    §2). Under `TIME_ALIGNED_JOINT`, `shared_index_digest` is the sha1 of the
+    one intrabar+gap index-array pair applied to every asset, so "all assets
+    shared one draw" is checkable from this artifact, not only from the code
+    that produced it.
+    """
+
+    scheme: PermutationScheme
+    n_assets: int
+    opt_in_justification: Optional[str] = None
+    block_size: Optional[int] = None
+    shared_index_digest: Optional[str] = None
+    per_asset_block_lengths: Optional[Tuple[int, ...]] = None
+
+
+@dataclass(frozen=True)
+class PortfolioPermutationBatch:
+    """Typed result of `generate_portfolio_permutation_batch`: the N-asset
+    replicate universes plus the evidence proving how they were drawn.
+    """
+
+    replicates: List["MultiMarketOHLC"]
+    evidence: PortfolioPermutationEvidence
 
 
 class MonteCarloEngine:
@@ -259,6 +347,149 @@ class MonteCarloEngine:
         # Step 4: Apply all permutations in batch (VECTORIZED RECONSTRUCTION!)
         return self._apply_permutation_batch(ohlc_data, movements, intrabar_indices, gap_indices, start_index, use_gpu)
 
+    def generate_portfolio_permutation_batch(
+        self,
+        universe: "MultiMarketOHLC",
+        n_permutations: int,
+        scheme: PermutationScheme = PermutationScheme.TIME_ALIGNED_JOINT,
+        preserve_trend: bool = False,
+        block_size: Optional[int] = None,
+        start_index: int = 0,
+        seed: Optional[int] = None,
+        autocorr_decision: Optional[AutocorrLadderDecision] = None,
+        independent_per_asset_justification: Optional[str] = None,
+    ) -> PortfolioPermutationBatch:
+        """Portfolio generalization of `generate_permutation_batch` (design §2,
+        PP1-PP3). `scheme` is an explicit, defaulted config field (PP1) — it is
+        NEVER inferred from `universe`.
+
+        Uses a LOCAL `np.random.default_rng(seed)`, never the global
+        `np.random.seed` the single-asset method uses (C5): a shared draw
+        whose reproducibility depends on global call order is not a shared
+        draw. GPU acceleration is intentionally not used here — the panel
+        path applies the existing CPU reconstruction once per asset.
+        """
+        ensure_portfolio_permutation_token_registered()
+
+        if scheme is PermutationScheme.CROSS_SECTIONAL_LABELS:
+            raise NotImplementedError(
+                "CROSS_SECTIONAL_LABELS is reserved and not implemented: it requires a "
+                "different null (ranking strategies across assets), not a shared time-index draw."
+            )
+        if scheme is PermutationScheme.INDEPENDENT_PER_ASSET and not independent_per_asset_justification:
+            raise ValueError(
+                "INDEPENDENT_PER_ASSET requires a non-empty `independent_per_asset_justification` "
+                "stating that validity holds only under cross-asset independence."
+            )
+
+        if autocorr_decision is not None:
+            if autocorr_decision.tier is AutocorrTier.NOT_VALIDATABLE:
+                raise ValueError(f"Autocorrelation pre-flight is NOT_VALIDATABLE (DG8): {autocorr_decision.evidence}")
+            if autocorr_decision.tier is AutocorrTier.ESCALATE_BLOCK:
+                preserve_trend = True
+                if block_size is None:
+                    block_size = autocorr_decision.block_length
+
+        rng = np.random.default_rng(seed)
+        markets = universe.markets
+        movements_per_asset = [m.compute_relative_movements(start_index=start_index) for m in markets]
+
+        if scheme is PermutationScheme.TIME_ALIGNED_JOINT:
+            return self._generate_time_aligned_joint_batch(
+                markets, movements_per_asset, n_permutations, preserve_trend, block_size, start_index, rng, scheme
+            )
+        return self._generate_independent_per_asset_batch(
+            markets,
+            movements_per_asset,
+            n_permutations,
+            preserve_trend,
+            block_size,
+            start_index,
+            rng,
+            scheme,
+            independent_per_asset_justification,
+        )
+
+    def _generate_time_aligned_joint_batch(
+        self, markets, movements_per_asset, n_permutations, preserve_trend, block_size, start_index, rng, scheme
+    ) -> PortfolioPermutationBatch:
+        """PP2: draw ONE `intrabar_indices` array and ONE `gap_indices` array
+        per replicate and apply BOTH to every asset — one draw shared across
+        assets, applied via two still-independent Fisher-Yates passes (DG10).
+        """
+        n_movements = len(movements_per_asset[0]["close"])
+        per_asset_block_lengths = None
+        if preserve_trend:
+            per_asset_block_lengths = tuple(
+                AutocorrelationDetector.optimal_block_length(mv["close"]) for mv in movements_per_asset
+            )
+            if block_size is None:
+                block_size = max(per_asset_block_lengths)
+            intrabar_indices = draw_block_permutation_indices(n_movements, n_permutations, block_size, rng)
+            gap_indices = draw_block_permutation_indices(n_movements, n_permutations, block_size, rng)
+        else:
+            intrabar_indices = draw_random_permutation_indices(n_movements, n_permutations, rng)
+            gap_indices = draw_random_permutation_indices(n_movements, n_permutations, rng)
+
+        per_asset_replicates = [
+            self._apply_permutation_batch(
+                markets[i], movements_per_asset[i], intrabar_indices, gap_indices, start_index, False
+            )
+            for i in range(len(markets))
+        ]
+        evidence = PortfolioPermutationEvidence(
+            scheme=scheme,
+            n_assets=len(markets),
+            block_size=block_size if preserve_trend else None,
+            shared_index_digest=hashlib.sha1(intrabar_indices.tobytes() + gap_indices.tobytes()).hexdigest(),
+            per_asset_block_lengths=per_asset_block_lengths,
+        )
+        replicates = _zip_universe_replicates(per_asset_replicates, len(markets), n_permutations)
+        return PortfolioPermutationBatch(replicates=replicates, evidence=evidence)
+
+    def _generate_independent_per_asset_batch(
+        self,
+        markets,
+        movements_per_asset,
+        n_permutations,
+        preserve_trend,
+        block_size,
+        start_index,
+        rng,
+        scheme,
+        justification,
+    ) -> PortfolioPermutationBatch:
+        """PP3: one independent pair of Fisher-Yates draws per asset, all
+        consumed from the same rng stream sequentially (never a shared pair).
+        """
+        per_asset_replicates = []
+        per_asset_block_lengths = [] if preserve_trend else None
+        for i, market in enumerate(markets):
+            n_movements_i = len(movements_per_asset[i]["close"])
+            if preserve_trend:
+                asset_block_size = block_size or AutocorrelationDetector.optimal_block_length(
+                    movements_per_asset[i]["close"]
+                )
+                per_asset_block_lengths.append(asset_block_size)
+                intrabar_i = draw_block_permutation_indices(n_movements_i, n_permutations, asset_block_size, rng)
+                gap_i = draw_block_permutation_indices(n_movements_i, n_permutations, asset_block_size, rng)
+            else:
+                intrabar_i = draw_random_permutation_indices(n_movements_i, n_permutations, rng)
+                gap_i = draw_random_permutation_indices(n_movements_i, n_permutations, rng)
+            per_asset_replicates.append(
+                self._apply_permutation_batch(market, movements_per_asset[i], intrabar_i, gap_i, start_index, False)
+            )
+        evidence = PortfolioPermutationEvidence(
+            scheme=scheme,
+            n_assets=len(markets),
+            opt_in_justification=justification,
+            # No single shared block_size exists here (each asset draws its own),
+            # unlike the joint path's `max`-over-per-asset value — stays None.
+            per_asset_block_lengths=tuple(per_asset_block_lengths) if preserve_trend else None,
+        )
+        replicates = _zip_universe_replicates(per_asset_replicates, len(markets), n_permutations)
+        return PortfolioPermutationBatch(replicates=replicates, evidence=evidence)
+
     def _generate_random_permutation_indices(self, n_movements: int, n_permutations: int, use_gpu: bool) -> np.ndarray:
         """Generate random permutation indices for all permutations at once."""
         if use_gpu:
@@ -266,38 +497,32 @@ class MonteCarloEngine:
             indices = cp.random.rand(n_permutations, n_movements).argsort(axis=1)
             return cp.asnumpy(indices)
         else:
-            # CPU: Generate all permutations
-            indices = np.zeros((n_permutations, n_movements), dtype=int)
-            for i in range(n_permutations):
-                indices[i] = np.random.permutation(n_movements)
-            return indices
+            # CPU: delegate to the pure helper, fed the global `np.random`
+            # module (duck-types the `.permutation()` call the helper needs)
+            # so behavior stays byte-identical to before extraction (C5).
+            return draw_random_permutation_indices(n_movements, n_permutations, np.random)
 
     def _generate_block_permutation_indices(
         self, n_movements: int, n_permutations: int, block_size: int, use_gpu: bool
     ) -> np.ndarray:
         """Generate block permutation indices for trend preservation."""
-        n_blocks = int(np.ceil(n_movements / block_size))
-        indices = np.zeros((n_permutations, n_movements), dtype=int)
-
-        for perm_i in range(n_permutations):
-            if use_gpu:
-                block_order = cp.random.permutation(n_blocks)
-                block_order = cp.asnumpy(block_order)
-            else:
-                block_order = np.random.permutation(n_blocks)
-
-            # Reconstruct indices from block order
-            pos = 0
-            for block_idx in block_order:
-                start_idx = block_idx * block_size
-                end_idx = min(start_idx + block_size, n_movements)
-                block_length = end_idx - start_idx
-
-                if pos + block_length <= n_movements:
-                    indices[perm_i, pos : pos + block_length] = np.arange(start_idx, end_idx)
-                    pos += block_length
-
-        return indices
+        if use_gpu:
+            n_blocks = int(np.ceil(n_movements / block_size))
+            indices = np.zeros((n_permutations, n_movements), dtype=int)
+            for perm_i in range(n_permutations):
+                block_order = cp.asnumpy(cp.random.permutation(n_blocks))
+                pos = 0
+                for block_idx in block_order:
+                    start_idx = block_idx * block_size
+                    end_idx = min(start_idx + block_size, n_movements)
+                    block_length = end_idx - start_idx
+                    if pos + block_length <= n_movements:
+                        indices[perm_i, pos : pos + block_length] = np.arange(start_idx, end_idx)
+                        pos += block_length
+            return indices
+        # CPU: delegate to the pure helper fed the global `np.random` module,
+        # preserving today's byte-identical single-asset output (C5).
+        return draw_block_permutation_indices(n_movements, n_permutations, block_size, np.random)
 
     def _apply_permutation_batch(
         self,

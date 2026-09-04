@@ -259,3 +259,13 @@ class N6EquicorrelatedPanel(NullGenerator):
             rho=self.rho,
             shared_row_index=shared_row_index,
         )
+
+
+def n6_asset_panel(rho: float, n_assets: int, n_obs: int, seed: int, sigma: float = 0.01) -> NullSample:
+    """N6 asset-panel entry point (SC12): identical construction to
+    `N6EquicorrelatedPanel`, relabeled for cross-ASSET correlation (portfolio
+    permutation calibration) rather than N6's original cross-STRATEGY
+    semantics. Consumed by `N6PanelOHLCAdapter` to measure `PermutationScheme`
+    size through the real permutation machinery.
+    """
+    return N6EquicorrelatedPanel(rho=rho, sigma=sigma).generate(n_obs=n_obs, n_series=n_assets, seed=seed)

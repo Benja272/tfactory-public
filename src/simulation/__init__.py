@@ -170,6 +170,9 @@ from .hypothesis_families import (  # noqa: E402  (must run after every submodul
 from .monte_carlo_engine import (  # noqa: E402  (must run after every submodule has loaded)
     ensure_gap_permutation_token_registered as _ensure_gap_token,
 )
+from .monte_carlo_engine import (  # noqa: E402  (must run after every submodule has loaded)
+    ensure_portfolio_permutation_token_registered as _ensure_portfolio_permutation_token,
+)
 from .reality_check import (  # noqa: E402  (must run after every submodule has loaded)
     ensure_reality_check_token_registered as _ensure_reality_check_token,
 )
@@ -186,6 +189,7 @@ from .westfall_young import (  # noqa: E402  (must run after every submodule has
 _ensure_resampling_pvalue_token()
 _ensure_autocorr_tokens()
 _ensure_gap_token()
+_ensure_portfolio_permutation_token()
 _ensure_shared_index_null_token()
 _ensure_rw_studentized_token()
 _ensure_wy_maxt_token()
