@@ -289,6 +289,38 @@ class MultiMarketOHLC:
         base_index = self.markets[0].data.index
         return all(market.data.index.equals(base_index) for market in self.markets[1:])
 
+    @staticmethod
+    def require_aligned_universe(markets: List["OHLCData"]) -> None:
+        """Pre-construction alignment check with a diagnostic message (C4).
+
+        `__post_init__`/`validate_alignment` stay the gate for actually
+        constructing a `MultiMarketOHLC` and keep their existing generic
+        "indexes are not aligned" error unchanged (non-regression). This
+        static method is the additive, explicit diagnostic a real 26-equity
+        universe run should call FIRST: it names the offending symbols and
+        the first divergent timestamp, rather than dying inside the
+        dataclass with an unnamed alignment failure — decisions of record
+        reject ragged calendars outright, never a silent intersection.
+
+        Raises:
+            ValueError: naming the base symbol, the offending symbol, and the
+                first timestamp at which their calendars diverge.
+        """
+        if len(markets) <= 1:
+            return
+
+        base_symbol = markets[0].symbol
+        base_index = markets[0].data.index
+        for market in markets[1:]:
+            if market.data.index.equals(base_index):
+                continue
+            diverging = base_index.symmetric_difference(market.data.index)
+            first_divergent = diverging.min() if len(diverging) else None
+            raise ValueError(
+                f"Universe calendars are not aligned: {base_symbol!r} vs {market.symbol!r} "
+                f"first diverge at {first_divergent}"
+            )
+
     def to_log_space(self) -> "MultiMarketOHLC":
         """Convert all markets to log space"""
         return MultiMarketOHLC([market.to_log_space() for market in self.markets])
@@ -313,6 +345,20 @@ class MultiMarketOHLC:
     def symbols(self) -> List[str]:
         """Get list of all symbols"""
         return [market.symbol for market in self.markets]
+
+    @property
+    def index(self) -> pd.DatetimeIndex:
+        """The shared time index across every market (alignment is enforced)."""
+        return self.markets[0].data.index
+
+    @property
+    def n_markets(self) -> int:
+        """Number of markets in this universe (same as `len(self)`)."""
+        return len(self.markets)
+
+    def slice_by_index(self, start_idx: int, end_idx: int) -> "MultiMarketOHLC":
+        """Slice every market by the same integer index range, preserving alignment."""
+        return MultiMarketOHLC([market.slice_by_index(start_idx, end_idx) for market in self.markets])
 
 
 def compute_log_returns(prices: pd.Series) -> pd.Series:
