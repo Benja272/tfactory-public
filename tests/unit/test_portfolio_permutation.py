@@ -23,6 +23,25 @@ from src.simulation.permutation_scheme import PermutationScheme
 # (task 1.5). This is the extraction's ground truth: it must be byte-for-byte
 # reproducible after the refactor, since the single-asset method keeps its
 # current global-`np.random.seed` behavior (C5) unchanged.
+#
+# Reproduction (JD round 1 fix 3 — verified 2026-09-04, MATCH): the pre-refactor
+# implementation lives at commit e83c01d (this Slice's own base commit,
+# `openspec/changes/portfolio-scanner-validation/tasks.md` task 1.5's parent) —
+#   git show e83c01d:src/simulation/monte_carlo_engine.py > /tmp/base_mce.py
+# or check out that commit directly (e.g. `git worktree add <dir> e83c01d`) and,
+# from a Python process with THAT tree's `src/` on `sys.path` (so
+# `src.simulation.monte_carlo_engine` resolves to the pre-refactor file), run
+# exactly the capture snippet below — identical to
+# `test_single_asset_batch_byte_identical_to_pre_refactor_baseline` minus the
+# final `assert`:
+#   import hashlib, numpy as np
+#   from src.preprocessing import create_ohlc_data
+#   from src.simulation.monte_carlo_engine import MonteCarloEngine
+#   # ... _build_single_asset_ohlc() as defined below ...
+#   ohlc = _build_single_asset_ohlc()
+#   batch = MonteCarloEngine(use_gpu=False).generate_permutation_batch(ohlc, n_permutations=5, seed=777)
+#   arr = np.stack([b.data[["Open", "High", "Low", "Close"]].values for b in batch])
+#   hashlib.sha1(arr.tobytes()).hexdigest()  # -> "9ab9ba11060b6fcef209d9c28ff1033a1bcb3f1d"
 _SINGLE_ASSET_PRE_REFACTOR_DIGEST = "9ab9ba11060b6fcef209d9c28ff1033a1bcb3f1d"
 
 
@@ -229,6 +248,42 @@ class TestSharedPreserveTrendBlocks:
 
         assert batch.evidence.block_size == max(expected_per_asset)
         assert batch.evidence.per_asset_block_lengths == tuple(expected_per_asset)
+
+
+class TestIndependentPerAssetPreserveTrendEvidence:
+    """Design §2 mirrored to `INDEPENDENT_PER_ASSET` (JD round 1 fix 2):
+    `_generate_independent_per_asset_batch` computed a per-asset block size
+    under `preserve_trend=True` but never recorded it on
+    `PortfolioPermutationEvidence`, unlike the joint path (C4/design §2's
+    evidence requirement). Unlike `TIME_ALIGNED_JOINT`'s single shared
+    `block_size` (a `max` over per-asset inputs), `INDEPENDENT_PER_ASSET` has
+    no single shared value — each asset draws its own block size — so
+    `evidence.block_size` stays `None` (heterogeneous) while
+    `evidence.per_asset_block_lengths` records what each asset actually used.
+    """
+
+    def test_per_asset_block_lengths_recorded_for_independent_scheme(self):
+        universe = _build_universe(["AAA", "BBB", "CCC"])
+        engine = MonteCarloEngine(use_gpu=False)
+
+        from src.simulation.autocorr_detection import AutocorrelationDetector
+
+        expected_per_asset = tuple(
+            AutocorrelationDetector.optimal_block_length(market.compute_relative_movements(start_index=0)["close"])
+            for market in universe.markets
+        )
+
+        batch = engine.generate_portfolio_permutation_batch(
+            universe,
+            n_permutations=2,
+            scheme=PermutationScheme.INDEPENDENT_PER_ASSET,
+            preserve_trend=True,
+            seed=13,
+            independent_per_asset_justification="assets are traded on unrelated exchanges with no shared session",
+        )
+
+        assert batch.evidence.per_asset_block_lengths == expected_per_asset
+        assert batch.evidence.block_size is None
 
 
 class TestAlgoTokenRegistration:

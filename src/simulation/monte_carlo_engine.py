@@ -463,12 +463,14 @@ class MonteCarloEngine:
         consumed from the same rng stream sequentially (never a shared pair).
         """
         per_asset_replicates = []
+        per_asset_block_lengths = [] if preserve_trend else None
         for i, market in enumerate(markets):
             n_movements_i = len(movements_per_asset[i]["close"])
             if preserve_trend:
                 asset_block_size = block_size or AutocorrelationDetector.optimal_block_length(
                     movements_per_asset[i]["close"]
                 )
+                per_asset_block_lengths.append(asset_block_size)
                 intrabar_i = draw_block_permutation_indices(n_movements_i, n_permutations, asset_block_size, rng)
                 gap_i = draw_block_permutation_indices(n_movements_i, n_permutations, asset_block_size, rng)
             else:
@@ -478,7 +480,12 @@ class MonteCarloEngine:
                 self._apply_permutation_batch(market, movements_per_asset[i], intrabar_i, gap_i, start_index, False)
             )
         evidence = PortfolioPermutationEvidence(
-            scheme=scheme, n_assets=len(markets), opt_in_justification=justification
+            scheme=scheme,
+            n_assets=len(markets),
+            opt_in_justification=justification,
+            # No single shared block_size exists here (each asset draws its own),
+            # unlike the joint path's `max`-over-per-asset value — stays None.
+            per_asset_block_lengths=tuple(per_asset_block_lengths) if preserve_trend else None,
         )
         replicates = _zip_universe_replicates(per_asset_replicates, len(markets), n_permutations)
         return PortfolioPermutationBatch(replicates=replicates, evidence=evidence)
