@@ -14,7 +14,8 @@ from typing import Any, Dict, List, Union
 
 import pandas as pd
 
-from ..preprocessing import OHLCData
+from ..preprocessing import MultiMarketOHLC, OHLCData
+from .result_types.backtest_results import PanelPositions
 from .signal_conversion import SignalCode, events_to_positions
 
 
@@ -172,6 +173,36 @@ class Strategy(ABC):
             if isinstance(held, pd.DataFrame):
                 return held.iloc[:, 0].astype(int)
             return held.astype(int)
+
+    def resolve_universe_positions(
+        self,
+        universe: MultiMarketOHLC,
+        allow_long: bool,
+        allow_short: bool,
+    ) -> PanelPositions:
+        """
+        Additive universe execution hook (SE1, design §1).
+
+        CONCRETE base implementation looping the existing per-asset
+        ``resolve_positions`` over every market in the universe — NOT
+        abstract, so every existing single-asset ``Strategy`` subclass gains
+        this method with zero edits and no subclass breaks. A scanner
+        strategy that needs cross-sectional state (reading one asset's
+        signal to decide another's) overrides this method directly; v1
+        ships no such override.
+
+        Args:
+            universe: Aligned multi-market panel.
+            allow_long: Allow opening / holding long positions.
+            allow_short: Allow opening / holding short positions.
+
+        Returns:
+            PanelPositions keyed by symbol, one held-position series per market.
+        """
+        positions_by_symbol = {
+            market.symbol: self.resolve_positions(market, allow_long, allow_short) for market in universe
+        }
+        return PanelPositions(symbols=list(universe.symbols), positions_by_symbol=positions_by_symbol)
 
     def signal_legend(self) -> Dict[int, str]:
         """

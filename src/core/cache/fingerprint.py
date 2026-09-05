@@ -6,13 +6,14 @@ Generates unique fingerprints for strategy configurations based on metadata.
 
 import hashlib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, Union
+from typing import TYPE_CHECKING, Dict, Optional, Union
 
 from src.core.cache.algo_registry import registered_tokens
-from src.preprocessing import OHLCData
+from src.preprocessing import MultiMarketOHLC, OHLCData
 
 if TYPE_CHECKING:
     from src.core.validation.base.config_classes import PositionSizingLayerConfig, WalkForwardLayerConfig
+    from src.simulation.permutation_scheme import PermutationScheme
 
 
 @dataclass
@@ -31,16 +32,39 @@ class StrategyFingerprint:
         return self.fingerprint
 
 
-def extract_data_metadata(ohlc_data: OHLCData) -> Dict[str, Union[str, int]]:
+def extract_data_metadata(
+    ohlc_data: Union[OHLCData, MultiMarketOHLC], as_of_date: Optional[str] = None
+) -> Dict[str, Union[str, int]]:
     """
-    Extract lightweight metadata from OHLCData for fingerprinting.
+    Extract lightweight metadata from OHLCData (or a portfolio universe) for
+    fingerprinting.
+
+    Cache lock #2 (design §1): a ``MultiMarketOHLC`` universe emits
+    ``symbol = "UNIVERSE:<sha1 of sorted symbols>@<as_of_date>"`` — structurally
+    different from any single-asset symbol, so a portfolio fingerprint can
+    never collide with (or be read by) the single-asset path, and vice versa.
 
     Args:
-        ohlc_data: OHLCData object
+        ohlc_data: OHLCData object, or a MultiMarketOHLC universe
+        as_of_date: Universe as-of date to embed in the symbol token. Defaults
+            to the universe's last shared timestamp. Ignored for a single
+            OHLCData input.
 
     Returns:
         Dictionary with metadata (NOT actual data)
     """
+    if isinstance(ohlc_data, MultiMarketOHLC):
+        sorted_symbols = sorted(ohlc_data.symbols)
+        symbols_digest = hashlib.sha1(",".join(sorted_symbols).encode()).hexdigest()
+        resolved_as_of_date = as_of_date if as_of_date is not None else ohlc_data.index[-1].strftime("%Y-%m-%d")
+        return {
+            "symbol": f"UNIVERSE:{symbols_digest}@{resolved_as_of_date}",
+            "timeframe": ohlc_data.markets[0].timeframe,
+            "start_date": ohlc_data.index[0].strftime("%Y-%m-%d"),
+            "end_date": ohlc_data.index[-1].strftime("%Y-%m-%d"),
+            "n_rows": len(ohlc_data.index),
+        }
+
     data = ohlc_data.data
 
     return {
@@ -52,13 +76,25 @@ def extract_data_metadata(ohlc_data: OHLCData) -> Dict[str, Union[str, int]]:
     }
 
 
-def generate_config_hash(wf_config: "WalkForwardLayerConfig", sizing_config: "PositionSizingLayerConfig") -> str:
+def generate_config_hash(
+    wf_config: "WalkForwardLayerConfig",
+    sizing_config: "PositionSizingLayerConfig",
+    scheme: Optional["PermutationScheme"] = None,
+    universe_token: Optional[str] = None,
+) -> str:
     """
     Generate hash from configuration objects.
 
     Args:
         wf_config: Walk-forward layer configuration
         sizing_config: Position sizing layer configuration
+        scheme: Portfolio permutation scheme (cache lock #2, design §1). None
+            on the single-asset path — existing single-asset fingerprints are
+            unchanged since this key is only added when a scheme is present.
+        universe_token: The universe's own metadata symbol token (from
+            ``extract_data_metadata``'s ``MultiMarketOHLC`` branch), folded in
+            here too so a config-only change on the SAME universe still busts
+            the cache. None on the single-asset path.
 
     Returns:
         Short hash string representing configuration
@@ -91,6 +127,10 @@ def generate_config_hash(wf_config: "WalkForwardLayerConfig", sizing_config: "Po
             "optimization_method": sizing_config.optimization_method,
         },
     }
+    if scheme is not None:
+        config_dict["portfolio_scheme"] = scheme.value
+    if universe_token is not None:
+        config_dict["universe_token"] = universe_token
 
     # Create deterministic string representation
     config_str = str(sorted(str(config_dict).encode()))

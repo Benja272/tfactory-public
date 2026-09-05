@@ -17,10 +17,17 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
+from ..preprocessing import MultiMarketOHLC, OHLCData
 from .cache.algo_registry import register_algo_token
 
 # Removed align_signals_and_prices import - no longer needed
-from .result_types.backtest_results import BacktestResult, DetailedTradeAnalysis, Trade
+from .result_types.backtest_results import (
+    BacktestResult,
+    DetailedTradeAnalysis,
+    PanelPositions,
+    PortfolioBacktestResult,
+    Trade,
+)
 from .result_types.matrix_backtest_cache import MatrixBacktestCache
 from .signal_conversion import events_to_positions
 
@@ -153,6 +160,67 @@ class Backtester:
             signals_are_events=signals_are_events,
             allow_long=allow_long,
             allow_short=allow_short,
+        )
+
+    def run_portfolio_backtest(
+        self,
+        panel_positions: PanelPositions,
+        markets: List[OHLCData],
+        slippage: Optional[float] = None,
+        commission: Optional[float] = None,
+        commission_type: Optional[str] = None,
+        as_of_date: Optional[pd.Timestamp] = None,
+    ) -> PortfolioBacktestResult:
+        """
+        Non-regressing sibling to ``run_backtest`` over a universe of markets (SE2):
+        N INDEPENDENT calls into the EXISTING ``_matrix_backtest_core``, one per
+        asset, each on its own ``Backtester`` clone (own ``_matrix_cache``, read
+        per asset by ``ReturnSeriesProducer``/``PortfolioReturnSeriesProducer``).
+        No new P&L math.
+
+        ``markets`` is a RAW per-asset list (not a pre-built ``MultiMarketOHLC``)
+        so this call raises the explicit C4 alignment diagnostic
+        (``MultiMarketOHLC.require_aligned_universe``) before any panel is built —
+        never a silent intersection, never forward-fill (SE3). ``as_of_date``
+        defaults to the panel's last shared timestamp.
+        """
+        MultiMarketOHLC.require_aligned_universe(markets)
+        universe = MultiMarketOHLC(markets)
+        declared_symbols = list(universe.symbols)
+        resolved_as_of_date = as_of_date if as_of_date is not None else universe.index[-1]
+
+        per_asset_backtesters: Dict[str, Backtester] = {}
+        per_asset_results: Dict[str, BacktestResult] = {}
+        for market in universe:
+            asset_backtester = Backtester(
+                initial_capital=self.initial_capital,
+                estimated_trade_size_pct=self.estimated_trade_size_pct,
+                slippage=self.slippage,
+                commission=self.commission,
+                commission_type=self.commission_type,
+                fixed_cost_per_trade=self.fixed_cost_per_trade,
+                dynamic_stepping=self.dynamic_stepping,
+            )
+            positions = panel_positions[market.symbol]
+            log_returns = market.compute_log_returns()
+            [result] = asset_backtester._matrix_backtest_core(
+                positions.to_frame(name=market.symbol),
+                log_returns,
+                slippage,
+                commission,
+                commission_type,
+                signals_are_events=False,
+                allow_long=True,
+                allow_short=True,
+            )
+            per_asset_backtesters[market.symbol] = asset_backtester
+            per_asset_results[market.symbol] = result
+
+        return PortfolioBacktestResult(
+            symbols=declared_symbols,
+            as_of_date=resolved_as_of_date,
+            per_asset_backtesters=per_asset_backtesters,
+            per_asset_results=per_asset_results,
         )
 
     def _matrix_backtest_core(

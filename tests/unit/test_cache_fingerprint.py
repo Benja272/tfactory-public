@@ -428,3 +428,62 @@ class TestFingerprintFilesystemSafety:
 
         safe_pattern = r"^[a-zA-Z0-9._-]+$"
         assert re.match(safe_pattern, fingerprint)
+
+
+class TestUniverseFingerprintCacheLock:
+    """Cache lock #2 (design §1): a portfolio universe fingerprints structurally
+    differently from any single-asset key, so old and new caches can never
+    collide. Exercises the REAL fingerprint.py functions (not a local mock).
+    """
+
+    def setup_method(self):
+        from src.core.validation.base.config_classes import PositionSizingLayerConfig, WalkForwardLayerConfig
+        from src.preprocessing import MultiMarketOHLC
+
+        dates = pd.date_range(start="2024-01-01", periods=30, freq="D")
+        prices_a = 100.0 * np.exp(np.cumsum(np.random.normal(0, 0.01, len(dates))))
+        prices_b = 50.0 * np.exp(np.cumsum(np.random.normal(0, 0.01, len(dates))))
+
+        def _market(symbol, prices):
+            df = pd.DataFrame({"Open": prices, "High": prices, "Low": prices, "Close": prices}, index=dates)
+            return create_ohlc_data(df, symbol, "1d", log_space=False)
+
+        self.single_asset = _market("AAA", prices_a)
+        self.universe = MultiMarketOHLC([_market("AAA", prices_a), _market("BBB", prices_b)])
+        self.wf_config = WalkForwardLayerConfig()
+        self.sizing_config = PositionSizingLayerConfig()
+
+    def test_universe_symbol_token_structurally_differs_from_single_asset(self):
+        from src.core.cache.fingerprint import extract_data_metadata
+
+        single_metadata = extract_data_metadata(self.single_asset)
+        universe_metadata = extract_data_metadata(self.universe)
+
+        assert universe_metadata["symbol"].startswith("UNIVERSE:")
+        assert universe_metadata["symbol"] != single_metadata["symbol"]
+
+    def test_generate_config_hash_changes_with_scheme_and_universe_token(self):
+        from src.core.cache.fingerprint import extract_data_metadata, generate_config_hash
+        from src.simulation.permutation_scheme import PermutationScheme
+
+        universe_metadata = extract_data_metadata(self.universe)
+        universe_token = universe_metadata["symbol"]
+
+        baseline_hash = generate_config_hash(self.wf_config, self.sizing_config)
+        portfolio_hash = generate_config_hash(
+            self.wf_config,
+            self.sizing_config,
+            scheme=PermutationScheme.TIME_ALIGNED_JOINT,
+            universe_token=universe_token,
+        )
+
+        assert portfolio_hash != baseline_hash
+
+    def test_single_asset_config_hash_is_unaffected(self):
+        """No existing single-asset fingerprint changes (design §1 lock 2)."""
+        from src.core.cache.fingerprint import generate_config_hash
+
+        hash_before_style = generate_config_hash(self.wf_config, self.sizing_config)
+        hash_again = generate_config_hash(self.wf_config, self.sizing_config, scheme=None, universe_token=None)
+
+        assert hash_before_style == hash_again

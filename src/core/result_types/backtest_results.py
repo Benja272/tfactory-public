@@ -8,10 +8,13 @@ from backtest functions, providing type safety and clear interfaces.
 import copy
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import List, NewType, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, NewType, Optional, Union
 
 import numpy as np
 import pandas as pd
+
+if TYPE_CHECKING:
+    from ..backtest import Backtester
 
 # Type aliases for return format clarity (zero runtime cost)
 LogReturn = NewType("LogReturn", float)
@@ -194,3 +197,51 @@ class DetailedTradeAnalysis:
         if self.num_trades == 0:
             return 0.0
         return float(np.min(self.trade_returns))
+
+
+@dataclass
+class PanelPositions:
+    """Per-asset held positions {-1, 0, 1}, produced by
+    ``Strategy.resolve_universe_positions()`` (SE1). Keyed by symbol; every
+    series is aligned to the universe's shared calendar (alignment is
+    enforced upstream by ``MultiMarketOHLC``/``require_aligned_universe``).
+    """
+
+    symbols: List[str]
+    positions_by_symbol: Dict[str, pd.Series]
+
+    def __post_init__(self):
+        if set(self.positions_by_symbol.keys()) != set(self.symbols):
+            raise ValueError("positions_by_symbol keys must match symbols exactly")
+
+    def __getitem__(self, symbol: str) -> pd.Series:
+        try:
+            return self.positions_by_symbol[symbol]
+        except KeyError:
+            raise KeyError(
+                f"No positions declared for symbol {symbol!r} — available symbols are "
+                f"{sorted(self.positions_by_symbol)}"
+            ) from None
+
+
+@dataclass
+class PortfolioBacktestResult:
+    """Result of ``Backtester.run_portfolio_backtest`` (SE2/SE3).
+
+    N INDEPENDENT per-asset matrix backtests, each produced by the EXISTING
+    ``_matrix_backtest_core`` on its own ``Backtester`` clone so each asset
+    keeps its own ``_matrix_cache`` (required so ``ReturnSeriesProducer`` and
+    ``PortfolioReturnSeriesProducer`` can read per-asset state independently).
+    No new P&L math is introduced here (design §1).
+    """
+
+    symbols: List[str]
+    as_of_date: pd.Timestamp
+    per_asset_backtesters: Dict[str, "Backtester"]
+    per_asset_results: Dict[str, BacktestResult]
+
+    def __post_init__(self):
+        if set(self.per_asset_backtesters.keys()) != set(self.symbols):
+            raise ValueError("per_asset_backtesters keys must match symbols exactly")
+        if set(self.per_asset_results.keys()) != set(self.symbols):
+            raise ValueError("per_asset_results keys must match symbols exactly")
