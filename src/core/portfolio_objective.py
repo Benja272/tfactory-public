@@ -83,6 +83,7 @@ class PanelObjective:
         # comes from the strategy's own indicator math on that asset's own
         # price data, never from a per-asset override constructed here.
         strategy = self.strategy_class(params)
+        MultiMarketOHLC.require_aligned_universe(self.markets)
         universe = MultiMarketOHLC(self.markets)
         panel_positions = strategy.resolve_universe_positions(
             universe, allow_long=strategy.ALLOW_LONG, allow_short=strategy.ALLOW_SHORT

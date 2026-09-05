@@ -69,6 +69,16 @@ class PortfolioReturnSeriesProducer:
     ) -> PortfolioReturnSeries:
         if not backtesters:
             raise ValueError("backtesters must contain at least one asset")
+        if weights is not None:
+            missing_symbols = sorted(set(backtesters) - set(weights))
+            if missing_symbols:
+                raise ValueError(
+                    f"weights is missing required symbol(s): {missing_symbols} "
+                    f"(backtesters declares {sorted(backtesters)})"
+                )
+            weights_sum = sum(weights.values())
+            if abs(weights_sum - 1.0) > 1e-9:
+                raise ValueError(f"weights must sum to 1.0 (within 1e-9) — actual sum is {weights_sum}")
         resolved_weights = (
             weights if weights is not None else {symbol: 1.0 / len(backtesters) for symbol in backtesters}
         )
@@ -92,7 +102,7 @@ class PortfolioReturnSeriesProducer:
 
         # C2: log returns are NOT additive across assets — aggregate in simple
         # space, then convert the pooled simple return back to log space.
-        simple_returns_matrix = np.column_stack([np.exp(per_asset[s].values) - 1.0 for s in symbols])
+        simple_returns_matrix = np.column_stack([np.expm1(per_asset[s].values) for s in symbols])
         weight_vector = np.array([weights[s] for s in symbols])
         portfolio_simple_returns = simple_returns_matrix @ weight_vector
         portfolio_log_returns = np.log1p(portfolio_simple_returns)

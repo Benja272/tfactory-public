@@ -215,7 +215,13 @@ class PanelPositions:
             raise ValueError("positions_by_symbol keys must match symbols exactly")
 
     def __getitem__(self, symbol: str) -> pd.Series:
-        return self.positions_by_symbol[symbol]
+        try:
+            return self.positions_by_symbol[symbol]
+        except KeyError:
+            raise KeyError(
+                f"No positions declared for symbol {symbol!r} — available symbols are "
+                f"{sorted(self.positions_by_symbol)}"
+            ) from None
 
 
 @dataclass

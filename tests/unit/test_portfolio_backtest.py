@@ -159,6 +159,46 @@ class TestUniverseAlignmentAndDeclaration:
         assert result.as_of_date == dates[-1]
 
 
+class TestPanelPositionsMissingSymbolLookup:
+    """A market declared in the universe but absent from panel_positions must
+    raise a descriptive error naming the missing symbol and the available
+    keys — never a bare KeyError.
+    """
+
+    def test_run_portfolio_backtest_raises_descriptive_error_for_missing_symbol(self):
+        dates = pd.date_range("2024-01-01", periods=6, freq="D")
+        asset_a = _build_asset("AAA", [100.0, 101.0, 99.0, 103.0, 104.0, 102.0])
+        asset_b = _build_asset("BBB", [50.0, 50.5, 49.5, 51.0, 50.0, 52.0])
+        markets = [asset_a, asset_b]
+
+        # panel_positions only covers AAA -- BBB is declared in `markets` but
+        # missing from the positions panel.
+        panel_positions = PanelPositions(
+            symbols=["AAA"],
+            positions_by_symbol={"AAA": pd.Series([0, 1, 1, 0, 1, 0], index=dates, dtype=int)},
+        )
+        backtester = Backtester(slippage=0.0, commission=0.0)
+
+        with pytest.raises(KeyError) as excinfo:
+            backtester.run_portfolio_backtest(panel_positions, markets)
+        message = str(excinfo.value)
+        assert "BBB" in message
+        assert "AAA" in message  # the available key(s) must also be named
+
+    def test_panel_positions_getitem_names_missing_symbol_and_available_keys(self):
+        dates = pd.date_range("2024-01-01", periods=3, freq="D")
+        panel_positions = PanelPositions(
+            symbols=["AAA"],
+            positions_by_symbol={"AAA": pd.Series([0, 1, 0], index=dates, dtype=int)},
+        )
+
+        with pytest.raises(KeyError) as excinfo:
+            panel_positions["BBB"]
+        message = str(excinfo.value)
+        assert "BBB" in message
+        assert "AAA" in message
+
+
 class TestPortfolioNaNSafety:
     """PV1: a zero-trade asset never propagates NaN into the aggregated stream."""
 

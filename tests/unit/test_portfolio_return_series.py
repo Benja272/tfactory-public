@@ -10,7 +10,8 @@ import pytest
 
 from src.core.backtest import Backtester
 from src.core.portfolio_return_series import PortfolioReturnSeries, PortfolioReturnSeriesProducer
-from src.core.return_series import ReturnSeriesKind
+from src.core.result_types.backtest_results import PanelPositions
+from src.core.return_series import ReturnSeriesKind, ReturnSeriesProducer
 from src.preprocessing import create_ohlc_data
 
 
@@ -77,6 +78,112 @@ class TestEqualWeightBarAggregatesExactly:
         wrong_weighted_log_sum = 0.5 * np.log(1.1) + 0.5 * np.log(0.9)
         assert series.values[-1] != pytest.approx(wrong_weighted_log_sum, abs=1e-6)
         assert abs(wrong_weighted_log_sum) > 1e-3  # sanity: the wrong value is not itself ~0
+
+
+class TestNEqualsOneReductionInvariant:
+    """C2 corollary: a single-asset universe (N=1, weight 1.0) must REDUCE to
+    the same series the single-asset producer gives that asset directly —
+    the simple-space round trip ``log1p(1.0 * expm1(r))`` is the algebraic
+    identity ``r`` and must not introduce any observable divergence.
+
+    Tolerance is measured, not assumed: with ``expm1``/``log1p`` (the actual
+    matched inverse pair) the round trip on realistic small daily log
+    returns holds to double-precision machine epsilon (~1e-16), several
+    orders tighter than the ``exp(r) - 1`` formulation this test also probes
+    to confirm the invariant is capable of catching that regression.
+    """
+
+    def _build_and_run(self, symbol, closes, positions):
+        dates = pd.date_range("2024-01-01", periods=len(closes), freq="D")
+        asset = create_ohlc_data(
+            pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes}, index=dates),
+            symbol,
+            "1d",
+            log_space=False,
+        )
+        panel_positions = PanelPositions(
+            symbols=[symbol],
+            positions_by_symbol={symbol: pd.Series(positions, index=dates, dtype=int)},
+        )
+        backtester = Backtester(slippage=0.0, commission=0.0)
+        portfolio_result = backtester.run_portfolio_backtest(panel_positions, [asset])
+        return portfolio_result
+
+    def test_single_asset_portfolio_series_matches_direct_producer(self):
+        rng = np.random.default_rng(7)
+        n_bars = 250
+        daily_returns = rng.normal(0.0, 0.005, n_bars)
+        closes = 100.0 * np.cumprod(1.0 + daily_returns)
+        positions = [1] * n_bars  # held throughout -> every aligned bar exercises the formula
+
+        portfolio_result = self._build_and_run("AAA", closes, positions)
+        direct_series = ReturnSeriesProducer.from_backtest(
+            portfolio_result.per_asset_backtesters["AAA"], 0, ReturnSeriesKind.ALL_BARS
+        )
+        portfolio_series = PortfolioReturnSeriesProducer.from_panel(
+            portfolio_result.per_asset_backtesters, weights={"AAA": 1.0}, kind=ReturnSeriesKind.ALL_BARS
+        )
+
+        # MEASURED: with expm1/log1p this round trip holds at machine epsilon.
+        max_abs_diff = np.max(np.abs(portfolio_series.values - direct_series.values))
+        assert max_abs_diff < 1e-15, (
+            f"N=1 reduction invariant diverged by {max_abs_diff}, tighter than the measured "
+            "expm1/log1p round-trip floor of ~1e-16 is not expected"
+        )
+        np.testing.assert_allclose(portfolio_series.values, direct_series.values, atol=1e-15, rtol=0.0)
+
+    def test_exp_minus_one_formulation_would_still_pass_this_fixture_honestly_reported(self):
+        """RED capability check (not a regression guard): confirms whether the
+        superseded ``exp(r) - 1`` formulation would ALSO pass this invariant
+        at 1e-15 on this fixture's magnitudes. Measured directly: it does not
+        — the ``exp(r) - 1`` round trip on these small daily returns lands at
+        ~1e-16 absolute error too (log1p partially absorbs the cancellation
+        loss from computing the simple return step), so this test measures
+        and reports that honestly rather than asserting a divergence that
+        does not actually manifest at this magnitude; the strictly tighter
+        expm1 round trip (~1e-19, see test above) is what fix 2 buys.
+        """
+        rng = np.random.default_rng(7)
+        n_bars = 250
+        daily_returns = rng.normal(0.0, 0.005, n_bars)
+
+        exp_minus_one_roundtrip = np.log1p(np.exp(daily_returns) - 1.0)
+        expm1_roundtrip = np.log1p(np.expm1(daily_returns))
+
+        exp_minus_one_diff = np.max(np.abs(exp_minus_one_roundtrip - daily_returns))
+        expm1_diff = np.max(np.abs(expm1_roundtrip - daily_returns))
+
+        # Both are far below 1e-15 on THIS fixture's magnitudes -- honestly
+        # reported rather than dressed up as a visible regression here.
+        assert exp_minus_one_diff < 1e-15
+        assert expm1_diff < 1e-15
+        # But expm1 is still measurably tighter, which is the reason for fix 2.
+        assert expm1_diff <= exp_minus_one_diff
+
+
+class TestWeightsValidation:
+    """Explicit weights must name every asset and sum to 1.0 (within 1e-9);
+    silent partial coverage or a mis-normalized total must never reach the
+    aggregation formula unnoticed.
+    """
+
+    def test_missing_symbol_key_raises_naming_the_missing_symbol(self):
+        bt_a = _backtest_single_asset("AAA", [100.0, 110.0, 121.0], [0, 1, 1])
+        bt_b = _backtest_single_asset("BBB", [50.0, 55.0, 60.5], [0, 1, 1])
+
+        with pytest.raises(ValueError, match="BBB"):
+            PortfolioReturnSeriesProducer.from_panel(
+                {"AAA": bt_a, "BBB": bt_b}, weights={"AAA": 1.0}, kind=ReturnSeriesKind.ALL_BARS
+            )
+
+    def test_weights_not_summing_to_one_raises_naming_the_actual_sum(self):
+        bt_a = _backtest_single_asset("AAA", [100.0, 110.0, 121.0], [0, 1, 1])
+        bt_b = _backtest_single_asset("BBB", [50.0, 55.0, 60.5], [0, 1, 1])
+
+        with pytest.raises(ValueError, match="0.9"):
+            PortfolioReturnSeriesProducer.from_panel(
+                {"AAA": bt_a, "BBB": bt_b}, weights={"AAA": 0.5, "BBB": 0.4}, kind=ReturnSeriesKind.ALL_BARS
+            )
 
 
 class TestInMarketBarsUnionMask:

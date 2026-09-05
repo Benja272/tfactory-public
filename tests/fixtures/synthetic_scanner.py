@@ -99,8 +99,14 @@ def _build_market(symbol: str, seed: int, inject_edge: bool) -> OHLCData:
     ``inject_edge=True`` adds a positive drift into the EXACT bars this
     strategy will hold a position after each spike (the executed exposure
     window is one bar after the decided trigger, per the engine's Contract A
-    execution shift); ``inject_edge=False`` leaves those bars as plain noise
-    (no true edge to detect).
+    execution shift); ``inject_edge=False`` leaves those bars as plain,
+    mean-zero noise. A mean-zero process alone does not mechanically produce
+    a negative pooled return -- with zero transaction costs its sign would
+    be seed luck. The known-no-edge fixture's pooled return is expected to
+    land negative because the DEFAULT ``Backtester`` costs (slippage,
+    commission, fixed cost per trade) are charged on every one of the
+    universe's ~900 triggers and drag a mean-zero process below zero, not
+    because "no edge" implies negative expectation by itself.
     """
     rng = np.random.default_rng(seed)
     dates = pd.date_range("2015-01-01", periods=N_BARS, freq="D")
