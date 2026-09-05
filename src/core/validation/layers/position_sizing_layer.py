@@ -19,7 +19,7 @@ from ...backtest import Backtester
 from ...cache.algo_registry import register_algo_token
 from ...metrics import calculate_performance_metrics, compute_hpr, max_drawdown
 from ...portfolio_return_series import PortfolioReturnSeriesProducer
-from ...position_sizing import find_optimal_f, vince_drawdown_risk
+from ...position_sizing import MAX_DD_QUANTILE_LEVEL, find_optimal_f, quantile_order_statistic_ci, vince_drawdown_risk
 from ...result_types.backtest_results import PanelPositions
 from ...result_types.tester_results import (
     OptimalFStatistics,
@@ -36,6 +36,7 @@ from ...return_series import ReturnSeriesKind, ReturnSeriesProducer
 from ..base.config_classes import PositionSizingLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON
 
 # 11.17: the path-risk diagnostic now carries P6's car_ci_lower/upper and
 # max_dd_ci_lower/upper CI fields (previously discarded), so a persistently
@@ -44,6 +45,14 @@ from ..base.layer_base import BaseValidationLayer
 # only what this layer copies out of it — so this is a NEW token guarding
 # PathRiskDiagnostic's field set, not a bump of position_sizing_sampling.
 register_algo_token("path_risk_diagnostic_fields", "v1")
+
+PANEL_CI_LEVEL = 0.95
+"""Judgment Day round 1, Block 3.1: mirrors `vince_drawdown_risk`'s own
+`confidence` default (`position_sizing.py`'s `_resolve_levels`), which is what
+the single-asset Layer 5 call implicitly gets for `ci_level` since it passes
+`quantile_level` explicitly but never `ci_level`. The panel path has no
+`vince_drawdown_risk` call to inherit that default from, so it is named here
+instead of silently reusing `config.car_confidence` for both roles."""
 
 
 @dataclass(frozen=True)
@@ -55,7 +64,11 @@ class PortfolioPositionSizingResult:
     portfolio-stream level.
     """
 
-    diagnostic: PathRiskDiagnostic
+    diagnostic: Optional[PathRiskDiagnostic]
+    """`None` when the diagnostic could not or should not be computed --
+    `config.compute_path_risk_diagnostic=False`, an empty pooled stream, or a
+    `cohort_width` that would make the block-bootstrap degenerate (see
+    `diagnostic_refusal_reason`, Judgment Day round 1, Block 3.2-3.4)."""
     politis_white_length: int
     """Block length on the portfolio IN_MARKET_BARS stream -- one of the two
     cohort-width inputs, recorded per the ratified decision."""
@@ -63,6 +76,13 @@ class PortfolioPositionSizingResult:
     """The other cohort-width input: p90 of pooled per-asset trade durations."""
     cohort_width: int
     """`max(politis_white_length, round(p90_holding_period_days))` (B3+B2-floor)."""
+    diagnostic_refusal_reason: Optional[str] = None
+    """Set exactly when `diagnostic` is `None`."""
+    transition_bar_excluded: bool = True
+    """Judgment Day round 1, Block 2: `pooled_bar_returns` is read from Layer
+    3's cache, which already drops each window's own D1-forced flat
+    transition bar -- see `transition_bar_exclusion_reason`."""
+    transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
 
 
 def _block_bootstrap_paths(
@@ -170,7 +190,51 @@ class PositionSizingLayer(BaseValidationLayer):
 
         rng = np.random.default_rng(context.random_state)
         n_simulations = 1000
-        if pooled_bar_returns.size:
+
+        diagnostic: Optional[PathRiskDiagnostic] = None
+        diagnostic_refusal_reason: Optional[str] = None
+
+        if not config.compute_path_risk_diagnostic:
+            # Block 3.4: the single-asset path gates its own diagnostic on
+            # this same flag (position_sizing_layer.py:547) -- the panel path
+            # ignored it entirely before this fix.
+            diagnostic_refusal_reason = "compute_path_risk_diagnostic=False -- diagnostic not computed"
+            print(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
+        elif not pooled_bar_returns.size:
+            # Block 3.2: no pooled OOS bar returns at all -- the point
+            # estimates below are the same honest degenerate defaults the
+            # pre-fix code reported (an empty stream really does have zero
+            # drawdown), but the CI bounds are Optional and become None
+            # rather than a fabricated 0.0 that reads as a real interval.
+            diagnostic_refusal_reason = "no pooled OOS bar returns available -- nothing to bootstrap"
+            print(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
+            diagnostic = PathRiskDiagnostic(
+                path_risk_percentile=0.5,
+                realized_max_dd=0.0,
+                car_95=0.0,
+                tuw_p50=0.0,
+                tuw_p95=0.0,
+                tuw_max=0.0,
+                n_simulations=n_simulations,
+                car_ci_lower=None,
+                car_ci_upper=None,
+                max_dd_ci_lower=None,
+                max_dd_ci_upper=None,
+            )
+        elif cohort_width >= pooled_bar_returns.size:
+            # Block 3.3: `_block_bootstrap_paths` clamps `block_size` to the
+            # stream length, leaving exactly ONE valid starting position --
+            # every simulated path would then be IDENTICAL to the observed
+            # stream (zero variance), which is not a real resampling
+            # distribution to report a CI from.
+            diagnostic_refusal_reason = (
+                f"cohort_width={cohort_width} >= pooled stream length={pooled_bar_returns.size}: the "
+                "moving-block bootstrap would have exactly one valid starting position, producing "
+                "IDENTICAL zero-variance paths (a fabricated zero-width CI) rather than a real "
+                "resampling distribution"
+            )
+            print(f"Portfolio panel position sizing: refused -- {diagnostic_refusal_reason}")
+        else:
             paths = _block_bootstrap_paths(pooled_bar_returns, cohort_width, n_simulations, rng)
             max_dds = np.empty(n_simulations, dtype=np.float64)
             tuws = np.empty(n_simulations, dtype=np.int64)
@@ -178,32 +242,34 @@ class PositionSizingLayer(BaseValidationLayer):
                 max_dds[i], tuws[i] = _max_drawdown_and_tuw(paths[i])
             realized_max_dd, _ = _max_drawdown_and_tuw(pooled_bar_returns)
             path_risk_percentile = float(np.mean(max_dds <= realized_max_dd))
-            car_95 = float(np.percentile(max_dds, 95))
-            max_dd_ci_lower = float(np.percentile(max_dds, 2.5))
-            max_dd_ci_upper = float(np.percentile(max_dds, 97.5))
+            # Block 3.1: car and max_dd are DIFFERENT quantile levels of the
+            # SAME simulated max-dd distribution (mirrors the single-asset
+            # mapping at position_sizing.py:951-952) -- each gets its own
+            # `quantile_order_statistic_ci`, never one CI copied onto both
+            # semantically distinct fields.
+            car_95 = float(np.percentile(max_dds, config.car_confidence * 100))
+            car_ci_lower, car_ci_upper = quantile_order_statistic_ci(max_dds, config.car_confidence, PANEL_CI_LEVEL)
+            max_dd_ci_lower, max_dd_ci_upper = quantile_order_statistic_ci(
+                max_dds, MAX_DD_QUANTILE_LEVEL, PANEL_CI_LEVEL
+            )
             tuw_p50 = float(np.percentile(tuws, 50))
             tuw_p95 = float(np.percentile(tuws, 95))
             tuw_max = float(np.max(tuws))
-        else:
-            realized_max_dd = 0.0
-            path_risk_percentile = 0.5
-            car_95 = 0.0
-            max_dd_ci_lower = max_dd_ci_upper = 0.0
-            tuw_p50 = tuw_p95 = tuw_max = 0.0
 
-        diagnostic = PathRiskDiagnostic(
-            path_risk_percentile=path_risk_percentile,
-            realized_max_dd=realized_max_dd,
-            car_95=car_95,
-            tuw_p50=tuw_p50,
-            tuw_p95=tuw_p95,
-            tuw_max=tuw_max,
-            n_simulations=n_simulations,
-            car_ci_lower=max_dd_ci_lower,
-            car_ci_upper=max_dd_ci_upper,
-            max_dd_ci_lower=max_dd_ci_lower,
-            max_dd_ci_upper=max_dd_ci_upper,
-        )
+            diagnostic = PathRiskDiagnostic(
+                path_risk_percentile=path_risk_percentile,
+                realized_max_dd=realized_max_dd,
+                car_95=car_95,
+                tuw_p50=tuw_p50,
+                tuw_p95=tuw_p95,
+                tuw_max=tuw_max,
+                n_simulations=n_simulations,
+                car_ci_lower=car_ci_lower,
+                car_ci_upper=car_ci_upper,
+                max_dd_ci_lower=max_dd_ci_lower,
+                max_dd_ci_upper=max_dd_ci_upper,
+            )
+
         print(
             f"Portfolio panel position sizing: cohort_width={cohort_width} "
             f"(politis_white={politis_white_length}, p90_holding={p90_holding:.1f}d)"
@@ -213,6 +279,7 @@ class PositionSizingLayer(BaseValidationLayer):
             politis_white_length=int(politis_white_length),
             p90_holding_period_days=p90_holding,
             cohort_width=cohort_width,
+            diagnostic_refusal_reason=diagnostic_refusal_reason,
         )
 
     def _execute_layer(

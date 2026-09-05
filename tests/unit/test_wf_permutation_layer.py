@@ -10,6 +10,7 @@ magnitude above float roundoff (~1e-12), not that a specific value emerges.
 """
 
 import numpy as np
+import pytest
 from fixtures.synthetic_scanner import (
     SCANNER_STRATEGY_PARAMS,
     ThresholdContinuationScanner,
@@ -18,6 +19,7 @@ from fixtures.synthetic_scanner import (
 )
 
 from src.core.backtest import Backtester
+from src.core.portfolio_objective import PanelObjective, PanelObjectiveResult
 from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
 from src.core.return_series import ReturnSeriesKind
 from src.core.validation.base.config_classes import (
@@ -26,13 +28,13 @@ from src.core.validation.base.config_classes import (
     WFPermutationLayerConfig,
 )
 from src.core.validation.base.execution_context import LayerExecutionContext
-from src.core.validation.layers.walk_forward_layer import WalkForwardLayer
+from src.core.validation.layers.walk_forward_layer import PanelAdmissionRefusedError, WalkForwardLayer
 from src.core.validation.layers.wf_permutation_layer import (
     PortfolioPooledResult,
     WFPermutationLayer,
     derive_permutation_seed,
 )
-from src.core.validation.results.wf_permutation_results import PooledVerdict
+from src.core.validation.results.wf_permutation_results import PooledRefusalReason, PooledVerdict
 from src.preprocessing import MultiMarketOHLC
 from src.simulation import MonteCarloEngine
 from src.simulation.permutation_scheme import PermutationScheme
@@ -160,5 +162,129 @@ class TestPanelSharedDrawPP4:
         context, config = _panel_context(build_known_no_edge_universe)
         result = WFPermutationLayer()._execute_layer(context, config)
         digests = result.verdict.shared_index_digests
+
+        # Judgment Day round 1, Block 3.7 (task 3.13): one digest is recorded
+        # per window, and that SCALAR-per-window structure is itself the proof
+        # every asset in the window shared the identical permutation draw --
+        # see `PortfolioPermutationEvidence.shared_index_digest`'s own
+        # docstring: it is the sha1 of the ONE intrabar+gap index pair applied
+        # to EVERY asset, so a per-asset draw would have no single digest to
+        # collapse to in the first place. Comparing digests ACROSS windows
+        # additionally proves each window drew its OWN permutation rather than
+        # recycling a single draw for every window (`derive_permutation_seed`
+        # is keyed on `period_idx`, so a collision here would be a real bug).
         assert len(digests) == result.verdict.n_windows
         assert all(d is not None for d in digests)
+        assert len(set(digests)) == len(digests), (
+            f"expected every window's recorded digest to be distinct, got {digests}"
+        )
+
+
+class TestPanelVerdictGuards:
+    """Judgment Day round 1, Block 1: the panel pooled verdict ports the
+    single-asset replicate-attrition floor and granularity guard, applied to
+    the POOLED replicate series -- the series the verdict is computed from."""
+
+    def test_replicate_attrition_floor_refuses_not_validatable(self, monkeypatch):
+        context, config = _panel_context(build_known_no_edge_universe, n_bars=250, n_permutations=5)
+        calls = {"n": 0}
+        original = Backtester.run_portfolio_backtest
+
+        def flaky(self, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] % 2 == 1:
+                raise RuntimeError("forced replicate failure")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Backtester, "run_portfolio_backtest", flaky)
+        result = WFPermutationLayer()._execute_layer(context, config)
+
+        assert result.verdict.verdict is PooledVerdict.NOT_VALIDATABLE
+        assert result.verdict.refusal_reason is PooledRefusalReason.REPLICATE_ATTRITION
+        assert result.verdict.p_value is None
+        assert result.verdict.n_valid_replicates < result.verdict.n_attempted_replicates
+
+    def test_insufficient_granularity_refuses_not_validatable(self):
+        context, config = _panel_context(build_known_no_edge_universe, n_bars=250, n_permutations=2)
+        result = WFPermutationLayer()._execute_layer(context, config)
+
+        assert result.verdict.verdict is PooledVerdict.NOT_VALIDATABLE
+        assert result.verdict.refusal_reason is PooledRefusalReason.INSUFFICIENT_GRANULARITY
+        assert result.verdict.p_value is None
+
+
+class TestTransitionBarContainment:
+    """Judgment Day round 1, Block 2: the D1-forced flat bar at each window's
+    own oos_start is an engine artifact, never a real observation -- dropped
+    uniformly from every per-window observed AND null series (contained, not
+    the full single-asset Contract-A carry port, which is deferred to Slice
+    3b; see tasks.md and `panel_windows.TRANSITION_BAR_EXCLUSION_REASON`)."""
+
+    def test_l3_cached_window_series_length_excludes_the_transition_bar(self):
+        context, _ = _panel_context(build_known_no_edge_universe)
+        memory_cache = context.get_memory_cache()
+        windows = memory_cache["_panel_windows"]
+        cache = memory_cache["_panel_oos_bar_returns_cache"]
+        for period_idx, window in enumerate(windows):
+            assert len(cache[period_idx]) == window.oos_size - 1
+
+    def test_l3_result_declares_transition_bar_exclusion(self):
+        markets = [m.slice_by_index(0, 400) for m in build_known_no_edge_universe()[:4]]
+        universe = MultiMarketOHLC(markets)
+        context = LayerExecutionContext(
+            data=markets[0],
+            strategy_class=ThresholdContinuationScanner,
+            optimizer=None,
+            memory_cache={},
+            random_state=7,
+            universe=universe,
+            portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+        )
+        wf_config = WalkForwardLayerConfig(
+            train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200
+        )
+        l3_result = WalkForwardLayer()._execute_layer(context, wf_config)
+        assert l3_result.transition_bar_excluded is True
+        assert l3_result.transition_bar_exclusion_reason
+
+    def test_l4_pooled_verdict_declares_transition_bar_exclusion(self):
+        context, config = _panel_context(build_known_no_edge_universe)
+        result = WFPermutationLayer()._execute_layer(context, config)
+        assert result.verdict.transition_bar_excluded is True
+        assert result.verdict.transition_bar_exclusion_reason
+
+
+class TestDG22TypedAdmissionRefusal:
+    """Judgment Day round 1, Block 3.5: the DG22 admission gate raises a typed
+    exception, consistent with `CausalityViolationError`/`ReplicateAlignmentError`
+    in this same codebase, rather than a bare `RuntimeError`."""
+
+    def test_admission_refusal_raises_typed_exception(self, monkeypatch):
+        markets = [m.slice_by_index(0, 400) for m in build_known_edge_universe()[:4]]
+        universe = MultiMarketOHLC(markets)
+        context = LayerExecutionContext(
+            data=markets[0],
+            strategy_class=ThresholdContinuationScanner,
+            optimizer=None,
+            memory_cache={},
+            random_state=7,
+            universe=universe,
+            portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+        )
+
+        def fake_evaluate(self, params):
+            return PanelObjectiveResult(
+                params=params,
+                per_asset_n_trades={},
+                total_n_trades=1,
+                min_trades_threshold=100,
+                passes_min_trades_gate=False,
+                portfolio_total_return=float("-inf"),
+            )
+
+        monkeypatch.setattr(PanelObjective, "evaluate", fake_evaluate)
+        wf_config = WalkForwardLayerConfig(
+            train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200
+        )
+        with pytest.raises(PanelAdmissionRefusedError):
+            WalkForwardLayer()._execute_layer(context, wf_config)

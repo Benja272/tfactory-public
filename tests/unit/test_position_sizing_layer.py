@@ -58,6 +58,111 @@ class TestPanelCohortWidth:
         assert diag.max_dd_ci_lower <= diag.max_dd_ci_upper
 
 
+class TestPanelPathRiskCIFields:
+    """Judgment Day round 1, Block 3.1-3.4: car_95/max_dd_95 are DIFFERENT
+    quantile levels of the same simulated max-dd distribution, each with its
+    own `quantile_order_statistic_ci` -- never one CI duplicated across both
+    semantically distinct fields, and never a fabricated value where the
+    diagnostic genuinely could not be computed."""
+
+    def test_car_ci_and_max_dd_ci_are_not_the_same_values(self):
+        context = _panel_context()
+        result = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
+        diag = result.diagnostic
+        assert diag is not None
+        assert (diag.car_ci_lower, diag.car_ci_upper) != (diag.max_dd_ci_lower, diag.max_dd_ci_upper)
+
+    def test_car_ci_matches_quantile_order_statistic_ci_ground_truth(self):
+        from src.core.position_sizing import MAX_DD_QUANTILE_LEVEL, quantile_order_statistic_ci
+        from src.core.validation.layers.position_sizing_layer import (
+            PANEL_CI_LEVEL,
+            _block_bootstrap_paths,
+            _max_drawdown_and_tuw,
+        )
+
+        context = _panel_context()
+        memory_cache = context.get_memory_cache()
+        windows = memory_cache["_panel_windows"]
+        cache = memory_cache["_panel_oos_bar_returns_cache"]
+        pooled_bar_returns = np.concatenate([cache[i] for i in sorted(cache)])
+
+        config = PositionSizingLayerConfig()
+        result = PositionSizingLayer()._execute_layer(context, config)
+        diag = result.diagnostic
+        assert diag is not None
+
+        rng = np.random.default_rng(context.random_state)
+        paths = _block_bootstrap_paths(pooled_bar_returns, result.cohort_width, diag.n_simulations, rng)
+        max_dds = np.array([_max_drawdown_and_tuw(paths[i])[0] for i in range(diag.n_simulations)])
+        expected_car_ci = quantile_order_statistic_ci(max_dds, config.car_confidence, PANEL_CI_LEVEL)
+        expected_max_dd_ci = quantile_order_statistic_ci(max_dds, MAX_DD_QUANTILE_LEVEL, PANEL_CI_LEVEL)
+
+        assert (diag.car_ci_lower, diag.car_ci_upper) == expected_car_ci
+        assert (diag.max_dd_ci_lower, diag.max_dd_ci_upper) == expected_max_dd_ci
+        assert len(windows) > 0
+
+    def test_empty_pooled_returns_ci_fields_are_none_not_zero(self):
+        context = _panel_context()
+        memory_cache = context.get_memory_cache()
+        memory_cache["_panel_oos_bar_returns_cache"] = {
+            i: np.empty(0, dtype=np.float64) for i in memory_cache["_panel_oos_bar_returns_cache"]
+        }
+        result = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
+        diag = result.diagnostic
+        assert diag is not None
+        assert diag.car_ci_lower is None
+        assert diag.car_ci_upper is None
+        assert diag.max_dd_ci_lower is None
+        assert diag.max_dd_ci_upper is None
+        assert result.diagnostic_refusal_reason is not None
+
+    def test_degenerate_cohort_width_refuses_diagnostic_instead_of_fabricating_ci(self):
+        context = _panel_context()
+        memory_cache = context.get_memory_cache()
+        cache = memory_cache["_panel_oos_bar_returns_cache"]
+        pooled_len = sum(len(cache[i]) for i in cache)
+        # Force cohort_width >= pooled stream length by shrinking the cache to
+        # far fewer bars than any real cohort width the panel measured.
+        memory_cache["_panel_oos_bar_returns_cache"] = {0: np.ones(2, dtype=np.float64)}
+        assert pooled_len > 2  # sanity: the real pooled stream is longer than our forced stub
+
+        result = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
+        assert result.diagnostic is None
+        assert result.diagnostic_refusal_reason is not None
+        assert "cohort_width" in result.diagnostic_refusal_reason
+
+    def test_compute_path_risk_diagnostic_false_skips_diagnostic(self):
+        context = _panel_context()
+        result = PositionSizingLayer()._execute_layer(
+            context, PositionSizingLayerConfig(compute_path_risk_diagnostic=False)
+        )
+        assert result.diagnostic is None
+        assert result.diagnostic_refusal_reason is not None
+
+
+class TestPanelTransitionBarContainment:
+    """Judgment Day round 1, Block 2: `pooled_bar_returns` is read from Layer
+    3's cache, which already drops each window's own D1-forced flat
+    transition bar -- so the stream Layer 5 resamples has no per-window
+    deterministic zeros baked into it (the Politis-White calibration
+    mismatch this fixes)."""
+
+    def test_pooled_bar_returns_length_excludes_one_bar_per_window(self):
+        context = _panel_context()
+        memory_cache = context.get_memory_cache()
+        windows = memory_cache["_panel_windows"]
+        cache = memory_cache["_panel_oos_bar_returns_cache"]
+        pooled = np.concatenate([cache[i] for i in sorted(cache)])
+        expected_len = sum(w.oos_size for w in windows) - len(windows)
+        assert len(pooled) == expected_len
+
+    def test_result_declares_transition_bar_exclusion(self):
+        context = _panel_context()
+        result = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
+        assert result.transition_bar_excluded is True
+        assert result.transition_bar_exclusion_reason
+
+
 class TestPanelConcurrencyPreserved:
     """PV6: a synchronized drawdown across assets in one window stays
     together after resampling -- never shuffling individual trades

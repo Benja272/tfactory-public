@@ -37,8 +37,9 @@ from ...return_series import ReturnSeriesKind
 from ..base.config_classes import PortfolioValidationConfig, WalkForwardLayerConfig, WindowType
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
-from ..panel_windows import DateWindow, PanelWindowPlanner
+from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON, DateWindow, PanelOOSWindowArtifact, PanelWindowPlanner
 from ..results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
+from ..results.wf_permutation_results import OOSWindowArtifact
 
 
 def _majority_vote_regime_label(
@@ -163,6 +164,16 @@ class CausalityViolationError(RuntimeError):
     """
 
 
+class PanelAdmissionRefusedError(RuntimeError):
+    """The DG22 portfolio-wide min-trades gate refused admission.
+
+    Typed to match `CausalityViolationError`'s style in this same module: a
+    named exception a caller can catch specifically, rather than a bare
+    `RuntimeError` indistinguishable from any other failure raised here
+    (Judgment Day round 1, Slice 3a, Block 3.5).
+    """
+
+
 @dataclass(frozen=True)
 class PortfolioConsistencyPanelResult:
     """Panel Layer 3 descriptive result (PV5, RATIFIED A3): NO PASS/FAIL badge.
@@ -188,6 +199,11 @@ class PortfolioConsistencyPanelResult:
     independent_per_asset_justification: Optional[str]
     n_windows: int
     recommendation: str = L3_PANEL_STATUS
+    transition_bar_excluded: bool = True
+    """Judgment Day round 1, Block 2 (Slice 3a): every window's own D1-forced
+    flat transition bar is dropped from its cached series -- see
+    `transition_bar_exclusion_reason`."""
+    transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
 
 
 class WalkForwardLayer(BaseValidationLayer):
@@ -231,7 +247,7 @@ class WalkForwardLayer(BaseValidationLayer):
             weights=pconfig.weights,
         ).evaluate(pconfig.fixed_params)
         if not admission.passes_min_trades_gate:
-            raise RuntimeError(
+            raise PanelAdmissionRefusedError(
                 f"Portfolio panel walk-forward refused admission: {admission.total_n_trades} pooled "
                 f"trades < threshold {admission.min_trades_threshold} (DG22)."
             )
@@ -255,6 +271,28 @@ class WalkForwardLayer(BaseValidationLayer):
 
         for period_idx, window in enumerate(windows):
             warmup = min(window.oos_start, config.warmup_bars)
+            # Block 2c (task 3.6/Judgment Day round 1): wire the previously
+            # DEAD `PanelOOSWindowArtifact.has_boundary_carry` in as the
+            # uniformity assertion it was built for. `warmup` is config-driven
+            # (never per-asset in this build, task 3.3's deviation note), so
+            # this always holds today; it is wired in as a real runtime guard
+            # rather than left unreachable if that ever changes.
+            per_asset_artifacts = {
+                symbol: OOSWindowArtifact(
+                    period=period_idx + 1,
+                    train_start=window.train_start,
+                    train_end=window.train_end,
+                    oos_start=window.oos_start,
+                    oos_end=window.oos_end,
+                    warmup_bars=warmup,
+                    best_params=pconfig.fixed_params,
+                    allow_long=strategy.ALLOW_LONG,
+                    allow_short=strategy.ALLOW_SHORT,
+                    observed_bar_returns=np.empty(0, dtype=np.float64),
+                )
+                for symbol in symbols
+            }
+            PanelOOSWindowArtifact(window=window, per_asset=per_asset_artifacts).has_boundary_carry
             observed_returns, per_asset_returns = self._score_panel_window(
                 universe, strategy, backtester, window, warmup, symbols, pconfig.weights
             )
@@ -329,13 +367,35 @@ class WalkForwardLayer(BaseValidationLayer):
         context, only `[oos_start, oos_end)` is scored (design §3). Portfolio
         bars are aggregated ACROSS ASSETS first via the single producer, never
         by summing per-asset totals then combining cross-sectionally (C2).
+
+        Transition-bar containment (Judgment Day round 1, Block 2, Slice 3a):
+        `run_portfolio_backtest` derives its log returns via
+        `OHLCData.compute_log_returns()`, which needs a PRIOR price to diff
+        against -- slicing the market at exactly `oos_start` already loses
+        `oos_start`'s own return before Contract A's D1 shift even runs, so
+        the resulting series is misaligned with `oos_positions_by_symbol`
+        (which DOES start at `oos_start`) by one bar. One extra REAL,
+        unpermuted bar (`oos_start - 1`) is prepended here -- purely as a
+        diff anchor, exactly like the existing warm-up bars are real and
+        unpermuted -- so the two arrays align at full `oos_size` and D1's
+        shift lands on the window's OWN `oos_start` bar, which is then the
+        one deterministic-zero transition bar dropped from both the pooled
+        and every per-asset series before they are cached (the single-asset
+        layer instead recovers a REAL return there via the fuller
+        Contract-A boundary-carry shift; that full port is deferred to
+        Slice 3b, see `panel_windows.py`'s `TRANSITION_BAR_EXCLUSION_REASON`).
+        Falls back to the un-extended, un-trimmed behavior when there is no
+        prior bar to borrow (the true series origin) -- that case legitimately
+        has no prior information, mirroring the single-asset no-carry fallback.
         """
         warm_universe = universe.slice_by_index(window.oos_start - warmup, window.oos_end)
         panel_positions_full = strategy.resolve_universe_positions(
             warm_universe, allow_long=strategy.ALLOW_LONG, allow_short=strategy.ALLOW_SHORT
         )
         oos_positions_by_symbol = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
-        oos_markets = [m.slice_by_index(window.oos_start, window.oos_end) for m in universe.markets]
+        has_prior_bar = window.oos_start >= 1
+        market_slice_start = window.oos_start - 1 if has_prior_bar else window.oos_start
+        oos_markets = [m.slice_by_index(market_slice_start, window.oos_end) for m in universe.markets]
 
         panel_result = backtester.run_portfolio_backtest(
             PanelPositions(symbols=symbols, positions_by_symbol=oos_positions_by_symbol), oos_markets
@@ -346,7 +406,9 @@ class WalkForwardLayer(BaseValidationLayer):
         per_asset_returns = {
             symbol: panel_result.per_asset_backtesters[symbol].net_bar_returns(0) for symbol in symbols
         }
-        return all_bars.values, per_asset_returns
+        if not has_prior_bar:
+            return all_bars.values, per_asset_returns
+        return all_bars.values[1:], {symbol: arr[1:] for symbol, arr in per_asset_returns.items()}
 
     def _execute_layer(
         self, context: LayerExecutionContext, config: WalkForwardLayerConfig = None, **layer_params

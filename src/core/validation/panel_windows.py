@@ -18,6 +18,24 @@ from ...preprocessing import MultiMarketOHLC
 from .base.config_classes import WalkForwardLayerConfig, WindowType
 from .results.wf_permutation_results import OOSWindowArtifact
 
+TRANSITION_BAR_EXCLUSION_REASON = (
+    "Contract A's D1 execution shift forces bar 0 of any array reaching the backtest engine to "
+    "be flat (no prior position decided yet), so a PER-WINDOW panel backtest always scores its "
+    "own oos_start bar as a deterministic zero return -- an engine artifact, not a real "
+    "observation. Slice 3a CONTAINS this uniformly: every per-window observed AND null series "
+    "(Layer 3's cache, Layer 4's null replicates) drops that one leading bar before it ever "
+    "reaches a pooled or resampled stream, rather than porting the single-asset Contract-A "
+    "boundary-carry shift that recovers a REAL return there instead (full carry port deferred "
+    "to Slice 3b, see tasks.md). Layer 5 inherits the exclusion transitively through Layer 3's "
+    "cache; its own single continuous calibration backtest never manufactures a per-window "
+    "artifact in the first place (D1 only zeroes ITS bar 0, which the IN_MARKET_BARS mask "
+    "already excludes)."
+)
+"""Judgment Day round 1, Block 2 (Slice 3a): the shared declaration every panel
+result object carries alongside its `transition_bar_excluded` flag, so a
+reader can never mistake the omission for scoring (see `apply-progress.md`,
+"Work unit: Slice 3a")."""
+
 
 @dataclass(frozen=True)
 class DateWindow:

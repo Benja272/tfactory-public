@@ -13,7 +13,7 @@ from ...preprocessing import MultiMarketOHLC, OHLCData
 from ..backtest import Backtester
 from ..cache import StrategyCache, generate_strategy_fingerprint
 from ..optimization import StrategyOptimizer
-from ..result_types.tester_results import ComprehensiveResults
+from ..result_types.tester_results import DESCRIPTIVE_LAYER_STATUS, ComprehensiveResults
 from .base.config_classes import (
     MonkeyTestLayerConfig,
     OptimizationLayerConfig,
@@ -32,6 +32,8 @@ from .layers import (
     WalkForwardLayer,
     WFPermutationLayer,
 )
+from .layers.position_sizing_layer import PortfolioPositionSizingResult
+from .layers.wf_permutation_layer import PortfolioPooledResult
 
 GATE_COMPOSITION_SUMMARY = "4 formal gates + 1 descriptive consistency panel"
 """What the pipeline actually decides with (4b.4/`VT7`).
@@ -540,14 +542,35 @@ class ValidationOrchestrator:
     def _resolve_layer_status(result: object) -> str:
         """Resolve a layer result object into a PASS/FAIL/NOT_VALIDATABLE/SKIPPED status.
 
-        Checks, in order: an explicit `recommendation` attribute (PermutationResults,
-        WalkForwardResults, PositionSizingResults, MonkeyTestResults), a nested
+        Checks, in order: the panel-specific result types (`PortfolioPooledResult`,
+        `PortfolioPositionSizingResult` -- Judgment Day round 1, Block 3.6: neither
+        carries a `recommendation` attribute, so before this check they fell through
+        to the "FAIL" default regardless of their actual verdict/refusal), an explicit
+        `recommendation` attribute (PermutationResults, WalkForwardResults,
+        PositionSizingResults, MonkeyTestResults, and the panel L3 result --
+        `PortfolioConsistencyPanelResult` -- which already carries one), a nested
         `interpretation.recommendation` (WalkForwardPermutationResults), then an
         `optimization_success` boolean (OptimizationLayerResult, which has no
         recommendation field). Returns "SKIPPED" when the layer was never run.
         """
         if result is None:
             return "SKIPPED"
+
+        # Panel Layer 4: one pooled verdict, not a `recommendation` attribute.
+        # A refusal (NOT_VALIDATABLE) is a distinct outcome from FAIL and must
+        # read as one.
+        if isinstance(result, PortfolioPooledResult):
+            return result.verdict.verdict.value
+
+        # Panel Layer 5: diagnostic-only, no PASS/FAIL criterion (RATIFIED
+        # B3+B2-floor design decision -- there is no sizing-benefit gate on
+        # the panel path). A refused diagnostic (degenerate cohort width, an
+        # empty pooled stream, or `compute_path_risk_diagnostic=False`) is
+        # NOT_VALIDATABLE, never downgraded to FAIL; a computed diagnostic has
+        # no verdict of its own, so it reads the same DESCRIPTIVE status
+        # Layer 3's own panel does.
+        if isinstance(result, PortfolioPositionSizingResult):
+            return "NOT_VALIDATABLE" if result.diagnostic is None else DESCRIPTIVE_LAYER_STATUS
 
         recommendation = getattr(result, "recommendation", None)
         if recommendation is not None:
