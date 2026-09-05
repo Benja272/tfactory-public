@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ...logger_instance import validation_logger
-from ...preprocessing import OHLCData
+from ...preprocessing import MultiMarketOHLC, OHLCData
 from ..backtest import Backtester
 from ..cache import StrategyCache, generate_strategy_fingerprint
 from ..optimization import StrategyOptimizer
@@ -18,6 +18,7 @@ from .base.config_classes import (
     MonkeyTestLayerConfig,
     OptimizationLayerConfig,
     PermutationLayerConfig,
+    PortfolioValidationConfig,
     PositionSizingLayerConfig,
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
@@ -77,16 +78,31 @@ class ValidationOrchestrator:
         optimizer: StrategyOptimizer,
         enable_persistent_cache: bool = True,
         random_state: Optional[int] = None,
+        universe: Optional[MultiMarketOHLC] = None,
+        portfolio_config: Optional[PortfolioValidationConfig] = None,
     ):
         """
         Initialize the validation orchestrator.
 
         Args:
-            data: OHLCV data for validation
+            data: OHLCV data for validation. For a portfolio panel run, this is
+                still a REQUIRED, representative single-asset `OHLCData` (e.g.
+                one universe member) -- purely to satisfy `LayerExecutionContext`'s
+                existing non-optional field, unused by the panel dispatch path
+                (design §1 dispatch lock: avoids reordering that dataclass and
+                risking every existing single-asset call site).
             strategy_class: Strategy class to validate
-            optimizer: Strategy optimizer instance
-            enable_persistent_cache: Enable persistent caching
+            optimizer: Strategy optimizer instance. Unused on the panel path
+                (no portfolio grid-search optimizer exists yet), still required
+                for the same reason as `data`.
+            enable_persistent_cache: Enable persistent caching (single-asset
+                path only in this slice -- panel runs skip fingerprinting).
             random_state: Random seed for reproducibility
+            universe: Declared portfolio panel (design §1). `None` (default)
+                is the single-asset dispatch lock; every existing call site is
+                byte-unchanged.
+            portfolio_config: Panel-wide scheme/params/weights, threaded onto
+                the execution context when `universe` is set.
         """
         self.data = data
         self.strategy_class = strategy_class
@@ -96,7 +112,7 @@ class ValidationOrchestrator:
         # Initialize persistent cache if enabled
         self.persistent_cache = None
         self.strategy_fingerprint = None
-        if enable_persistent_cache:
+        if enable_persistent_cache and universe is None:
             self.persistent_cache = StrategyCache()
             optimizer_id = optimizer.optimizer_id if hasattr(optimizer, "optimizer_id") else type(optimizer).__name__
             self.strategy_fingerprint = generate_strategy_fingerprint(
@@ -119,6 +135,8 @@ class ValidationOrchestrator:
             strategy_fingerprint=self.strategy_fingerprint,
             memory_cache={},
             random_state=random_state,
+            universe=universe,
+            portfolio_config=portfolio_config,
         )
 
         # Initialize backtester instances
@@ -207,7 +225,15 @@ class ValidationOrchestrator:
         if layer_number not in self.LAYER_DEPENDENCIES:
             raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
 
-        return self.LAYER_DEPENDENCIES[layer_number].copy()
+        dependencies = self.LAYER_DEPENDENCIES[layer_number].copy()
+        # Panel dispatch: no portfolio grid-search optimizer exists yet (Slice
+        # 2 deviation), so there is no panel Layer 1 to depend on -- the
+        # portfolio-wide min-trades gate (DG22/C3) runs inline as Layer 3
+        # panel's own admission check instead. Single-asset path (universe is
+        # None) is untouched.
+        if self.context.universe is not None and 1 in dependencies:
+            dependencies = [d for d in dependencies if d != 1]
+        return dependencies
 
     def _ensure_dependencies(self, layer_number: int, **configs) -> None:
         """

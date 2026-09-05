@@ -5,11 +5,12 @@ This module provides dataclass configurations for each validation layer,
 extracted from the original WalkForwardConfig and PositionSizingConfig.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from ....preprocessing import MetricType
+from ....simulation.permutation_scheme import PermutationScheme
 from ..results.monkey_test_results import PlacementAlgorithm
 
 
@@ -164,6 +165,26 @@ class PositionSizingLayerConfig:
 
     # Caching
     enable_cache: bool = True
+
+
+@dataclass
+class PortfolioValidationConfig:
+    """Panel-wide configuration threaded through every layer's panel branch
+    (design §1: `LayerExecutionContext.universe` + `portfolio_config`).
+
+    No portfolio grid-search optimizer exists yet (Slice 2 deviation note:
+    `PanelObjective` evaluates ONE parameter set, it does not search). `fixed_params`
+    is therefore the ONE global parameter set every walk-forward window is scored
+    under in v1 -- there is no in-window re-optimization on the panel path. PS1/PS2
+    still apply: this is never asset-keyed.
+    """
+
+    fixed_params: Dict[str, Any] = field(default_factory=dict)
+    scheme: PermutationScheme = PermutationScheme.TIME_ALIGNED_JOINT
+    independent_per_asset_justification: Optional[str] = None
+    weights: Optional[Dict[str, float]] = None
+    per_asset_lookback: Optional[Dict[str, int]] = None
+    embargo_bars: int = 0
 
 
 @dataclass
