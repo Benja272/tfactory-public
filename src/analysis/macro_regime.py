@@ -38,9 +38,10 @@ import pandas as pd
 from hmmlearn import hmm
 from sklearn.preprocessing import StandardScaler
 
-# Contract with macro-pipeline's matrix builder, schema v2 (22 columns, exact on-disk order
-# after the date index; docs/plans/macro-regime-feature-matrix.md). A v1 (14-column)
-# matrix is rejected by ``load_macro_matrix`` because the v2-only columns are missing.
+# Contract with macro-pipeline's matrix builder, schema v3 (27 columns, exact on-disk order
+# after the date index; docs/plans/macro-regime-feature-matrix.md). Earlier schemas
+# (v1: 14 columns, v2: 22 columns) are rejected by ``load_macro_matrix`` because the
+# newer columns are missing.
 EXPECTED_MATRIX_COLUMNS: Tuple[str, ...] = (
     "ust_10y2y_level",
     "ust_10y3m_level",
@@ -59,6 +60,11 @@ EXPECTED_MATRIX_COLUMNS: Tuple[str, ...] = (
     "wti_logchg21",
     "brl_logchg21",
     "mxn_logchg21",
+    "spx_logret21",
+    "spx_rvol21",
+    "eem_logret21",
+    "gold_logchg21",
+    "copper_gold_logchg21",
     "riesgo_pais_level",
     "riesgo_pais_d21",
     "paridad_avg_level",
@@ -105,6 +111,21 @@ GLOBAL_CHANGE_FEATURES: Tuple[str, ...] = (
 # Effective start of the global preset: dtwexbgs_logchg21 first valid 2006-01-31
 # (nasdaq_rvol21 starts 2000-02, the rest earlier), so the first full row is 2006-02-01.
 GLOBAL_START: str = "2006-02-01"
+
+# Global equity preset: the change/vol preset plus S&P 500 21-day log-return and
+# realized vol and the EEM (emerging markets ETF) 21-day log-return, so equity
+# stress is read from broad and EM indices and not only from the Nasdaq.
+# UNVERIFIED on real data as of 2026-09-05: no walk-forward run has been evaluated
+# with this preset yet; treat it as a candidate, not a validated configuration.
+GLOBAL_EQUITY_FEATURES: Tuple[str, ...] = GLOBAL_CHANGE_FEATURES + (
+    "spx_logret21",
+    "spx_rvol21",
+    "eem_logret21",
+)
+
+# Effective start of the equity preset: eem_logret21 starts 2003-05, so
+# dtwexbgs_logchg21 (first valid 2006-01-31) remains the binding constraint.
+GLOBAL_EQUITY_START: str = "2006-02-01"
 
 
 def load_macro_matrix(path: Union[str, Path]) -> pd.DataFrame:
