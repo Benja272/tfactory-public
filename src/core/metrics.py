@@ -852,7 +852,11 @@ def compute_portfolio_lsm_metrics(
         )
         risk_metric = vince_result.car  # Access as attribute, not dict key
         risk_metric_name = "car"
-        vince_rrr = vince_result.rrr  # Access as attribute, not dict key
+        # WS.F7c-f2: same NaN->-inf guard as metrics.py:1038 / optimization.py:431 —
+        # rrr is NaN whenever no horizon was supplied to vince_drawdown_risk (no
+        # periods_per_year/horizon_bars), and an un-guarded NaN here would silently
+        # propagate into any portfolio verdict that consumes vince_rrr.
+        vince_rrr = float(vince_result.rrr) if not np.isnan(vince_result.rrr) else float(-np.inf)
         ruin_risk = vince_result.ruin_risk  # Access as attribute, not dict key
     else:
         risk_metric = max_dd_value

@@ -70,6 +70,21 @@ def compute_adaptive_min_trades(data: OHLCData) -> int:
     return max(MIN_TRADES_FOR_SHARPE, adaptive)
 
 
+def compute_portfolio_min_trades(markets: List[OHLCData]) -> int:
+    """Adaptive min-trades threshold for a portfolio panel (DG22).
+
+    Evaluated on the panel's shared calendar span: alignment is enforced
+    upstream (``MultiMarketOHLC``/``require_aligned_universe``), so any
+    single market's index is representative of the whole panel's span.
+    Delegates to ``compute_adaptive_min_trades`` — SAME years, SAME formula,
+    no duplicated logic (design §4: "the threshold itself still comes from
+    ``compute_adaptive_min_trades``"). The portfolio path (``PanelObjective``,
+    ``src/core/portfolio_objective.py``) applies ``max(2, ...)`` on this
+    value against the PORTFOLIO-WIDE ``PER_TRADE`` count, never per asset.
+    """
+    return compute_adaptive_min_trades(markets[0])
+
+
 class BaseOptimizer(ABC):
     """
     Abstract base class for all optimization strategies.
