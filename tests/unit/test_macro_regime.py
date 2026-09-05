@@ -79,8 +79,8 @@ V2_MATRIX_COLUMNS = (
     "brecha_level",
 )
 
-# macro-pipeline matrix schema v3 (27 columns), exact order after the date index: v2 with
-# five global equity/commodity columns inserted between mxn_logchg21 and the AR block.
+# macro-pipeline matrix schema v3 (27 columns): v2 with five global equity/commodity columns
+# inserted between mxn_logchg21 and the AR block. What a pre-v4 matrix looks like on disk.
 V3_MATRIX_COLUMNS = (
     "ust_10y2y_level",
     "ust_10y3m_level",
@@ -109,6 +109,40 @@ V3_MATRIX_COLUMNS = (
     "paridad_avg_level",
     "ar_curve_slope_level",
     "brecha_level",
+)
+
+# macro-pipeline matrix schema v4 (29 columns), exact order after the date index: v3 with
+# riesgo_pais_logchg21 inserted after riesgo_pais_d21 and brecha_d21 appended last.
+V4_MATRIX_COLUMNS = (
+    "ust_10y2y_level",
+    "ust_10y3m_level",
+    "dfii10_level",
+    "dfii10_d21",
+    "t10yie_level",
+    "t10yie_d21",
+    "hy_oas_level",
+    "hy_oas_d21",
+    "baa10y_level",
+    "baa10y_d21",
+    "vix_level",
+    "nasdaq_logret21",
+    "nasdaq_rvol21",
+    "dtwexbgs_logchg21",
+    "wti_logchg21",
+    "brl_logchg21",
+    "mxn_logchg21",
+    "spx_logret21",
+    "spx_rvol21",
+    "eem_logret21",
+    "gold_logchg21",
+    "copper_gold_logchg21",
+    "riesgo_pais_level",
+    "riesgo_pais_d21",
+    "riesgo_pais_logchg21",
+    "paridad_avg_level",
+    "ar_curve_slope_level",
+    "brecha_level",
+    "brecha_d21",
 )
 
 # ---------------------------------------------------------------------------
@@ -179,12 +213,14 @@ def full_run(regime_data: pd.DataFrame) -> MacroRegimeResult:
 
 
 class TestMatrixSchema:
-    def test_expected_columns_match_v3_order(self):
-        assert EXPECTED_MATRIX_COLUMNS == V3_MATRIX_COLUMNS
+    def test_expected_columns_match_v4_order(self):
+        assert EXPECTED_MATRIX_COLUMNS == V4_MATRIX_COLUMNS
+        assert len(EXPECTED_MATRIX_COLUMNS) == 29
 
-    def test_v3_is_a_superset_of_earlier_schemas(self):
+    def test_v4_is_a_superset_of_earlier_schemas(self):
         assert set(V1_MATRIX_COLUMNS) <= set(EXPECTED_MATRIX_COLUMNS)
         assert set(V2_MATRIX_COLUMNS) <= set(EXPECTED_MATRIX_COLUMNS)
+        assert set(V3_MATRIX_COLUMNS) <= set(EXPECTED_MATRIX_COLUMNS)
 
 
 class TestLoadMacroMatrix:
@@ -192,7 +228,7 @@ class TestLoadMacroMatrix:
         np.random.seed(42)
         self.frame = build_matrix_frame()
 
-    def test_load_v3_matrix_does_not_warn(self, tmp_path):
+    def test_load_v4_matrix_does_not_warn(self, tmp_path):
         path = tmp_path / "macro_matrix.csv"
         self.frame.to_csv(path)
 
@@ -200,13 +236,25 @@ class TestLoadMacroMatrix:
             warnings.simplefilter("error")
             loaded = load_macro_matrix(path)
 
-        assert list(loaded.columns) == list(V3_MATRIX_COLUMNS)
+        assert list(loaded.columns) == list(V4_MATRIX_COLUMNS)
+
+    def test_load_v3_matrix_raises_listing_missing_columns(self, tmp_path):
+        path = tmp_path / "macro_matrix.csv"
+        self.frame[list(V3_MATRIX_COLUMNS)].to_csv(path)
+        missing_in_v3 = [col for col in V4_MATRIX_COLUMNS if col not in V3_MATRIX_COLUMNS]
+        assert missing_in_v3 == ["riesgo_pais_logchg21", "brecha_d21"]
+
+        with pytest.raises(ValueError) as excinfo:
+            load_macro_matrix(path)
+
+        for col in missing_in_v3:
+            assert col in str(excinfo.value)
 
     def test_load_v2_matrix_raises_listing_missing_columns(self, tmp_path):
         path = tmp_path / "macro_matrix.csv"
         self.frame[list(V2_MATRIX_COLUMNS)].to_csv(path)
-        missing_in_v2 = [col for col in V3_MATRIX_COLUMNS if col not in V2_MATRIX_COLUMNS]
-        assert len(missing_in_v2) == 5
+        missing_in_v2 = [col for col in V4_MATRIX_COLUMNS if col not in V2_MATRIX_COLUMNS]
+        assert len(missing_in_v2) == 7
 
         with pytest.raises(ValueError) as excinfo:
             load_macro_matrix(path)
@@ -217,7 +265,7 @@ class TestLoadMacroMatrix:
     def test_load_v1_matrix_raises_listing_missing_columns(self, tmp_path):
         path = tmp_path / "macro_matrix.csv"
         self.frame[list(V1_MATRIX_COLUMNS)].to_csv(path)
-        missing_in_v1 = [col for col in V3_MATRIX_COLUMNS if col not in V1_MATRIX_COLUMNS]
+        missing_in_v1 = [col for col in V4_MATRIX_COLUMNS if col not in V1_MATRIX_COLUMNS]
 
         with pytest.raises(ValueError) as excinfo:
             load_macro_matrix(path)

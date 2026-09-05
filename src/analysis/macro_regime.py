@@ -39,10 +39,10 @@ import pandas as pd
 from hmmlearn import hmm
 from sklearn.preprocessing import StandardScaler
 
-# Contract with macro-pipeline's matrix builder, schema v3 (27 columns, exact on-disk order
+# Contract with macro-pipeline's matrix builder, schema v4 (29 columns, exact on-disk order
 # after the date index; docs/plans/macro-regime-feature-matrix.md). Earlier schemas
-# (v1: 14 columns, v2: 22 columns) are rejected by ``load_macro_matrix`` because the
-# newer columns are missing.
+# (v1: 14 columns, v2: 22 columns, v3: 27 columns) are rejected by
+# ``load_macro_matrix`` because the newer columns are missing.
 EXPECTED_MATRIX_COLUMNS: Tuple[str, ...] = (
     "ust_10y2y_level",
     "ust_10y3m_level",
@@ -68,9 +68,11 @@ EXPECTED_MATRIX_COLUMNS: Tuple[str, ...] = (
     "copper_gold_logchg21",
     "riesgo_pais_level",
     "riesgo_pais_d21",
+    "riesgo_pais_logchg21",
     "paridad_avg_level",
     "ar_curve_slope_level",
     "brecha_level",
+    "brecha_d21",
 )
 
 # Deep-history level preset (v1 era), kept for backward compatibility. Prefer
