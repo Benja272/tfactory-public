@@ -251,3 +251,10 @@ injection schedule), per SE4.
 | `tests/unit/test_cache_fingerprint.py` | Modified | Added `TestUniverseFingerprintCacheLock` (3 tests) exercising the REAL fingerprint functions |
 | `tests/integration/test_single_asset_regression.py` | New | SE2 non-regression, scoped to backtest+optimization (2 tests) |
 | `openspec/changes/portfolio-scanner-validation/tasks.md` | Modified | Tasks 2.1–2.28 ticked, deviation notes recorded inline |
+
+### Slice 2 JD terminal note (2026-09-05)
+Re-judgment APPROVED by both judges on aac422f. One informational WARNING registered (B):
+the N=1 invariant's 1e-15 bound does not by itself discriminate expm1 from a reverted
+exp(r)-1 at the fixture's 0.005-sigma magnitudes — transparently self-disclosed by the
+paired honesty test in the same class. Not a correctness defect; a fixture with larger
+return magnitudes would make the bound discriminating if ever needed.
