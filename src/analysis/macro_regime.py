@@ -21,10 +21,11 @@ state 0 is always the calmest regime, state k-1 the most stressed. ``vix_level``
 is chosen because it is present in every preset with deep history, is monotone
 in risk appetite, and its per-state mean is directly interpretable.
 
-Presets: ``GLOBAL_CHANGE_FEATURES`` with ``global_config()`` (label feature
-``nasdaq_rvol21``, start ``GLOBAL_START``) is the preferred configuration;
-``DEFAULT_FEATURES`` / ``DEFAULT_START`` is the original level-based preset,
-kept for backward compatibility.
+Presets: ``GLOBAL_FEATURES`` / ``GLOBAL_FEATURES_START`` with ``global_config()``
+(label feature ``nasdaq_rvol21``) is the OFFICIAL global preset; it aliases
+``GLOBAL_EQUITY_FEATURES``. ``GLOBAL_CHANGE_FEATURES`` is the smaller change/vol
+preset it was compared against; ``DEFAULT_FEATURES`` / ``DEFAULT_START`` is the
+original level-based preset, kept for backward compatibility.
 """
 
 import json
@@ -91,7 +92,7 @@ DEFAULT_FEATURES: Tuple[str, ...] = (
 
 DEFAULT_START: str = "2013-01-01"
 
-# Global change/vol preset (preferred). Global-only block: no Argentina columns, so
+# Global change/vol preset (baseline). Global-only block: no Argentina columns, so
 # the window is not truncated by brecha_level (2013) or riesgo_pais. Uses 21-day
 # changes, log-returns and realized vol instead of levels, so the HMM tracks
 # stress/calm cycles rather than secular eras. ``ust_10y2y_level`` is the one level
@@ -115,8 +116,12 @@ GLOBAL_START: str = "2006-02-01"
 # Global equity preset: the change/vol preset plus S&P 500 21-day log-return and
 # realized vol and the EEM (emerging markets ETF) 21-day log-return, so equity
 # stress is read from broad and EM indices and not only from the Nasdaq.
-# UNVERIFIED on real data as of 2026-09-05: no walk-forward run has been evaluated
-# with this preset yet; treat it as a candidate, not a validated configuration.
+# Verified 2026-09-05 on macro-pipeline data/matrix/2026-09-05/r1 against the change/vol
+# preset (same window 2006-02-01..2026-09-02, 220 refits each): 122 regime runs,
+# median 22 days; the stress state is sharper (2.1% occupancy, avg 78 days, S&P
+# realized vol ~0.40, Baa spread widening, EM and USD moving against risk) and
+# covers the whole 2020 episode (68 days vs 41) with no stress days in 2009/2013
+# where the smaller preset flagged 42. The two agree on stress-vs-not 98% of days.
 GLOBAL_EQUITY_FEATURES: Tuple[str, ...] = GLOBAL_CHANGE_FEATURES + (
     "spx_logret21",
     "spx_rvol21",
@@ -126,6 +131,13 @@ GLOBAL_EQUITY_FEATURES: Tuple[str, ...] = GLOBAL_CHANGE_FEATURES + (
 # Effective start of the equity preset: eem_logret21 starts 2003-05, so
 # dtwexbgs_logchg21 (first valid 2006-01-31) remains the binding constraint.
 GLOBAL_EQUITY_START: str = "2006-02-01"
+
+# OFFICIAL global preset (decision 2026-09-05): the equity preset. Known limit: with a
+# 756-day training window from 2006-02 the first scored state is early 2009, so the
+# 2008 crisis is never scored; moving the USD leg to brl/mxn (from 2000) would push
+# the start to 2003 and is the recorded follow-up.
+GLOBAL_FEATURES: Tuple[str, ...] = GLOBAL_EQUITY_FEATURES
+GLOBAL_FEATURES_START: str = GLOBAL_EQUITY_START
 
 
 def load_macro_matrix(path: Union[str, Path]) -> pd.DataFrame:
@@ -201,7 +213,8 @@ class WalkForwardConfig:
 
 def global_config() -> WalkForwardConfig:
     """
-    Walk-forward config for the ``GLOBAL_CHANGE_FEATURES`` preset.
+    Walk-forward config for the global presets (``GLOBAL_FEATURES`` and
+    ``GLOBAL_CHANGE_FEATURES`` alike).
 
     States are relabeled by the training-window mean of ``nasdaq_rvol21``
     (realized 21-day Nasdaq volatility): it is part of the preset, monotone in

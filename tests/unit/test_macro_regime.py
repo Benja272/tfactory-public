@@ -21,6 +21,8 @@ from src.analysis.macro_regime import (
     GLOBAL_CHANGE_FEATURES,
     GLOBAL_EQUITY_FEATURES,
     GLOBAL_EQUITY_START,
+    GLOBAL_FEATURES,
+    GLOBAL_FEATURES_START,
     GLOBAL_START,
     MacroRegimeResult,
     MacroRegimeWalkForward,
@@ -421,6 +423,22 @@ class TestGlobalEquityPreset:
 
         assert list(selected.columns) == list(GLOBAL_EQUITY_FEATURES)
         assert len(selected) == 40
+
+
+class TestOfficialGlobalPreset:
+    def test_official_global_preset_is_the_equity_preset(self):
+        assert GLOBAL_FEATURES is GLOBAL_EQUITY_FEATURES
+        assert GLOBAL_FEATURES_START == GLOBAL_EQUITY_START
+
+    def test_official_preset_is_exported_from_the_package(self):
+        import src.analysis as analysis
+
+        assert analysis.GLOBAL_FEATURES is GLOBAL_EQUITY_FEATURES
+        assert "GLOBAL_FEATURES" in analysis.__all__
+        assert "GLOBAL_FEATURES_START" in analysis.__all__
+
+    def test_global_config_label_feature_is_in_official_preset(self):
+        assert global_config().label_feature in GLOBAL_FEATURES
 
 
 # ---------------------------------------------------------------------------

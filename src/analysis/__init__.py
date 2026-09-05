@@ -49,6 +49,8 @@ from .macro_regime import (
     GLOBAL_CHANGE_FEATURES,
     GLOBAL_EQUITY_FEATURES,
     GLOBAL_EQUITY_START,
+    GLOBAL_FEATURES,
+    GLOBAL_FEATURES_START,
     GLOBAL_START,
     MacroRegimeResult,
     MacroRegimeWalkForward,
@@ -294,6 +296,8 @@ __all__ = [
     "GLOBAL_CHANGE_FEATURES",
     "GLOBAL_EQUITY_FEATURES",
     "GLOBAL_EQUITY_START",
+    "GLOBAL_FEATURES",
+    "GLOBAL_FEATURES_START",
     "GLOBAL_START",
     # Feature engineering classes
     "FeatureEngineer",
