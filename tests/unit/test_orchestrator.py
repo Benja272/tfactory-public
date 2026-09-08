@@ -1,6 +1,8 @@
 """Orchestrator panel dispatch (design §1 lock 1): `LayerExecutionContext.universe`
 defaults to `None`, and single-asset construction never sets it."""
 
+from types import SimpleNamespace
+
 from fixtures.synthetic_scanner import (
     SCANNER_STRATEGY_PARAMS,
     ThresholdContinuationScanner,
@@ -129,3 +131,48 @@ class TestResolveLayerStatusPanelResults:
         l5_result = orchestrator.run_layer(5)
         assert l5_result.diagnostic is not None
         assert orchestrator._resolve_layer_status(l5_result) == "DESCRIPTIVE"
+
+
+class TestPanelDescriptiveL5ExcludedFromFormalGateTrinary:
+    """Judgment Day round 2, fix 2: `FORMAL_GATE_LAYERS = (1, 2, 4, 5)` still
+    routed a PANEL Layer 5 result into the trinary PASS/FAIL/NOT_VALIDATABLE
+    math even when it resolved to `DESCRIPTIVE_LAYER_STATUS` -- a descriptive
+    result has no case in that trinary, so it coerced the recommendation to
+    MIXED regardless of what the actual formal gates (e.g. Layer 4) decided."""
+
+    def test_panel_l4_pass_and_l5_descriptive_yields_pass_not_mixed(self):
+        orchestrator = _panel_orchestrator(build_known_edge_universe)
+        wf_config = WalkForwardLayerConfig(
+            train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200
+        )
+        orchestrator.run_layer(3, config=wf_config)
+        l4_result = orchestrator.run_layer(4, config=WFPermutationLayerConfig(n_permutations=25, alpha=0.05))
+        l5_result = orchestrator.run_layer(5)
+        assert l4_result.verdict.verdict is PooledVerdict.PASS
+        assert l5_result.diagnostic is not None
+        assert orchestrator._resolve_layer_status(l5_result) == "DESCRIPTIVE"
+
+        results = {4: l4_result, 5: l5_result}
+        gate_statuses = orchestrator._resolved_gate_statuses(results)
+        # The descriptive Layer 5 result is folded out of the gate tally --
+        # only Layer 4's PASS remains.
+        assert gate_statuses == {4: "PASS"}
+        assert orchestrator._determine_overall_recommendation(results) == "PASS"
+
+    def test_single_asset_l5_still_a_formal_gate(self):
+        """Guards against fix (2) accidentally excluding L5 for single-asset
+        runs, where it always resolves to PASS/FAIL/NOT_VALIDATABLE, never
+        `DESCRIPTIVE_LAYER_STATUS`. A bare `recommendation`-carrying stub
+        (mirroring `PositionSizingResults`'s attribute, not its full
+        dataclass) is enough to exercise `_resolve_layer_status`'s
+        `getattr(result, "recommendation", None)` path.
+        """
+        orchestrator = ValidationOrchestrator(
+            data=build_known_edge_universe()[0],
+            strategy_class=ThresholdContinuationScanner,
+            optimizer=None,
+            enable_persistent_cache=False,
+        )
+        l5_result = SimpleNamespace(recommendation="PASS")
+        results = {5: l5_result}
+        assert orchestrator._resolved_gate_statuses(results) == {5: "PASS"}

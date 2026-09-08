@@ -201,26 +201,14 @@ class PositionSizingLayer(BaseValidationLayer):
             diagnostic_refusal_reason = "compute_path_risk_diagnostic=False -- diagnostic not computed"
             print(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
         elif not pooled_bar_returns.size:
-            # Block 3.2: no pooled OOS bar returns at all -- the point
-            # estimates below are the same honest degenerate defaults the
-            # pre-fix code reported (an empty stream really does have zero
-            # drawdown), but the CI bounds are Optional and become None
-            # rather than a fabricated 0.0 that reads as a real interval.
+            # Block 3.2 (Judgment Day round 2, fix 1): an empty pooled stream
+            # cannot be bootstrapped at all -- there is nothing to resample a
+            # distribution from, so this branch refuses like its flag-off
+            # (:197-202) and degenerate-cohort (below) siblings: `diagnostic`
+            # stays None with a refusal reason, never a fabricated
+            # `PathRiskDiagnostic` built from placeholder point estimates.
             diagnostic_refusal_reason = "no pooled OOS bar returns available -- nothing to bootstrap"
             print(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
-            diagnostic = PathRiskDiagnostic(
-                path_risk_percentile=0.5,
-                realized_max_dd=0.0,
-                car_95=0.0,
-                tuw_p50=0.0,
-                tuw_p95=0.0,
-                tuw_max=0.0,
-                n_simulations=n_simulations,
-                car_ci_lower=None,
-                car_ci_upper=None,
-                max_dd_ci_lower=None,
-                max_dd_ci_upper=None,
-            )
         elif cohort_width >= pooled_bar_returns.size:
             # Block 3.3: `_block_bootstrap_paths` clamps `block_size` to the
             # stream length, leaving exactly ONE valid starting position --

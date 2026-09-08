@@ -175,6 +175,13 @@ class TestPanelSharedDrawPP4:
         # is keyed on `period_idx`, so a collision here would be a real bug).
         assert len(digests) == result.verdict.n_windows
         assert all(d is not None for d in digests)
+        # Judgment Day round 2, fix 4: this distinctness assertion relies on
+        # `_panel_context`'s windows being large enough (~80 bars each here)
+        # that a permutation-space birthday collision across windows is
+        # negligible. A fixture with single-digit-bar windows would make this
+        # assertion flaky BY CONSTRUCTION (a real, if rare, digest collision
+        # between two independently-drawn permutations) rather than by an
+        # actual regression in `derive_permutation_seed`'s per-window keying.
         assert len(set(digests)) == len(digests), (
             f"expected every window's recorded digest to be distinct, got {digests}"
         )

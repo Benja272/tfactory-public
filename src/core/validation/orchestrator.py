@@ -535,8 +535,20 @@ class ValidationOrchestrator:
         `layers_passed`, the overall recommendation and the validation summary
         all read it, so a gate that is invisible to one of them is invisible to
         all three rather than to only the tally nobody checked.
+
+        Layer 5 is a formal gate ONLY for single-asset runs, where it always
+        resolves to PASS/FAIL/NOT_VALIDATABLE. On a PANEL run with a computed
+        diagnostic it resolves to `DESCRIPTIVE_LAYER_STATUS` (RATIFIED
+        B3+B2-floor: no sizing-benefit gate on the panel path) -- gate
+        membership is resolved dynamically here, folding that result out of
+        the trinary the same way Layer 3's descriptive panel is already
+        excluded by never being in `FORMAL_GATE_LAYERS`. Without this, a
+        descriptive Layer 5 result on an otherwise all-PASS panel run
+        coerced the overall recommendation to MIXED for a layer that decides
+        nothing.
         """
-        return {n: cls._resolve_layer_status(results[n]) for n in cls.FORMAL_GATE_LAYERS if n in results}
+        statuses = {n: cls._resolve_layer_status(results[n]) for n in cls.FORMAL_GATE_LAYERS if n in results}
+        return {n: status for n, status in statuses.items() if status != DESCRIPTIVE_LAYER_STATUS}
 
     @staticmethod
     def _resolve_layer_status(result: object) -> str:

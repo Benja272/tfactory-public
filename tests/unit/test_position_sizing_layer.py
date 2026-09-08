@@ -108,12 +108,12 @@ class TestPanelPathRiskCIFields:
             i: np.empty(0, dtype=np.float64) for i in memory_cache["_panel_oos_bar_returns_cache"]
         }
         result = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
-        diag = result.diagnostic
-        assert diag is not None
-        assert diag.car_ci_lower is None
-        assert diag.car_ci_upper is None
-        assert diag.max_dd_ci_lower is None
-        assert diag.max_dd_ci_upper is None
+        # Judgment Day round 2, fix 1: an empty pooled stream cannot be
+        # bootstrapped at all -- `diagnostic` must be None, like the
+        # flag-off and degenerate-cohort refusal branches, never a
+        # fabricated `PathRiskDiagnostic` built from placeholder point
+        # estimates (path_risk_percentile=0.5, realized_max_dd=0.0, ...).
+        assert result.diagnostic is None
         assert result.diagnostic_refusal_reason is not None
 
     def test_degenerate_cohort_width_refuses_diagnostic_instead_of_fabricating_ci(self):
@@ -138,6 +138,81 @@ class TestPanelPathRiskCIFields:
         )
         assert result.diagnostic is None
         assert result.diagnostic_refusal_reason is not None
+
+    def test_diagnostic_and_refusal_reason_are_mutually_exclusive_across_all_branches(self):
+        """Judgment Day round 2, fix 1: across every branch of the panel
+        diagnostic decision -- flag-off, empty pooled stream, degenerate
+        cohort width, and the normal computed case -- exactly one of
+        `(diagnostic, diagnostic_refusal_reason)` is None. No branch may
+        carry both a refusal reason AND a fabricated diagnostic, and no
+        branch may carry neither."""
+
+        def assert_mutually_exclusive(result):
+            assert (result.diagnostic is None) != (result.diagnostic_refusal_reason is None)
+
+        context = _panel_context()
+        computed = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
+        assert_mutually_exclusive(computed)
+        assert computed.diagnostic is not None
+
+        flag_off_context = _panel_context()
+        flag_off = PositionSizingLayer()._execute_layer(
+            flag_off_context, PositionSizingLayerConfig(compute_path_risk_diagnostic=False)
+        )
+        assert_mutually_exclusive(flag_off)
+        assert flag_off.diagnostic is None
+
+        empty_stream_context = _panel_context()
+        empty_cache = empty_stream_context.get_memory_cache()
+        empty_cache["_panel_oos_bar_returns_cache"] = {
+            i: np.empty(0, dtype=np.float64) for i in empty_cache["_panel_oos_bar_returns_cache"]
+        }
+        empty_stream = PositionSizingLayer()._execute_layer(empty_stream_context, PositionSizingLayerConfig())
+        assert_mutually_exclusive(empty_stream)
+        assert empty_stream.diagnostic is None
+
+        degenerate_context = _panel_context()
+        degenerate_cache = degenerate_context.get_memory_cache()
+        degenerate_cache["_panel_oos_bar_returns_cache"] = {0: np.ones(2, dtype=np.float64)}
+        degenerate = PositionSizingLayer()._execute_layer(degenerate_context, PositionSizingLayerConfig())
+        assert_mutually_exclusive(degenerate)
+        assert degenerate.diagnostic is None
+
+    def test_degenerate_cohort_width_exact_boundary(self):
+        """Judgment Day round 2, fix 5: the exact len/len-1 boundary of the
+        degenerate-cohort guard (`elif cohort_width >= pooled_bar_returns.size`).
+
+        At `cohort_width == len(pooled)` there is exactly one valid moving-block
+        start position (zero variance across simulated paths) -- refused. At
+        `cohort_width == len(pooled) - 1` there are exactly two valid start
+        positions -- a real (if narrow) resampling distribution, so the
+        diagnostic IS computed.
+        """
+        context = _panel_context()
+        # cohort_width is derived from a fresh backtest of `full_result`
+        # (politis_white_length, p90_holding), never from
+        # `_panel_oos_bar_returns_cache` -- so overriding the cache to a
+        # stream of a known length lets us pin the boundary exactly against
+        # whatever cohort_width this context measures.
+        baseline = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
+        cohort_width = baseline.cohort_width
+
+        at_width_context = _panel_context()
+        at_width_cache = at_width_context.get_memory_cache()
+        at_width_cache["_panel_oos_bar_returns_cache"] = {0: np.linspace(0.001, 0.002, cohort_width, dtype=np.float64)}
+        at_width = PositionSizingLayer()._execute_layer(at_width_context, PositionSizingLayerConfig())
+        assert at_width.diagnostic is None
+        assert at_width.diagnostic_refusal_reason is not None
+        assert "cohort_width" in at_width.diagnostic_refusal_reason
+
+        below_width_context = _panel_context()
+        below_width_cache = below_width_context.get_memory_cache()
+        below_width_cache["_panel_oos_bar_returns_cache"] = {
+            0: np.linspace(0.001, 0.002, cohort_width + 1, dtype=np.float64)
+        }
+        below_width = PositionSizingLayer()._execute_layer(below_width_context, PositionSizingLayerConfig())
+        assert below_width.diagnostic is not None
+        assert below_width.diagnostic_refusal_reason is None
 
 
 class TestPanelTransitionBarContainment:

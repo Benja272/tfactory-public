@@ -412,7 +412,7 @@ class WFPermutationLayer(BaseValidationLayer):
             shared_digests.append(window_digest)
             if window_failed:
                 print(
-                    f"   Window {period_idx}: {window_failed}/{n_attempted} null replicates failed "
+                    f"   Window {period_idx + 1}: {window_failed}/{n_attempted} null replicates failed "
                     "(counted, not silently dropped)"
                 )
 
