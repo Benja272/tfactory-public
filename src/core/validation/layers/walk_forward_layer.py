@@ -7,15 +7,22 @@ Extracted from TesterCore.run_walk_forward_test() lines 687-898.
 
 import traceback
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
+import pandas as pd
 from scipy import stats
 
 from ....logger_instance import validation_logger
+from ....preprocessing import MultiMarketOHLC
 from ....simulation.bootstrap_engine import BootstrapEngine
+from ...backtest import Backtester
 from ...metrics import calculate_performance_metrics
+from ...portfolio_objective import PanelObjective
+from ...portfolio_return_series import PortfolioReturnSeriesProducer
+from ...result_types.backtest_results import PanelPositions
 from ...result_types.tester_results import (
     BootstrapConsistencyResult,
     OOSPeriodResult,
@@ -26,10 +33,13 @@ from ...result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
-from ..base.config_classes import WalkForwardLayerConfig, WindowType
+from ...return_series import ReturnSeriesKind
+from ..base.config_classes import PortfolioValidationConfig, WalkForwardLayerConfig, WindowType
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON, DateWindow, PanelOOSWindowArtifact, PanelWindowPlanner
 from ..results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
+from ..results.wf_permutation_results import OOSWindowArtifact
 
 
 def _majority_vote_regime_label(
@@ -154,6 +164,48 @@ class CausalityViolationError(RuntimeError):
     """
 
 
+class PanelAdmissionRefusedError(RuntimeError):
+    """The DG22 portfolio-wide min-trades gate refused admission.
+
+    Typed to match `CausalityViolationError`'s style in this same module: a
+    named exception a caller can catch specifically, rather than a bare
+    `RuntimeError` indistinguishable from any other failure raised here
+    (Judgment Day round 1, Slice 3a, Block 3.5).
+    """
+
+
+@dataclass(frozen=True)
+class PortfolioConsistencyPanelResult:
+    """Panel Layer 3 descriptive result (PV5, RATIFIED A3): NO PASS/FAIL badge.
+
+    The sign test is shown as a COUNT (`windows_positive`/`windows_total`),
+    never a p-value; the bootstrap is a RANGE on the pooled OOS mean. Both are
+    descriptive only -- design §6 forbids a p-value anywhere in this panel.
+    """
+
+    windows_positive: int
+    windows_total: int
+    worst_window_total_return: float
+    dispersion: float
+    """Std of per-window portfolio total returns."""
+    bootstrap_ci_lower: Optional[float]
+    bootstrap_ci_upper: Optional[float]
+    per_asset_attribution: Dict[str, float]
+    """Each asset's summed ALL_BARS log-return contribution across every
+    pooled window -- the raw input VT13's 1/HHI headline is computed from."""
+    symbols: List[str]
+    as_of_date: pd.Timestamp
+    scheme_name: str
+    independent_per_asset_justification: Optional[str]
+    n_windows: int
+    recommendation: str = L3_PANEL_STATUS
+    transition_bar_excluded: bool = True
+    """Judgment Day round 1, Block 2 (Slice 3a): every window's own D1-forced
+    flat transition bar is dropped from its cached series -- see
+    `transition_bar_exclusion_reason`."""
+    transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
+
+
 class WalkForwardLayer(BaseValidationLayer):
     """
     Layer 3: Walk-Forward Testing
@@ -165,6 +217,198 @@ class WalkForwardLayer(BaseValidationLayer):
 
     def __init__(self):
         super().__init__("Layer 3: Walk-Forward Testing", "layer_3_walk_forward")
+
+    def _execute_panel_layer(
+        self, context: LayerExecutionContext, config: WalkForwardLayerConfig
+    ) -> PortfolioConsistencyPanelResult:
+        """Panel Layer 3 (design §3, PV2/PV5): calendar walk-forward windows
+        over `context.universe`, descriptive-only (RATIFIED A3, no verdict).
+
+        No portfolio grid-search optimizer exists (Slice 2 deviation): every
+        window is scored under the SAME `portfolio_config.fixed_params` --
+        there is no per-window re-optimization on the panel path in v1.
+        """
+        universe = context.universe
+        # C4 diagnostic at THIS production entry too, before any panel work.
+        MultiMarketOHLC.require_aligned_universe(universe.markets)
+        pconfig = context.portfolio_config or PortfolioValidationConfig()
+        symbols = list(universe.symbols)
+
+        print("Running portfolio panel walk-forward test...")
+
+        # DG22/C3: the portfolio-wide min-trades gate governs L1/L3 ADMISSION,
+        # evaluated ONCE over the whole declared universe (not per window).
+        gate_backtester = Backtester(commission_type="percentage")
+        admission = PanelObjective(
+            strategy_class=context.strategy_class,
+            markets=universe.markets,
+            backtester=gate_backtester,
+            min_trades_for_metric=0,
+            weights=pconfig.weights,
+        ).evaluate(pconfig.fixed_params)
+        if not admission.passes_min_trades_gate:
+            raise PanelAdmissionRefusedError(
+                f"Portfolio panel walk-forward refused admission: {admission.total_n_trades} pooled "
+                f"trades < threshold {admission.min_trades_threshold} (DG22)."
+            )
+
+        windows = PanelWindowPlanner.plan(universe, config)
+        memory_cache = context.get_memory_cache()
+        memory_cache["_panel_windows"] = windows
+        memory_cache["_panel_symbols"] = symbols
+        memory_cache["_panel_weights"] = pconfig.weights
+        memory_cache["_panel_fixed_params"] = pconfig.fixed_params
+        memory_cache["_panel_scheme"] = pconfig.scheme
+        memory_cache["_panel_justification"] = pconfig.independent_per_asset_justification
+        memory_cache["_panel_allow_long"] = context.strategy_class(pconfig.fixed_params).ALLOW_LONG
+        memory_cache["_panel_allow_short"] = context.strategy_class(pconfig.fixed_params).ALLOW_SHORT
+        oos_bar_returns_cache: Dict[int, np.ndarray] = {}
+        per_asset_bar_returns_cache: Dict[int, Dict[str, np.ndarray]] = {}
+
+        backtester = Backtester(commission_type="percentage")
+        strategy = context.strategy_class(pconfig.fixed_params)
+        window_totals: List[float] = []
+
+        for period_idx, window in enumerate(windows):
+            warmup = min(window.oos_start, config.warmup_bars)
+            # Block 2c (task 3.6/Judgment Day round 1): wire the previously
+            # DEAD `PanelOOSWindowArtifact.has_boundary_carry` in as the
+            # uniformity assertion it was built for. `warmup` is config-driven
+            # (never per-asset in this build, task 3.3's deviation note), so
+            # this always holds today; it is wired in as a real runtime guard
+            # rather than left unreachable if that ever changes.
+            per_asset_artifacts = {
+                symbol: OOSWindowArtifact(
+                    period=period_idx + 1,
+                    train_start=window.train_start,
+                    train_end=window.train_end,
+                    oos_start=window.oos_start,
+                    oos_end=window.oos_end,
+                    warmup_bars=warmup,
+                    best_params=pconfig.fixed_params,
+                    allow_long=strategy.ALLOW_LONG,
+                    allow_short=strategy.ALLOW_SHORT,
+                    observed_bar_returns=np.empty(0, dtype=np.float64),
+                )
+                for symbol in symbols
+            }
+            PanelOOSWindowArtifact(window=window, per_asset=per_asset_artifacts).has_boundary_carry
+            observed_returns, per_asset_returns = self._score_panel_window(
+                universe, strategy, backtester, window, warmup, symbols, pconfig.weights
+            )
+            oos_bar_returns_cache[period_idx] = observed_returns
+            per_asset_bar_returns_cache[period_idx] = per_asset_returns
+            window_totals.append(float(np.sum(observed_returns)))
+
+        memory_cache["_panel_oos_bar_returns_cache"] = oos_bar_returns_cache
+        memory_cache["_panel_per_asset_bar_returns_cache"] = per_asset_bar_returns_cache
+        memory_cache["_panel_warmup_bars"] = config.warmup_bars
+        memory_cache["_panel_base_walk_forward_complete"] = True
+
+        pooled_bar_returns = (
+            np.concatenate([oos_bar_returns_cache[i] for i in sorted(oos_bar_returns_cache)])
+            if oos_bar_returns_cache
+            else np.empty(0, dtype=np.float64)
+        )
+        per_asset_attribution = {
+            symbol: float(sum(per_asset_bar_returns_cache[i][symbol].sum() for i in per_asset_bar_returns_cache))
+            for symbol in symbols
+        }
+
+        bootstrap_ci_lower: Optional[float] = None
+        bootstrap_ci_upper: Optional[float] = None
+        if config.enable_bootstrap_test and len(pooled_bar_returns) >= 20:
+            try:
+                engine = BootstrapEngine(financial_mode=True, use_gpu=False, random_state=config.bootstrap_seed)
+                bootstrap_result = engine.bootstrap_ttest(
+                    returns=pooled_bar_returns,
+                    null_mean=0.0,
+                    n_bootstrap=config.n_bootstrap,
+                    method="block",
+                    ci_method=config.bootstrap_ci_method,
+                    financial_mode=True,
+                )
+                bootstrap_ci_lower = float(bootstrap_result.confidence_interval[0])
+                bootstrap_ci_upper = float(bootstrap_result.confidence_interval[1])
+            except Exception as exc:
+                warnings.warn(f"Portfolio block-bootstrap range failed (non-fatal): {exc}", UserWarning, stacklevel=2)
+
+        result = PortfolioConsistencyPanelResult(
+            windows_positive=sum(1 for t in window_totals if t > 0),
+            windows_total=len(window_totals),
+            worst_window_total_return=float(min(window_totals)) if window_totals else float("nan"),
+            dispersion=float(np.std(window_totals)) if len(window_totals) > 1 else 0.0,
+            bootstrap_ci_lower=bootstrap_ci_lower,
+            bootstrap_ci_upper=bootstrap_ci_upper,
+            per_asset_attribution=per_asset_attribution,
+            symbols=symbols,
+            as_of_date=universe.index[-1],
+            scheme_name=pconfig.scheme.name,
+            independent_per_asset_justification=pconfig.independent_per_asset_justification,
+            n_windows=len(windows),
+        )
+        print(
+            f"Portfolio panel walk-forward complete: {result.windows_positive}/{result.windows_total} "
+            "windows positive (descriptive, no verdict)"
+        )
+        return result
+
+    @staticmethod
+    def _score_panel_window(
+        universe: MultiMarketOHLC,
+        strategy,
+        backtester: Backtester,
+        window: DateWindow,
+        warmup: int,
+        symbols: List[str],
+        weights: Optional[Dict[str, float]] = None,
+    ) -> "tuple[np.ndarray, Dict[str, np.ndarray]]":
+        """Score one panel OOS window: real per-asset warm-up feeds indicator
+        context, only `[oos_start, oos_end)` is scored (design §3). Portfolio
+        bars are aggregated ACROSS ASSETS first via the single producer, never
+        by summing per-asset totals then combining cross-sectionally (C2).
+
+        Transition-bar containment (Judgment Day round 1, Block 2, Slice 3a):
+        `run_portfolio_backtest` derives its log returns via
+        `OHLCData.compute_log_returns()`, which needs a PRIOR price to diff
+        against -- slicing the market at exactly `oos_start` already loses
+        `oos_start`'s own return before Contract A's D1 shift even runs, so
+        the resulting series is misaligned with `oos_positions_by_symbol`
+        (which DOES start at `oos_start`) by one bar. One extra REAL,
+        unpermuted bar (`oos_start - 1`) is prepended here -- purely as a
+        diff anchor, exactly like the existing warm-up bars are real and
+        unpermuted -- so the two arrays align at full `oos_size` and D1's
+        shift lands on the window's OWN `oos_start` bar, which is then the
+        one deterministic-zero transition bar dropped from both the pooled
+        and every per-asset series before they are cached (the single-asset
+        layer instead recovers a REAL return there via the fuller
+        Contract-A boundary-carry shift; that full port is deferred to
+        Slice 3b, see `panel_windows.py`'s `TRANSITION_BAR_EXCLUSION_REASON`).
+        Falls back to the un-extended, un-trimmed behavior when there is no
+        prior bar to borrow (the true series origin) -- that case legitimately
+        has no prior information, mirroring the single-asset no-carry fallback.
+        """
+        warm_universe = universe.slice_by_index(window.oos_start - warmup, window.oos_end)
+        panel_positions_full = strategy.resolve_universe_positions(
+            warm_universe, allow_long=strategy.ALLOW_LONG, allow_short=strategy.ALLOW_SHORT
+        )
+        oos_positions_by_symbol = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
+        has_prior_bar = window.oos_start >= 1
+        market_slice_start = window.oos_start - 1 if has_prior_bar else window.oos_start
+        oos_markets = [m.slice_by_index(market_slice_start, window.oos_end) for m in universe.markets]
+
+        panel_result = backtester.run_portfolio_backtest(
+            PanelPositions(symbols=symbols, positions_by_symbol=oos_positions_by_symbol), oos_markets
+        )
+        all_bars = PortfolioReturnSeriesProducer.from_panel(
+            panel_result.per_asset_backtesters, weights, ReturnSeriesKind.ALL_BARS
+        )
+        per_asset_returns = {
+            symbol: panel_result.per_asset_backtesters[symbol].net_bar_returns(0) for symbol in symbols
+        }
+        if not has_prior_bar:
+            return all_bars.values, per_asset_returns
+        return all_bars.values[1:], {symbol: arr[1:] for symbol, arr in per_asset_returns.items()}
 
     def _execute_layer(
         self, context: LayerExecutionContext, config: WalkForwardLayerConfig = None, **layer_params
@@ -183,6 +427,14 @@ class WalkForwardLayer(BaseValidationLayer):
         # Use provided config or create default
         if config is None:
             config = WalkForwardLayerConfig()
+
+        # Dispatch lock (design §1): the panel branch runs ONLY when a
+        # universe was declared. Single-asset call path below is untouched.
+        if context.universe is not None:
+            for key, value in layer_params.items():
+                if hasattr(config, key):
+                    setattr(config, key, value)
+            return self._execute_panel_layer(context, config)
 
         # Override config with any provided layer_params
         for key, value in layer_params.items():

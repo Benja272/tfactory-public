@@ -258,3 +258,180 @@ the N=1 invariant's 1e-15 bound does not by itself discriminate expm1 from a rev
 exp(r)-1 at the fixture's 0.005-sigma magnitudes — transparently self-disclosed by the
 paired honesty test in the same class. Not a correctness defect; a fixture with larger
 return magnitudes would make the bound discriminating if ever needed.
+
+## Work unit: Slice 3a — Judgment Day round 1 fix round
+
+**Date**: 2026-09-05
+**Branch / worktree**: `feat/scanner-pipeline`, worktree `.claude/worktrees/scanner-s3`
+**Mode**: Strict TDD (RED-before-code per confirmed finding)
+**Base commit**: `d4f3f89` (`feat(validation): scanner slice 3a — the panel pipeline, verdict
+measured before shipped`) — the Slice 3 apply pass this round fixes. NOT committed — left
+for orchestrator verification.
+
+### What Slice 3a shipped (before this round)
+
+Panel dispatch for Layers 3–5 plus the orchestrator (`walk_forward_layer.py`,
+`wf_permutation_layer.py`, `position_sizing_layer.py`, `panel_windows.py`,
+`execution_context.py`, `orchestrator.py`). Tasks 3.1–3.23 and 3.30 complete; 3.24–3.29
+(report rendering + docs) not started, escalated as a budget overage in the STATUS note
+above this section. The 5 declared deviations from that apply pass, unchanged by this
+round except where noted: task 3.5 (uniform, not per-asset, warm-up; purge formula not
+wired into window admission), task 3.8 (boundary-bar Contract-A carry not ported to the
+panel branch — **this round's Block 2 CONTAINS its symptom, see below**), tasks 3.10/3.15
+(implementation correct, dedicated regression test not written), task 3.19 (block-bootstrap
+of max-DD/TUW on the pooled stream, not `vince_drawdown_risk`'s per-trade Vince search),
+task 3.23 (no panel Layer 1 — no portfolio grid-search optimizer exists).
+
+### Judge round record
+
+**Round 1** (`s3a-judge-a`, `s3a-judge-b`): converged on three blocks of confirmed findings,
+all ratified by Benjamin for this fix round.
+
+1. **[CRITICAL, both judges] Panel verdict guards missing.** `_panel_pooled_verdict`
+   (`wf_permutation_layer.py`) ported neither the single-asset replicate-attrition floor
+   nor the granularity guard (`p_min > alpha`) — a panel run with heavy replicate attrition
+   or too few permutations could report a confident-looking PASS/FAIL instead of
+   NOT_VALIDATABLE.
+2. **Transition-bar artifact, uncontained and undeclared.** Contract A's D1 execution
+   shift forces bar 0 of every per-window backtest to be flat; the panel path (unlike the
+   single-asset layer's boundary-carry shift) left this deterministic zero baked into every
+   window's cached series, observed and null alike, with no declaration on the typed
+   results.
+3. **L5 honesty and wiring gaps (batch of 8).** `car_95`/CI fields duplicated across
+   semantically distinct quantile levels; the empty-stream and degenerate-cohort-width
+   branches fabricated point estimates and zero-width CIs instead of refusing; the
+   `compute_path_risk_diagnostic` config flag was ignored on the panel path; the DG22
+   admission gate raised a bare `RuntimeError`; the orchestrator's `_resolve_layer_status`
+   had no case for either panel result type (both fell through to the "FAIL" default); the
+   PP4 digest test only checked non-`None`, never distinctness or the sharing the digest
+   structure is supposed to prove; `apply-progress.md` had no Slice 3a section.
+
+### Block 1 — panel verdict guards
+
+Ported `MAX_INVALID_REPLICATE_FRACTION` (as `PANEL_MAX_INVALID_REPLICATE_FRACTION = 0.5`,
+same value/semantics) and the `p_min > alpha` granularity guard from the single-asset
+`_pooled_verdict` into `_panel_pooled_verdict`, applied to the POOLED `null_totals` series
+the verdict is computed from. `PortfolioPooledVerdict` gained a typed `refusal_reason:
+Optional[PooledRefusalReason]`, reusing the single-asset enum. The panel null loop's
+`except Exception: continue` now increments a per-window `window_failed` counter and prints
+it (previously silently swallowed beyond a `warnings.warn`).
+
+### Block 2 — transition-bar containment
+
+D1 forces bar 0 of any array reaching the backtest engine to be flat. Combined with
+`OHLCData.compute_log_returns()` needing a prior price to diff against, slicing a window's
+market data at exactly `oos_start` ALSO silently drops that bar's own return before D1 even
+runs — a double loss, not a single one. Contained (not the full Contract-A carry port,
+which is deferred to Slice 3b — task 3.33, registered this round) by prepending one extra
+REAL, unpermuted bar (`oos_start - 1`) as a diff anchor — identical in spirit to the
+existing warm-up bars — at both call sites (`walk_forward_layer.py::_score_panel_window`
+for the observed side, `wf_permutation_layer.py`'s panel null loop for the null side), then
+dropping the resulting D1-forced-flat bar (now genuinely the window's own `oos_start`
+transition) from the pooled AND every per-asset series before caching. Falls back to the
+un-extended, un-trimmed behavior when there is no prior bar to borrow (the true series
+origin), mirroring the single-asset no-carry fallback. `PanelOOSWindowArtifact.has_boundary_carry`
+(previously dead code — task 3.5/3.6) is now wired into the L3 panel loop as a live
+per-window uniformity assertion, exercised on every run (always holds today since warm-up
+is config-driven, not per-asset — task 3.3's deviation). All three panel result objects
+(`PortfolioConsistencyPanelResult`, `PortfolioPooledVerdict`, `PortfolioPositionSizingResult`)
+now carry `transition_bar_excluded: bool = True` and a shared
+`transition_bar_exclusion_reason` (the new `panel_windows.TRANSITION_BAR_EXCLUSION_REASON`
+constant) so the omission cannot be mistaken for scoring. Task 3.33 registered in tasks.md
+under a new "Slice 3b" heading for the full carry port.
+
+**Re-measured end-to-end p-values** (containment changes the pooled series by one bar per
+window): known-edge fixture PASS, p≈0.0385 (was p≈0.032 pre-fix); known-no-edge fixture
+FAIL, p≈0.6154 (was p≈0.61 pre-fix, unchanged to 4 significant figures). Both directions
+hold — reported honestly, not tuned.
+
+### Block 3 — L5 honesty + wiring batch
+
+1. **CI fields.** `car_95`/`car_ci_lower/upper` now use `config.car_confidence` (not a
+   hardcoded 95th percentile) and `MAX_DD_QUANTILE_LEVEL`/`car_confidence` each get their
+   own `quantile_order_statistic_ci(max_dds, level, PANEL_CI_LEVEL)` call on the SAME
+   simulated max-dd distribution — `PANEL_CI_LEVEL = 0.95` mirrors `vince_drawdown_risk`'s
+   own `confidence` default, which is what the single-asset call implicitly uses for
+   `ci_level` since it never passes that argument explicitly.
+2. **Empty pooled stream.** The 4 CI fields (the ones that are actually `Optional` on
+   `PathRiskDiagnostic`) are now `None` with a recorded reason, never `0.0`. The
+   non-Optional point-estimate fields (`realized_max_dd`, `car_95`, `path_risk_percentile`,
+   `tuw_*`) keep their pre-existing degenerate defaults — out of scope for this round, since
+   making them `Optional` too would be a larger dataclass-contract change than the confirmed
+   finding asked for.
+3. **Degenerate cohort width.** `_block_bootstrap_paths` clamps `block_size` to the stream
+   length, leaving exactly one valid starting position when `cohort_width >=
+   len(pooled_bar_returns)` — every simulated path would then be IDENTICAL (zero variance).
+   `PortfolioPositionSizingResult.diagnostic` is now `Optional[PathRiskDiagnostic]` (was
+   required); this branch (and the config-flag-off branch below) now returns `diagnostic=None`
+   with a `diagnostic_refusal_reason` instead of a fabricated zero-width CI.
+4. **`compute_path_risk_diagnostic` flag.** Now gates the panel path's diagnostic
+   computation exactly like the single-asset gate (`position_sizing_layer.py:614` after
+   this round's edits, `:547` in the pre-fix file the delegate prompt cited) — previously
+   ignored entirely on the panel branch.
+5. **DG22 typed exception.** New `PanelAdmissionRefusedError(RuntimeError)` in
+   `walk_forward_layer.py`, consistent with `CausalityViolationError`'s style in the same
+   module, replacing the bare `RuntimeError` the admission gate used to raise.
+6. **Orchestrator `_resolve_layer_status`.** Now recognizes `PortfolioPooledResult`
+   (reads `.verdict.verdict.value` directly — PASS/FAIL/NOT_VALIDATABLE) and
+   `PortfolioPositionSizingResult` (`NOT_VALIDATABLE` when `diagnostic is None` — a refusal
+   is not a FAIL — else `DESCRIPTIVE_LAYER_STATUS`, matching Layer 3's own no-verdict
+   convention, since panel Layer 5 has no PASS/FAIL criterion). Neither previously matched
+   any branch and both fell through to the hardcoded `"FAIL"` default.
+7. **PP4 digest test.** `test_shared_index_digest_recorded_per_window` now additionally
+   asserts every window's recorded digest is DISTINCT from every other window's (proves
+   each window drew its own permutation rather than recycling one draw), and the test/tasks.md
+   3.13 wording now states explicitly that the one-digest-per-window STRUCTURE (not a raw
+   per-asset comparison) is what proves cross-asset sharing, per
+   `PortfolioPermutationEvidence.shared_index_digest`'s own docstring.
+8. **This section.**
+
+### Work Unit Evidence (Judgment Day round 1 fixes)
+
+| Block | File(s) | Focused test (RED before fix, green after) | Runtime evidence | Rollback boundary |
+|---|---|---|---|---|
+| 1 — panel verdict guards | `wf_permutation_layer.py` | `TestPanelVerdictGuards` (2 tests, `test_wf_permutation_layer.py`) | 20.37s combined suite (below) | Revert `_panel_pooled_verdict`, `PortfolioPooledVerdict.refusal_reason`, `PANEL_MAX_INVALID_REPLICATE_FRACTION`, and the two new tests |
+| 2 — transition-bar containment | `walk_forward_layer.py`, `wf_permutation_layer.py`, `position_sizing_layer.py`, `panel_windows.py` | `TestTransitionBarContainment` (3, `test_wf_permutation_layer.py`), `TestPanelTransitionBarContainment` (2, `test_position_sizing_layer.py`) | same combined suite; end-to-end p-values re-measured above | Revert `_score_panel_window`'s market-slice extension, the panel null loop's `prior_bars`/`scored_markets`, the 3 typed `transition_bar_excluded` fields, `TRANSITION_BAR_EXCLUSION_REASON`, and the 5 new tests |
+| 3.1-3.4 — L5 CI/refusal honesty | `position_sizing_layer.py` | `TestPanelPathRiskCIFields` (5, `test_position_sizing_layer.py`) | same combined suite | Revert the panel diagnostic branch (empty/degenerate/flag-off/normal), `PortfolioPositionSizingResult.diagnostic` back to non-Optional, `PANEL_CI_LEVEL`, and the 5 new tests |
+| 3.5 — DG22 typed exception | `walk_forward_layer.py` | `TestDG22TypedAdmissionRefusal` (1, `test_wf_permutation_layer.py`) | same combined suite | Revert `PanelAdmissionRefusedError` and its one raise site |
+| 3.6 — orchestrator status | `orchestrator.py` | `TestResolveLayerStatusPanelResults` (4, `test_orchestrator.py`) | same combined suite | Revert the two `isinstance` branches and their imports |
+| 3.7 — PP4 digest test | `test_wf_permutation_layer.py`, `tasks.md:161` | included in the 10-test file total below | N/A (test-only) | Revert the digest test body and the 3.13 tick wording |
+| 3.8 — apply-progress record | `apply-progress.md` | N/A (docs) | N/A | Delete this section |
+
+### Full verification (post-fix)
+
+| Evidence | Result |
+|---|---|
+| `pytest tests/unit/test_wf_permutation_layer.py tests/unit/test_position_sizing_layer.py tests/unit/test_walk_forward* tests/unit/test_orchestrator.py tests/unit/test_panel_windows.py tests/integration/test_portfolio_pipeline.py -q` | **89 passed** in 20.37s |
+| `pytest -m fast -n auto -q` | **1583 passed** in 16.36s (baseline 1566 + 17 new fast-tier tests: 6 in `test_wf_permutation_layer.py`, 7 in `test_position_sizing_layer.py`, 4 in `test_orchestrator.py`) |
+| `pytest tests/calibration -m calibration_fast -q` | **73 passed, 10 deselected** in 209.67s — unchanged, this round touches no `simulation/` file |
+| `pytest tests/integration/test_single_asset_regression.py -q` | **2 passed** — non-regression re-confirmed, single-asset path untouched |
+| `ruff check .` | All checks passed |
+| `ruff format .` | 228 files already formatted, no changes |
+| `git diff --numstat d4f3f89` | `tasks.md` +21/-2, `position_sizing_layer.py` +93/-26, `walk_forward_layer.py` +66/-4, `wf_permutation_layer.py` +99/-7, `orchestrator.py` +26/-3, `panel_windows.py` +18/-0, `test_orchestrator.py` +76/-2, `test_position_sizing_layer.py` +105/-0 (new file, all additions), `test_wf_permutation_layer.py` +128/-2 |
+
+### Files changed (this round)
+
+| File | Action | What |
+|---|---|---|
+| `src/core/validation/layers/wf_permutation_layer.py` | Modified | Block 1 guards + `refusal_reason`; Block 2 transition-bar extension/drop in the panel null loop + `transition_bar_excluded` fields; per-window failure counting |
+| `src/core/validation/layers/walk_forward_layer.py` | Modified | Block 2 transition-bar extension/drop in `_score_panel_window` + `PanelOOSWindowArtifact.has_boundary_carry` wiring + result fields; Block 3.5 `PanelAdmissionRefusedError` |
+| `src/core/validation/layers/position_sizing_layer.py` | Modified | Block 3.1-3.4 CI/refusal honesty, `PANEL_CI_LEVEL`, `Optional[PathRiskDiagnostic]`, `diagnostic_refusal_reason`; Block 2 declared fields |
+| `src/core/validation/orchestrator.py` | Modified | Block 3.6 `_resolve_layer_status` panel-result branches |
+| `src/core/validation/panel_windows.py` | Modified | `TRANSITION_BAR_EXCLUSION_REASON` shared constant |
+| `tests/unit/test_wf_permutation_layer.py` | Modified | `TestPanelVerdictGuards`, `TestTransitionBarContainment`, `TestDG22TypedAdmissionRefusal`; PP4 digest test strengthened |
+| `tests/unit/test_position_sizing_layer.py` | Modified | `TestPanelPathRiskCIFields`, `TestPanelTransitionBarContainment` |
+| `tests/unit/test_orchestrator.py` | Modified | `TestResolveLayerStatusPanelResults` |
+| `openspec/changes/portfolio-scanner-validation/tasks.md` | Modified | Task 3.8 update note, task 3.13 tick wording, new "Slice 3b" heading + task 3.33 |
+| `openspec/changes/portfolio-scanner-validation/apply-progress.md` | Modified | This section |
+
+### Follow-ups (registered, not fixed this round)
+
+- Task 3.33 (Slice 3b): the full Contract-A boundary-carry port to the panel branch, per-asset,
+  across N assets — this round contained the symptom (a deterministic zero bar), it did not
+  recover the real return the single-asset layer's carry shift would.
+- Tasks 3.3/3.5's per-asset warm-up/purge-formula wiring: still not connected to window
+  admission (unchanged from Slice 3's own apply pass, out of scope for this fix round).
+- The non-Optional `PathRiskDiagnostic` point-estimate fields in the empty-stream branch
+  (`realized_max_dd=0.0`, `path_risk_percentile=0.5`, `tuw_*=0.0`) keep their pre-existing
+  fabricated defaults — only the 4 Optional CI fields were brought into scope by the
+  confirmed finding.

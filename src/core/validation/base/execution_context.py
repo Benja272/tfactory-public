@@ -11,9 +11,9 @@ from typing import Any, Dict, Optional
 
 from src.core.optimization import BaseOptimizer
 
-from ....preprocessing import OHLCData
+from ....preprocessing import MultiMarketOHLC, OHLCData
 from ...cache import StrategyCache, StrategyFingerprint
-from .config_classes import WalkForwardLayerConfig
+from .config_classes import PortfolioValidationConfig, WalkForwardLayerConfig
 
 
 @dataclass
@@ -57,6 +57,13 @@ class LayerExecutionContext:
     enable_phase_reports: bool = False
     output_dir: Optional[Path] = None
     strategy_name: Optional[str] = None
+
+    # Portfolio panel dispatch (design §1, dispatch lock): every layer's panel
+    # branch is entered ONLY when `universe is not None`. Defaults to `None`,
+    # and no existing single-asset constructor sets it -- the single-asset
+    # call path is byte-identical.
+    universe: Optional[MultiMarketOHLC] = None
+    portfolio_config: Optional[PortfolioValidationConfig] = None
 
     def get_memory_cache(self) -> Dict[str, Any]:
         """Get or create memory cache."""

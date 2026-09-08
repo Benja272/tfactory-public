@@ -9,15 +9,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ...logger_instance import validation_logger
-from ...preprocessing import OHLCData
+from ...preprocessing import MultiMarketOHLC, OHLCData
 from ..backtest import Backtester
 from ..cache import StrategyCache, generate_strategy_fingerprint
 from ..optimization import StrategyOptimizer
-from ..result_types.tester_results import ComprehensiveResults
+from ..result_types.tester_results import DESCRIPTIVE_LAYER_STATUS, ComprehensiveResults
 from .base.config_classes import (
     MonkeyTestLayerConfig,
     OptimizationLayerConfig,
     PermutationLayerConfig,
+    PortfolioValidationConfig,
     PositionSizingLayerConfig,
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
@@ -31,6 +32,8 @@ from .layers import (
     WalkForwardLayer,
     WFPermutationLayer,
 )
+from .layers.position_sizing_layer import PortfolioPositionSizingResult
+from .layers.wf_permutation_layer import PortfolioPooledResult
 
 GATE_COMPOSITION_SUMMARY = "4 formal gates + 1 descriptive consistency panel"
 """What the pipeline actually decides with (4b.4/`VT7`).
@@ -77,16 +80,31 @@ class ValidationOrchestrator:
         optimizer: StrategyOptimizer,
         enable_persistent_cache: bool = True,
         random_state: Optional[int] = None,
+        universe: Optional[MultiMarketOHLC] = None,
+        portfolio_config: Optional[PortfolioValidationConfig] = None,
     ):
         """
         Initialize the validation orchestrator.
 
         Args:
-            data: OHLCV data for validation
+            data: OHLCV data for validation. For a portfolio panel run, this is
+                still a REQUIRED, representative single-asset `OHLCData` (e.g.
+                one universe member) -- purely to satisfy `LayerExecutionContext`'s
+                existing non-optional field, unused by the panel dispatch path
+                (design §1 dispatch lock: avoids reordering that dataclass and
+                risking every existing single-asset call site).
             strategy_class: Strategy class to validate
-            optimizer: Strategy optimizer instance
-            enable_persistent_cache: Enable persistent caching
+            optimizer: Strategy optimizer instance. Unused on the panel path
+                (no portfolio grid-search optimizer exists yet), still required
+                for the same reason as `data`.
+            enable_persistent_cache: Enable persistent caching (single-asset
+                path only in this slice -- panel runs skip fingerprinting).
             random_state: Random seed for reproducibility
+            universe: Declared portfolio panel (design §1). `None` (default)
+                is the single-asset dispatch lock; every existing call site is
+                byte-unchanged.
+            portfolio_config: Panel-wide scheme/params/weights, threaded onto
+                the execution context when `universe` is set.
         """
         self.data = data
         self.strategy_class = strategy_class
@@ -96,7 +114,7 @@ class ValidationOrchestrator:
         # Initialize persistent cache if enabled
         self.persistent_cache = None
         self.strategy_fingerprint = None
-        if enable_persistent_cache:
+        if enable_persistent_cache and universe is None:
             self.persistent_cache = StrategyCache()
             optimizer_id = optimizer.optimizer_id if hasattr(optimizer, "optimizer_id") else type(optimizer).__name__
             self.strategy_fingerprint = generate_strategy_fingerprint(
@@ -119,6 +137,8 @@ class ValidationOrchestrator:
             strategy_fingerprint=self.strategy_fingerprint,
             memory_cache={},
             random_state=random_state,
+            universe=universe,
+            portfolio_config=portfolio_config,
         )
 
         # Initialize backtester instances
@@ -207,7 +227,15 @@ class ValidationOrchestrator:
         if layer_number not in self.LAYER_DEPENDENCIES:
             raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
 
-        return self.LAYER_DEPENDENCIES[layer_number].copy()
+        dependencies = self.LAYER_DEPENDENCIES[layer_number].copy()
+        # Panel dispatch: no portfolio grid-search optimizer exists yet (Slice
+        # 2 deviation), so there is no panel Layer 1 to depend on -- the
+        # portfolio-wide min-trades gate (DG22/C3) runs inline as Layer 3
+        # panel's own admission check instead. Single-asset path (universe is
+        # None) is untouched.
+        if self.context.universe is not None and 1 in dependencies:
+            dependencies = [d for d in dependencies if d != 1]
+        return dependencies
 
     def _ensure_dependencies(self, layer_number: int, **configs) -> None:
         """
@@ -507,21 +535,54 @@ class ValidationOrchestrator:
         `layers_passed`, the overall recommendation and the validation summary
         all read it, so a gate that is invisible to one of them is invisible to
         all three rather than to only the tally nobody checked.
+
+        Layer 5 is a formal gate ONLY for single-asset runs, where it always
+        resolves to PASS/FAIL/NOT_VALIDATABLE. On a PANEL run with a computed
+        diagnostic it resolves to `DESCRIPTIVE_LAYER_STATUS` (RATIFIED
+        B3+B2-floor: no sizing-benefit gate on the panel path) -- gate
+        membership is resolved dynamically here, folding that result out of
+        the trinary the same way Layer 3's descriptive panel is already
+        excluded by never being in `FORMAL_GATE_LAYERS`. Without this, a
+        descriptive Layer 5 result on an otherwise all-PASS panel run
+        coerced the overall recommendation to MIXED for a layer that decides
+        nothing.
         """
-        return {n: cls._resolve_layer_status(results[n]) for n in cls.FORMAL_GATE_LAYERS if n in results}
+        statuses = {n: cls._resolve_layer_status(results[n]) for n in cls.FORMAL_GATE_LAYERS if n in results}
+        return {n: status for n, status in statuses.items() if status != DESCRIPTIVE_LAYER_STATUS}
 
     @staticmethod
     def _resolve_layer_status(result: object) -> str:
         """Resolve a layer result object into a PASS/FAIL/NOT_VALIDATABLE/SKIPPED status.
 
-        Checks, in order: an explicit `recommendation` attribute (PermutationResults,
-        WalkForwardResults, PositionSizingResults, MonkeyTestResults), a nested
+        Checks, in order: the panel-specific result types (`PortfolioPooledResult`,
+        `PortfolioPositionSizingResult` -- Judgment Day round 1, Block 3.6: neither
+        carries a `recommendation` attribute, so before this check they fell through
+        to the "FAIL" default regardless of their actual verdict/refusal), an explicit
+        `recommendation` attribute (PermutationResults, WalkForwardResults,
+        PositionSizingResults, MonkeyTestResults, and the panel L3 result --
+        `PortfolioConsistencyPanelResult` -- which already carries one), a nested
         `interpretation.recommendation` (WalkForwardPermutationResults), then an
         `optimization_success` boolean (OptimizationLayerResult, which has no
         recommendation field). Returns "SKIPPED" when the layer was never run.
         """
         if result is None:
             return "SKIPPED"
+
+        # Panel Layer 4: one pooled verdict, not a `recommendation` attribute.
+        # A refusal (NOT_VALIDATABLE) is a distinct outcome from FAIL and must
+        # read as one.
+        if isinstance(result, PortfolioPooledResult):
+            return result.verdict.verdict.value
+
+        # Panel Layer 5: diagnostic-only, no PASS/FAIL criterion (RATIFIED
+        # B3+B2-floor design decision -- there is no sizing-benefit gate on
+        # the panel path). A refused diagnostic (degenerate cohort width, an
+        # empty pooled stream, or `compute_path_risk_diagnostic=False`) is
+        # NOT_VALIDATABLE, never downgraded to FAIL; a computed diagnostic has
+        # no verdict of its own, so it reads the same DESCRIPTIVE status
+        # Layer 3's own panel does.
+        if isinstance(result, PortfolioPositionSizingResult):
+            return "NOT_VALIDATABLE" if result.diagnostic is None else DESCRIPTIVE_LAYER_STATUS
 
         recommendation = getattr(result, "recommendation", None)
         if recommendation is not None:

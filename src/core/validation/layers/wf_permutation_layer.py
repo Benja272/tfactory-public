@@ -46,20 +46,24 @@ the observed `IN_MARKET_BARS` series (RS6) before any permutation is drawn.
 
 import traceback
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from ....preprocessing import MetricType, OHLCData
+from ....preprocessing import MetricType, MultiMarketOHLC, OHLCData
 from ....simulation import MonteCarloEngine
 from ....simulation.autocorr_detection import AutocorrelationGate, AutocorrLadderDecision, AutocorrTier
 from ....simulation.calibration.granularity import measure_granularity
+from ....simulation.permutation_scheme import PermutationScheme
 from ....simulation.resampling import Alternative, resampling_p_value
 from ...backtest import Backtester
 from ...metrics import calculate_performance_metrics
+from ...portfolio_return_series import PortfolioReturnSeriesProducer
+from ...result_types.backtest_results import PanelPositions
 from ...result_types.tester_results import (
     OOSPeriodResult,
     PermutationInterpretation,
@@ -72,6 +76,7 @@ from ...return_series import ReturnSeriesKind, ReturnSeriesProducer
 from ..base.config_classes import WalkForwardLayerConfig, WFPermutationLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
+from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON, DateWindow
 from ..results.wf_permutation_results import (
     COMPOSITE_NULL_DECLARATION,
     NARROW_NULL_SCOPE,
@@ -84,6 +89,70 @@ from ..results.wf_permutation_results import (
     WindowNullResult,
     WindowRefusalReason,
 )
+
+PANEL_MIN_NULL_STATISTIC_STD = 1e-12
+"""Panel analog of `MIN_NULL_STATISTIC_STD` (below): the pooled portfolio null
+must carry real spread or the verdict is uninformative regardless of the
+observed value. Measured non-degenerate for the pooled ALL_BARS STRATEGY-return
+statistic on real panels (Slice 3 apply's DG21 calibration gate, std orders of
+magnitude above this floor) -- this constant is the safety floor, not the
+expected scale."""
+
+PANEL_MAX_INVALID_REPLICATE_FRACTION = 0.5
+"""Judgment Day round 1, Block 1: panel analog of `MAX_INVALID_REPLICATE_FRACTION`
+(below), same value and semantics, applied to the POOLED panel replicate
+series (`null_totals`) rather than the single-asset one. When more than this
+fraction of the ATTEMPTED pooled replicates are non-finite -- a window's null
+replicate failed at that index, which the pooled sum then propagates as NaN
+(P4b's contract) -- the surviving panel null is too thin to place the
+observation in, and the run is reported NOT_VALIDATABLE rather than a
+confident-looking p-value."""
+
+
+@dataclass(frozen=True)
+class PortfolioPooledVerdict:
+    """The single panel Layer 4 verdict (DG21): one statistic, one p-value,
+    one verdict over N assets and K windows -- generalizes `PooledOOSVerdict`
+    without a per-asset or per-window gate anywhere in the panel path.
+    """
+
+    observed_statistic: Optional[float]
+    p_value: Optional[float]
+    p_min: float
+    n_valid_replicates: int
+    n_attempted_replicates: int
+    alpha: float
+    verdict: PooledVerdict
+    scheme_name: str
+    independent_per_asset_justification: Optional[str]
+    symbols: List[str]
+    as_of_date: pd.Timestamp
+    n_windows: int
+    shared_index_digests: List[Optional[str]]
+    """One digest per pooled window (PP4): proof that every asset in that
+    window shared the identical permutation draw."""
+    refusal_reason: Optional[PooledRefusalReason] = None
+    """Judgment Day round 1, Block 1: set exactly when `verdict` is
+    NOT_VALIDATABLE, reusing the single-asset `PooledRefusalReason` enum so a
+    refusal is typed and named rather than an unlabeled NOT_VALIDATABLE."""
+    transition_bar_excluded: bool = True
+    """Judgment Day round 1, Block 2: every pooled window's own D1-forced flat
+    transition bar is dropped from both the observed and null series -- see
+    `transition_bar_exclusion_reason`."""
+    transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
+
+    @property
+    def is_significant(self) -> bool:
+        return self.verdict is PooledVerdict.PASS
+
+
+@dataclass(frozen=True)
+class PortfolioPooledResult:
+    """Report-facing panel Layer 4 record carrying the verdict and its null."""
+
+    verdict: PortfolioPooledVerdict
+    null_statistics: List[float]
+
 
 MAX_INVALID_REPLICATE_FRACTION = 0.5
 """Attrition floor: ONE half of the Layer 2 analog of
@@ -214,6 +283,238 @@ class WFPermutationLayer(BaseValidationLayer):
     def __init__(self):
         super().__init__("Layer 4: Walk-Forward Permutation Test", "layer_4_wf_permutation")
 
+    def _execute_panel_layer(
+        self, context: LayerExecutionContext, config: WFPermutationLayerConfig
+    ) -> PortfolioPooledResult:
+        """Panel Layer 4 (DG21, PP4): ONE pooled verdict over the portfolio.
+
+        Permutes WITHIN each OOS window with rows shared across every asset in
+        that window (`generate_portfolio_permutation_batch`, Slice 1), stitches
+        windows by SUMMING their contributions (log returns are additive across
+        bars, so summing each window's total equals summing the concatenated
+        stream), and derives exactly one p-value from the existing
+        `resampling_p_value` primitive. No per-asset or per-window gate exists
+        anywhere in this path.
+        """
+        universe = context.universe
+        MultiMarketOHLC.require_aligned_universe(universe.markets)
+        memory_cache = context.get_memory_cache()
+        if not memory_cache.get("_panel_base_walk_forward_complete", False):
+            raise RuntimeError("Layer 4 panel requires Layer 3 panel results. Run Layer 3 (panel) first.")
+
+        windows: List[DateWindow] = memory_cache["_panel_windows"]
+        symbols: List[str] = memory_cache["_panel_symbols"]
+        weights: Optional[Dict[str, float]] = memory_cache["_panel_weights"]
+        fixed_params = memory_cache["_panel_fixed_params"]
+        scheme: PermutationScheme = memory_cache["_panel_scheme"]
+        justification: Optional[str] = memory_cache["_panel_justification"]
+        allow_long: bool = memory_cache["_panel_allow_long"]
+        allow_short: bool = memory_cache["_panel_allow_short"]
+        warmup_bars_config: int = memory_cache["_panel_warmup_bars"]
+        observed_cache: Dict[int, NDArray[np.float64]] = memory_cache["_panel_oos_bar_returns_cache"]
+
+        observed_total = (
+            float(np.sum(np.concatenate([observed_cache[i] for i in sorted(observed_cache)])))
+            if observed_cache
+            else None
+        )
+
+        strategy = context.strategy_class(fixed_params)
+        backtester = Backtester(commission_type="percentage")
+        engine = MonteCarloEngine(use_gpu=False)
+        root_seed = self._resolve_seed(context)
+        n_attempted = config.n_permutations
+
+        null_totals = np.zeros(n_attempted, dtype=np.float64)
+        shared_digests: List[Optional[str]] = []
+
+        for period_idx, window in enumerate(windows):
+            warmup = min(window.oos_start, warmup_bars_config)
+            oos_universe = universe.slice_by_index(window.oos_start, window.oos_end)
+            warm_markets = [m.slice_by_index(window.oos_start - warmup, window.oos_start) for m in universe.markets]
+            # Transition-bar containment (Block 2, Slice 3a): one extra REAL,
+            # unpermuted bar (`oos_start - 1`) as a diff anchor -- identical
+            # reasoning to `walk_forward_layer.py::_score_panel_window` -- so
+            # `run_portfolio_backtest`'s own `compute_log_returns()` does not
+            # silently eat the window's own `oos_start` bar before D1's shift
+            # even runs, misaligning the null from the observed side.
+            has_prior_bar = window.oos_start >= 1
+            prior_bars = (
+                [m.slice_by_index(window.oos_start - 1, window.oos_start) for m in universe.markets]
+                if has_prior_bar
+                else None
+            )
+            window_null_totals = np.full(n_attempted, np.nan, dtype=np.float64)
+            window_digest: Optional[str] = None
+            window_failed = 0
+
+            for perm_idx in range(n_attempted):
+                batch = engine.generate_portfolio_permutation_batch(
+                    oos_universe,
+                    n_permutations=1,
+                    scheme=scheme,
+                    preserve_trend=config.preserve_trend,
+                    seed=derive_permutation_seed(root_seed, period_idx, perm_idx),
+                    independent_per_asset_justification=justification,
+                )
+                window_digest = batch.evidence.shared_index_digest
+                replicate_log = batch.replicates[0]
+                replicate_markets = [m.to_price_space() if m.is_log_space else m for m in replicate_log.markets]
+
+                combined_markets = []
+                for warm_m, perm_m in zip(warm_markets, replicate_markets):
+                    frame = pd.concat([warm_m.data, perm_m.data])
+                    combined_markets.append(
+                        OHLCData(frame, warm_m.symbol, warm_m.timeframe, is_log_space=warm_m.is_log_space)
+                    )
+                combined_universe = MultiMarketOHLC(combined_markets)
+
+                panel_positions_full = strategy.resolve_universe_positions(combined_universe, allow_long, allow_short)
+                null_positions = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
+                if has_prior_bar:
+                    scored_markets = [
+                        OHLCData(
+                            pd.concat([prior_m.data, perm_m.data]),
+                            prior_m.symbol,
+                            prior_m.timeframe,
+                            is_log_space=prior_m.is_log_space,
+                        )
+                        for prior_m, perm_m in zip(prior_bars, replicate_markets)
+                    ]
+                else:
+                    scored_markets = replicate_markets
+                try:
+                    null_result = backtester.run_portfolio_backtest(
+                        PanelPositions(symbols=symbols, positions_by_symbol=null_positions), scored_markets
+                    )
+                except Exception as error:
+                    # Block 1 (Judgment Day round 1): COUNTED, not silently
+                    # swallowed -- the pooled attrition guard reads through
+                    # `null_totals`' finiteness, but the per-window count is
+                    # what the print below reports to a reader.
+                    window_failed += 1
+                    warnings.warn(f"Panel null replicate {perm_idx} failed at window {period_idx}: {error}")
+                    continue
+                null_all_bars = PortfolioReturnSeriesProducer.from_panel(
+                    null_result.per_asset_backtesters, weights, ReturnSeriesKind.ALL_BARS
+                )
+                # This window's own D1-forced flat bar (index 0, absolute bar
+                # `oos_start`) is dropped identically to the observed side
+                # (L3's cache) -- symmetric with the extension above.
+                null_values = null_all_bars.values[1:] if has_prior_bar else null_all_bars.values
+                window_null_totals[perm_idx] = float(np.sum(null_values))
+
+            # Windows sum into the pooled statistic (log returns are additive
+            # across bars): one window failing at replicate `b` makes that
+            # replicate's pooled total non-finite, matching the single-asset
+            # pooled contract.
+            null_totals += window_null_totals
+            shared_digests.append(window_digest)
+            if window_failed:
+                print(
+                    f"   Window {period_idx + 1}: {window_failed}/{n_attempted} null replicates failed "
+                    "(counted, not silently dropped)"
+                )
+
+        verdict = self._panel_pooled_verdict(
+            observed_total, null_totals, config, symbols, universe, scheme, justification, len(windows), shared_digests
+        )
+        print(f"   Portfolio pooled verdict: {verdict.verdict.value}")
+        return PortfolioPooledResult(verdict=verdict, null_statistics=[float(x) for x in null_totals])
+
+    @staticmethod
+    def _panel_pooled_verdict(
+        observed_total: Optional[float],
+        null_totals: NDArray[np.float64],
+        config: WFPermutationLayerConfig,
+        symbols: List[str],
+        universe: MultiMarketOHLC,
+        scheme: PermutationScheme,
+        justification: Optional[str],
+        n_windows: int,
+        shared_digests: List[Optional[str]],
+    ) -> PortfolioPooledVerdict:
+        """Place `T_pool_obs` in the pooled panel null and answer once (DG21)."""
+        n_attempted = config.n_permutations
+        n_valid = int(np.sum(np.isfinite(null_totals)))
+
+        def refuse(n_valid_count: int, reason: PooledRefusalReason) -> PortfolioPooledVerdict:
+            return PortfolioPooledVerdict(
+                observed_statistic=observed_total,
+                p_value=None,
+                p_min=1.0 / (n_valid_count + 1),
+                n_valid_replicates=n_valid_count,
+                n_attempted_replicates=n_attempted,
+                alpha=config.alpha,
+                verdict=PooledVerdict.NOT_VALIDATABLE,
+                scheme_name=scheme.name,
+                independent_per_asset_justification=justification,
+                symbols=symbols,
+                as_of_date=universe.index[-1],
+                n_windows=n_windows,
+                shared_index_digests=shared_digests,
+                refusal_reason=reason,
+            )
+
+        if observed_total is None:
+            print("   Panel Layer 4: no observed windows to pool -- there is nothing to test")
+            return refuse(n_valid, PooledRefusalReason.NO_TESTABLE_WINDOWS)
+
+        # Guard 1 of 2 (Block 1a), on the POOLED panel replicate series the
+        # verdict is computed from. Ordering matters and is forced exactly as
+        # in the single-asset layer: n_valid == 0 makes the invalid fraction
+        # 1.0, so attrition always fires before `np.std([])` could be reached
+        # below.
+        invalid_fraction = 1.0 - (n_valid / n_attempted) if n_attempted else 1.0
+        if invalid_fraction > PANEL_MAX_INVALID_REPLICATE_FRACTION:
+            print(
+                f"   Only {n_valid}/{n_attempted} POOLED panel replicates survived "
+                f"({invalid_fraction:.0%} lost, floor is {PANEL_MAX_INVALID_REPLICATE_FRACTION:.0%}) — "
+                f"NOT_VALIDATABLE, no p-value reported"
+            )
+            return refuse(n_valid, PooledRefusalReason.REPLICATE_ATTRITION)
+
+        finite_nulls = null_totals[np.isfinite(null_totals)]
+        null_std = float(np.std(finite_nulls))
+        if null_std < PANEL_MIN_NULL_STATISTIC_STD:
+            print(
+                f"   The {n_valid} surviving pooled panel replicates have no spread "
+                f"(std={null_std:.3e} < {PANEL_MIN_NULL_STATISTIC_STD:.0e}) — the null carries no "
+                f"information, NOT_VALIDATABLE, no p-value reported"
+            )
+            return refuse(n_valid, PooledRefusalReason.DEGENERATE_NULL)
+
+        pooled = resampling_p_value(observed_total, null_totals, Alternative.GREATER, n_attempted=n_attempted)
+
+        # Guard 2 of 2 (Block 1b): `p_min > alpha` means the smallest
+        # attainable p-value already sits above the level -- the test could
+        # not have rejected whatever the data said, so a reported number would
+        # invite a comparison against a threshold it could never have crossed.
+        if pooled.p_min > config.alpha:
+            print(
+                f"   p_min={pooled.p_min:.4f} > alpha={config.alpha}: {pooled.n_valid} valid panel "
+                f"replicates cannot resolve the level — NOT_VALIDATABLE, no p-value reported"
+            )
+            return refuse(pooled.n_valid, PooledRefusalReason.INSUFFICIENT_GRANULARITY)
+
+        verdict = PooledVerdict.PASS if pooled.p_value <= config.alpha else PooledVerdict.FAIL
+        return PortfolioPooledVerdict(
+            observed_statistic=observed_total,
+            p_value=float(pooled.p_value),
+            p_min=float(pooled.p_min),
+            n_valid_replicates=pooled.n_valid,
+            n_attempted_replicates=n_attempted,
+            alpha=config.alpha,
+            verdict=verdict,
+            scheme_name=scheme.name,
+            independent_per_asset_justification=justification,
+            symbols=symbols,
+            as_of_date=universe.index[-1],
+            n_windows=n_windows,
+            shared_index_digests=shared_digests,
+            refusal_reason=None,
+        )
+
     def _execute_layer(
         self, context: LayerExecutionContext, config: Optional[WFPermutationLayerConfig] = None, **layer_params
     ) -> WalkForwardPermutationResults:
@@ -236,6 +537,11 @@ class WFPermutationLayer(BaseValidationLayer):
         for key, value in layer_params.items():
             if hasattr(config, key):
                 setattr(config, key, value)
+
+        # Dispatch lock (design §1): panel branch runs ONLY when a universe
+        # was declared. Single-asset call path below is untouched.
+        if context.universe is not None:
+            return self._execute_panel_layer(context, config)
 
         self._reject_unreproducible_metric(config.metric, "WFPermutationLayerConfig.metric")
         self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
