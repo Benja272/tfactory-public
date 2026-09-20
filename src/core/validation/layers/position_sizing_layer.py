@@ -79,9 +79,11 @@ class PortfolioPositionSizingResult:
     diagnostic_refusal_reason: Optional[str] = None
     """Set exactly when `diagnostic` is `None`."""
     transition_bar_excluded: bool = True
-    """Judgment Day round 1, Block 2: `pooled_bar_returns` is read from Layer
-    3's cache, which already drops each window's own D1-forced flat
-    transition bar -- see `transition_bar_exclusion_reason`."""
+    """Slice 3b (task 3.33): `pooled_bar_returns` is read from Layer 3's
+    cache, so this mirrors whatever Layer 3 declared for the run -- `False`
+    when the Contract-A boundary carry recovered every window's own
+    transition bar, `True` if at least one window fell back to Slice 3a's
+    containment. See `transition_bar_exclusion_reason`."""
     transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
 
 
@@ -268,6 +270,10 @@ class PositionSizingLayer(BaseValidationLayer):
             p90_holding_period_days=p90_holding,
             cohort_width=cohort_width,
             diagnostic_refusal_reason=diagnostic_refusal_reason,
+            transition_bar_excluded=memory_cache.get("_panel_transition_bar_excluded", True),
+            transition_bar_exclusion_reason=memory_cache.get(
+                "_panel_transition_bar_exclusion_reason", TRANSITION_BAR_EXCLUSION_REASON
+            ),
         )
 
     def _execute_layer(

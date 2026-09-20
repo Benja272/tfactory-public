@@ -20,21 +20,36 @@ from .results.wf_permutation_results import OOSWindowArtifact
 
 TRANSITION_BAR_EXCLUSION_REASON = (
     "Contract A's D1 execution shift forces bar 0 of any array reaching the backtest engine to "
-    "be flat (no prior position decided yet), so a PER-WINDOW panel backtest always scores its "
-    "own oos_start bar as a deterministic zero return -- an engine artifact, not a real "
-    "observation. Slice 3a CONTAINS this uniformly: every per-window observed AND null series "
-    "(Layer 3's cache, Layer 4's null replicates) drops that one leading bar before it ever "
-    "reaches a pooled or resampled stream, rather than porting the single-asset Contract-A "
-    "boundary-carry shift that recovers a REAL return there instead (full carry port deferred "
-    "to Slice 3b, see tasks.md). Layer 5 inherits the exclusion transitively through Layer 3's "
-    "cache; its own single continuous calibration backtest never manufactures a per-window "
-    "artifact in the first place (D1 only zeroes ITS bar 0, which the IN_MARKET_BARS mask "
-    "already excludes)."
+    "be flat (no prior position decided yet), so a PER-WINDOW panel backtest that has no real "
+    "prior decided-position bar to carry always scores its own oos_start bar as a deterministic "
+    "zero return -- an engine artifact, not a real observation. Slice 3b (task 3.33) ports the "
+    "single-asset Contract-A boundary-carry shift to every window where it is possible (see "
+    "`BOUNDARY_CARRY_PORTED_REASON`); this reason applies only to the remaining windows -- "
+    "warm-up disabled, or the true series origin -- where no prior decided position exists to "
+    "carry. For those windows, the deterministic-zero oos_start bar is still dropped from every "
+    "observed AND null series (Layer 3's cache, Layer 4's null replicates) before it reaches a "
+    "pooled or resampled stream, exactly as Slice 3a's containment did. Layer 5 inherits whichever "
+    "declaration Layer 3 recorded transitively through its cache; its own single continuous "
+    "calibration backtest never manufactures a per-window artifact in the first place (D1 only "
+    "zeroes ITS bar 0, which the IN_MARKET_BARS mask already excludes)."
 )
-"""Judgment Day round 1, Block 2 (Slice 3a): the shared declaration every panel
-result object carries alongside its `transition_bar_excluded` flag, so a
-reader can never mistake the omission for scoring (see `apply-progress.md`,
-"Work unit: Slice 3a")."""
+"""Judgment Day round 1, Block 2 (Slice 3a), updated by Slice 3b (task 3.33):
+the shared declaration a panel result object carries alongside a
+`transition_bar_excluded=True` flag, for the windows the boundary-carry port
+still cannot reach. See `BOUNDARY_CARRY_PORTED_REASON` for the ported case."""
+
+BOUNDARY_CARRY_PORTED_REASON = (
+    "Contract-A boundary carry (Slice 3b, task 3.33) is active for every window in this run: the "
+    "position decided at each window's last training/warm-up bar (oos_start - 1) carries into the "
+    "window's own oos_start bar, which then scores a REAL return instead of Contract A's D1 shift "
+    "forcing it flat -- mirroring the single-asset layer's `carry_boundary` mechanic exactly, "
+    "including on the null side (each replicate carries its OWN last-training position onto the "
+    "permuted panel, DG4 symmetry preserved). No bar is excluded from the observed, null, or "
+    "pooled streams."
+)
+"""Slice 3b (task 3.33): the declaration a panel result object carries when
+`transition_bar_excluded=False` -- the carry recovered every window's own
+oos_start bar, so nothing needed dropping."""
 
 
 @dataclass(frozen=True)

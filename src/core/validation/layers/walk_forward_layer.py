@@ -37,7 +37,13 @@ from ...return_series import ReturnSeriesKind
 from ..base.config_classes import PortfolioValidationConfig, WalkForwardLayerConfig, WindowType
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
-from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON, DateWindow, PanelOOSWindowArtifact, PanelWindowPlanner
+from ..panel_windows import (
+    BOUNDARY_CARRY_PORTED_REASON,
+    TRANSITION_BAR_EXCLUSION_REASON,
+    DateWindow,
+    PanelOOSWindowArtifact,
+    PanelWindowPlanner,
+)
 from ..results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
 from ..results.wf_permutation_results import OOSWindowArtifact
 
@@ -193,6 +199,16 @@ class PortfolioConsistencyPanelResult:
     per_asset_attribution: Dict[str, float]
     """Each asset's summed ALL_BARS log-return contribution across every
     pooled window -- the raw input VT13's 1/HHI headline is computed from."""
+    effective_asset_count: float
+    """RATIFIED C2 headline: `1/HHI` over each asset's ABSOLUTE share of total
+    attribution magnitude -- "effective number of assets carrying the edge".
+    Ranges from 1 (one asset carries everything) to `len(symbols)` (perfectly
+    even split). Computed here, not in the renderer (P11): this is a
+    statistic, and the renderer may only consume it."""
+    top3_share: float
+    """RATIFIED C1 (shown beneath C2): the top 3 assets' combined absolute
+    attribution share of the total. `0.0` when `per_asset_attribution` is
+    empty."""
     symbols: List[str]
     as_of_date: pd.Timestamp
     scheme_name: str
@@ -200,9 +216,11 @@ class PortfolioConsistencyPanelResult:
     n_windows: int
     recommendation: str = L3_PANEL_STATUS
     transition_bar_excluded: bool = True
-    """Judgment Day round 1, Block 2 (Slice 3a): every window's own D1-forced
-    flat transition bar is dropped from its cached series -- see
-    `transition_bar_exclusion_reason`."""
+    """Slice 3b (task 3.33): `False` when the Contract-A boundary carry
+    recovered EVERY window's own transition bar this run (see
+    `BOUNDARY_CARRY_PORTED_REASON`); `True` only if at least one window fell
+    back to Slice 3a's containment (warm-up disabled, or the true series
+    origin) -- see `transition_bar_exclusion_reason`."""
     transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
 
 
@@ -268,6 +286,7 @@ class WalkForwardLayer(BaseValidationLayer):
         backtester = Backtester(commission_type="percentage")
         strategy = context.strategy_class(pconfig.fixed_params)
         window_totals: List[float] = []
+        window_has_carry: List[bool] = []
 
         for period_idx, window in enumerate(windows):
             warmup = min(window.oos_start, config.warmup_bars)
@@ -276,7 +295,9 @@ class WalkForwardLayer(BaseValidationLayer):
             # uniformity assertion it was built for. `warmup` is config-driven
             # (never per-asset in this build, task 3.3's deviation note), so
             # this always holds today; it is wired in as a real runtime guard
-            # rather than left unreachable if that ever changes.
+            # rather than left unreachable if that ever changes. Slice 3b
+            # (task 3.33) also uses its RESULT to decide whether this window
+            # gets the full boundary-carry port or Slice 3a's fallback.
             per_asset_artifacts = {
                 symbol: OOSWindowArtifact(
                     period=period_idx + 1,
@@ -292,17 +313,29 @@ class WalkForwardLayer(BaseValidationLayer):
                 )
                 for symbol in symbols
             }
-            PanelOOSWindowArtifact(window=window, per_asset=per_asset_artifacts).has_boundary_carry
+            has_boundary_carry = PanelOOSWindowArtifact(window=window, per_asset=per_asset_artifacts).has_boundary_carry
+            window_has_carry.append(has_boundary_carry)
             observed_returns, per_asset_returns = self._score_panel_window(
-                universe, strategy, backtester, window, warmup, symbols, pconfig.weights
+                universe, strategy, backtester, window, warmup, symbols, pconfig.weights, has_boundary_carry
             )
             oos_bar_returns_cache[period_idx] = observed_returns
             per_asset_bar_returns_cache[period_idx] = per_asset_returns
             window_totals.append(float(np.sum(observed_returns)))
 
+        # Slice 3b (task 3.33): the result-level declaration is honest about
+        # THIS run -- `False`/ported only when every window recovered its own
+        # transition bar; `True`/Slice-3a-reason if even one window fell back
+        # (warm-up disabled, or the true series origin).
+        transition_bar_excluded = not (bool(window_has_carry) and all(window_has_carry))
+        transition_bar_exclusion_reason = (
+            TRANSITION_BAR_EXCLUSION_REASON if transition_bar_excluded else BOUNDARY_CARRY_PORTED_REASON
+        )
+
         memory_cache["_panel_oos_bar_returns_cache"] = oos_bar_returns_cache
         memory_cache["_panel_per_asset_bar_returns_cache"] = per_asset_bar_returns_cache
         memory_cache["_panel_warmup_bars"] = config.warmup_bars
+        memory_cache["_panel_transition_bar_excluded"] = transition_bar_excluded
+        memory_cache["_panel_transition_bar_exclusion_reason"] = transition_bar_exclusion_reason
         memory_cache["_panel_base_walk_forward_complete"] = True
 
         pooled_bar_returns = (
@@ -314,6 +347,7 @@ class WalkForwardLayer(BaseValidationLayer):
             symbol: float(sum(per_asset_bar_returns_cache[i][symbol].sum() for i in per_asset_bar_returns_cache))
             for symbol in symbols
         }
+        effective_asset_count, top3_share = self._concentration_stats(per_asset_attribution)
 
         bootstrap_ci_lower: Optional[float] = None
         bootstrap_ci_upper: Optional[float] = None
@@ -341,17 +375,39 @@ class WalkForwardLayer(BaseValidationLayer):
             bootstrap_ci_lower=bootstrap_ci_lower,
             bootstrap_ci_upper=bootstrap_ci_upper,
             per_asset_attribution=per_asset_attribution,
+            effective_asset_count=effective_asset_count,
+            top3_share=top3_share,
             symbols=symbols,
             as_of_date=universe.index[-1],
             scheme_name=pconfig.scheme.name,
             independent_per_asset_justification=pconfig.independent_per_asset_justification,
             n_windows=len(windows),
+            transition_bar_excluded=transition_bar_excluded,
+            transition_bar_exclusion_reason=transition_bar_exclusion_reason,
         )
         print(
             f"Portfolio panel walk-forward complete: {result.windows_positive}/{result.windows_total} "
             "windows positive (descriptive, no verdict)"
         )
         return result
+
+    @staticmethod
+    def _concentration_stats(per_asset_attribution: Dict[str, float]) -> "tuple[float, float]":
+        """RATIFIED C: `1/HHI` effective-asset-count headline (design §6,
+        option C2) plus the top-3 absolute-share companion (option C1),
+        computed over each asset's ABSOLUTE contribution share so that a
+        symmetric long/short mix of gains and losses cannot cancel out and
+        understate concentration.
+        """
+        magnitudes = {symbol: abs(value) for symbol, value in per_asset_attribution.items()}
+        total = sum(magnitudes.values())
+        if total <= 0.0:
+            return 0.0, 0.0
+        shares = sorted((m / total for m in magnitudes.values()), reverse=True)
+        hhi = sum(s * s for s in shares)
+        effective_count = 1.0 / hhi if hhi > 0.0 else 0.0
+        top3_share = sum(shares[:3])
+        return effective_count, top3_share
 
     @staticmethod
     def _score_panel_window(
@@ -362,39 +418,48 @@ class WalkForwardLayer(BaseValidationLayer):
         warmup: int,
         symbols: List[str],
         weights: Optional[Dict[str, float]] = None,
+        has_boundary_carry: bool = False,
     ) -> "tuple[np.ndarray, Dict[str, np.ndarray]]":
         """Score one panel OOS window: real per-asset warm-up feeds indicator
         context, only `[oos_start, oos_end)` is scored (design §3). Portfolio
         bars are aggregated ACROSS ASSETS first via the single producer, never
         by summing per-asset totals then combining cross-sectionally (C2).
 
-        Transition-bar containment (Judgment Day round 1, Block 2, Slice 3a):
-        `run_portfolio_backtest` derives its log returns via
-        `OHLCData.compute_log_returns()`, which needs a PRIOR price to diff
-        against -- slicing the market at exactly `oos_start` already loses
-        `oos_start`'s own return before Contract A's D1 shift even runs, so
-        the resulting series is misaligned with `oos_positions_by_symbol`
-        (which DOES start at `oos_start`) by one bar. One extra REAL,
-        unpermuted bar (`oos_start - 1`) is prepended here -- purely as a
-        diff anchor, exactly like the existing warm-up bars are real and
-        unpermuted -- so the two arrays align at full `oos_size` and D1's
-        shift lands on the window's OWN `oos_start` bar, which is then the
-        one deterministic-zero transition bar dropped from both the pooled
-        and every per-asset series before they are cached (the single-asset
-        layer instead recovers a REAL return there via the fuller
-        Contract-A boundary-carry shift; that full port is deferred to
-        Slice 3b, see `panel_windows.py`'s `TRANSITION_BAR_EXCLUSION_REASON`).
-        Falls back to the un-extended, un-trimmed behavior when there is no
-        prior bar to borrow (the true series origin) -- that case legitimately
-        has no prior information, mirroring the single-asset no-carry fallback.
+        Contract-A boundary-carry port (Slice 3b, task 3.33): when
+        `has_boundary_carry` holds (mirrors `OOSWindowArtifact.has_boundary_carry`
+        exactly -- warm-up available and a full extra decided-position bar
+        exists before the window), the position DECIDED at the window's last
+        training/warm-up bar (`oos_start - 1`) is fed into the backtest
+        alongside the window's own positions, one bar earlier than usual, and
+        the market slice is extended one bar earlier still (`oos_start - 2`)
+        so `compute_log_returns()`'s own diff-anchor need is satisfied without
+        eating any bar the window is supposed to score. Contract A's D1 shift
+        then lands on the `oos_start - 1` slot (a real but PRE-OOS, always-
+        sacrificial bar) instead of on the window's own `oos_start` bar --
+        `oos_start` now holds the carried decision and scores a REAL return.
+        Falls back to Slice 3a's diff-anchor-only containment (one prior bar,
+        the window's own `oos_start` bar D1-forced flat and dropped) when a
+        prior bar exists but a full carry does not -- warm-up disabled -- and
+        to the un-extended, un-trimmed behavior at the true series origin,
+        where no prior information exists to carry either way (mirrors the
+        single-asset no-carry fallback). Both paths still drop exactly one
+        leading, always-sacrificial bar from the pooled and every per-asset
+        series before they are cached -- what differs is whether that
+        sacrificial bar is the window's OWN `oos_start` (containment, a real
+        bar lost) or a PRE-OOS bar that was never part of `[oos_start,
+        oos_end)` to begin with (carry, nothing lost).
         """
         warm_universe = universe.slice_by_index(window.oos_start - warmup, window.oos_end)
         panel_positions_full = strategy.resolve_universe_positions(
             warm_universe, allow_long=strategy.ALLOW_LONG, allow_short=strategy.ALLOW_SHORT
         )
-        oos_positions_by_symbol = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
         has_prior_bar = window.oos_start >= 1
-        market_slice_start = window.oos_start - 1 if has_prior_bar else window.oos_start
+        if has_boundary_carry:
+            oos_positions_by_symbol = {s: panel_positions_full[s].iloc[warmup - 1 :] for s in symbols}
+            market_slice_start = window.oos_start - 2
+        else:
+            oos_positions_by_symbol = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
+            market_slice_start = window.oos_start - 1 if has_prior_bar else window.oos_start
         oos_markets = [m.slice_by_index(market_slice_start, window.oos_end) for m in universe.markets]
 
         panel_result = backtester.run_portfolio_backtest(

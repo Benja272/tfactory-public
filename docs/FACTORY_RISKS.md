@@ -19,13 +19,17 @@ a la no-intercambiabilidad (Romano & Tirlea 2022). **Mitigación**: escalera de 
 en vez de asertar size=α; los reportes declaran la nula compuesta (requisito de visibilidad).
 **Residual**: la distorsión caracterizada existe; leer los reportes con eso presente.
 
-## R2 — Sesgo de supervivencia en los datos
+## R2 — Sesgo de supervivencia en los datos — SIN CAMBIO ESTRUCTURAL, ahora caveado en el reporte real (portfolio-scanner-validation, 2026-09-07)
 
 `DataFetcher` trae los tickers de HOY: un universo definido con membresía actual importa
 supervivencia directa al backtest (las empresas que quebraron no están). No hay fuente
-point-in-time disponible. **Mitigación**: ninguna estructural — caveat explícito y obligatorio en
-los reportes de cualquier corrida multi-activo; sesgo al alza conocido. **Aplica especialmente**
-al futuro scanner (`portfolio-scanner-validation` lo hereda como requisito de reporting).
+point-in-time disponible. **Sigue sin arreglo estructural** — es un límite de la capa de datos, no
+del pipeline de validación. **Lo que sí cambió**: el path portfolio ya RENDERIZA el caveat de forma
+literal y obligatoria en todo reporte multi-activo, sea PASS o FAIL
+(`src/visualization/generators/portfolio_validation_generator.py::SURVIVORSHIP_CAVEAT`,
+`specs/validation-transparency/spec.md` VT12) — antes era una obligación de diseño sin
+implementación; ahora es texto verificado por test en la salida real. Sesgo al alza conocido y sin
+mitigar.
 
 ## R3 — Modelado de costos de transacción simplificado
 
@@ -62,13 +66,18 @@ así que cualquier reimplementación futura que reintroduzca el lookahead lo vue
 debe re-evaluarse post-fix; las conclusiones basadas en mecanismos (p.ej. "el motor usa matrices")
 siguen válidas.
 
-## R5 — Estrategias de baja frecuencia estructuralmente no validables por activo
+## R5 — Estrategias de baja frecuencia estructuralmente no validables por activo — SUSTANCIALMENTE MITIGADO (portfolio-scanner-validation, 2026-09-07)
 
 El piso adaptativo (10 trades/año) escala con el tiempo: más historia NO ayuda a una estrategia
-que tradea poco por diseño (medido: cvx_rsi_range tope 4-5.5 trades/año en cualquier ventana).
-**Mitigación**: el path portfolio/scanner (validación sobre el stream agregado) es la salida
-estadísticamente honesta; hasta que exista, esas estrategias reciben NOT_VALIDATABLE o fallan
-la capa 1 — correcto pero limitante.
+que tradea poco por diseño (medido: cvx_rsi_range tope 4-5.5 trades/año en cualquier ventana). **El
+path portfolio/scanner ahora EXISTE y corre de punta a punta** (`PanelObjective`, DG22): el gate de
+mínimo de trades se evalúa sobre el conteo `PER_TRADE` agregado de TODO el universo declarado, no
+por activo — medido con la fixture sintética conocida-con-edge (26 activos × ~5 triggers/año, ningún
+activo individual supera el piso, el conteo pooled sí lo hace). **Residual**: sigue existiendo un
+único conjunto de parámetros GLOBAL por corrida (no hay optimizador grid-search de portafolio en v1,
+ver `openspec/changes/portfolio-scanner-validation/tasks.md`, nota 2.19); una estrategia de baja
+frecuencia POR ACTIVO cuyo edge tampoco se sostiene a nivel agregado sigue recibiendo NOT_VALIDATABLE
+o FAIL en Capa 4 — correcto, ya no limitante por falta de ruta.
 
 ## R6 — La búsqueda del f óptimo (capa 5) es una selección sin corrección — ACTUALIZADO (P6/P11, 2026-09-02)
 
@@ -107,11 +116,18 @@ Dos conclusiones siguen apoyadas en fuentes secundarias (ver sección 0 del regi
 MinBTL (M3 — condicional: sin primario no se implementa) y la superioridad de StepSPA (diferida).
 **Regla**: nada Tier S se codea sin verificar el primario.
 
-## R10 — Un solo activo por corrida (hasta el scanner)
+## R10 — Un solo activo por corrida — CERRADO (portfolio-scanner-validation, 2026-09-07)
 
-La arquitectura valida una estrategia sobre UN símbolo por corrida. Conclusiones a nivel cartera
-(diversificación, correlaciones entre estrategias/activos) no están soportadas todavía; el cambio
-`portfolio-scanner-validation` (propuesta aprobada, pendiente de specs) es el camino.
+La arquitectura validaba una estrategia sobre UN símbolo por corrida. **El path portfolio ya existe
+y corre de punta a punta** (`LayerExecutionContext.universe`, panel Capas 3-5, un único veredicto
+pooled L4 vía `TIME_ALIGNED_JOINT` — ver `STATISTICAL_FRAMEWORK.md` §6): un `MultiMarketOHLC`
+declarado de N activos con calendario alineado produce un veredicto agregado, con atribución por
+activo reportada (nunca gateada, RATIFIED C) y el path single-asset sin tocar (dispatch lock, tres
+candados de no-regresión, design §1). Sigue sin existir un Capa 1/2 de portafolio (no hay
+grid-search multi-activo ni permutación in-sample de portafolio en v1 — deferred, ver
+`design.md` §7) ni selección de universo dentro de cada réplica (universo fijo ex-ante, una sola
+hipótesis agregada). El riesgo de "un solo activo" está cerrado; los riesgos derivados que sí
+persisten están documentados en R2 (supervivencia) y R5 (residual de parámetro único global).
 
 ---
 

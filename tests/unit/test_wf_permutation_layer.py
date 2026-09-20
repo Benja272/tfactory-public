@@ -10,6 +10,7 @@ magnitude above float roundoff (~1e-12), not that a specific value emerges.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 from fixtures.synthetic_scanner import (
     SCANNER_STRATEGY_PARAMS,
@@ -21,7 +22,9 @@ from fixtures.synthetic_scanner import (
 from src.core.backtest import Backtester
 from src.core.portfolio_objective import PanelObjective, PanelObjectiveResult
 from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
+from src.core.result_types.backtest_results import PanelPositions
 from src.core.return_series import ReturnSeriesKind
+from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import (
     PortfolioValidationConfig,
     WalkForwardLayerConfig,
@@ -34,6 +37,7 @@ from src.core.validation.layers.wf_permutation_layer import (
     WFPermutationLayer,
     derive_permutation_seed,
 )
+from src.core.validation.panel_windows import DateWindow
 from src.core.validation.results.wf_permutation_results import PooledRefusalReason, PooledVerdict
 from src.preprocessing import MultiMarketOHLC
 from src.simulation import MonteCarloEngine
@@ -221,21 +225,24 @@ class TestPanelVerdictGuards:
 
 
 class TestTransitionBarContainment:
-    """Judgment Day round 1, Block 2: the D1-forced flat bar at each window's
-    own oos_start is an engine artifact, never a real observation -- dropped
-    uniformly from every per-window observed AND null series (contained, not
-    the full single-asset Contract-A carry port, which is deferred to Slice
-    3b; see tasks.md and `panel_windows.TRANSITION_BAR_EXCLUSION_REASON`)."""
+    """Judgment Day round 1, Block 2, UPDATED by Slice 3b (task 3.33): the
+    D1-forced flat bar at each window's own oos_start is an engine artifact,
+    never a real observation. `_panel_context`'s config (`warmup_bars=30`,
+    `train_size=150`) satisfies `has_boundary_carry` for every window, so the
+    Contract-A boundary carry now recovers it instead of dropping it -- see
+    `TestBoundaryCarryPort` below for the mechanism itself, and
+    `panel_windows.BOUNDARY_CARRY_PORTED_REASON`/`TRANSITION_BAR_EXCLUSION_REASON`
+    for the declaration text."""
 
-    def test_l3_cached_window_series_length_excludes_the_transition_bar(self):
+    def test_l3_cached_window_series_length_recovers_the_full_window(self):
         context, _ = _panel_context(build_known_no_edge_universe)
         memory_cache = context.get_memory_cache()
         windows = memory_cache["_panel_windows"]
         cache = memory_cache["_panel_oos_bar_returns_cache"]
         for period_idx, window in enumerate(windows):
-            assert len(cache[period_idx]) == window.oos_size - 1
+            assert len(cache[period_idx]) == window.oos_size
 
-    def test_l3_result_declares_transition_bar_exclusion(self):
+    def test_l3_result_declares_the_carry_ported_not_excluded(self):
         markets = [m.slice_by_index(0, 400) for m in build_known_no_edge_universe()[:4]]
         universe = MultiMarketOHLC(markets)
         context = LayerExecutionContext(
@@ -251,14 +258,107 @@ class TestTransitionBarContainment:
             train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200
         )
         l3_result = WalkForwardLayer()._execute_layer(context, wf_config)
-        assert l3_result.transition_bar_excluded is True
-        assert l3_result.transition_bar_exclusion_reason
+        assert l3_result.transition_bar_excluded is False
+        assert "carry" in l3_result.transition_bar_exclusion_reason.lower()
 
-    def test_l4_pooled_verdict_declares_transition_bar_exclusion(self):
+    def test_l4_pooled_verdict_declares_the_carry_ported_not_excluded(self):
         context, config = _panel_context(build_known_no_edge_universe)
         result = WFPermutationLayer()._execute_layer(context, config)
-        assert result.verdict.transition_bar_excluded is True
-        assert result.verdict.transition_bar_exclusion_reason
+        assert result.verdict.transition_bar_excluded is False
+        assert "carry" in result.verdict.transition_bar_exclusion_reason.lower()
+
+
+class _AlwaysLongStrategy(Strategy):
+    """Test-only strategy (mirrors `test_portfolio_backtest.py`'s
+    `_FixedPositionStrategy`): CONSTANT position=1 everywhere isolates the
+    carry mechanic from real signal-generation logic -- the only thing that
+    can differ between a carried and un-carried window is whether Contract
+    A's D1 shift lands on a real decided position (carry) or a forced zero
+    (no carry)."""
+
+    SIGNALS_ARE_EVENTS = False
+    ALLOW_LONG = True
+    ALLOW_SHORT = False
+
+    def _validate_parameters(self):
+        pass
+
+    def generate_signals(self, data):
+        return self.generate_holding_signals(data).iloc[:, 0]
+
+    def generate_holding_signals(self, data):
+        ohlc = self._ensure_ohlc_data(data)
+        return pd.Series(1, index=ohlc.index, dtype=int).to_frame(name="position")
+
+
+class TestBoundaryCarryPort:
+    """Slice 3b, task 3.33: the full single-asset Contract-A boundary-carry
+    shift, ported to the panel path per-asset, symmetric on both the
+    observed (Layer 3) and null (Layer 4) sides (DG4)."""
+
+    def test_observed_window_scores_a_real_return_at_its_own_transition_bar(self):
+        markets = [m.slice_by_index(0, 400) for m in build_known_edge_universe()[:2]]
+        universe = MultiMarketOHLC(markets)
+        strategy = _AlwaysLongStrategy({})
+        backtester = Backtester(commission_type="percentage")
+        symbols = list(universe.symbols)
+        oos_start, warmup = 150, 30
+        window = DateWindow(
+            train_start_ts=universe.index[0],
+            train_end_ts=universe.index[oos_start - 1],
+            oos_start_ts=universe.index[oos_start],
+            oos_end_ts=universe.index[oos_start + 79],
+            train_start=0,
+            train_end=oos_start,
+            oos_start=oos_start,
+            oos_end=oos_start + 80,
+        )
+        observed, _ = WalkForwardLayer._score_panel_window(
+            universe, strategy, backtester, window, warmup, symbols, None, True
+        )
+        # The full window is recovered -- no bar excluded (task 3.33).
+        assert len(observed) == window.oos_size
+
+        # Ground truth for the recovered transition bar: an ISOLATED 2-bar
+        # replay of the SAME 0->1 transition at the SAME absolute bar
+        # (oos_start-1 forced flat by D1, oos_start holding the carried
+        # decision), via the public `run_portfolio_backtest` contract
+        # directly -- independent of the panel loop's own window-extension
+        # arithmetic, since Contract A's shift/cost math is strictly local
+        # (bar t depends only on bar t-1's decided position, never on
+        # anything further back).
+        ref_markets = [m.slice_by_index(oos_start - 2, oos_start + 1) for m in universe.markets]
+        ref_positions = {s: pd.Series([1.0, 1.0], index=m.data.index[-2:]) for s, m in zip(symbols, ref_markets)}
+        ref_result = backtester.run_portfolio_backtest(
+            PanelPositions(symbols=symbols, positions_by_symbol=ref_positions), ref_markets
+        )
+        ref_all_bars = PortfolioReturnSeriesProducer.from_panel(
+            ref_result.per_asset_backtesters, None, ReturnSeriesKind.ALL_BARS
+        )
+        assert observed[0] == pytest.approx(ref_all_bars.values[1])
+        assert observed[0] != pytest.approx(0.0)
+
+    def test_null_replicate_carries_symmetrically_with_the_observed_side(self, monkeypatch):
+        context, config = _panel_context(build_known_no_edge_universe, n_permutations=2)
+        windows = context.get_memory_cache()["_panel_windows"]
+        recorded = []
+        original = Backtester.run_portfolio_backtest
+
+        def spy(self, panel_positions, markets, *args, **kwargs):
+            recorded.append((len(next(iter(panel_positions.positions_by_symbol.values()))), len(markets[0].data)))
+            return original(self, panel_positions, markets, *args, **kwargs)
+
+        monkeypatch.setattr(Backtester, "run_portfolio_backtest", spy)
+        WFPermutationLayer()._execute_layer(context, config)
+
+        first_window = windows[0]
+        position_len, market_len = recorded[0]
+        # DG4 symmetry: the null side extends by the SAME carried bar the
+        # observed side does -- oos_size+1 decided positions (the carried
+        # last-training/warm-up decision plus the window itself), oos_size+2
+        # price bars (one extra real diff anchor ahead of the carried bar).
+        assert position_len == first_window.oos_size + 1
+        assert market_len == first_window.oos_size + 2
 
 
 class TestDG22TypedAdmissionRefusal:

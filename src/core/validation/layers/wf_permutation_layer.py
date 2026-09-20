@@ -136,9 +136,10 @@ class PortfolioPooledVerdict:
     NOT_VALIDATABLE, reusing the single-asset `PooledRefusalReason` enum so a
     refusal is typed and named rather than an unlabeled NOT_VALIDATABLE."""
     transition_bar_excluded: bool = True
-    """Judgment Day round 1, Block 2: every pooled window's own D1-forced flat
-    transition bar is dropped from both the observed and null series -- see
-    `transition_bar_exclusion_reason`."""
+    """Slice 3b (task 3.33): `False` when the Contract-A boundary carry
+    recovered every window's own transition bar on both the observed and null
+    series this run (see `BOUNDARY_CARRY_PORTED_REASON`); mirrors Layer 3's
+    own declaration exactly (read from Layer 3's cache, not recomputed)."""
     transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
 
     @property
@@ -312,6 +313,13 @@ class WFPermutationLayer(BaseValidationLayer):
         allow_short: bool = memory_cache["_panel_allow_short"]
         warmup_bars_config: int = memory_cache["_panel_warmup_bars"]
         observed_cache: Dict[int, NDArray[np.float64]] = memory_cache["_panel_oos_bar_returns_cache"]
+        # Slice 3b (task 3.33): read, never recompute -- Layer 3 already
+        # decided this per-run, and the null loop below applies the identical
+        # per-window `has_boundary_carry` condition to stay symmetric with it.
+        panel_transition_bar_excluded: bool = memory_cache.get("_panel_transition_bar_excluded", True)
+        panel_transition_bar_exclusion_reason: str = memory_cache.get(
+            "_panel_transition_bar_exclusion_reason", TRANSITION_BAR_EXCLUSION_REASON
+        )
 
         observed_total = (
             float(np.sum(np.concatenate([observed_cache[i] for i in sorted(observed_cache)])))
@@ -331,16 +339,23 @@ class WFPermutationLayer(BaseValidationLayer):
         for period_idx, window in enumerate(windows):
             warmup = min(window.oos_start, warmup_bars_config)
             oos_universe = universe.slice_by_index(window.oos_start, window.oos_end)
-            warm_markets = [m.slice_by_index(window.oos_start - warmup, window.oos_start) for m in universe.markets]
-            # Transition-bar containment (Block 2, Slice 3a): one extra REAL,
-            # unpermuted bar (`oos_start - 1`) as a diff anchor -- identical
-            # reasoning to `walk_forward_layer.py::_score_panel_window` -- so
-            # `run_portfolio_backtest`'s own `compute_log_returns()` does not
-            # silently eat the window's own `oos_start` bar before D1's shift
-            # even runs, misaligning the null from the observed side.
+            # Contract-A boundary-carry port (Slice 3b, task 3.33): mirrors
+            # `OOSWindowArtifact.has_boundary_carry` exactly (same `warmup`,
+            # same `oos_start`, computed identically on the observed side in
+            # `walk_forward_layer.py::_execute_panel_layer`). When it holds,
+            # each null replicate ALSO carries its own last-training/warm-up
+            # decision (real, drawn from `warm_markets` only -- never
+            # permuted) into the window's own `oos_start` bar, exactly as the
+            # observed side does, preserving DG4 symmetry. `prior_bars` widens
+            # from one real bar (Slice 3a's diff-anchor-only fallback) to two
+            # (`oos_start - 2, oos_start`) so the carried decision AND its own
+            # diff anchor both fit before the permuted replicate begins.
+            has_boundary_carry = warmup >= 1 and (window.oos_start - warmup - 1) >= 0
             has_prior_bar = window.oos_start >= 1
+            warm_markets = [m.slice_by_index(window.oos_start - warmup, window.oos_start) for m in universe.markets]
+            prior_span = 2 if has_boundary_carry else 1
             prior_bars = (
-                [m.slice_by_index(window.oos_start - 1, window.oos_start) for m in universe.markets]
+                [m.slice_by_index(window.oos_start - prior_span, window.oos_start) for m in universe.markets]
                 if has_prior_bar
                 else None
             )
@@ -370,7 +385,8 @@ class WFPermutationLayer(BaseValidationLayer):
                 combined_universe = MultiMarketOHLC(combined_markets)
 
                 panel_positions_full = strategy.resolve_universe_positions(combined_universe, allow_long, allow_short)
-                null_positions = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
+                position_start = warmup - 1 if has_boundary_carry else warmup
+                null_positions = {s: panel_positions_full[s].iloc[position_start:] for s in symbols}
                 if has_prior_bar:
                     scored_markets = [
                         OHLCData(
@@ -398,9 +414,11 @@ class WFPermutationLayer(BaseValidationLayer):
                 null_all_bars = PortfolioReturnSeriesProducer.from_panel(
                     null_result.per_asset_backtesters, weights, ReturnSeriesKind.ALL_BARS
                 )
-                # This window's own D1-forced flat bar (index 0, absolute bar
-                # `oos_start`) is dropped identically to the observed side
-                # (L3's cache) -- symmetric with the extension above.
+                # The leading sacrificial bar (index 0, absolute bar
+                # `oos_start` under Slice 3a's fallback, or the carried
+                # `oos_start - 1` bar under the Slice 3b port) is dropped
+                # identically to the observed side (L3's cache) -- symmetric
+                # with the extension above either way.
                 null_values = null_all_bars.values[1:] if has_prior_bar else null_all_bars.values
                 window_null_totals[perm_idx] = float(np.sum(null_values))
 
@@ -417,7 +435,17 @@ class WFPermutationLayer(BaseValidationLayer):
                 )
 
         verdict = self._panel_pooled_verdict(
-            observed_total, null_totals, config, symbols, universe, scheme, justification, len(windows), shared_digests
+            observed_total,
+            null_totals,
+            config,
+            symbols,
+            universe,
+            scheme,
+            justification,
+            len(windows),
+            shared_digests,
+            panel_transition_bar_excluded,
+            panel_transition_bar_exclusion_reason,
         )
         print(f"   Portfolio pooled verdict: {verdict.verdict.value}")
         return PortfolioPooledResult(verdict=verdict, null_statistics=[float(x) for x in null_totals])
@@ -433,6 +461,8 @@ class WFPermutationLayer(BaseValidationLayer):
         justification: Optional[str],
         n_windows: int,
         shared_digests: List[Optional[str]],
+        transition_bar_excluded: bool = True,
+        transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON,
     ) -> PortfolioPooledVerdict:
         """Place `T_pool_obs` in the pooled panel null and answer once (DG21)."""
         n_attempted = config.n_permutations
@@ -454,6 +484,8 @@ class WFPermutationLayer(BaseValidationLayer):
                 n_windows=n_windows,
                 shared_index_digests=shared_digests,
                 refusal_reason=reason,
+                transition_bar_excluded=transition_bar_excluded,
+                transition_bar_exclusion_reason=transition_bar_exclusion_reason,
             )
 
         if observed_total is None:
@@ -513,6 +545,8 @@ class WFPermutationLayer(BaseValidationLayer):
             n_windows=n_windows,
             shared_index_digests=shared_digests,
             refusal_reason=None,
+            transition_bar_excluded=transition_bar_excluded,
+            transition_bar_exclusion_reason=transition_bar_exclusion_reason,
         )
 
     def _execute_layer(
