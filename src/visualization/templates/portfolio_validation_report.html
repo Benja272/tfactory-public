@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+
+{% block extra_css %}
+<style>
+    .portfolio-header {
+        background: linear-gradient(135deg, #1565C0 0%, #64B5F6 100%);
+        color: white;
+        padding: 30px;
+        border-radius: 10px;
+        margin-bottom: 30px;
+        text-align: center;
+    }
+
+    .verdict-badge {
+        font-size: 1.4em;
+        font-weight: bold;
+        padding: 8px 24px;
+        border-radius: 30px;
+        display: inline-block;
+        margin-top: 10px;
+    }
+
+    .verdict-pass { background: #C8E6C9; color: #1B5E20; }
+    .verdict-fail { background: #FFCDD2; color: #B71C1C; }
+    .verdict-refused { background: #ECEFF1; color: #37474F; }
+
+    .panel-section {
+        background: #FAFAFA;
+        border: 1px solid #E0E0E0;
+        border-radius: 8px;
+        padding: 20px;
+        margin-bottom: 24px;
+    }
+
+    .panel-section h2 { margin-top: 0; }
+
+    .caveat-box {
+        background: #FFF8E1;
+        border-left: 4px solid #F9A825;
+        padding: 12px 16px;
+        margin-bottom: 16px;
+    }
+
+    .attribution-headline {
+        font-size: 1.6em;
+        font-weight: bold;
+        margin-bottom: 8px;
+    }
+
+    table.attribution-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    table.attribution-table td, table.attribution-table th {
+        padding: 6px 10px;
+        border-bottom: 1px solid #E0E0E0;
+        text-align: left;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="portfolio-header">
+    <p>Permutation scheme: <strong>{{ scheme_name }}</strong></p>
+    <p>Universe as of <strong>{{ as_of_date }}</strong>: {{ symbols | join(", ") }}</p>
+    <div class="verdict-badge
+        {% if verdict_panel.is_refused %}verdict-refused
+        {% elif verdict_panel.verdict == 'PASS' %}verdict-pass
+        {% else %}verdict-fail{% endif %}">
+        Portfolio Layer 4 verdict: {{ verdict_panel.verdict }}
+    </div>
+</div>
+
+<section class="panel-section">
+    <h2>Permutation scheme and composite null</h2>
+    <p>{{ scheme_explanation }}</p>
+    {% if independent_per_asset_justification %}
+    <div class="caveat-box">
+        <strong>Opt-in justification (verbatim):</strong> {{ independent_per_asset_justification }}<br>
+        <em>Valid only under cross-asset independence.</em>
+    </div>
+    {% endif %}
+    <div class="caveat-box">{{ composite_null_caveat }}</div>
+</section>
+
+<section class="panel-section">
+    <h2>Universe and mandatory caveats</h2>
+    <p>Declared symbol list ({{ symbols | length }} assets), as-of date {{ as_of_date }}: {{ symbols | join(", ") }}</p>
+    <div class="caveat-box">{{ survivorship_caveat }}</div>
+    <div class="caveat-box">{{ cost_sensitivity_note }}</div>
+</section>
+
+<section class="panel-section">
+    <h2>Per-asset attribution (RATIFIED C: concentration reported, never gated)</h2>
+    {% if attribution.effective_asset_count is none %}
+    <p class="attribution-headline">
+        Effective assets carrying the edge: N/A — attribution undefined (no nonzero per-asset contribution)
+    </p>
+    {% else %}
+    <p class="attribution-headline">
+        Effective assets carrying the edge: {{ "%.1f" | format(attribution.effective_asset_count) }} of {{ attribution.n_symbols }}
+    </p>
+    {% endif %}
+    <p>Top-3 assets' combined absolute share of total attribution: {{ attribution.top3_share | percentage }}</p>
+    <table class="attribution-table">
+        <thead><tr><th>Asset</th><th>Attribution (log return)</th></tr></thead>
+        <tbody>
+        {% for symbol, value in attribution.top3 %}
+            <tr><td>{{ symbol }}</td><td>{{ "%.4f" | format(value) }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</section>
+
+<section class="panel-section">
+    <h2>Layer 4: pooled portfolio verdict (the single formal OOS test)</h2>
+    <p>Series: {{ verdict_panel.series_label }}</p>
+    <p>Observed statistic: {{ "%.4f" | format(verdict_panel.observed_statistic) if verdict_panel.observed_statistic is finite else "N/A" }}</p>
+    {% if verdict_panel.is_refused %}
+    <div class="caveat-box">
+        <strong>NOT_VALIDATABLE — refusal reason (verbatim):</strong> {{ verdict_panel.refusal_reason }}
+    </div>
+    {% else %}
+    <p>p-value: {{ "%.4f" | format(verdict_panel.p_value) if verdict_panel.p_value is finite else "N/A" }}
+       (alpha = {{ verdict_panel.alpha }})</p>
+    {% endif %}
+    <p>p_min (attainable floor): {{ "%.4f" | format(verdict_panel.p_min) }}</p>
+    <p>n_valid_replicates / n_attempted_replicates: {{ verdict_panel.n_valid_replicates }} / {{ verdict_panel.n_attempted_replicates }}</p>
+    {% if verdict_panel.transition_bar_excluded %}
+    <div class="caveat-box">
+        <strong>Transition bar excluded from this verdict:</strong> {{ verdict_panel.transition_bar_exclusion_reason }}
+    </div>
+    {% endif %}
+</section>
+
+<section class="panel-section">
+    <h2>Layer 3: descriptive consistency panel (no p-value, no verdict)</h2>
+    <p>{{ descriptive_panel.windows_positive }} of {{ descriptive_panel.windows_total }} windows positive</p>
+    <p>Worst window total return: {{ "%.4f" | format(descriptive_panel.worst_window_total_return) if descriptive_panel.worst_window_total_return is finite else "N/A" }}</p>
+    <p>Dispersion (std of per-window totals): {{ "%.4f" | format(descriptive_panel.dispersion) }}</p>
+    {% if descriptive_panel.bootstrap_ci_lower is not none and descriptive_panel.bootstrap_ci_upper is not none %}
+    <p>Bootstrap range on the pooled OOS mean: [{{ "%.4f" | format(descriptive_panel.bootstrap_ci_lower) }}, {{ "%.4f" | format(descriptive_panel.bootstrap_ci_upper) }}]</p>
+    {% else %}
+    <p>Bootstrap range: not computed for this run.</p>
+    {% endif %}
+    {% if descriptive_panel.transition_bar_excluded %}
+    <div class="caveat-box">
+        <strong>Transition bar excluded from this panel:</strong> {{ descriptive_panel.transition_bar_exclusion_reason }}
+    </div>
+    {% endif %}
+</section>
+
+<section class="panel-section">
+    <h2>Layer 5: portfolio path-risk diagnostic</h2>
+    {% if not diagnostic_panel.available %}
+    <p>Layer 5 was not run for this report.</p>
+    {% elif diagnostic_panel.has_diagnostic %}
+    <p>Cohort width: {{ diagnostic_panel.cohort_width }} bars
+       (Politis-White = {{ diagnostic_panel.politis_white_length }}, p90 holding period = {{ "%.1f" | format(diagnostic_panel.p90_holding_period_days) }} days)</p>
+    <p>Realized max drawdown (in-market, simple-return scale): {{ diagnostic_panel.realized_max_dd | percentage }}</p>
+    <p>CAR (conditional account risk, quantile-of-max-DD-distribution): {{ diagnostic_panel.car_95 | percentage }}
+       with {{ "%.0f" | format(diagnostic_panel.car_ci_level * 100) }}% CI
+       [{{ diagnostic_panel.car_ci_lower | percentage if diagnostic_panel.car_ci_lower is not none else "N/A" }},
+        {{ diagnostic_panel.car_ci_upper | percentage if diagnostic_panel.car_ci_upper is not none else "N/A" }}]</p>
+    <p>Max drawdown CI at the {{ "%.0f" | format(diagnostic_panel.max_dd_quantile_level * 100) }}th percentile level, {{ "%.0f" | format(diagnostic_panel.car_ci_level * 100) }}% CI:
+       [{{ diagnostic_panel.max_dd_ci_lower | percentage if diagnostic_panel.max_dd_ci_lower is not none else "N/A" }},
+        {{ diagnostic_panel.max_dd_ci_upper | percentage if diagnostic_panel.max_dd_ci_upper is not none else "N/A" }}]</p>
+    {% if diagnostic_panel.transition_bar_excluded %}
+    <div class="caveat-box">
+        <strong>Transition bar exclusion inherited from Layer 3:</strong> {{ diagnostic_panel.transition_bar_exclusion_reason }}
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="caveat-box">
+        <strong>Diagnostic not computed — refusal reason:</strong> {{ diagnostic_panel.diagnostic_refusal_reason }}
+    </div>
+    {% endif %}
+</section>
+{% endblock %}

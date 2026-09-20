@@ -219,6 +219,100 @@ estado final tras la fase que corrigió el gate.
 
 ---
 
+## 6. Portafolio (scanner multi-activo) — nula agregada, `TIME_ALIGNED_JOINT`
+
+`portfolio-scanner-validation` generaliza §§1-5 de una serie a un panel `T×N` (N activos, calendario
+alineado). Esta sección documenta la nula agregada y **supera formalmente an earlier note**.
+
+### 6.1 El grupo correcto es la permutación por fila, no independiente por activo
+
+an earlier note sostenía que permutar cada activo de forma independiente seguía siendo válido para un
+scanner multi-activo. an earlier note lo probó **falso** y el ítem 9 de la auditoría lo cerró: un test de
+permutación es exacto solo si la ley de los datos es invariante bajo el grupo aplicado. Para un panel
+`T×N` con dependencia cruzada real (equities correlacionadas), esa invariancia solo vale si se permuta
+la **fila completa** (el mismo índice temporal aplicado a las N columnas a la vez) — nunca si cada
+columna dibuja su propio índice.
+
+`PermutationScheme.TIME_ALIGNED_JOINT` (default para todo estadístico agregado,
+`src/simulation/permutation_scheme.py`) implementa exactamente eso: UN solo par de arrays de índice
+(`intrabar_indices`, `gap_indices`) por réplica, aplicado idéntico a los N activos. Preserva la
+covarianza cruzada real del null — activos que se movían juntos en lo observado se siguen moviendo
+juntos en cada réplica —, que es lo que exige la nula compuesta correcta.
+
+`PermutationScheme.INDEPENDENT_PER_ASSET` sigue existiendo, pero **solo detrás de un opt-in explícito**
+con `independent_per_asset_justification` no vacío, copiado verbatim al resultado y al reporte junto a
+la advertencia "válido solo bajo independencia entre activos" (`docs/../src/visualization/generators/
+portfolio_validation_generator.py`). Los triggers de un scanner se agrupan en el tiempo vía factores
+comunes (sector, mercado); permutar cada activo por separado des-agrupa esa estructura en una fantasía
+diversificada → subestima la varianza agregada y las caídas sincronizadas → sesgo **anti-conservador**
+para estadísticos escala-dependientes (retorno total, drawdown). Sharpe es de primer orden robusto a la
+decorrelación, por eso la decisión NO se valida empíricamente sobre Sharpe (validaría el esquema
+incorrecto) sino por teoría, con drawdown/retorno total como estadísticos de falla.
+
+### 6.2 SC12 — evidencia medida (Slice 1, `tests/unit/test_panel_calibration_size.py`)
+
+- **`TIME_ALIGNED_JOINT` — tamaño.** A `rho=0.5, N=5` (`calibration_fast`), el tamaño empírico del
+  veredicto pooled L4 contiene α nominal en el intervalo Clopper-Pearson. Gate bloqueante: ningún
+  esquema corre sobre una estrategia real sin esta medición.
+- **`INDEPENDENT_PER_ASSET` — falla en drawdown.** A `rho=0.9`, la tasa de rechazo del drawdown
+  agregado cae FUERA del intervalo Clopper-Pearson, del lado alto — anti-conservador, como predice la
+  teoría de §6.1.
+- **`INDEPENDENT_PER_ASSET` — falla en retorno total agregado (hallazgo LOW-side, corregido tras
+  Judgment Day round 1 de Slice 1).** Una primera versión de este estudio descartó el retorno total
+  pooled como estadístico de falla razonando que "el retorno total por activo es invariante bajo
+  cualquier permutación de barras" — cierto para el buy-and-hold POR ACTIVO (telescopa a
+  `Close[-1]-Close[0]`, exacto), pero **falso** para el agregado `ALL_BARS` no lineal
+  (`log1p(mean_i(expm1(r_i,t)))` sumado sobre barras), que es un estadístico distinto y sí es
+  genuinamente no invariante en general (Jensen/arrastre de volatilidad). Medido sobre el
+  `N6PanelOHLCAdapter` (construcción de gap cero): la falla anti-conservadora aparece del lado **BAJO**
+  (200/200 réplicas rechazadas), no del lado alto asumido originalmente — reportado tal como se midió,
+  no forzado a la dirección esperada. Caveat de esta medición puntual: la construcción de gap cero del
+  adaptador hace que el mismo estadístico pooled sea degenerado bajo `TIME_ALIGNED_JOINT` (no se agregó
+  ahí), aunque no bajo `INDEPENDENT_PER_ASSET`, donde sí se manifiesta la falla.
+- **DG21 (estadístico de retorno de estrategia, panel real, Slice 3).** Medido por separado sobre un
+  panel de 4 activos / 250 barras con 30 réplicas `TIME_ALIGNED_JOINT`: `std` del null pooled ≈ 0.0222,
+  ~10 órdenes de magnitud por encima del piso de roundoff (1e-12) — claramente NO degenerado
+  (`tests/unit/test_wf_permutation_layer.py::TestDG21StatisticCalibration`). El veredicto pooled L4
+  corre sobre un estadístico con información real, a diferencia del caso especial de gap-cero de §6.2
+  arriba.
+
+### 6.3 Barra de transición — el carry portado al panel (Slice 3b, tarea 3.33), alcance verificado
+
+`walk_forward_layer.py`'s Contract A (D1) fuerza la barra 0 de cualquier array que llegue al motor de
+backtest a ser plana (todavía no hay posición decidida) — en el panel, eso convertía la barra propia
+`oos_start` de CADA ventana en un cero determinístico, un artefacto del motor, no una observación real.
+Slice 3a **contuvo** el problema descartando esa barra líder de toda serie observada y nula antes de
+llegar a cualquier stream pooled o resampleado. Slice 3b **portó el mecanismo completo**: la posición
+decidida en la última barra de entrenamiento/warm-up de cada ventana (`oos_start - 1`) ahora se lleva
+("carry") hacia la barra propia `oos_start`, que anota un retorno REAL en lugar del cero forzado por
+D1. `transition_bar_excluded=False` en un run donde el carry aplica a toda ventana; no se descarta
+ninguna barra de los streams observado, nulo ni pooled.
+
+Alcance verificado empíricamente (6 semillas, `generate_portfolio_permutation_batch`): la barra 0 de
+CADA réplica nula se mantiene como un ancla real fija, idéntica a la barra `oos_start` observada — solo
+la barra 1 en adelante varía por semilla. El bucle nulo del panel permuta
+`universe.slice_by_index(window.oos_start, window.oos_end)` y anota
+`concat(prior_bars reales, réplica permutada)`. Por lo tanto el retorno de la barra de transición
+carreada, `log(close[oos_start]/close[oos_start-1])`, es REAL tanto del lado observado como en CADA
+réplica nula, y la posición carreada proviene de barras de warm-up reales, no permutadas. Esa
+contribución es una CONSTANTE ADITIVA IDÉNTICA sobre el total observado y sobre cada total nulo: no
+puede alterar el p-valor pooled basado en rango (esto explica por qué los p-valores end-to-end
+re-medidos se mantuvieron en 0.0385 (PASS, known-edge) / 0.6154 (FAIL, known-no-edge) frente a la era de
+contención, con `n_permutations=25` — la grilla alcanzable es k/26). La validez y el tamaño del test no
+se ven afectados por el port.
+
+Lo que el port SÍ entrega: las estadísticas descriptivas de la Capa 3 y el stream pooled de la Capa 5
+ahora incluyen el retorno real de transición en lugar de descartarlo — deja de perderse un bar de
+evidencia real por ventana en esas dos capas. Lo que el port NO entrega todavía: paridad DG5 de activo
+único, donde la base de permutación se sitúa en `oos_start - 1` y la barra de transición misma SÍ se
+permuta y se anota. En el panel, la base de permutación sigue en `oos_start`, así que la barra
+carreada nunca es parte del muestreo nulo — es un dato compartido, no una observación resampleada. La
+paridad DG5 completa para el panel (mover la base de permutación panel a `oos_start - 1`, re-medir
+tamaño y los p-valores end-to-end) queda registrada como seguimiento pendiente
+(`openspec/changes/portfolio-scanner-validation/tasks.md`, sección "Slice 3b").
+
+---
+
 ## Referencias
 - Masters, T. *Testing and Tuning Market Trading Systems* (permutación de entrenamiento / MCPT).
 - Romano, J. & Wolf, M. (2005) *Stepwise Multiple Testing as Formalized Data Snooping*.

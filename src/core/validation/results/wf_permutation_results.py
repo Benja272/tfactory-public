@@ -134,11 +134,20 @@ class OOSWindowArtifact:
     def has_boundary_carry(self) -> bool:
         """Whether a full extra decided-position bar exists before the window.
 
-        Mirrors Layer 3's own `carry_boundary` condition exactly. When it holds,
-        the permutation basis sits on the last TRAINING bar (`oos_start - 1`)
-        and the train->OOS transition is both permuted and scored. When it does
-        not — the true series origin, or warm-up disabled — there is no prior
-        information to carry and both sides fall back to the un-extended window.
+        SINGLE-ASSET path only (this class is Layer 3/4's single-asset
+        artifact type). Mirrors Layer 3's own `carry_boundary` condition
+        exactly. When it holds, the permutation basis sits on the last
+        TRAINING bar (`oos_start - 1`) and the train->OOS transition is both
+        permuted and scored. When it does not — the true series origin, or
+        warm-up disabled — there is no prior information to carry and both
+        sides fall back to the un-extended window.
+
+        The PANEL path (Slice 3b, task 3.33) ports the same carry mechanism
+        with the same boolean condition, but its permutation basis stays at
+        `oos_start`: the carried transition bar is a shared real value on the
+        null side rather than a permuted one (verified scope,
+        `docs/STATISTICAL_FRAMEWORK.md` §6.3; full DG5 parity for the panel
+        path is a registered follow-up, not yet done).
         """
         return self.warmup_bars >= 1 and (self.oos_start - self.warmup_bars - 1) >= 0
 

@@ -216,26 +216,28 @@ class TestPanelPathRiskCIFields:
 
 
 class TestPanelTransitionBarContainment:
-    """Judgment Day round 1, Block 2: `pooled_bar_returns` is read from Layer
-    3's cache, which already drops each window's own D1-forced flat
-    transition bar -- so the stream Layer 5 resamples has no per-window
-    deterministic zeros baked into it (the Politis-White calibration
-    mismatch this fixes)."""
+    """Judgment Day round 1, Block 2, UPDATED by Slice 3b (task 3.33):
+    `pooled_bar_returns` is read from Layer 3's cache, which now recovers
+    each window's own transition bar via the Contract-A boundary carry
+    (`_panel_context`'s config satisfies `has_boundary_carry` for every
+    window) instead of dropping it -- so the stream Layer 5 resamples has NO
+    bars missing at all, one more real bar per window than Slice 3a left it
+    with."""
 
-    def test_pooled_bar_returns_length_excludes_one_bar_per_window(self):
+    def test_pooled_bar_returns_length_recovers_every_window_fully(self):
         context = _panel_context()
         memory_cache = context.get_memory_cache()
         windows = memory_cache["_panel_windows"]
         cache = memory_cache["_panel_oos_bar_returns_cache"]
         pooled = np.concatenate([cache[i] for i in sorted(cache)])
-        expected_len = sum(w.oos_size for w in windows) - len(windows)
+        expected_len = sum(w.oos_size for w in windows)
         assert len(pooled) == expected_len
 
-    def test_result_declares_transition_bar_exclusion(self):
+    def test_result_declares_the_carry_ported_not_excluded(self):
         context = _panel_context()
         result = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
-        assert result.transition_bar_excluded is True
-        assert result.transition_bar_exclusion_reason
+        assert result.transition_bar_excluded is False
+        assert "carry" in result.transition_bar_exclusion_reason.lower()
 
 
 class TestPanelConcurrencyPreserved:
