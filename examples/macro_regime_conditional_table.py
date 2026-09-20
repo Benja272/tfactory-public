@@ -13,12 +13,26 @@ descriptive, not a test.
 
 Usage:
     PYTHONPATH=. python examples/macro_regime_conditional_table.py <macro_matrix.csv> <out_dir> [global_states.csv]
+    PYTHONPATH=. python examples/macro_regime_conditional_table.py <macro_matrix.csv> <out_dir> \
+        <global_states.csv> --export-observation regime_observation.json [--window 252]
 
 If ``global_states.csv`` (a ``MacroRegimeResult.to_csv`` export) is omitted the official
 global walk-forward is run first (about six minutes on the 2006-2026 window).
+
+``--export-observation`` additionally writes the machine-readable regime observation
+contract consumed by macro-pipeline's report layer: the current cell plus the trailing 21-day
+correlations for exactly the pairs in ``src.analysis.conditional_priors.PRIORS_ALLOWLIST``,
+so it pairs key-for-key with the priors document. The printed analysis below is unchanged
+with or without the flag.
+
+The bucket edges, the persistence filter and the state display names now live in
+``src.analysis.regime_cell`` — the observation export needs the same definitions, and one
+copy of them is the only way the two artifacts can agree.
 """
 
+import argparse
 import sys
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -32,12 +46,24 @@ from src.analysis.macro_regime import (
     load_macro_matrix,
     select_features,
 )
+from src.analysis.regime_cell import (
+    BRECHA_EDGES,
+    BRECHA_LABELS,
+    GLOBAL_NAMES,
+    RIESGO_EDGES,
+    RIESGO_LABELS,
+    bucketize,
+    current_cell,
+    observed_correlations,
+)
+from src.analysis.regime_observation import (
+    DEFAULT_WINDOW_BUSINESS_DAYS,
+    build_observation_document,
+    observed_pairs,
+    write_observation_document,
+)
 
-PERSIST = 10  # business days in the new bucket before a change is confirmed
 MIN_CELL_DAYS = 63
-GLOBAL_NAMES = {0: "G0 calm", 1: "G1 moderate", 2: "G2 elevated", 3: "G3 stress"}
-RIESGO_EDGES, RIESGO_LABELS = [800, 1500], ["RP<800", "RP800-1500", "RP>1500"]
-BRECHA_EDGES, BRECHA_LABELS = [0.10, 0.40], ["BR<10%", "BR10-40%", "BR>40%"]
 OUTCOME_COLUMNS = {
     "spx_fwd21": "spx_logret21",
     "eem_fwd21": "eem_logret21",
@@ -55,27 +81,6 @@ CORRELATION_PAIRS = [
     ("riesgo_pais_logchg21", "brecha_d21"),
     ("baa10y_d21", "riesgo_pais_logchg21"),
 ]
-
-
-def bucketize(level: pd.Series, edges: list, labels: list, persist: int = PERSIST) -> pd.Series:
-    """Bucket a level series; a bucket change needs ``persist`` consecutive days to confirm."""
-    raw = pd.cut(level, bins=[-np.inf, *edges, np.inf], labels=labels).astype("object")
-    out, current, pending, streak = [], None, None, 0
-    for value in raw:
-        if value is None or (isinstance(value, float) and np.isnan(value)):
-            out.append(current)
-            continue
-        if current is None:
-            current = value
-        if value != current:
-            streak = streak + 1 if value == pending else 1
-            pending = value
-            if streak >= persist:
-                current, pending, streak = value, None, 0
-        else:
-            pending, streak = None, 0
-        out.append(current)
-    return pd.Series(out, index=level.index, dtype="object")
 
 
 def episode_summary(bucket: pd.Series) -> str:
@@ -117,9 +122,61 @@ def correlation_table(df: pd.DataFrame, by: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def parse_args(argv: list) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Conditional priors table: global regime state x Argentine buckets.")
+    parser.add_argument("macro_matrix", type=Path, help="macro-pipeline macro matrix CSV")
+    parser.add_argument("out_dir", type=Path, help="directory for the emitted CSV tables")
+    parser.add_argument(
+        "global_states",
+        type=Path,
+        nargs="?",
+        default=None,
+        help="MacroRegimeResult.to_csv global states export; omitted runs the walk-forward (~6 min)",
+    )
+    parser.add_argument(
+        "--export-observation",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="also write the regime observation JSON contract to PATH",
+    )
+    parser.add_argument(
+        "--window",
+        type=int,
+        default=DEFAULT_WINDOW_BUSINESS_DAYS,
+        metavar="N",
+        help=f"trailing business days behind each observed correlation (default {DEFAULT_WINDOW_BUSINESS_DAYS})",
+    )
+    return parser.parse_args(argv[1:])
+
+
+def export_observation(
+    matrix: pd.DataFrame,
+    states: pd.Series,
+    *,
+    matrix_path: Path,
+    states_path: Path | None,
+    window: int,
+    target: Path,
+) -> None:
+    """Write the regime observation contract from the already-loaded matrix and states."""
+    cell = current_cell(matrix, states)
+    observations = observed_correlations(matrix, observed_pairs(), as_of=cell["as_of"], window=window)
+    document = build_observation_document(
+        cell,
+        observations,
+        macro_matrix_path=matrix_path,
+        global_states_path=states_path if states_path is not None else "walk-forward run in-process",
+        generated_at=date.today().isoformat(),
+        window_business_days=window,
+    )
+    written = write_observation_document(document, target)
+    print(f"\nregime observation contract written: {written} ({len(document['observations'])} observations)")
+
+
 def main(argv: list) -> int:
-    matrix_path, out_dir = Path(argv[1]), Path(argv[2])
-    states_path = Path(argv[3]) if len(argv) > 3 else None
+    args = parse_args(argv)
+    matrix_path, out_dir, states_path = args.macro_matrix, args.out_dir, args.global_states
     out_dir.mkdir(parents=True, exist_ok=True)
     pd.set_option("display.width", 250)
 
@@ -152,6 +209,17 @@ def main(argv: list) -> int:
     last = df.dropna(subset=["RP"]).iloc[-1]
     print(f"\ncurrent cell {last.name.date()}: {last['G']} | {last['RP']} | {last['BR']}")
     df[["G", "RP", "BR"]].to_csv(out_dir / "joint_states.csv")
+
+    if args.export_observation is not None:
+        # Runs after every print, so stdout above is byte-identical with and without the flag.
+        export_observation(
+            matrix,
+            g,
+            matrix_path=matrix_path,
+            states_path=states_path,
+            window=args.window,
+            target=args.export_observation,
+        )
     return 0
 
 
