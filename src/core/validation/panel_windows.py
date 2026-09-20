@@ -42,14 +42,19 @@ BOUNDARY_CARRY_PORTED_REASON = (
     "Contract-A boundary carry (Slice 3b, task 3.33) is active for every window in this run: the "
     "position decided at each window's last training/warm-up bar (oos_start - 1) carries into the "
     "window's own oos_start bar, which then scores a REAL return instead of Contract A's D1 shift "
-    "forcing it flat -- mirroring the single-asset layer's `carry_boundary` mechanic exactly, "
-    "including on the null side (each replicate carries its OWN last-training position onto the "
-    "permuted panel, DG4 symmetry preserved). No bar is excluded from the observed, null, or "
-    "pooled streams."
+    "forcing it flat. No bar is excluded from the observed, null, or pooled streams. Verified scope: "
+    "the permutation basis sits at oos_start (not oos_start - 1), so the carried transition bar is an "
+    "identical real value on the observed side and on every null replicate rather than a resampled "
+    "observation -- this recovers real evidence for Layer 3's descriptive statistics and Layer 5's "
+    "pooled stream and cannot bias Layer 4's rank-based verdict, but it does not give the panel path "
+    "the single-asset layer's DG5 property of permuting and scoring the transition bar itself."
 )
 """Slice 3b (task 3.33): the declaration a panel result object carries when
 `transition_bar_excluded=False` -- the carry recovered every window's own
-oos_start bar, so nothing needed dropping."""
+oos_start bar, so nothing needed dropping. Scope verified empirically across 6
+seeds: the carried bar is real and identical on both the observed and every
+null side (verdict-inert, benefits L3/L5 only), not full single-asset DG5
+parity -- see `docs/STATISTICAL_FRAMEWORK.md` §6.3."""
 
 
 @dataclass(frozen=True)

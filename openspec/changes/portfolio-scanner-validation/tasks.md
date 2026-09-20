@@ -179,15 +179,19 @@ Depends on Slices 1 and 2, and on the re-posed L3/L4 (already merged: `wf_permut
 - [x] 3.31 Phase gate: exactly one pooled portfolio p-value confirmed; scheme, universe, series labels, cost sensitivity, attribution, and survivorship caveat all rendered; known-edge/known-no-edge separation confirmed end-to-end. DoD 1–3. — **DONE (Slice 3b)**: one pooled p-value + known-edge/no-edge separation confirmed end-to-end through the orchestrator (`tests/integration/test_portfolio_pipeline.py`); the rendering half is now built and green (`tests/unit/test_portfolio_report_generator.py`, 8 tests, real pipeline run through the real Jinja2 render path) — scheme, universe, series labels, cost sensitivity, 1/HHI attribution, and the survivorship caveat all confirmed present in the rendered HTML on both a PASS/known-edge run and a constructed NOT_VALIDATABLE/opt-in fixture.
 - [x] 3.32 **DONE 2026-09-08 (scope: Slice 3a per the ratified split)** — judgment day on d4f3f89: A+B confirmed the missing panel-verdict guards (attrition floor + granularity), A extended the boundary-carry deviation (L3/L5 affected beyond the size-safe L4), both caught the L5 car/max-dd field repurposing. Fix round 1 (147c744, 3 ratified blocks incl. Benjamin-chosen transition-bar containment with prepend-anchor mechanism; p-values re-measured honestly 0.0385/0.6154). Fix round 2 — FINAL (2e8b02a, 5 items: contradictory empty branch, descriptive-status trinary filter, labels, PP4 assumption doc, exact boundary test). Final re-judgment: BOTH judges empty findings — APPROVED, both rounds used. Adversarial dual-judge review of Slice 3 PR, plus `test_panel_calibration_size.py` re-run attached as final before/after evidence. DoD 4. — not this agent's task; calibration re-run already attached as evidence below (3/3 passed, unchanged from Slice 1/2).
 
-## Slice 3b — Panel Contract-A boundary-carry port (registered, NOT started)
+## Slice 3b — Panel Contract-A boundary-carry port (3.33 SHIPPED, verified scope below)
 
 Registered by Judgment Day round 1 (Slice 3a fix round). Task 3.8's deviation left every panel
 window's `oos_start` bar as a D1-forced deterministic zero (never a real scored return); Slice 3a's
 JD fix round CONTAINED this uniformly (dropped the artifact bar everywhere it would otherwise
 pollute a pooled or resampled stream — see task 3.8's update note and
-`panel_windows.TRANSITION_BAR_EXCLUSION_REASON`), but containment discards one real bar's worth of
-evidence per window rather than recovering it. Honest wording: **containment shipped in 3a; the
-carry itself is unimplemented panel-wide.**
+`panel_windows.TRANSITION_BAR_EXCLUSION_REASON`), but containment discarded one real bar's worth of
+evidence per window rather than recovering it. Task 3.33 below PORTED the carry mechanism panel-wide
+and shipped in Slice 3b. Honest wording, re-stated after Judgment Day round 1's fix round on Slice
+3b: the carry recovers a real transition-bar return for Layer 3's descriptive statistics and Layer
+5's pooled stream, and is verdict-inert for Layer 4 (see 3.33's note and
+`docs/STATISTICAL_FRAMEWORK.md` §6.3), but it does NOT give the panel path the single-asset layer's
+DG5 property of permuting and scoring the transition bar itself — see 3.34 below for that follow-up.
 
 - [x] 3.33 **DONE 2026-09-20 (Slice 3b)** — carry ported identically to observed (L3), null replicates (L4, each replicate carries its OWN last-training position on the permuted panel) and L5's pooled stream; 3a's prepend-anchor-and-drop containment superseded; `transition_bar_excluded=False` with an explicit carry-active reason on the typed results. REDs: exact-value carry test and null-side symmetry test. End-to-end re-measured, not tuned: known-edge PASS p=0.0385, known-no-edge FAIL p=0.6154 (n_permutations=25, so the grid is k/26 — both counts unchanged vs the containment era). Original task text: Port the single-asset Contract-A boundary-carry shift (`walk_forward_layer.py`'s
   `carry_boundary` block, `wf_permutation_layer.py`'s `has_boundary_carry`/basis-bar mechanics) to
@@ -197,3 +201,13 @@ carry itself is unimplemented panel-wide.**
   (`wf_permutation_layer.py`'s panel replicate loop) sides identically (DG4 symmetry). Requires
   `PanelOOSWindowArtifact`'s per-asset `has_boundary_carry` uniformity check (wired in as a live
   assertion by Slice 3a's Block 2c) to hold under the extended-window arithmetic too. `PV3`
+- [ ] 3.34 **Registered by Judgment Day round 1 (Slice 3b fix round), NOT started.** True DG5 parity
+  for the panel path: 3.33 shipped a carry whose permutation basis stays at `oos_start`, so the
+  carried transition bar is a shared real value identical on the observed side and on every null
+  replicate (verified scope, `docs/STATISTICAL_FRAMEWORK.md` §6.3) — it recovers real evidence for
+  Layer 3/5 but is not itself part of the null sample, unlike the single-asset layer's `DG5`
+  mechanic. This task moves the panel permutation basis to `oos_start - 1` (mirroring
+  `wf_permutation_layer.py`'s single-asset basis-bar mechanics exactly, per-asset, across N assets),
+  so the transition bar is ITSELF permuted and scored on the null side too, then re-measures test
+  size and the end-to-end known-edge/known-no-edge p-values against 3.33's baseline (0.0385 / 0.6154,
+  `n_permutations=25`).

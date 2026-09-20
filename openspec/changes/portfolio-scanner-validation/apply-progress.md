@@ -479,3 +479,40 @@ pass on files the second agent had not yet linted.
 ### Open follow-ups (registered, not fixed)
 Disconnected config fields (`per_asset_lookback`, `embargo_bars`, `PanelWindowPlanner.purge_bars`); no
 portfolio grid-search optimizer / panel Layer 1; CPU-only per-asset permutation apply loop at deep tier.
+
+### Judgment Day round 1 (dual-judge, fix round)
+
+Two judges (`s3b-judge-a`, `s3b-judge-b`) reviewed the branch. Both flagged that `BOUNDARY_CARRY_PORTED_REASON`
+and related docs/comments overclaimed the carry mirrors the single-asset `carry_boundary` mechanic "exactly,
+including on the null side" — implying the panel path also delivers the single-asset layer's DG5 property
+(the permutation basis sitting on the last training bar, so the transition bar is itself permuted and scored).
+Judge A additionally derived that the panel null loop's permutation basis actually sits at `oos_start`, not
+`oos_start - 1`, meaning the carried transition bar is never part of the resampled null. Judge B's derivation
+of what that implies for verdict validity was wrong on that specific point (it does not compromise validity or
+size, since the carried contribution is an identical additive constant on the observed total and every null
+total and cannot move a rank-based pooled p-value).
+
+The orchestrator adjudicated the disagreement empirically: ran `generate_portfolio_permutation_batch` across 6
+seeds and confirmed bar 0 of every replicate is a fixed real anchor identical to the observed `oos_start` bar
+(only bar 1 onward varies per seed) — judge A right on the mechanism, judge B's derivation of a validity/size
+defect from it was wrong. Benjamin's ratified choice: document the carry's true scope honestly (real on both
+observed and null sides, benefits Layer 3's descriptive statistics and Layer 5's pooled stream, verdict-inert
+for Layer 4, no single-asset DG5 parity) rather than move the panel permutation basis to `oos_start - 1` this
+round — true DG5 parity is registered as task 3.34 in `tasks.md`, not implemented here.
+
+What this round changed: `docs/STATISTICAL_FRAMEWORK.md` §6.3 rewritten to describe the shipped carry and its
+verified scope with the re-measured p-values; `panel_windows.BOUNDARY_CARRY_PORTED_REASON` and the
+`wf_permutation_layer.py` module docstring's DG5 bullet and `OOSWindowArtifact.has_boundary_carry` docstring
+scoped to the single-asset path with an explicit panel-path narrowing note;
+`TestBoundaryCarryPort::test_null_replicate_transition_bar_matches_observed_across_seeds` added (pins the
+verified scope: transition bar identical across 3 seeds, a later bar differs); `tasks.md`'s Slice 3b heading
+and preamble corrected from "registered, NOT started" to "3.33 SHIPPED", with task 3.34 registered for DG5
+parity. Separately, `_concentration_stats`' undefined-domain branch (`total <= 0.0`) was returning `(0.0, 0.0)`
+outside its documented `[1, len(symbols)]`/`[0, 1]` range; `effective_asset_count`/`top3_share` on
+`PortfolioConsistencyPanelResult` are now `Optional[float]` (`None` when undefined), the template renders an
+explicit "N/A — attribution undefined" instead of "0.0 of N", and new REDs cover both the unit-level branch
+(`tests/unit/test_portfolio_concentration_stats.py`) and the rendered HTML
+(`tests/unit/test_portfolio_report_generator.py::TestPortfolioReportAttributionUndefinedDomain`).
+
+Verification: focused suite (37 tests, incl. the new REDs) green · `-m fast -n auto` 1611 passed (1606 + 5 new
+tests) · `ruff check` and `ruff format --check` clean.

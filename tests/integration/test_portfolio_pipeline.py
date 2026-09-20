@@ -56,8 +56,14 @@ class TestPortfolioPipelineEndToEnd:
         assert l3_result.n_windows > 0
         # Slice 3b (VT13, RATIFIED C): 1/HHI effective-asset-count headline is
         # bounded in [1, n_assets] and the top-3 share in [0, 1] -- both
-        # computed on the REAL per_asset_attribution this run produced.
+        # computed on the REAL per_asset_attribution this run produced, so
+        # both are DEFINED here (Judgment Day round 1, Slice 3b fix round:
+        # both fields are `Optional[float]`, `None` only when total
+        # attribution magnitude is <= 0 -- not the case on a real known-edge
+        # run with nonzero per-asset contributions).
         n_assets = len(l3_result.symbols)
+        assert l3_result.effective_asset_count is not None
+        assert l3_result.top3_share is not None
         assert 1.0 <= l3_result.effective_asset_count <= n_assets
         assert 0.0 <= l3_result.top3_share <= 1.0
 

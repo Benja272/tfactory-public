@@ -21,7 +21,8 @@ because that is the series the verdict is computed from. Applied to a window's
 display-metric statistics they could pass while the deciding series had almost
 nothing left in it.
 
-P4a made the null replicates and the observed run share one set of mechanics:
+P4a made the null replicates and the observed run share one set of mechanics
+on the SINGLE-ASSET path (`_run_window` / `_execute_layer`):
 
 * the permutation basis sits on the LAST TRAINING bar, so the train->OOS
   transition is itself permuted and the boundary bar is scored on both sides
@@ -36,6 +37,14 @@ P4a made the null replicates and the observed run share one set of mechanics:
 * the pooled p-value comes from the single `resampling_p_value` primitive over
   the VALID replicate count; a replicate that fails is excluded and never
   filled with 0.0 (`DG1`, `DG2`, follow-up F6).
+
+The PANEL path (`_execute_panel_layer`, Slice 3b/task 3.33) shares `DG4`,
+`DG6`, `DG1`/`DG2`/F6 above, but narrows `DG5`: its permutation basis sits at
+`oos_start`, not `oos_start - 1`, so the carried transition bar is a shared
+real value rather than a permuted observation on the null side (verified
+scope, `panel_windows.BOUNDARY_CARRY_PORTED_REASON`,
+`docs/STATISTICAL_FRAMEWORK.md` §6.3). Moving the panel basis to
+`oos_start - 1` for full DG5 parity is a registered follow-up, not yet done.
 
 Scoring is on `ALL_BARS` throughout (registry item 20/RS4): the observed side
 is Layer 3's cached `Backtester.net_bar_returns()` output (C2/D2) and the null

@@ -199,16 +199,21 @@ class PortfolioConsistencyPanelResult:
     per_asset_attribution: Dict[str, float]
     """Each asset's summed ALL_BARS log-return contribution across every
     pooled window -- the raw input VT13's 1/HHI headline is computed from."""
-    effective_asset_count: float
+    effective_asset_count: Optional[float]
     """RATIFIED C2 headline: `1/HHI` over each asset's ABSOLUTE share of total
     attribution magnitude -- "effective number of assets carrying the edge".
     Ranges from 1 (one asset carries everything) to `len(symbols)` (perfectly
     even split). Computed here, not in the renderer (P11): this is a
-    statistic, and the renderer may only consume it."""
-    top3_share: float
+    statistic, and the renderer may only consume it. `None` when
+    `per_asset_attribution`'s total magnitude is <= 0 (empty, or every asset's
+    contribution cancels to exactly zero) -- outside the documented `[1,
+    len(symbols)]` domain, so left undefined rather than reported as a
+    misleading `0.0` (Judgment Day round 1, Slice 3b fix round)."""
+    top3_share: Optional[float]
     """RATIFIED C1 (shown beneath C2): the top 3 assets' combined absolute
-    attribution share of the total. `0.0` when `per_asset_attribution` is
-    empty."""
+    attribution share of the total. `None` under the same undefined-domain
+    condition as `effective_asset_count` above -- both are undefined or both
+    are defined together, never one without the other."""
     symbols: List[str]
     as_of_date: pd.Timestamp
     scheme_name: str
@@ -392,17 +397,27 @@ class WalkForwardLayer(BaseValidationLayer):
         return result
 
     @staticmethod
-    def _concentration_stats(per_asset_attribution: Dict[str, float]) -> "tuple[float, float]":
+    def _concentration_stats(
+        per_asset_attribution: Dict[str, float],
+    ) -> "tuple[Optional[float], Optional[float]]":
         """RATIFIED C: `1/HHI` effective-asset-count headline (design §6,
         option C2) plus the top-3 absolute-share companion (option C1),
         computed over each asset's ABSOLUTE contribution share so that a
         symmetric long/short mix of gains and losses cannot cancel out and
         understate concentration.
+
+        Returns `(None, None)` when total attribution magnitude is <= 0
+        (empty `per_asset_attribution`, or every asset's contribution nets to
+        exactly zero) -- both statistics are undefined outside their
+        documented `[1, len(symbols)]` / `[0, 1]` domains there, not `0.0`
+        (Judgment Day round 1, Slice 3b fix round: `0.0` silently read as "one
+        asset carries everything, at zero share", which is not what an
+        undefined HHI means).
         """
         magnitudes = {symbol: abs(value) for symbol, value in per_asset_attribution.items()}
         total = sum(magnitudes.values())
         if total <= 0.0:
-            return 0.0, 0.0
+            return None, None
         shares = sorted((m / total for m in magnitudes.values()), reverse=True)
         hhi = sum(s * s for s in shares)
         effective_count = 1.0 / hhi if hhi > 0.0 else 0.0

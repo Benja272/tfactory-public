@@ -93,9 +93,15 @@
 
 <section class="panel-section">
     <h2>Per-asset attribution (RATIFIED C: concentration reported, never gated)</h2>
+    {% if attribution.effective_asset_count is none %}
+    <p class="attribution-headline">
+        Effective assets carrying the edge: N/A — attribution undefined (no nonzero per-asset contribution)
+    </p>
+    {% else %}
     <p class="attribution-headline">
         Effective assets carrying the edge: {{ "%.1f" | format(attribution.effective_asset_count) }} of {{ attribution.n_symbols }}
     </p>
+    {% endif %}
     <p>Top-3 assets' combined absolute share of total attribution: {{ attribution.top3_share | percentage }}</p>
     <table class="attribution-table">
         <thead><tr><th>Asset</th><th>Attribution (log return)</th></tr></thead>

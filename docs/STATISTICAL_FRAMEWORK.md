@@ -276,18 +276,39 @@ incorrecto) sino por teoría, con drawdown/retorno total como estadísticos de f
   corre sobre un estadístico con información real, a diferencia del caso especial de gap-cero de §6.2
   arriba.
 
-### 6.3 Barra de transición — estado de la contención (Slice 3a), pendiente el carry completo (3b)
+### 6.3 Barra de transición — el carry portado al panel (Slice 3b, tarea 3.33), alcance verificado
 
 `walk_forward_layer.py`'s Contract A (D1) fuerza la barra 0 de cualquier array que llegue al motor de
-backtest a ser plana (todavía no hay posición decidida) — en el panel, eso convierte la barra propia
+backtest a ser plana (todavía no hay posición decidida) — en el panel, eso convertía la barra propia
 `oos_start` de CADA ventana en un cero determinístico, un artefacto del motor, no una observación real.
-Slice 3a **contuvo** el problema de forma uniforme: cada serie observada y nula, por ventana, descarta
-esa barra líder antes de llegar a cualquier stream pooled o resampleado (Capas 3, 4 y transitivamente
-5), declarado en los campos típados `transition_bar_excluded` / `transition_bar_exclusion_reason`
-(`panel_windows.TRANSITION_BAR_EXCLUSION_REASON`) que el reporte de portafolio muestra explícitamente.
-Esto es contención del SÍNTOMA, no el arreglo: el símil de activo único recupera un retorno REAL en esa
-barra vía el shift de "boundary-carry" completo del Contrato A (extiende la ventana un bar real hacia
-atrás como base de la posición decidida). El port completo a N activos está registrado como tarea 3.33
+Slice 3a **contuvo** el problema descartando esa barra líder de toda serie observada y nula antes de
+llegar a cualquier stream pooled o resampleado. Slice 3b **portó el mecanismo completo**: la posición
+decidida en la última barra de entrenamiento/warm-up de cada ventana (`oos_start - 1`) ahora se lleva
+("carry") hacia la barra propia `oos_start`, que anota un retorno REAL en lugar del cero forzado por
+D1. `transition_bar_excluded=False` en un run donde el carry aplica a toda ventana; no se descarta
+ninguna barra de los streams observado, nulo ni pooled.
+
+Alcance verificado empíricamente (6 semillas, `generate_portfolio_permutation_batch`): la barra 0 de
+CADA réplica nula se mantiene como un ancla real fija, idéntica a la barra `oos_start` observada — solo
+la barra 1 en adelante varía por semilla. El bucle nulo del panel permuta
+`universe.slice_by_index(window.oos_start, window.oos_end)` y anota
+`concat(prior_bars reales, réplica permutada)`. Por lo tanto el retorno de la barra de transición
+carreada, `log(close[oos_start]/close[oos_start-1])`, es REAL tanto del lado observado como en CADA
+réplica nula, y la posición carreada proviene de barras de warm-up reales, no permutadas. Esa
+contribución es una CONSTANTE ADITIVA IDÉNTICA sobre el total observado y sobre cada total nulo: no
+puede alterar el p-valor pooled basado en rango (esto explica por qué los p-valores end-to-end
+re-medidos se mantuvieron en 0.0385 (PASS, known-edge) / 0.6154 (FAIL, known-no-edge) frente a la era de
+contención, con `n_permutations=25` — la grilla alcanzable es k/26). La validez y el tamaño del test no
+se ven afectados por el port.
+
+Lo que el port SÍ entrega: las estadísticas descriptivas de la Capa 3 y el stream pooled de la Capa 5
+ahora incluyen el retorno real de transición en lugar de descartarlo — deja de perderse un bar de
+evidencia real por ventana en esas dos capas. Lo que el port NO entrega todavía: paridad DG5 de activo
+único, donde la base de permutación se sitúa en `oos_start - 1` y la barra de transición misma SÍ se
+permuta y se anota. En el panel, la base de permutación sigue en `oos_start`, así que la barra
+carreada nunca es parte del muestreo nulo — es un dato compartido, no una observación resampleada. La
+paridad DG5 completa para el panel (mover la base de permutación panel a `oos_start - 1`, re-medir
+tamaño y los p-valores end-to-end) queda registrada como seguimiento pendiente
 (`openspec/changes/portfolio-scanner-validation/tasks.md`, sección "Slice 3b").
 
 ---

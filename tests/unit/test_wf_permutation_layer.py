@@ -39,7 +39,7 @@ from src.core.validation.layers.wf_permutation_layer import (
 )
 from src.core.validation.panel_windows import DateWindow
 from src.core.validation.results.wf_permutation_results import PooledRefusalReason, PooledVerdict
-from src.preprocessing import MultiMarketOHLC
+from src.preprocessing import MultiMarketOHLC, OHLCData
 from src.simulation import MonteCarloEngine
 from src.simulation.permutation_scheme import PermutationScheme
 
@@ -359,6 +359,106 @@ class TestBoundaryCarryPort:
         # price bars (one extra real diff anchor ahead of the carried bar).
         assert position_len == first_window.oos_size + 1
         assert market_len == first_window.oos_size + 2
+
+    def test_null_replicate_transition_bar_matches_observed_across_seeds(self):
+        """Judgment Day round 1 (Slice 3b fix round): pins the DOCUMENTED
+        narrowing, not a defect. `generate_portfolio_permutation_batch` keeps
+        bar 0 of every replicate as a fixed real anchor identical to the
+        observed `oos_start` bar (only bar 1 onward varies per seed), and the
+        panel null loop's permutation basis sits at `oos_start` (not
+        `oos_start - 1`). So the carried transition bar's return --
+        `log(close[oos_start] / close[oos_start - 1])`, the first bar kept
+        after the D1-forced-flat bar is dropped -- is REAL and IDENTICAL on
+        the observed side and on EVERY null replicate, while a later bar
+        genuinely varies with the seed (the permutation itself is real, only
+        the transition bar sits outside it). This is the verified scope
+        `panel_windows.BOUNDARY_CARRY_PORTED_REASON` and
+        `docs/STATISTICAL_FRAMEWORK.md` §6.3 now describe: it does not give
+        the panel path the single-asset layer's DG5 property of permuting and
+        scoring the transition bar itself (registered follow-up in
+        `tasks.md`). This test would FAIL if a future change moved the panel
+        permutation basis to `oos_start - 1` without updating that
+        declaration -- it pins the documented behavior, not a bug.
+        """
+        markets = [m.slice_by_index(0, 400) for m in build_known_edge_universe()[:2]]
+        universe = MultiMarketOHLC(markets)
+        strategy = _AlwaysLongStrategy({})
+        backtester = Backtester(commission_type="percentage")
+        symbols = list(universe.symbols)
+        oos_start, warmup = 150, 30
+        window = DateWindow(
+            train_start_ts=universe.index[0],
+            train_end_ts=universe.index[oos_start - 1],
+            oos_start_ts=universe.index[oos_start],
+            oos_end_ts=universe.index[oos_start + 79],
+            train_start=0,
+            train_end=oos_start,
+            oos_start=oos_start,
+            oos_end=oos_start + 80,
+        )
+        observed, _ = WalkForwardLayer._score_panel_window(
+            universe, strategy, backtester, window, warmup, symbols, None, True
+        )
+
+        has_boundary_carry = warmup >= 1 and (window.oos_start - warmup - 1) >= 0
+        has_prior_bar = window.oos_start >= 1
+        assert has_boundary_carry and has_prior_bar  # this window is the carried case under test
+        warm_markets = [m.slice_by_index(window.oos_start - warmup, window.oos_start) for m in universe.markets]
+        prior_span = 2 if has_boundary_carry else 1
+        prior_bars = [m.slice_by_index(window.oos_start - prior_span, window.oos_start) for m in universe.markets]
+        oos_universe = universe.slice_by_index(window.oos_start, window.oos_end)
+        position_start = warmup - 1 if has_boundary_carry else warmup
+
+        engine = MonteCarloEngine(use_gpu=False)
+
+        def null_bar_series(perm_idx: int) -> np.ndarray:
+            # Mirrors `WFPermutationLayer._execute_panel_layer`'s per-window
+            # null loop exactly, for ONE window across several seeds -- an
+            # existing-helper-only test seam, no production code added.
+            batch = engine.generate_portfolio_permutation_batch(
+                oos_universe,
+                n_permutations=1,
+                scheme=PermutationScheme.TIME_ALIGNED_JOINT,
+                seed=derive_permutation_seed(777, 0, perm_idx),
+            )
+            replicate_markets = [m.to_price_space() if m.is_log_space else m for m in batch.replicates[0].markets]
+            combined_markets = [
+                OHLCData(
+                    pd.concat([warm_m.data, perm_m.data]),
+                    warm_m.symbol,
+                    warm_m.timeframe,
+                    is_log_space=warm_m.is_log_space,
+                )
+                for warm_m, perm_m in zip(warm_markets, replicate_markets)
+            ]
+            panel_positions_full = strategy.resolve_universe_positions(
+                MultiMarketOHLC(combined_markets), allow_long=True, allow_short=False
+            )
+            null_positions = {s: panel_positions_full[s].iloc[position_start:] for s in symbols}
+            scored_markets = [
+                OHLCData(
+                    pd.concat([prior_m.data, perm_m.data]),
+                    prior_m.symbol,
+                    prior_m.timeframe,
+                    is_log_space=prior_m.is_log_space,
+                )
+                for prior_m, perm_m in zip(prior_bars, replicate_markets)
+            ]
+            null_result = backtester.run_portfolio_backtest(
+                PanelPositions(symbols=symbols, positions_by_symbol=null_positions), scored_markets
+            )
+            null_all_bars = PortfolioReturnSeriesProducer.from_panel(
+                null_result.per_asset_backtesters, None, ReturnSeriesKind.ALL_BARS
+            )
+            return null_all_bars.values[1:]
+
+        replicate_series = [null_bar_series(perm_idx) for perm_idx in range(3)]
+
+        for series in replicate_series:
+            assert series[0] == pytest.approx(observed[0], abs=1e-12)
+
+        later_bar_values = {round(float(series[-1]), 12) for series in replicate_series}
+        assert len(later_bar_values) > 1
 
 
 class TestDG22TypedAdmissionRefusal:

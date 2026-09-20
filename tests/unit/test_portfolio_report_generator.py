@@ -172,3 +172,58 @@ class TestPortfolioReportRendersRefusalAndOptIn:
         # still exercised when a run has a window the carry cannot reach.
         assert "Transition bar excluded" in html
         assert "Layer 5 was not run for this report." in html
+
+
+class TestPortfolioReportAttributionUndefinedDomain:
+    """Judgment Day round 1 (Slice 3b fix round): when total attribution
+    magnitude is <= 0, `effective_asset_count`/`top3_share` are `None`
+    (undefined, outside their documented domains) rather than a misleading
+    `0.0`. The rendered report must say so explicitly, never print
+    "0.0 of N"."""
+
+    def _l3_stub_undefined_attribution(self):
+        from src.core.validation.layers.walk_forward_layer import PortfolioConsistencyPanelResult
+
+        return PortfolioConsistencyPanelResult(
+            windows_positive=0,
+            windows_total=5,
+            worst_window_total_return=0.0,
+            dispersion=0.0,
+            bootstrap_ci_lower=None,
+            bootstrap_ci_upper=None,
+            per_asset_attribution={"AAA": 0.0, "BBB": 0.0, "CCC": 0.0, "DDD": 0.0},
+            effective_asset_count=None,
+            top3_share=None,
+            symbols=["AAA", "BBB", "CCC", "DDD"],
+            as_of_date=__import__("pandas").Timestamp("2026-01-01"),
+            scheme_name="TIME_ALIGNED_JOINT",
+            independent_per_asset_justification=None,
+            n_windows=5,
+        )
+
+    def test_undefined_attribution_renders_explicit_na_not_zero_of_n(self, tmp_path):
+        l3 = self._l3_stub_undefined_attribution()
+        verdict = PortfolioPooledVerdict(
+            observed_statistic=None,
+            p_value=None,
+            p_min=1.0,
+            n_valid_replicates=0,
+            n_attempted_replicates=25,
+            alpha=0.05,
+            verdict=PooledVerdict.NOT_VALIDATABLE,
+            scheme_name="TIME_ALIGNED_JOINT",
+            independent_per_asset_justification=None,
+            symbols=l3.symbols,
+            as_of_date=l3.as_of_date,
+            n_windows=5,
+            shared_index_digests=[None] * 5,
+            refusal_reason=PooledRefusalReason.NO_TESTABLE_WINDOWS,
+        )
+        l4 = PortfolioPooledResult(verdict=verdict, null_statistics=[])
+        path = PortfolioValidationReportGenerator().generate_portfolio_report(
+            l3, l4, None, tmp_path / "attribution_undefined.html"
+        )
+        html = path.read_text(encoding="utf-8")
+        assert "N/A" in html
+        assert "attribution undefined" in html.lower()
+        assert "0.0 of" not in html
