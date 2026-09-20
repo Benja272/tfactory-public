@@ -91,3 +91,25 @@ resampling-method selection. Those consumers MUST use `IN_MARKET_BARS`.
 - GIVEN a return history padded with out-of-market zeros
 - WHEN the resampling method and block length are selected
 - THEN the selection is computed on `IN_MARKET_BARS` and is unchanged by the padding
+
+## ADDED Requirements
+
+### Requirement: Portfolio and per-asset streams each declare their series type
+
+The aggregate portfolio stream and every per-asset stream that feeds it MUST each
+declare which of the three enum members (`ALL_BARS`, `IN_MARKET_BARS`, `PER_TRADE`)
+they are, obtained from the SAME single producer used by the single-asset path. No
+portfolio-specific parallel series construction MUST exist.
+(Decision: item 20, generalized to the panel; Phase: slice 2.)
+
+#### Scenario: Portfolio equity curve is ALL_BARS
+
+- GIVEN a completed portfolio backtest
+- WHEN the portfolio equity curve is produced
+- THEN it is declared `ALL_BARS` and was obtained from the single producer
+
+#### Scenario: Portfolio-wide min-trades count is PER_TRADE
+
+- GIVEN the DG22 portfolio-wide min-trades gate
+- WHEN its input series is inspected
+- THEN it is declared `PER_TRADE`, counted across the whole universe
