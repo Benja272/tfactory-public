@@ -1,5 +1,16 @@
 # Apply progress: portfolio-optimization-layers
 
+## Checkpoint (shutdown wrap-up)
+
+Working tree is clean — nothing uncommitted, nothing mid-RED. HEAD is `0f8c2bd` on
+`feat/portfolio-optimization-layers` in the `pol` worktree. Per-task status:
+
+- Slice A (A.1-A.14): **all done**, all committed (see below).
+- Slice B1-F: **not started**.
+
+Resume from: **B1.1** (`tests/unit/test_strategies.py`: `resolve_positions_batch` matches
+`resolve_positions` per-column for all 5 built-in strategies — design.md §1-2).
+
 ## Slice A — Prerequisites (DONE)
 
 Tasks A.1-A.14 complete (see `tasks.md`, all checked). Strict TDD followed: every
