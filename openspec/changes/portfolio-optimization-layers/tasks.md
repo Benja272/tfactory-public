@@ -110,42 +110,43 @@ out of scope for this phase (`openspec/specs/` may not be modified here).
 
 Design §8. Depends on `main`. Budget: 60-100 production lines.
 
-- [ ] A.1 RED `tests/unit/test_strategies.py`: a param combo whose `generate_signals()` raises inside
+- [x] A.1 RED `tests/unit/test_strategies.py`: a param combo whose `generate_signals()` raises inside
       the default `Strategy.generate_signals_batch` (`strategies.py:227-273`) propagates the
       exception — no all-zero column, no print-and-continue. `PEC1`
-- [ ] A.2 Add `ParameterCombinationError(ValueError)` (index, params, `from` cause) to
+- [x] A.2 Add `ParameterCombinationError(ValueError)` (index, params, `from` cause) to
       `src/core/strategies.py`; make the default `generate_signals_batch` raise it instead of the
       `try/except Exception as e: print(...)` at `:269-271`. `PEC1`
-- [ ] A.3 RED same file: the `MovingAverageCrossStrategy` batch override (`:403-404`, `:423-425`,
+- [x] A.3 RED same file: the `MovingAverageCrossStrategy` batch override (`:403-404`, `:423-425`,
       currently swallowing) raises `ParameterCombinationError` on a crashing combo. `PEC1`
-- [ ] A.4 Fix the MA override per A.3.
-- [ ] A.5 RED tests for `strategies/simple_ma_crossover.py`'s batch override (`:212-216`,
+- [x] A.4 Fix the MA override per A.3.
+- [x] A.5 RED tests for `strategies/simple_ma_crossover.py`'s batch override (`:212-216`,
       `:230-235`): a crashing combo raises, not swallowed. `PEC1`
-- [ ] A.6 Fix `strategies/simple_ma_crossover.py` per A.5.
-- [ ] A.7 RED tests for `strategies/cvx_rsi_range/strategy/rsi_range_strategy.py`'s batch override
+- [x] A.6 Fix `strategies/simple_ma_crossover.py` per A.5.
+- [x] A.7 RED tests for `strategies/cvx_rsi_range/strategy/rsi_range_strategy.py`'s batch override
       (`:301-304`, `:313-318`, `:369-372`, `:430-433`): (a) a crashing combo raises; (b) an invalid
       `openness` value raises INSTEAD of silently substituting the default threshold (design
       Contradiction C4). `PEC1`
-- [ ] A.8 Fix `rsi_range_strategy.py` per A.7: remove the default-threshold substitution, raise
+- [x] A.8 Fix `rsi_range_strategy.py` per A.7: remove the default-threshold substitution, raise
       `ParameterCombinationError` on invalid `openness` and on any other per-combo crash. `PEC1`
-- [ ] A.9 RED `tests/unit/test_position_sizing.py`: on a host where `gpu_device_available()` is
+- [x] A.9 RED `tests/unit/test_position_sizing.py`: on a host where `gpu_device_available()` is
       `False`, `_gpu_matrix_optimized` never attempts `import cupy`, and dispatch at `:228-231`
       selects the CPU path.
-- [ ] A.10 Gate `position_sizing.py:710`'s `_gpu_matrix_optimized` on `gpu_device_available()`
+- [x] A.10 Gate `position_sizing.py:710`'s `_gpu_matrix_optimized` on `gpu_device_available()`
       (`src/simulation/gpu_backend.py`); import `cp` at module top from `gpu_backend`; delete the
       `except ImportError` at `:856` (today it masks a CUDA-error crash on a cupy-installed,
       device-less host as if cupy were absent).
-- [ ] A.11 RED a fresh-interpreter import check (`subprocess` running
+- [x] A.11 RED a fresh-interpreter import check (`subprocess` running
       `python -c "import src.core.position_sizing"` with no prior imports): no `ImportError` or
       circular-import failure from the new top-level `gpu_backend` import.
-- [ ] A.12 RED `tests/unit/test_strategy_validation_analysis_grids.py` (new): every
+- [x] A.12 RED `tests/unit/test_strategy_validation_analysis_grids.py` (new): every
       `optimization_grid` declared under `strategies/*/config/strategy_config.json` (consumed by
       `src/scripts/strategy_validation_analysis.py::resolve_param_grid`) runs
       `generate_signals_batch` for every combo without raising, now that A.2/A.4/A.6/A.8 make
       failures loud.
-- [ ] A.13 If A.12 finds a bad combo, fix the offending strategy config's grid; if none found, this
-      is a pure regression guard.
-- [ ] A.14 Phase gate — Slice A: A.1-A.13 green, DoD 1-2.
+- [x] A.13 If A.12 finds a bad combo, fix the offending strategy config's grid; if none found, this
+      is a pure regression guard. RESULT: no bad combo found in any grid (built-ins or
+      `cvx_rsi_range`) — pure regression guard, no grid edits needed.
+- [x] A.14 Phase gate — Slice A: A.1-A.13 green, DoD 1-2.
 
 ## Slice B1 — Batched evaluator
 
