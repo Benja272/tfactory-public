@@ -18,7 +18,7 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.join(script_dir, "..")
 sys.path.insert(0, project_root)
 
-from src.core.strategies import Strategy
+from src.core.strategies import ParameterCombinationError, Strategy
 from src.preprocessing import OHLCData
 
 
@@ -210,10 +210,7 @@ class SimpleMAStrategy(Strategy):
                 min_holding = params.get("min_holding_period", 1)
 
                 if fast_period >= slow_period:
-                    # Invalid parameters - return empty signals
-                    signals = pd.Series(0, index=close_prices.index, dtype=int)
-                    all_signals.append(signals)
-                    continue
+                    raise ValueError(f"fast_period ({fast_period}) must be < slow_period ({slow_period})")
 
                 # Get cached moving averages
                 fast_ma = ma_cache[fast_period]
@@ -228,10 +225,7 @@ class SimpleMAStrategy(Strategy):
                 all_signals.append(signals)
 
             except Exception as e:
-                print(f"Error processing MA parameter combination {i}: {e}")
-                # Return empty signals for failed combinations
-                empty_signals = pd.Series(0, index=close_prices.index, dtype=int)
-                all_signals.append(empty_signals)
+                raise ParameterCombinationError(i, params, e) from e
 
         return all_signals
 

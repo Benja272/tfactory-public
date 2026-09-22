@@ -17,8 +17,16 @@ import pytest
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy, Strategy
+from src.core.strategies import (
+    BreakoutStrategy,
+    MeanReversionStrategy,
+    MovingAverageCrossStrategy,
+    ParameterCombinationError,
+    Strategy,
+)
 from src.preprocessing import create_ohlc_data
+from strategies.cvx_rsi_range.strategy.rsi_range_strategy import RSIRangeStrategy
+from strategies.simple_ma_crossover import SimpleMAStrategy
 
 
 class TestMovingAverageCrossStrategy:
@@ -312,6 +320,110 @@ class TestMeanReversionStrategy:
 
         # Test that signals start after minimum window requirements
         assert signals.iloc[:19].sum() == 0  # First 19 should be 0 (need 20 periods for lookback)
+
+
+def _make_price_ohlc(n: int = 60) -> "pd.DataFrame":
+    """Small deterministic OHLC frame shared by the batch-error tests below."""
+    dates = pd.date_range("2024-01-01", periods=n, freq="D")
+    closes = 100.0 + np.cumsum(np.sin(np.linspace(0, 6 * np.pi, n)))
+    frame = pd.DataFrame(
+        {
+            "Open": closes * 0.999,
+            "High": closes * 1.002,
+            "Low": closes * 0.998,
+            "Close": closes,
+            "Volume": 1000,
+        },
+        index=dates,
+    )
+    return create_ohlc_data(frame, "TEST", "1d", log_space=False)
+
+
+class TestBatchFailurePropagation:
+    """PEC1: a param combo that crashes inside generate_signals_batch propagates
+    ParameterCombinationError — no all-zero column, no print-and-continue."""
+
+    def setup_method(self):
+        self.ohlc_data = _make_price_ohlc()
+
+    def test_default_batch_raises_on_crashing_combo(self):
+        """Strategy.generate_signals_batch (default fallback) re-raises instead
+        of swallowing a per-combo construction failure."""
+        combos = [
+            {"lookback_window": 20, "breakout_threshold": 0.1},
+            {"lookback_window": -5, "breakout_threshold": 0.1},  # crashes _validate_parameters
+        ]
+        strategy = BreakoutStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.index == 1
+        assert exc_info.value.params == combos[1]
+        assert exc_info.value.__cause__ is not None
+
+    def test_ma_cross_batch_raises_on_crashing_combo(self):
+        """MovingAverageCrossStrategy's vectorized override stops swallowing
+        an invalid fast/slow relationship."""
+        combos = [
+            {"fast_window": 5, "slow_window": 20},
+            {"fast_window": 20, "slow_window": 5},  # fast >= slow, invalid
+        ]
+        strategy = MovingAverageCrossStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.index == 1
+        assert exc_info.value.params == combos[1]
+
+    def test_simple_ma_batch_raises_on_crashing_combo(self):
+        """strategies/simple_ma_crossover.py's batch override stops returning
+        an empty all-zero column for an invalid fast/slow relationship.
+
+        SimpleMAStrategy has no ``generate_holding_signals`` implementation, so
+        the ABC forbids instantiating it directly (pre-existing, out of Slice A
+        scope). A minimal test-local subclass supplies the missing abstract
+        method without touching the production file, so the REAL
+        ``generate_signals_batch`` under test still runs unmodified.
+        """
+
+        class _TestableSimpleMA(SimpleMAStrategy):
+            def generate_holding_signals(self, data):
+                return pd.DataFrame({"position": [0]})
+
+        combos = [
+            {"fast_period": 10, "slow_period": 20},
+            {"fast_period": 20, "slow_period": 10},  # fast >= slow, invalid
+        ]
+        strategy = _TestableSimpleMA(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.index == 1
+        assert exc_info.value.params == combos[1]
+
+    def test_rsi_range_batch_raises_on_crashing_combo(self):
+        """rsi_range_strategy.py's batch override stops padding a crashing
+        combo (invalid rsi_period) with a NaN placeholder."""
+        combos = [
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
+            {"rsi_period": 0, "openness": 5, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
+        ]
+        strategy = RSIRangeStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError):
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+    def test_rsi_range_batch_raises_on_invalid_openness_instead_of_default_substitution(self):
+        """Design Contradiction C4: an invalid openness must raise, never silently
+        fall back to the default (30, 70) threshold pair."""
+        combos = [
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
+            {"rsi_period": 14, "openness": 60, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
+        ]
+        strategy = RSIRangeStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.params.get("openness") == 60
 
 
 class TestStrategyBaseClass:

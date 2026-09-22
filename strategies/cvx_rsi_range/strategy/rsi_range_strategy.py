@@ -20,7 +20,7 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.join(script_dir, "..", "..", "..")
 sys.path.insert(0, project_root)
 
-from src.core.strategies import Strategy
+from src.core.strategies import ParameterCombinationError, Strategy
 from src.preprocessing import OHLCData
 
 
@@ -299,9 +299,7 @@ class RSIRangeStrategy(Strategy):
             try:
                 rsi_cache[period] = self._calculate_rsi(close_prices, period)
             except Exception as e:
-                if _verbose:
-                    print(f"Warning: Failed to calculate RSI for period {period}: {e}")
-                rsi_cache[period] = pd.Series(np.nan, index=close_prices.index)
+                raise ParameterCombinationError(None, {"rsi_period": period}, e) from e
 
         # Step 3: Pre-calculate threshold combinations (vectorized threshold computation)
         threshold_cache = {}
@@ -309,15 +307,15 @@ class RSIRangeStrategy(Strategy):
             oversold_threshold = 30 - openness
             overbought_threshold = 70 + openness
 
-            # Validate thresholds
+            # Validate thresholds — an invalid openness MUST raise, never silently
+            # substitute the default (30, 70) pair (design Contradiction C4).
             if oversold_threshold <= 0 or overbought_threshold >= 100:
-                if _verbose:
-                    print(
-                        f"Warning: Invalid thresholds for openness {openness}: oversold={oversold_threshold}, overbought={overbought_threshold}"
-                    )
-                threshold_cache[openness] = (30, 70)  # Use default thresholds
-            else:
-                threshold_cache[openness] = (oversold_threshold, overbought_threshold)
+                cause = ValueError(
+                    f"openness too large: oversold threshold ({oversold_threshold}) and/or overbought "
+                    f"threshold ({overbought_threshold}) out of the valid (0, 100) range"
+                )
+                raise ParameterCombinationError(None, {"openness": openness}, cause) from cause
+            threshold_cache[openness] = (oversold_threshold, overbought_threshold)
 
         # Step 3b: Pre-compute cross detection for unique (period, openness) pairs
         # Crosses depend only on RSI + thresholds, NOT frequency params
@@ -367,9 +365,9 @@ class RSIRangeStrategy(Strategy):
                         rsi_series, oversold_threshold, overbought_threshold, lookback
                     )
                 except Exception as e:
-                    if _verbose:
-                        print(f"Warning: Failed to calculate frequency for {cache_key}: {e}")
-                    frequency_cache[cache_key] = pd.Series(0, index=close_prices.index)
+                    raise ParameterCombinationError(
+                        None, {"rsi_period": period, "openness": openness, "frequency_lookback": lookback}, e
+                    ) from e
 
         # Step 5: Batch signal generation using cached computations - Matrix format
         signals_matrix = pd.DataFrame(
@@ -428,9 +426,7 @@ class RSIRangeStrategy(Strategy):
                     signals_matrix.iloc[:, i] = signals_column.reindex(close_prices.index, fill_value=0)
 
             except Exception as e:
-                if _verbose:
-                    print(f"Error processing parameter combination {i}: {e}")
-                # Column already initialized with zeros
+                raise ParameterCombinationError(i, params, e) from e
 
         return signals_matrix
 

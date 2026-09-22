@@ -10,13 +10,37 @@ Maintains backward compatibility with DataFrame inputs.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 
 from ..preprocessing import MultiMarketOHLC, OHLCData
 from .result_types.backtest_results import PanelPositions
 from .signal_conversion import SignalCode, events_to_positions
+
+
+class ParameterCombinationError(ValueError):
+    """Raised when a single parameter combination fails inside batch signal
+    generation (``generate_signals_batch``).
+
+    Contract PEC1: a combo that crashes (bad params, an indicator that raises,
+    an invalid derived threshold) MUST propagate — never emit an all-zero
+    column and print-and-continue. A combo that legitimately never trades
+    (zero signal, no crash) is NOT an error; it is gated downstream instead
+    (design Contradiction C1).
+
+    Attributes:
+        index: position of the failing combo in the batch, or None when the
+            failure is tied to a shared precomputed value (e.g. one openness
+            value reused by several combos) rather than a single combo index.
+        params: the failing parameter dict (or the offending sub-dict, when
+            index is None).
+    """
+
+    def __init__(self, index: Optional[int], params: Dict[str, Any], cause: Exception) -> None:
+        self.index = index
+        self.params = params
+        super().__init__(f"Parameter combination {index} {params} failed: {cause}")
 
 
 class Strategy(ABC):
@@ -267,8 +291,7 @@ class Strategy(ABC):
                 signals_matrix.iloc[:, i] = signals_column.reindex(ohlc_data.index, fill_value=0)
 
             except Exception as e:
-                print(f"Skipping parameter set {i} {params}: {e}")
-                # Column already initialized with zeros
+                raise ParameterCombinationError(i, params, e) from e
 
         return signals_matrix
 
@@ -421,8 +444,7 @@ class MovingAverageCrossStrategy(Strategy):
                 signals_dict[i] = signals
 
             except Exception as e:
-                print(f"Skipping MA parameters {i} {params}: {e}")
-                signals_dict[i] = pd.Series(0, index=ohlc_data.index)
+                raise ParameterCombinationError(i, params, e) from e
 
         # Return DataFrame instead of list of Series
         return pd.DataFrame(signals_dict)
