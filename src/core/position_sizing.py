@@ -18,6 +18,11 @@ from scipy.stats import binom, norm
 # Direct imports - assume libraries are available
 from sklearn.cluster import KMeans
 
+# Single source of truth for cupy availability/device detection (gpu_backend.py).
+# `cp` is None on hosts without cupy installed; every GPU branch below is gated
+# through `gpu_device_available()`, never a bare `import cupy`.
+from src.simulation.gpu_backend import cp, gpu_device_available
+
 # Import result objects for type safety
 from .cache.algo_registry import register_algo_token
 from .result_types.position_sizing_results import (
@@ -225,7 +230,7 @@ def vince_drawdown_risk(
     cagr_horizon_bars, cagr_horizon_years = _resolve_cagr_horizon(horizon_bars, periods_per_year, horizon_years)
     n_combinations = len(log_returns_array)
 
-    if n_combinations > 1000:
+    if n_combinations > 1000 and gpu_device_available():
         # Convert to GPU-optimized matrix structure for massive speedup
         batch_structure = _convert_to_batch_structure(log_returns_array)
         return _gpu_matrix_optimized(
@@ -705,173 +710,156 @@ def _gpu_matrix_optimized(
     gpu_batch_size: int,
     gpu_memory_gb: float,
 ) -> List[VinceDrawdownRiskResult]:
-    """Fully vectorized GPU processing using padded matrix structure."""
-    try:
-        import cupy as cp
+    """Fully vectorized GPU processing using padded matrix structure.
 
-        # Move to GPU - contiguous memory layout
-        gpu_matrix = cp.asarray(batch_returns.returns_matrix)  # (n_strategies, max_trades)
-        valid_counts = cp.asarray(batch_returns.valid_counts)
+    Precondition: callers gate this on ``gpu_device_available()`` BEFORE
+    calling — this function no longer falls back to CPU on ImportError. A
+    cupy-installed, device-less host used to hit an ImportError here and
+    silently degrade to CPU; today that same host raises a real CUDA error
+    from cupy instead of masking it, because dispatch already refused to
+    reach this function without a usable device.
+    """
+    # Move to GPU - contiguous memory layout
+    gpu_matrix = cp.asarray(batch_returns.returns_matrix)  # (n_strategies, max_trades)
+    valid_counts = cp.asarray(batch_returns.valid_counts)
 
-        # R#4a/R#4c/F7: size and validate n_sims through the SAME resolver the CPU
-        # path uses, so an inadmissible configuration fails identically on both
-        # engines instead of being accepted by whichever one happened to run.
-        (
-            n_permutations,
-            n_sims_target_ruin_risk,
-            n_sims_target_car,
-            rank_error,
-            n_sims_rationale,
-        ) = _resolve_n_simulations(quantile_level, error, ci_level)
+    # R#4a/R#4c/F7: size and validate n_sims through the SAME resolver the CPU
+    # path uses, so an inadmissible configuration fails identically on both
+    # engines instead of being accepted by whichever one happened to run.
+    (
+        n_permutations,
+        n_sims_target_ruin_risk,
+        n_sims_target_car,
+        rank_error,
+        n_sims_rationale,
+    ) = _resolve_n_simulations(quantile_level, error, ci_level)
 
-        if random_state is not None:
-            cp.random.seed(random_state)
+    if random_state is not None:
+        cp.random.seed(random_state)
 
-        # Create validity mask for padded values
-        max_trades = gpu_matrix.shape[1]
-        # F7-c batch item b: n_permutations x max_trades is the shared allocation
-        # for the WHOLE batch, so the padded max, not any single strategy's count,
-        # is the cell-bound-relevant n_trades here.
-        _check_cell_bound(n_permutations, max_trades)
-        valid_mask = cp.arange(max_trades)[None, :] < valid_counts[:, None]
+    # Create validity mask for padded values
+    max_trades = gpu_matrix.shape[1]
+    # F7-c batch item b: n_permutations x max_trades is the shared allocation
+    # for the WHOLE batch, so the padded max, not any single strategy's count,
+    # is the cell-bound-relevant n_trades here.
+    _check_cell_bound(n_permutations, max_trades)
+    valid_mask = cp.arange(max_trades)[None, :] < valid_counts[:, None]
 
-        # R#4a (DG12, Vince eq. 5.04/5.05): sample sequences WITH replacement —
-        # n^q sequences, Monte-Carlo sampled rather than enumerated. A repeated
-        # losing trade must be reachable within one path; a permutation of a
-        # fixed multiset (the prior argsort-based draw) can never repeat an
-        # outcome and always sums to the same terminal equity.
-        perm_indices = cp.random.randint(0, max_trades, size=(n_permutations, max_trades))
+    # R#4a (DG12, Vince eq. 5.04/5.05): sample sequences WITH replacement —
+    # n^q sequences, Monte-Carlo sampled rather than enumerated. A repeated
+    # losing trade must be reachable within one path; a permutation of a
+    # fixed multiset (the prior argsort-based draw) can never repeat an
+    # outcome and always sums to the same terminal equity.
+    perm_indices = cp.random.randint(0, max_trades, size=(n_permutations, max_trades))
 
-        # MASSIVE VECTORIZATION: All strategies × all permutations at once
-        # Shape: (n_strategies, n_permutations, max_trades)
-        all_permuted = gpu_matrix[:, None, :][
-            cp.arange(len(gpu_matrix))[:, None, None],
-            cp.zeros((len(gpu_matrix), n_permutations, 1), dtype=int),
-            perm_indices[None, :, :],
-        ]
+    # MASSIVE VECTORIZATION: All strategies × all permutations at once
+    # Shape: (n_strategies, n_permutations, max_trades)
+    all_permuted = gpu_matrix[:, None, :][
+        cp.arange(len(gpu_matrix))[:, None, None],
+        cp.zeros((len(gpu_matrix), n_permutations, 1), dtype=int),
+        perm_indices[None, :, :],
+    ]
 
-        # Apply validity mask to ignore padded values
-        all_permuted = cp.where(valid_mask[:, None, :], all_permuted, 0)
+    # Apply validity mask to ignore padded values
+    all_permuted = cp.where(valid_mask[:, None, :], all_permuted, 0)
 
-        # Vectorized equity curves for ALL strategies and permutations
-        if is_log_returns:
-            equity_curves = initial_capital * cp.cumprod(cp.exp(all_permuted), axis=2)
+    # Vectorized equity curves for ALL strategies and permutations
+    if is_log_returns:
+        equity_curves = initial_capital * cp.cumprod(cp.exp(all_permuted), axis=2)
+    else:
+        equity_curves = initial_capital * cp.cumprod(1 + all_permuted, axis=2)
+
+    # Prepend the initial capital as t=0 so a first-trade loss is measured as a
+    # drawdown from the starting equity (mirrors the CPU path's eq_with_start).
+    # Without this, running_max starts at the first trade and the opening drop is
+    # invisible.
+    start_column = cp.full((equity_curves.shape[0], equity_curves.shape[1], 1), initial_capital)
+    equity_curves = cp.concatenate([start_column, equity_curves], axis=2)
+
+    # Vectorized drawdown calculation across all strategies simultaneously
+    # Use efficient scan operation instead of accumulate for running maximum
+    n_strategies, n_permutations, max_trades = equity_curves.shape
+
+    # Implement running maximum using cummax-like operation
+    # This approach is GPU-optimized and avoids the unsupported accumulate
+    running_max = cp.empty_like(equity_curves)
+    running_max[:, :, 0] = equity_curves[:, :, 0]
+
+    # Efficient vectorized computation of running maximum
+    for t in range(1, max_trades):
+        running_max[:, :, t] = cp.maximum(running_max[:, :, t - 1], equity_curves[:, :, t])
+
+    # Calculate drawdowns with proper handling of zero division
+    drawdowns = cp.where(running_max > 0, (running_max - equity_curves) / running_max, 0.0)
+    max_drawdowns = cp.max(drawdowns, axis=2)  # (n_strategies, n_permutations)
+
+    # Compute statistics for all strategies in parallel
+    results = []
+    for i in range(len(batch_returns.strategy_ids)):
+        strategy_drawdowns = max_drawdowns[i]
+
+        # GPU-accelerated statistics. R#4b: max_dd is the MAX_DD_QUANTILE_LEVEL
+        # quantile of the per-path distribution, never the raw maximum.
+        max_dd = float(cp.percentile(strategy_drawdowns, MAX_DD_QUANTILE_LEVEL * 100))
+        car = float(cp.percentile(strategy_drawdowns, quantile_level * 100))
+
+        # F7: same exact order-statistic bounds as the CPU path. The rank
+        # indices are pure scipy/numpy; only the sorted sample lives on GPU.
+        host_drawdowns = cp.asnumpy(strategy_drawdowns)
+        car_ci_lower, car_ci_upper = quantile_order_statistic_ci(host_drawdowns, quantile_level, ci_level)
+        max_dd_ci_lower, max_dd_ci_upper = quantile_order_statistic_ci(host_drawdowns, MAX_DD_QUANTILE_LEVEL, ci_level)
+
+        # Convert valid count to int for indexing and slicing
+        valid_count = int(valid_counts[i])
+
+        # Calculate ruin risk with validity mask. Column 0 is the prepended
+        # initial capital, so the valid trade equity is columns 1..valid_count.
+        valid_equity = equity_curves[i, :, 1 : valid_count + 1]
+        min_equity = cp.min(valid_equity, axis=1)
+        ruin_count = cp.sum(min_equity < initial_capital * ruin_threshold)
+        ruin_risk = float(ruin_count / n_permutations)
+
+        # F7-c: CAGR is annualized over the caller-supplied window horizon,
+        # never this strategy's trade count (valid_count) or the path count —
+        # neither is a clock. Mirrors the CPU path.
+        if cagr_horizon_years is not None:
+            start_val, end_val = initial_capital, float(cp.mean(equity_curves[i, :, -1]))
+            cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
         else:
-            equity_curves = initial_capital * cp.cumprod(1 + all_permuted, axis=2)
+            cagr = float("nan")
 
-        # Prepend the initial capital as t=0 so a first-trade loss is measured as a
-        # drawdown from the starting equity (mirrors the CPU path's eq_with_start).
-        # Without this, running_max starts at the first trade and the opening drop is
-        # invisible.
-        start_column = cp.full((equity_curves.shape[0], equity_curves.shape[1], 1), initial_capital)
-        equity_curves = cp.concatenate([start_column, equity_curves], axis=2)
+        rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
 
-        # Vectorized drawdown calculation across all strategies simultaneously
-        # Use efficient scan operation instead of accumulate for running maximum
-        n_strategies, n_permutations, max_trades = equity_curves.shape
-
-        # Implement running maximum using cummax-like operation
-        # This approach is GPU-optimized and avoids the unsupported accumulate
-        running_max = cp.empty_like(equity_curves)
-        running_max[:, :, 0] = equity_curves[:, :, 0]
-
-        # Efficient vectorized computation of running maximum
-        for t in range(1, max_trades):
-            running_max[:, :, t] = cp.maximum(running_max[:, :, t - 1], equity_curves[:, :, t])
-
-        # Calculate drawdowns with proper handling of zero division
-        drawdowns = cp.where(running_max > 0, (running_max - equity_curves) / running_max, 0.0)
-        max_drawdowns = cp.max(drawdowns, axis=2)  # (n_strategies, n_permutations)
-
-        # Compute statistics for all strategies in parallel
-        results = []
-        for i in range(len(batch_returns.strategy_ids)):
-            strategy_drawdowns = max_drawdowns[i]
-
-            # GPU-accelerated statistics. R#4b: max_dd is the MAX_DD_QUANTILE_LEVEL
-            # quantile of the per-path distribution, never the raw maximum.
-            max_dd = float(cp.percentile(strategy_drawdowns, MAX_DD_QUANTILE_LEVEL * 100))
-            car = float(cp.percentile(strategy_drawdowns, quantile_level * 100))
-
-            # F7: same exact order-statistic bounds as the CPU path. The rank
-            # indices are pure scipy/numpy; only the sorted sample lives on GPU.
-            host_drawdowns = cp.asnumpy(strategy_drawdowns)
-            car_ci_lower, car_ci_upper = quantile_order_statistic_ci(host_drawdowns, quantile_level, ci_level)
-            max_dd_ci_lower, max_dd_ci_upper = quantile_order_statistic_ci(
-                host_drawdowns, MAX_DD_QUANTILE_LEVEL, ci_level
+        results.append(
+            VinceDrawdownRiskResult(
+                peaks=running_max[i].get()[:valid_count],
+                drawdowns=drawdowns[i].get()[:valid_count],
+                max_dd=max_dd,
+                car=car,
+                rrr=rrr,
+                ruin_risk=ruin_risk,
+                quantile_level=quantile_level,
+                ci_level=ci_level,
+                n_simulations=n_permutations,
+                initial_capital=initial_capital,
+                ruin_threshold=ruin_threshold,
+                returns_mode=is_log_returns,
+                max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
+                n_sims_target_ruin_risk=n_sims_target_ruin_risk,
+                n_sims_target_car=n_sims_target_car,
+                rank_error=rank_error,
+                n_sims_rationale=n_sims_rationale,
+                car_ci_lower=car_ci_lower,
+                car_ci_upper=car_ci_upper,
+                max_dd_ci_lower=max_dd_ci_lower,
+                max_dd_ci_upper=max_dd_ci_upper,
+                cagr=float(cagr),
+                cagr_horizon_bars=cagr_horizon_bars,
+                cagr_horizon_years=cagr_horizon_years,
             )
-
-            # Convert valid count to int for indexing and slicing
-            valid_count = int(valid_counts[i])
-
-            # Calculate ruin risk with validity mask. Column 0 is the prepended
-            # initial capital, so the valid trade equity is columns 1..valid_count.
-            valid_equity = equity_curves[i, :, 1 : valid_count + 1]
-            min_equity = cp.min(valid_equity, axis=1)
-            ruin_count = cp.sum(min_equity < initial_capital * ruin_threshold)
-            ruin_risk = float(ruin_count / n_permutations)
-
-            # F7-c: CAGR is annualized over the caller-supplied window horizon,
-            # never this strategy's trade count (valid_count) or the path count —
-            # neither is a clock. Mirrors the CPU path.
-            if cagr_horizon_years is not None:
-                start_val, end_val = initial_capital, float(cp.mean(equity_curves[i, :, -1]))
-                cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
-            else:
-                cagr = float("nan")
-
-            rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
-
-            results.append(
-                VinceDrawdownRiskResult(
-                    peaks=running_max[i].get()[:valid_count],
-                    drawdowns=drawdowns[i].get()[:valid_count],
-                    max_dd=max_dd,
-                    car=car,
-                    rrr=rrr,
-                    ruin_risk=ruin_risk,
-                    quantile_level=quantile_level,
-                    ci_level=ci_level,
-                    n_simulations=n_permutations,
-                    initial_capital=initial_capital,
-                    ruin_threshold=ruin_threshold,
-                    returns_mode=is_log_returns,
-                    max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
-                    n_sims_target_ruin_risk=n_sims_target_ruin_risk,
-                    n_sims_target_car=n_sims_target_car,
-                    rank_error=rank_error,
-                    n_sims_rationale=n_sims_rationale,
-                    car_ci_lower=car_ci_lower,
-                    car_ci_upper=car_ci_upper,
-                    max_dd_ci_lower=max_dd_ci_lower,
-                    max_dd_ci_upper=max_dd_ci_upper,
-                    cagr=float(cagr),
-                    cagr_horizon_bars=cagr_horizon_bars,
-                    cagr_horizon_years=cagr_horizon_years,
-                )
-            )
-
-        return results
-
-    except ImportError:
-        print("CuPy not available, falling back to CPU batch processing")
-        # Convert back to list format and use CPU processing
-        trade_returns_list = [
-            batch_returns.returns_matrix[i, : batch_returns.valid_counts[i]]
-            for i in range(len(batch_returns.strategy_ids))
-        ]
-        return _cpu_batch_processing(
-            trade_returns_list,
-            quantile_level,
-            ci_level,
-            error,
-            cagr_horizon_bars,
-            cagr_horizon_years,
-            initial_capital,
-            is_log_returns,
-            ruin_threshold,
-            random_state,
         )
+
+    return results
 
 
 def _vince_drawdown_risk_single(

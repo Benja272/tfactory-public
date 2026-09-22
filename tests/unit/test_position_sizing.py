@@ -4,6 +4,7 @@ Unit Tests for Position Sizing Module
 Contains validation implementations moved from the main module for testing.
 """
 
+import os
 from typing import Optional
 
 import numpy as np
@@ -920,3 +921,77 @@ class TestPositionSizingLayerThreadsPathRiskCIFields:
         assert diagnostic.car_ci_upper is None
         assert diagnostic.max_dd_ci_lower is None
         assert diagnostic.max_dd_ci_upper is None
+
+
+class TestGpuDispatchGating:
+    """A.9-A.11: the GPU matrix path must gate on gpu_device_available(), never
+    on batch size alone. A cupy-installed, device-less host must never attempt
+    the GPU path (today it crashes with a CUDA error instead of falling back)."""
+
+    def test_gpu_path_never_attempted_when_no_device_available(self, monkeypatch):
+        """With gpu_device_available() False, dispatch for a >1000-combo batch
+        selects the CPU path; _gpu_matrix_optimized is never called."""
+        import src.core.position_sizing as ps
+
+        monkeypatch.setattr(ps, "gpu_device_available", lambda: False)
+
+        def _fail_if_called(*args, **kwargs):
+            raise AssertionError("_gpu_matrix_optimized must not be called when no GPU device is available")
+
+        monkeypatch.setattr(ps, "_gpu_matrix_optimized", _fail_if_called)
+
+        cpu_calls = []
+        real_cpu_batch = ps._cpu_batch_processing
+
+        def _spy_cpu_batch(*args, **kwargs):
+            cpu_calls.append(True)
+            return real_cpu_batch(*args, **kwargs)
+
+        monkeypatch.setattr(ps, "_cpu_batch_processing", _spy_cpu_batch)
+
+        arrays = [np.array([0.01, -0.005, 0.002]) for _ in range(1001)]
+        results = ps.vince_drawdown_risk(arrays, confidence=0.95, random_state=42)
+
+        assert len(results) == 1001
+        assert len(cpu_calls) == 1
+
+    def test_gpu_matrix_optimized_imports_cp_from_gpu_backend_module_top(self):
+        """cp must be imported at module top from gpu_backend, not locally
+        inside _gpu_matrix_optimized (so gating callers can rely on a single
+        source of truth instead of a per-call try/except ImportError)."""
+        import ast
+        import inspect
+
+        import src.core.position_sizing as ps
+
+        source = inspect.getsource(ps._gpu_matrix_optimized)
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert not any(alias.name == "cupy" for alias in node.names), (
+                    "_gpu_matrix_optimized must not import cupy locally; "
+                    "cp comes from the module-level gpu_backend import"
+                )
+
+    def test_module_level_cp_import_comes_from_gpu_backend(self):
+        """position_sizing.py imports cp from src.simulation.gpu_backend at
+        module top, the single source of truth for cupy availability."""
+        import src.core.position_sizing as ps
+        from src.simulation import gpu_backend
+
+        assert ps.cp is gpu_backend.cp
+
+    def test_fresh_interpreter_import_has_no_circular_import_failure(self):
+        """A.11: importing src.core.position_sizing in a clean interpreter
+        (no prior imports) must not raise ImportError / circular-import
+        failures from the new top-level gpu_backend import."""
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", "import src.core.position_sizing"],
+            capture_output=True,
+            text=True,
+            cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        )
+        assert result.returncode == 0, result.stderr
