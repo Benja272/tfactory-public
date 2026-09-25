@@ -15,8 +15,14 @@ from typing import Any, Dict, List, Optional, Union
 import pandas as pd
 
 from ..preprocessing import MultiMarketOHLC, OHLCData
+from .cache.algo_registry import register_algo_token
 from .result_types.backtest_results import PanelPositions
 from .signal_conversion import SignalCode, events_to_positions
+
+# B1.14/PEC2: registers resolve_positions_batch's contract (column p ==
+# resolve_positions for combos[p]) so a persistent-cache fingerprint
+# invalidates cleanly if this contract's semantics ever change.
+register_algo_token("signals_batch_contract", "v1")
 
 
 class ParameterCombinationError(ValueError):
@@ -197,6 +203,59 @@ class Strategy(ABC):
             if isinstance(held, pd.DataFrame):
                 return held.iloc[:, 0].astype(int)
             return held.astype(int)
+
+    def resolve_positions_batch(
+        self,
+        data: Union[OHLCData, pd.DataFrame],
+        param_combinations: List[Dict[str, Any]],
+        allow_long: bool,
+        allow_short: bool,
+    ) -> pd.DataFrame:
+        """
+        Batched analogue of resolve_positions (design §1-2): column p equals
+        ``self.__class__(param_combinations[p]).resolve_positions(data, allow_long,
+        allow_short)``, computed for the whole grid at once.
+
+        When SIGNALS_ARE_EVENTS is True, generate_signals_batch() (the
+        strategy's own vectorized override, or the sequential default) is
+        called ONCE and every column is converted through
+        events_to_positions() with the SAME allow_long/allow_short flags used
+        by resolve_positions — events_to_positions already processes a
+        DataFrame column-wise with no state bleeding between columns.
+
+        When SIGNALS_ARE_EVENTS is False, generate_signals_batch() is the
+        WRONG method: resolve_positions calls generate_holding_signals()
+        directly, never generate_signals() (Contradiction C3). Equality with
+        resolve_positions therefore requires a per-combo
+        generate_holding_signals() loop instead.
+
+        Args:
+            data: OHLC data passed through to the underlying signal generator(s).
+            param_combinations: List of parameter dictionaries, one per column.
+            allow_long: Allow opening / holding long positions.
+            allow_short: Allow opening / holding short positions.
+
+        Returns:
+            (T, P) DataFrame of held positions (dtype int, values in {-1, 0, 1}).
+        """
+        if self.SIGNALS_ARE_EVENTS:
+            raw = self.generate_signals_batch(data, param_combinations)
+            if isinstance(raw, list):
+                # A subclass override may return List[pd.Series] instead of the
+                # declared DataFrame contract (e.g. strategies/simple_ma_crossover.py) —
+                # normalized here rather than trusting every override's shape.
+                raw = pd.concat([series.rename(f"strategy_{i}") for i, series in enumerate(raw)], axis=1)
+            return events_to_positions(raw, allow_long=allow_long, allow_short=allow_short)
+
+        ohlc_data = self._ensure_ohlc_data(data)
+        columns = {}
+        for i, params in enumerate(param_combinations):
+            temp_strategy = self.__class__(params, color=self.color)
+            held = temp_strategy.generate_holding_signals(data)
+            if isinstance(held, pd.DataFrame):
+                held = held.iloc[:, 0]
+            columns[f"strategy_{i}"] = held.reindex(ohlc_data.index, fill_value=0).astype(int)
+        return pd.DataFrame(columns, index=ohlc_data.index)
 
     def resolve_universe_positions(
         self,

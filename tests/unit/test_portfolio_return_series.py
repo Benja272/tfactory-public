@@ -9,7 +9,11 @@ import pandas as pd
 import pytest
 
 from src.core.backtest import Backtester
-from src.core.portfolio_return_series import PortfolioReturnSeries, PortfolioReturnSeriesProducer
+from src.core.portfolio_return_series import (
+    PortfolioReturnSeries,
+    PortfolioReturnSeriesProducer,
+    aggregate_cross_sectional,
+)
 from src.core.result_types.backtest_results import PanelPositions
 from src.core.return_series import ReturnSeriesKind, ReturnSeriesProducer
 from src.preprocessing import create_ohlc_data
@@ -230,3 +234,55 @@ class TestPerTradeMultisetUnion:
         first_exit_date = per_trade.index[0]
         bbb_trades = bt_b.extract_trades([0])[0].trades
         assert first_exit_date == bbb_trades[0].exit_date
+
+
+class TestAggregateCrossSectionalMatchesTodaysAllBars:
+    """B1.5/B1.6 (design §1-2, Contradiction C2): the pure
+    ``aggregate_cross_sectional`` extraction must reproduce TODAY's
+    ``_all_bars``'s ``@``-matrix output bar-for-bar on the SAME inputs — a
+    regression anchor written BEFORE ``_all_bars`` is switched over to it.
+
+    2 assets keep the ordered-accumulation sum and the ``@`` dot product
+    identical to the bit (no floating-point reduction reordering happens
+    with only 2 terms either way) — the ≤1 ULP shift documented in design §2
+    only appears at panel scale (many assets), never here.
+    """
+
+    def test_reproduces_at_matrix_multiply_output_bar_for_bar(self):
+        bt_a = _backtest_single_asset("AAA", [100.0, 103.0, 98.0, 107.0, 111.0], [0, 1, 1, 0, 1])
+        bt_b = _backtest_single_asset("BBB", [50.0, 49.0, 52.0, 51.0, 55.0], [0, 0, 1, 1, 1])
+
+        per_asset = {
+            "AAA": ReturnSeriesProducer.from_backtest(bt_a, 0, ReturnSeriesKind.ALL_BARS),
+            "BBB": ReturnSeriesProducer.from_backtest(bt_b, 0, ReturnSeriesKind.ALL_BARS),
+        }
+        symbols = ["AAA", "BBB"]
+        weights = {"AAA": 0.5, "BBB": 0.5}
+
+        # TODAY's `_all_bars` formula, computed independently here (not via
+        # the production function) as the approval reference.
+        simple_returns_matrix = np.column_stack([np.expm1(per_asset[s].values) for s in symbols])
+        weight_vector = np.array([weights[s] for s in symbols])
+        reference = np.log1p(simple_returns_matrix @ weight_vector)
+
+        actual = aggregate_cross_sectional([per_asset[s].values for s in symbols], weight_vector)
+
+        np.testing.assert_array_equal(actual, reference)
+
+    def test_all_bars_delegates_to_aggregate_cross_sectional(self):
+        """After the switch, `_all_bars`'s own output must equal calling
+        `aggregate_cross_sectional` directly on the same per-asset series —
+        one formula, one caller path (C2)."""
+        bt_a = _backtest_single_asset("AAA", [100.0, 103.0, 98.0, 107.0, 111.0], [0, 1, 1, 0, 1])
+        bt_b = _backtest_single_asset("BBB", [50.0, 49.0, 52.0, 51.0, 55.0], [0, 0, 1, 1, 1])
+
+        series = PortfolioReturnSeriesProducer.from_panel({"AAA": bt_a, "BBB": bt_b}, kind=ReturnSeriesKind.ALL_BARS)
+
+        per_asset = {
+            "AAA": ReturnSeriesProducer.from_backtest(bt_a, 0, ReturnSeriesKind.ALL_BARS),
+            "BBB": ReturnSeriesProducer.from_backtest(bt_b, 0, ReturnSeriesKind.ALL_BARS),
+        }
+        weight_vector = np.array([0.5, 0.5])
+        expected = aggregate_cross_sectional([per_asset["AAA"].values, per_asset["BBB"].values], weight_vector)
+
+        np.testing.assert_array_equal(series.values, expected)

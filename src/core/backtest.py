@@ -355,6 +355,41 @@ class Backtester:
             raise ValueError("Must run run_backtest() first to cache matrix results")
         return self._matrix_cache.net_returns_matrix[:, strategy_idx]
 
+    def net_bar_returns_matrix(self) -> np.ndarray:
+        """
+        Batched analogue of net_bar_returns() (design §1-2, B1.4): every
+        column's per-bar net returns from the most recent run_backtest()
+        call, in one read, instead of slicing net_bar_returns() column by
+        column. Same cached matrix, no recomputation.
+
+        Returns:
+            (n_periods, n_strategies) array — column p is
+            ``net_bar_returns(p)``.
+        """
+        if not hasattr(self, "_matrix_cache") or not self._matrix_cache.is_valid_for_extraction():
+            raise ValueError("Must run run_backtest() first to cache matrix results")
+        return self._matrix_cache.net_returns_matrix
+
+    def trade_counts(self) -> np.ndarray:
+        """
+        Batched trade-count accessor (design §2, B1.4): the number of trade
+        ENTRIES per column — bars where the held position (already
+        shift-corrected, Contract A) changes to a non-flat value. This is
+        ``extract_trades()``'s own ``num_trades`` definition (:407-455),
+        including a trade still open at the end of the series, read directly
+        from the cached held-position matrix instead of the trade-object
+        extraction loop (pinned equal to it by a property test).
+
+        Returns:
+            1-D int array of length n_strategies.
+        """
+        if not hasattr(self, "_matrix_cache") or not self._matrix_cache.is_valid_for_extraction():
+            raise ValueError("Must run run_backtest() first to cache matrix results")
+        held = self._matrix_cache.signals_matrix
+        previous_held = np.vstack([np.zeros((1, held.shape[1])), held[:-1, :]])
+        entries = (held != previous_held) & (held != 0)
+        return np.sum(entries, axis=0).astype(int)
+
     def extract_trades(
         self,
         strategy_indices: List[int],

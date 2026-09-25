@@ -41,12 +41,18 @@ class PanelObjectiveResult:
     portfolio_total_return: float
 
 
-def _reject_per_asset_scope(params: Dict[str, Any]) -> None:
+def reject_per_asset_scope(params: Dict[str, Any]) -> None:
     """PS1: an asset-specific parameter override must never reach a per-asset call.
 
     Only flat, global parameters are accepted — a nested/per-asset-keyed
     structure (e.g. ``{"lookback": {"AAPL": 10, "MSFT": 20}}``) is rejected
     BEFORE any per-asset scope is constructed.
+
+    Public (design §2, B1.11) so the batched Panel L1 grid path
+    (``panel_grid_evaluator.py``) enforces the SAME rejection at
+    ``PanelParameterGrid.from_param_grid`` construction, not only on single
+    ``PanelObjective.evaluate`` calls (parameter-scope-declaration delta,
+    "Batched grid also rejects per-asset overrides").
     """
     for name, value in params.items():
         if isinstance(value, dict):
@@ -76,7 +82,7 @@ class PanelObjective:
 
     def evaluate(self, params: Dict[str, Any]) -> PanelObjectiveResult:
         """Run one parameter set through the whole universe and apply DG22."""
-        _reject_per_asset_scope(params)
+        reject_per_asset_scope(params)
 
         # PS2: the SAME global params dict reaches every asset unchanged —
         # any per-asset numeric difference (e.g. an ATR-derived lookback)

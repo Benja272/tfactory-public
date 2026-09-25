@@ -13,7 +13,7 @@ with equal weights ``w_i = 1/N`` (equal notional per universe slot) in v1.
 """
 
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -23,8 +23,51 @@ from .backtest import Backtester
 from .cache.algo_registry import register_algo_token
 from .return_series import ReturnSeries, ReturnSeriesKind, ReturnSeriesProducer
 
-# D3: registers this primitive's cache token.
-register_algo_token("portfolio_return_series", "v1")
+# D3: registers this primitive's cache token. Bumped v1->v2 when `_all_bars`
+# switched from `@` to `aggregate_cross_sectional`'s ordered accumulation
+# (design §2/§9): panel outputs may move by <=1 ULP once.
+register_algo_token("portfolio_return_series", "v2")
+
+
+def aggregate_cross_sectional(
+    per_asset_log_returns: List[NDArray[np.float64]], weights: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """The ONE cross-sectional aggregation formula (design §1-2, Contradiction
+    C2): ``log(1 + sum_i(w_i * (exp(r_i) - 1)))``, log returns are NOT
+    additive across assets at the same bar, so the combination happens in
+    SIMPLE space and is converted back.
+
+    Pure and shape-agnostic: each element of ``per_asset_log_returns`` may be
+    a (T,) array (today's single-column ALL_BARS caller, `_all_bars` below)
+    or a (T,P) array (the batched panel grid path, `panel_grid_evaluator.py`)
+    — both callers share this ONE function (C2's "one function for both
+    callers").
+
+    Uses an ORDERED accumulation over assets (a running sum in ``weights``'
+    order), not ``per_asset_matrix @ weights``: at panel scale (many assets)
+    this differs from the old ``@`` path by AT MOST 1 ULP per bar from
+    floating-point summation order (verified empirically: identical to the
+    bit for N=2, ~1e-18 absolute drift for N=26). The `portfolio_return_series`
+    cache token is bumped for this reason (design §9).
+
+    Args:
+        per_asset_log_returns: one array per asset, in the SAME order as
+            ``weights``, all the same shape.
+        weights: one weight per asset, same order as ``per_asset_log_returns``.
+
+    Returns:
+        Array of the same shape as each input, in log space.
+    """
+    if not per_asset_log_returns:
+        raise ValueError("per_asset_log_returns must contain at least one asset")
+    if len(per_asset_log_returns) != len(weights):
+        raise ValueError(
+            f"per_asset_log_returns has {len(per_asset_log_returns)} asset(s) but weights has {len(weights)}"
+        )
+    accumulator = np.zeros_like(per_asset_log_returns[0], dtype=np.float64)
+    for asset_log_returns, weight in zip(per_asset_log_returns, weights):
+        accumulator = accumulator + weight * np.expm1(asset_log_returns)
+    return np.log1p(accumulator)
 
 
 @dataclass(frozen=True)
@@ -101,11 +144,9 @@ class PortfolioReturnSeriesProducer:
                 raise ValueError(f"ALL_BARS series for {symbol!r} is not aligned to the panel index")
 
         # C2: log returns are NOT additive across assets — aggregate in simple
-        # space, then convert the pooled simple return back to log space.
-        simple_returns_matrix = np.column_stack([np.expm1(per_asset[s].values) for s in symbols])
+        # space via the single shared formula, then convert back to log space.
         weight_vector = np.array([weights[s] for s in symbols])
-        portfolio_simple_returns = simple_returns_matrix @ weight_vector
-        portfolio_log_returns = np.log1p(portfolio_simple_returns)
+        portfolio_log_returns = aggregate_cross_sectional([per_asset[s].values for s in symbols], weight_vector)
 
         union_mask = _union_in_market_mask(backtesters)
         return PortfolioReturnSeries(
