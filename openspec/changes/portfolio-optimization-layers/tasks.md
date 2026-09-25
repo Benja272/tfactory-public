@@ -152,42 +152,42 @@ Design §8. Depends on `main`. Budget: 60-100 production lines.
 
 Design §1-2. Depends on A. Budget: 220-300 production lines.
 
-- [ ] B1.1 RED `tests/unit/test_strategies.py`: `resolve_positions_batch(market, combos, allow_long,
+- [x] B1.1 RED `tests/unit/test_strategies.py`: `resolve_positions_batch(market, combos, allow_long,
       allow_short)` returns a (T,P) DataFrame whose column p equals `resolve_positions` computed
       independently for `combos[p]`, for all 5 built-in strategies (MovingAverageCross, Breakout,
       MeanReversion, RSIRange, SimpleMA). `PVP4`
-- [ ] B1.2 Implement `Strategy.resolve_positions_batch` in `src/core/strategies.py` beside
+- [x] B1.2 Implement `Strategy.resolve_positions_batch` in `src/core/strategies.py` beside
       `resolve_positions` (`:140-175`): `SIGNALS_ARE_EVENTS=True` uses `generate_signals_batch` +
       column-wise `events_to_positions`; `SIGNALS_ARE_EVENTS=False` uses per-combo
       `generate_holding_signals`, because `resolve_positions` never calls `generate_signals_batch`
       for that case (Contradiction C3). `PVP4`
-- [ ] B1.3 RED `tests/unit/test_backtest.py`: `Backtester.net_bar_returns_matrix()` returns the
+- [x] B1.3 RED `tests/unit/test_backtest.py`: `Backtester.net_bar_returns_matrix()` returns the
       (T,P) columns cached by the last `_matrix_backtest_core` call; `Backtester.trade_counts()`
       equals `extract_trades(...).num_trades` per column (property test against `extract_trades`,
       not a re-derivation), including the trade still open at series end.
-- [ ] B1.4 Add `net_bar_returns_matrix()` and `trade_counts()` to `src/core/backtest.py` next to
+- [x] B1.4 Add `net_bar_returns_matrix()` and `trade_counts()` to `src/core/backtest.py` next to
       `net_bar_returns` (`:333-356`).
-- [ ] B1.5 RED `tests/unit/test_portfolio_return_series.py`: a pure `aggregate_cross_sectional`
+- [x] B1.5 RED `tests/unit/test_portfolio_return_series.py`: a pure `aggregate_cross_sectional`
       function reproduces today's `_all_bars`'s `@`-matrix output bar-for-bar on the SAME inputs,
       BEFORE the switch to ordered accumulation (regression before the extraction is trusted).
-- [ ] B1.6 Extract `aggregate_cross_sectional(per_asset_log_returns, weights) -> np.ndarray` as a
+- [x] B1.6 Extract `aggregate_cross_sectional(per_asset_log_returns, weights) -> np.ndarray` as a
       pure function in `src/core/portfolio_return_series.py`: `log1p(Σ_i w_i·expm1(R_i))` via an
       ORDERED accumulation over assets (not `@`); make `_all_bars` (`:95-117`) delegate to it.
       Document the ≤1 ULP output shift versus the old `@` path (bumps `portfolio_return_series` to
       v2, task B1.15). `PVP4`
-- [ ] B1.7 RED `tests/unit/test_panel_grid_evaluator.py` (new): `PanelGridEvaluator.evaluate(grid)`
+- [x] B1.7 RED `tests/unit/test_panel_grid_evaluator.py` (new): `PanelGridEvaluator.evaluate(grid)`
       produces, for EVERY θ in the grid and every one of the 5 built-in strategies, an objective
       value bit-identical (`==`, not `np.isclose`) to `PanelObjective.evaluate(θ)` called once per θ
       — the exact-equality anchor from design §2. `PVP4`
-- [ ] B1.8 RED same file: `PanelGridEvaluator`'s per-column trade count equals `Σ_i trade_counts_i`
+- [x] B1.8 RED same file: `PanelGridEvaluator`'s per-column trade count equals `Σ_i trade_counts_i`
       from B1.3/B1.4, matching `PanelObjective`'s own trade-count definition.
-- [ ] B1.9 RED same file: a combo that crashes inside `resolve_positions_batch` for one asset
+- [x] B1.9 RED same file: a combo that crashes inside `resolve_positions_batch` for one asset
       propagates `ParameterCombinationError` through `PanelGridEvaluator` (inherits Slice A's
       contract) — distinct from a combo that legitimately never trades (zero signal, no crash),
       which is gated to `-inf` and counted in `n_gated_out`, never raised (Contradiction C1). `PEC1`
-- [ ] B1.10 RED same file: a grid containing a per-asset-scoped parameter override is rejected at
+- [x] B1.10 RED same file: a grid containing a per-asset-scoped parameter override is rejected at
       `PanelParameterGrid.from_param_grid` construction, before any compute. `PSD1`
-- [ ] B1.11 Create `src/core/panel_grid_evaluator.py` (NEW, sibling of `portfolio_objective.py`,
+- [x] B1.11 Create `src/core/panel_grid_evaluator.py` (NEW, sibling of `portfolio_objective.py`,
       imports no validation module): `PanelParameterGrid`, `PanelGridEvaluator`, `PanelGridEvaluation`.
       Per asset in symbol order: `resolve_positions_batch` (B1.2) → ONE `_matrix_backtest_core` call
       (B1.4's accessors) → combine via `aggregate_cross_sectional` (B1.6); N core calls total, never
@@ -196,19 +196,19 @@ Design §1-2. Depends on A. Budget: 220-300 production lines.
       validated through `strategy_class(combo)`, collecting every invalid combo into ONE raised
       `ParameterCombinationError` before any compute; DG22 gates never-trading combos to `-inf` per
       B1.9. `PVP4` `PSD1` `PEC1`
-- [ ] B1.12 RED same file: grid iteration order is `itertools.product` over the param dict's
+- [x] B1.12 RED same file: grid iteration order is `itertools.product` over the param dict's
       insertion order (matches `optimization.py:248-252`) — pinned with a fixture whose insertion
       order differs from sorted order.
-- [ ] B1.13 RED same file: gating a combo to `-inf` for having zero trades — as opposed to a code
+- [x] B1.13 RED same file: gating a combo to `-inf` for having zero trades — as opposed to a code
       crash — never raises, only reduces the column's objective and increments `n_gated_out`
       (Contradiction C1, negative case complementing B1.9).
-- [ ] B1.14 Register `signals_batch_contract v1`, `panel_grid_evaluator v1`,
+- [x] B1.14 Register `signals_batch_contract v1`, `panel_grid_evaluator v1`,
       `portfolio_return_series v1→v2` via `register_algo_token()` from the modules that own them
       (never editing `algo_registry.py` directly). `PEC2`
-- [ ] B1.15 RED `tests/integration/test_single_asset_regression.py` (existing): re-run after B1.6's
+- [x] B1.15 RED `tests/integration/test_single_asset_regression.py` (existing): re-run after B1.6's
       accumulation-order change; unchanged (single-asset path never calls `resolve_positions_batch`
       / `PanelGridEvaluator`). `PVP6`
-- [ ] B1.16 Phase gate — Slice B1: B1.1-B1.15 green, DoD 1-2, `test_single_asset_regression.py`
+- [x] B1.16 Phase gate — Slice B1: B1.1-B1.15 green, DoD 1-2, `test_single_asset_regression.py`
       byte-identical.
 
 ## Slice B2 — Panel Layer 1
