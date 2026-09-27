@@ -553,3 +553,65 @@ class TestStrategyBaseClass:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestSignalsBatchReturnContract:
+    """Every `generate_signals_batch` override honors the base class's declared
+    DataFrame contract.
+
+    `MovingAverageCrossStrategy` annotated `List[pd.Series]` while returning a
+    DataFrame, and `SimpleMAStrategy` genuinely returned a list, so
+    `resolve_positions_batch` carried a normalization shim. The shim is gone and
+    the contract is asserted here instead: this test fails against the pre-fix
+    `SimpleMAStrategy`, whose batch method ended in `return all_signals` (a list).
+    """
+
+    @staticmethod
+    def _testable_simple_ma():
+        """`SimpleMAStrategy` is abstract (no `generate_holding_signals`), a
+        pre-existing defect flagged in slices A and B1 and out of scope here, so
+        the real `generate_signals_batch` is exercised through a minimal subclass."""
+
+        class _TestableSimpleMA(SimpleMAStrategy):
+            def generate_holding_signals(self, data):
+                raw = self.generate_signals(data)
+                if isinstance(raw, pd.DataFrame):
+                    raw = raw.iloc[:, 0]
+                return raw.to_frame("holding_signals")
+
+        return _TestableSimpleMA
+
+    @pytest.mark.parametrize(
+        "strategy_name, combos",
+        [
+            (
+                "moving_average_cross",
+                [{"fast_window": 5, "slow_window": 20}, {"fast_window": 8, "slow_window": 30}],
+            ),
+            (
+                "simple_ma",
+                [{"fast_period": 5, "slow_period": 20}, {"fast_period": 8, "slow_period": 30}],
+            ),
+        ],
+    )
+    def test_batch_returns_dataframe_with_one_column_per_combo(self, strategy_name, combos):
+        data = _make_price_ohlc()
+        strategy_class = (
+            MovingAverageCrossStrategy if strategy_name == "moving_average_cross" else self._testable_simple_ma()
+        )
+        strategy = strategy_class(combos[0])
+
+        out = strategy.generate_signals_batch(data, combos)
+
+        assert isinstance(out, pd.DataFrame), f"{strategy_class.__name__} must return a DataFrame"
+        assert out.shape[1] == len(combos)
+        assert list(out.index) == list(data.index)
+
+    def test_empty_grid_returns_empty_dataframe(self):
+        data = _make_price_ohlc()
+        strategy = self._testable_simple_ma()({"fast_period": 5, "slow_period": 20})
+
+        out = strategy.generate_signals_batch(data, [])
+
+        assert isinstance(out, pd.DataFrame)
+        assert out.shape[1] == 0

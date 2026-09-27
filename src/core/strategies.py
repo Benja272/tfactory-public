@@ -240,11 +240,6 @@ class Strategy(ABC):
         """
         if self.SIGNALS_ARE_EVENTS:
             raw = self.generate_signals_batch(data, param_combinations)
-            if isinstance(raw, list):
-                # A subclass override may return List[pd.Series] instead of the
-                # declared DataFrame contract (e.g. strategies/simple_ma_crossover.py) —
-                # normalized here rather than trusting every override's shape.
-                raw = pd.concat([series.rename(f"strategy_{i}") for i, series in enumerate(raw)], axis=1)
             return events_to_positions(raw, allow_long=allow_long, allow_short=allow_short)
 
         ohlc_data = self._ensure_ohlc_data(data)
@@ -441,7 +436,7 @@ class MovingAverageCrossStrategy(Strategy):
 
     def generate_signals_batch(
         self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]
-    ) -> List[pd.Series]:
+    ) -> pd.DataFrame:
         """
         Vectorized signal generation for Moving Average Cross strategy.
 
@@ -452,7 +447,7 @@ class MovingAverageCrossStrategy(Strategy):
             param_combinations: List of parameter dictionaries
 
         Returns:
-            List of signal series (one per parameter combination)
+            DataFrame with one column per parameter combination (base-class contract).
         """
         ohlc_data = self._ensure_ohlc_data(data)
         close_prices = ohlc_data["Close"]
