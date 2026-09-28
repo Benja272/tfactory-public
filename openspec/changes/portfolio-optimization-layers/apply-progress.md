@@ -150,6 +150,177 @@ no observable behavior of `resolve_positions`/`generate_signals_batch`.
 - `feat(core): add PanelGridEvaluator batched panel grid evaluator`
 - `docs(openspec): tick Slice B1 tasks and record apply progress`
 
-## Slice B2 — not started
+## Slice B2 — Panel Layer 1 (DONE)
 
-Depends on Slice B1 (done). Next `sdd-apply` invocation should pick up B2.1 onward.
+Tasks B2.1-B2.18 complete (see `tasks.md`, all checked). Strict TDD followed for
+every behavioral task: a RED test was observed failing (against the not-yet-changed
+config field, the not-yet-existing panel dispatch branch, or the not-yet-existing
+`get_insample_universe()`/diagnostics) before each GREEN.
+
+### What changed
+
+- `src/core/validation/base/config_classes.py`: `PortfolioValidationConfig.fixed_params`
+  is REMOVED with no alias. It gains `param_grid: Dict[str, List[Any]]` (required,
+  first field) and `objective: MetricType = MetricType.TOTAL_RETURN`, validated in
+  `__post_init__` (raises on anything but `TOTAL_RETURN`, per DG17: L1/L2/L3 must
+  search under the same objective). Added `single_combo()`: the pre-Slice-D interim
+  accessor for callers (`walk_forward_layer.py`) that still score every window
+  under ONE global parameter set instead of running `PanelGridEvaluator` per window
+  -- raises if `param_grid` does not resolve to exactly one combination.
+- `src/core/validation/base/execution_context.py`: added
+  `LayerExecutionContext.get_insample_universe()`, the panel analogue of
+  `get_insample_data()` -- slices `self.universe` on the SAME `data_boundaries`
+  every layer shares; raises without a declared universe, raises without configured
+  boundaries, raises if the universe's calendar length disagrees with
+  `data_boundaries["total_rows"]`.
+- `src/core/panel_grid_evaluator.py` (B1's file, extended): `PanelGridEvaluation`
+  gains a `bar_returns: NDArray[np.float64]` (T, P) field -- the per-bar
+  cross-sectional matrix `objective_values` already summed over columns, needed so
+  panel L1's DSR/N_eff/MBL diagnostics can read the per-bar series without
+  re-deriving it (a second full grid pass). Necessary, minimal extension outside
+  B2's own exclusive files -- flagged under Deviations below.
+- `src/core/result_types/optimization_results.py`: added `PanelSelectionDiagnostics`
+  (`basis`, `dsr: Optional[DeflatedSharpeResult]`, `n_eff: Optional[ParticipationRatioResult]`,
+  `mbl_years: Optional[float]`, `dsr_selection_caveat: Optional[str]`) and
+  `PanelOptimizationLayerResult` (`best_params`, `best_objective`, `grid`,
+  `n_admissible`, `n_gated_out`, `min_trades_threshold`, `diagnostics`) -- NO
+  verdict field (B2.17). `grid: "PanelParameterGrid"` uses a `TYPE_CHECKING`-only
+  import (same pattern as `fingerprint.py`) to avoid a real cycle:
+  `optimization_results.py` -> `panel_grid_evaluator.py` -> `optimization.py` ->
+  `optimization_results.py`.
+- `src/core/validation/layers/optimization_layer.py`: panel dispatch branch at the
+  top of `_execute_layer` (`context.universe is not None`), delegating to new
+  `_execute_panel_layer`: builds `PanelParameterGrid` from `pconfig.param_grid`,
+  runs `PanelGridEvaluator` on `context.get_insample_universe()`, checks
+  `np.isfinite(values).any()` before `np.argmax` (raises `PanelAdmissionRefusedError`
+  -- imported from `walk_forward_layer.py`, not redefined -- when every combo is
+  gated out), cross-checks the selected θ against `PanelObjective.evaluate` (the
+  runtime oracle -- exact equality, mismatch raises `RuntimeError`), and computes
+  `PanelSelectionDiagnostics` (dsr/n_eff/mbl_years, all `None` when not computable,
+  mirroring `optimization.py`'s L1 grid-search skip conditions -- never a
+  fabricated value). `dsr_selection_caveat` fires whenever
+  `pconfig.objective != MetricType.SHARPE_RATIO` (always true in v1, since v1
+  accepts only `TOTAL_RETURN`).
+- `src/core/validation/orchestrator.py`: added `PANEL_LAYER_DEPENDENCIES = {1: [],
+  2: [1], 3: [], 4: [3], 5: [3], 6: []}` (its OWN mapping, not the single-asset one
+  with Layer 1 stripped out); `get_layer_dependencies` now returns from this
+  mapping whenever `context.universe is not None`. `_resolve_layer_status` now
+  recognizes `PanelOptimizationLayerResult` and always returns
+  `DESCRIPTIVE_LAYER_STATUS` for it (same precedent as the panel Layer 5 fix).
+  `_create_validation_summary`'s `executed_panels` count now also includes any
+  `FORMAL_GATE_LAYERS` member that resolved DESCRIPTIVE (panel Layer 1, and --
+  previously uncounted -- panel Layer 5) by reading which formal-gate layers
+  `_resolved_gate_statuses` already excluded, rather than re-resolving status a
+  second time. `DESCRIPTIVE_PANEL_LAYERS = (3,)` itself is UNCHANGED (kept as a
+  static class attribute, not a property) -- `tests/unit/test_consistency_panel.py`
+  (not owned by B2) accesses it as a bare class attribute
+  (`ValidationOrchestrator.DESCRIPTIVE_PANEL_LAYERS`), which a property would break.
+- `src/core/validation/layers/walk_forward_layer.py` (Slice D's file, touched
+  minimally): the 6 `pconfig.fixed_params` reads in `_execute_panel_layer` are
+  replaced with one `single_combo = pconfig.single_combo()` computed once at the
+  top and reused -- SAME values, only the accessor changed, because B2.2 removes
+  `fixed_params` with no alias and this file's own Slice-D rewrite has not landed
+  yet. No other behavior in this file changed.
+- Migrated every `PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS)`
+  call site to `param_grid=SCANNER_STRATEGY_GRID` (a new
+  `{key: [value] ...}`-reshaped constant added to `tests/fixtures/synthetic_scanner.py`):
+  `tests/unit/test_orchestrator.py`, `tests/unit/test_wf_permutation_layer.py`,
+  `tests/unit/test_position_sizing_layer.py`, `tests/unit/test_portfolio_report_generator.py`,
+  `tests/integration/test_portfolio_pipeline.py`. `fixed_params` no longer appears
+  anywhere as a `PortfolioValidationConfig`/`config` attribute access repo-wide
+  (repo-wide grep confirmed; the 2 remaining hits are local variable names reading
+  the unchanged `_panel_fixed_params` memory-cache key).
+- New test files: `tests/unit/test_config_classes.py` (B2.1, B2.3/B2.4 --
+  `PortfolioValidationConfig` field/validation/`single_combo()` tests,
+  `get_insample_universe()` tests), `tests/unit/test_optimization_layer.py`
+  (B2.5, B2.7, B2.9, B2.11 -- tie rule, admission refusal, runtime-oracle
+  cross-check, diagnostics basis/N_eff exact value, DSR selection caveat, using a
+  test-only `_VariantStrategy` for exact deterministic control over ties/gating
+  that a real strategy cannot reliably reproduce).
+- Extended `tests/unit/test_panel_grid_evaluator.py` (B1's file) with
+  `TestBarReturnsMatrixSumsToObjective`, pinning the new `bar_returns` field's
+  shape and column-sum identity against the already-tested `objective_values`.
+- `tests/unit/test_orchestrator.py`: added `TestPanelDependenciesWithLayer1`
+  (B2.13 -- asserts the full `{1: [], 2: [1], 3: [], 4: [3], 5: [3]}` dependency
+  dict and that a real panel Layer 1 run resolves `DESCRIPTIVE` via
+  `_resolve_layer_status`).
+- `tests/integration/test_portfolio_pipeline.py`: retired
+  `test_layer_1_is_never_invoked_on_the_panel_path` (B2.16), replaced by
+  `test_panel_oos_layers_never_read_layer_1` (B2.15) -- plants a fake
+  `layer_1_optimization` cache entry before running panel L3 and asserts the
+  `_panel_oos_bar_returns_cache` is byte-identical (`np.array_equal` per window)
+  to a run where L1 never executed.
+- Fixed a REGRESSION the new dispatch check exposed in two PRE-EXISTING,
+  not-B2-owned single-asset Layer 1 tests: `tests/unit/test_l1_not_validatable_cuts_run.py`
+  and `tests/unit/test_optimization_layer_honest_logging.py` both build their
+  execution context via a bare `MagicMock()`, whose auto-generated `.universe`
+  attribute is truthy (not `None`) -- the new panel dispatch lock
+  (`context.universe is not None`) misrouted them into the panel branch. Fixed
+  by adding one explicit `ctx.universe = None` line to each file's context
+  builder (documents the single-asset path, doesn't touch anything else in
+  either file). `tests/unit/test_optimization_layer_report_kwargs.py` also uses a
+  bare `MagicMock()` but calls `_generate_phase_report` directly, never
+  `_execute_layer` -- unaffected, left untouched.
+
+### Deviations from tasks.md
+
+1. **`src/core/panel_grid_evaluator.py` (B1's exclusive file) was extended**,
+   adding `PanelGridEvaluation.bar_returns`. Design §3's diagnostics
+   (`PanelSelectionDiagnostics.dsr`/`.n_eff`) need the SELECTED column's and
+   every admissible column's per-bar returns, not only `objective_values`' already-
+   summed totals -- computing them from a second, separate grid pass would
+   duplicate the evaluator's N-core-calls-per-grid logic and could silently drift
+   from it. Extending the SAME evaluator's return type is the smaller, safer
+   change; it is purely additive (`bar_returns` is a new dataclass field, nothing
+   removed or reshaped) and covered by a new regression test in the SAME
+   evaluator's test file. No other B1 file or behavior touched.
+2. **`src/core/validation/layers/walk_forward_layer.py` (Slice D's exclusive
+   file) was touched minimally**: B2.2 removes `PortfolioValidationConfig.fixed_params`
+   with NO alias and explicitly instructs "migrate every caller" starting in B2.
+   This file's panel Layer 3 body reads `pconfig.fixed_params` 6 times and would
+   not otherwise compile/run. The fix is the smallest possible: one
+   `pconfig.single_combo()` call replacing all 6 reads, preserving IDENTICAL
+   values and behavior -- Slice D's own per-window re-optimization rewrite
+   (task D.4 onward) still fully replaces this code later.
+3. **`DESCRIPTIVE_PANEL_LAYERS` was intentionally left as the SAME static
+   `(3,)` class attribute**, not extended to include panel Layer 1 and not
+   converted to a per-instance property, because `tests/unit/test_consistency_panel.py`
+   (owned by an earlier, already-archived change, not B2) reads it as a bare
+   class attribute (`ValidationOrchestrator.DESCRIPTIVE_PANEL_LAYERS`) and even
+   copies it onto a plain stub class -- a property would return the descriptor
+   object itself in that context, breaking an unrelated, already-passing test.
+   `_create_validation_summary`'s `executed_panels` count was fixed differently
+   (see What changed) to reach the same correct accounting without touching that
+   shared constant.
+4. **Bonus correctness fix, not required by any B2 task**: the same
+   `executed_panels` fix also makes panel Layer 5's DESCRIPTIVE result count
+   toward `descriptive_panels_executed` for the first time -- it already resolved
+   DESCRIPTIVE via `_resolved_gate_statuses`'s exclusion (Judgment Day round 2),
+   but was never added to the panel-count side of the summary. No test asserted
+   the old (undercounting) behavior, so nothing broke; not separately tested here
+   beyond the existing Layer 1 coverage, since it falls out of the same one-line
+   fix mechanically.
+5. **Runtime-oracle cross-check placement**: B2.7/B2.8 are implemented as a
+   private helper method (`_cross_check_against_runtime_oracle`) called from
+   `_execute_panel_layer`, rather than inlined -- purely a code-organization
+   choice to keep `_execute_panel_layer` readable; no behavior difference from a
+   single inlined block.
+
+### Verification
+
+- Focused: `venv/bin/pytest tests/unit/test_optimization_layer.py tests/unit/test_config_classes.py tests/unit/test_orchestrator.py` — 28 passed (6 + 10 + 12).
+- Also ran (touched B1/shared files + full migration surface):
+  `venv/bin/pytest tests/unit/test_panel_grid_evaluator.py tests/unit/test_wf_permutation_layer.py tests/unit/test_position_sizing_layer.py tests/unit/test_portfolio_report_generator.py` — 44 passed (10 + 13 + 12 + 9).
+- Runtime harness: `venv/bin/pytest tests/integration/test_portfolio_pipeline.py` — 3 passed, including the new `test_panel_oos_layers_never_read_layer_1` (B2.15/B2.16).
+- Fast gate: `venv/bin/pytest -m fast -n auto` — 1719 passed (baseline 1697 + 22 new), 0 failed. (Two pre-existing MagicMock-based tests initially broke by the new dispatch lock, fixed per "What changed" above; the known `test_report_visibility_fields.py` flake did not appear this run.)
+- `venv/bin/ruff check .` — all checks passed (repo-wide).
+- `venv/bin/ruff format --check .` — 242 files already formatted (repo-wide, after reformatting the 3 files this slice touched most heavily).
+
+### Commits
+
+(recorded after this apply batch's commits land — see git log for exact SHAs)
+
+### Status
+
+All Slice B2 tasks (B2.1-B2.18) complete. Ready for Slice C (Panel Layer 2), which
+depends on B2.

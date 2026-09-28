@@ -215,51 +215,51 @@ Design §1-2. Depends on A. Budget: 220-300 production lines.
 
 Design §3. Depends on B1. Budget: 180-260 production lines.
 
-- [ ] B2.1 RED `tests/unit/test_config_classes.py`: `PortfolioValidationConfig` has no `fixed_params`
+- [x] B2.1 RED `tests/unit/test_config_classes.py`: `PortfolioValidationConfig` has no `fixed_params`
       field; it has `param_grid: Dict[str, List[Any]]` (required) and
       `objective: MetricType = MetricType.TOTAL_RETURN`; any objective other than `TOTAL_RETURN`
       over `ALL_BARS` raises.
-- [ ] B2.2 Remove `fixed_params` from `PortfolioValidationConfig` (`config_classes.py:171-187`), add
+- [x] B2.2 Remove `fixed_params` from `PortfolioValidationConfig` (`config_classes.py:171-187`), add
       `param_grid`/`objective` per B2.1. No alias field is kept.
-- [ ] B2.3 RED (execution-context test module): `LayerExecutionContext.get_insample_universe()`
+- [x] B2.3 RED (execution-context test module): `LayerExecutionContext.get_insample_universe()`
       returns `universe.slice_by_index(insample_start, insample_end)`; raises if
       `len(universe.index) != data_boundaries["total_rows"]`.
-- [ ] B2.4 Implement `get_insample_universe()` per B2.3.
-- [ ] B2.5 RED `tests/unit/test_optimization_layer.py`: with 2 admissible and 1 gated-to-`-inf`
+- [x] B2.4 Implement `get_insample_universe()` per B2.3.
+- [x] B2.5 RED `tests/unit/test_optimization_layer.py`: with 2 admissible and 1 gated-to-`-inf`
       combo, argmax picks the lowest grid index among ties; `np.isfinite(values).any()` is checked
       before argmax; a grid with zero admissible combos raises `PanelAdmissionRefusedError`. `PVP1`
-- [ ] B2.6 Add the panel dispatch branch to `OptimizationLayer._execute_layer`
+- [x] B2.6 Add the panel dispatch branch to `OptimizationLayer._execute_layer`
       (`optimization_layer.py:45`): builds `PanelParameterGrid` from `config.param_grid`, runs
       `PanelGridEvaluator` (B1) on `context.get_insample_universe()`, applies the DG22 gate
       (`max(2, compute_portfolio_min_trades(slice))`), argmax with B2.5's tie rule. `PVP1`
-- [ ] B2.7 RED same file: the selected θ, re-evaluated through `PanelObjective.evaluate` (the
+- [x] B2.7 RED same file: the selected θ, re-evaluated through `PanelObjective.evaluate` (the
       runtime oracle), matches the grid-selected total return and trade count; a deliberately
       mismatched fixture raises.
-- [ ] B2.8 Wire B2.7's runtime-oracle cross-check into the panel branch.
-- [ ] B2.9 RED same file: `PanelSelectionDiagnostics.dsr` and `.n_eff` are both computed on the SAME
+- [x] B2.8 Wire B2.7's runtime-oracle cross-check into the panel branch.
+- [x] B2.9 RED same file: `PanelSelectionDiagnostics.dsr` and `.n_eff` are both computed on the SAME
       basis (per-bar, non-annualized, portfolio `ALL_BARS` returns) and both carry that basis as an
       explicit unit label; `n_eff` reuses the T-1 assert from `optimization.py:636`. `VT-P1`
-- [ ] B2.10 Create `PanelOptimizationLayerResult`/`PanelSelectionDiagnostics` in
+- [x] B2.10 Create `PanelOptimizationLayerResult`/`PanelSelectionDiagnostics` in
       `src/core/result_types/optimization_results.py`: `best_params`, `best_objective` (log), grid,
       `n_admissible`, `n_gated_out`, `min_trades_threshold`, `dsr`/`n_eff`
       (`metrics.py:512`/`622`)/`mbl_years` (`metrics.py:581`) per B2.9 — no verdict field. `PVP1`
       `VT-P1`
-- [ ] B2.11 RED same file: when `config.objective != MetricType.SHARPE_RATIO`, the result discloses
+- [x] B2.11 RED same file: when `config.objective != MetricType.SHARPE_RATIO`, the result discloses
       that `dsr` describes an argmax-Sharpe selection, not the actual configured selection. `VT-P1`
-- [ ] B2.12 Wire B2.11's disclosure onto `PanelOptimizationLayerResult`.
-- [ ] B2.13 RED `tests/unit/test_orchestrator.py`: panel dependencies resolve to `{1: [], 2: [1],
+- [x] B2.12 Wire B2.11's disclosure onto `PanelOptimizationLayerResult`.
+- [x] B2.13 RED `tests/unit/test_orchestrator.py`: panel dependencies resolve to `{1: [], 2: [1],
       3: [], 4: [3], 5: [3]}`; panel Layer 1 is registered in `DESCRIPTIVE_PANEL_LAYERS`.
-- [ ] B2.14 Update `src/core/validation/orchestrator.py` (`:230-238`) per B2.13.
-- [ ] B2.15 RED `tests/integration/test_portfolio_pipeline.py`: plant a fake `layer_1_optimization`
+- [x] B2.14 Update `src/core/validation/orchestrator.py` (`:230-238`) per B2.13.
+- [x] B2.15 RED `tests/integration/test_portfolio_pipeline.py`: plant a fake `layer_1_optimization`
       entry in `memory_cache` before running panel L3, assert L3's pooled OOS stream is
       byte-identical to a run where L1 never executed (interim — L3 still reads its pre-Slice-D
       parameter source at this point; extended to L4/L5 in Slice D). `PVP1`
-- [ ] B2.16 Retire the assertion at `tests/integration/test_portfolio_pipeline.py:87`
+- [x] B2.16 Retire the assertion at `tests/integration/test_portfolio_pipeline.py:87`
       (`test_layer_1_is_never_invoked_on_the_panel_path`), replaced by B2.15's
       `test_panel_oos_layers_never_read_layer_1`, per design §10.
-- [ ] B2.17 RED: a completed `PanelOptimizationLayerResult` carries no PASS/FAIL field when
+- [x] B2.17 RED: a completed `PanelOptimizationLayerResult` carries no PASS/FAIL field when
       serialized/rendered. `PVP1`
-- [ ] B2.18 Phase gate — Slice B2: B2.1-B2.17 green, DoD 1-2.
+- [x] B2.18 Phase gate — Slice B2: B2.1-B2.17 green, DoD 1-2.
 
 ## Slice C — Panel Layer 2
 
