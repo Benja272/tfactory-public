@@ -13,6 +13,7 @@ from ...preprocessing import MultiMarketOHLC, OHLCData
 from ..backtest import Backtester
 from ..cache import StrategyCache, generate_strategy_fingerprint
 from ..optimization import StrategyOptimizer
+from ..result_types.optimization_results import PanelOptimizationLayerResult
 from ..result_types.tester_results import DESCRIPTIVE_LAYER_STATUS, ComprehensiveResults
 from .base.config_classes import (
     MonkeyTestLayerConfig,
@@ -63,7 +64,7 @@ class ValidationOrchestrator:
     the gate accounting would reintroduce the Layer 3 gate through the
     summary instead of through the layer."""
 
-    # Layer dependency mapping
+    # Layer dependency mapping (single-asset path)
     LAYER_DEPENDENCIES = {
         1: [],  # Optimization - no dependencies
         2: [1],  # Permutation - requires Layer 1 (optimization)
@@ -71,6 +72,24 @@ class ValidationOrchestrator:
         4: [1, 3],  # WF Permutation - requires Layer 1 and 3
         5: [1, 3],  # Position sizing - requires Layer 1 and 3
         6: [1],  # Monkey test - requires Layer 1 (optional)
+    }
+
+    # Panel dependency mapping (design §3): panel Layer 1 now exists
+    # (PanelGridEvaluator-backed descriptive grid search), but its output is
+    # read ONLY by Layer 2 (once Slice C lands) and reporting -- NEVER by
+    # Layer 3, 4 or 5. Layer 3 has no per-window re-optimization yet (Slice
+    # D): it reads `portfolio_config.single_combo()` directly and has no
+    # dependency on any layer. Layer 6 (monkey test) has no panel branch;
+    # kept dependency-free here exactly as the pre-B2 panel dispatch already
+    # stripped its Layer 1 dependency (no panel Layer 1 existed to depend on
+    # before this change).
+    PANEL_LAYER_DEPENDENCIES = {
+        1: [],
+        2: [1],
+        3: [],
+        4: [3],
+        5: [3],
+        6: [],
     }
 
     def __init__(
@@ -227,15 +246,14 @@ class ValidationOrchestrator:
         if layer_number not in self.LAYER_DEPENDENCIES:
             raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
 
-        dependencies = self.LAYER_DEPENDENCIES[layer_number].copy()
-        # Panel dispatch: no portfolio grid-search optimizer exists yet (Slice
-        # 2 deviation), so there is no panel Layer 1 to depend on -- the
-        # portfolio-wide min-trades gate (DG22/C3) runs inline as Layer 3
-        # panel's own admission check instead. Single-asset path (universe is
-        # None) is untouched.
-        if self.context.universe is not None and 1 in dependencies:
-            dependencies = [d for d in dependencies if d != 1]
-        return dependencies
+        # Panel dispatch (design §3): the panel graph is its OWN mapping, not
+        # the single-asset one with Layer 1 stripped out -- Layer 2 now
+        # depends on the real panel Layer 1, while Layer 3/4/5 never read it
+        # (L1 output is read only by L2 and reporting). Single-asset path
+        # (universe is None) is untouched.
+        if self.context.universe is not None:
+            return self.PANEL_LAYER_DEPENDENCIES[layer_number].copy()
+        return self.LAYER_DEPENDENCIES[layer_number].copy()
 
     def _ensure_dependencies(self, layer_number: int, **configs) -> None:
         """
@@ -555,18 +573,25 @@ class ValidationOrchestrator:
         """Resolve a layer result object into a PASS/FAIL/NOT_VALIDATABLE/SKIPPED status.
 
         Checks, in order: the panel-specific result types (`PortfolioPooledResult`,
-        `PortfolioPositionSizingResult` -- Judgment Day round 1, Block 3.6: neither
-        carries a `recommendation` attribute, so before this check they fell through
-        to the "FAIL" default regardless of their actual verdict/refusal), an explicit
-        `recommendation` attribute (PermutationResults, WalkForwardResults,
-        PositionSizingResults, MonkeyTestResults, and the panel L3 result --
-        `PortfolioConsistencyPanelResult` -- which already carries one), a nested
-        `interpretation.recommendation` (WalkForwardPermutationResults), then an
-        `optimization_success` boolean (OptimizationLayerResult, which has no
-        recommendation field). Returns "SKIPPED" when the layer was never run.
+        `PortfolioPositionSizingResult`, `PanelOptimizationLayerResult` -- Judgment
+        Day round 1, Block 3.6: the first two carry no `recommendation` attribute,
+        so before that fix they fell through to the "FAIL" default regardless of
+        their actual verdict/refusal), an explicit `recommendation` attribute
+        (PermutationResults, WalkForwardResults, PositionSizingResults,
+        MonkeyTestResults, and the panel L3 result -- `PortfolioConsistencyPanelResult`
+        -- which already carries one), a nested `interpretation.recommendation`
+        (WalkForwardPermutationResults), then an `optimization_success` boolean
+        (single-asset OptimizationLayerResult, which has no recommendation field).
+        Returns "SKIPPED" when the layer was never run.
         """
         if result is None:
             return "SKIPPED"
+
+        # Panel Layer 1 (design §3, B2.17): DESCRIPTIVE, no verdict field at
+        # all -- unlike single-asset Layer 1 (below), which resolves via
+        # `optimization_success` to PASS/NOT_VALIDATABLE.
+        if isinstance(result, PanelOptimizationLayerResult):
+            return DESCRIPTIVE_LAYER_STATUS
 
         # Panel Layer 4: one pooled verdict, not a `recommendation` attribute.
         # A refusal (NOT_VALIDATABLE) is a distinct outcome from FAIL and must
@@ -966,7 +991,14 @@ class ValidationOrchestrator:
         # verdict to count, and counting its status as a pass or a fail is
         # exactly the DG7 gate the panel replaced.
         gate_statuses = ValidationOrchestrator._resolved_gate_statuses(results)
-        executed_panels = [n for n in results if n in self.DESCRIPTIVE_PANEL_LAYERS]
+        # `DESCRIPTIVE_PANEL_LAYERS` (Layer 3, always) misses a FORMAL_GATE_LAYERS
+        # member that resolved DESCRIPTIVE on a PANEL run (Layer 1 here, design §3;
+        # Layer 5 already had this same shape) -- `_resolved_gate_statuses` already
+        # excludes exactly those from `gate_statuses`, so anything present in
+        # `results` under a formal-gate number but absent from `gate_statuses` IS
+        # one, without re-resolving any status a second time.
+        descriptive_via_formal_gate = [n for n in results if n in self.FORMAL_GATE_LAYERS and n not in gate_statuses]
+        executed_panels = [n for n in results if n in self.DESCRIPTIVE_PANEL_LAYERS] + descriptive_via_formal_gate
         summary = {
             "layers_executed": list(results.keys()),
             "total_layers": len(results),

@@ -1,7 +1,7 @@
 """Layer 5 panel (portfolio) date-cohort resampling (PV6, RATIFIED B3+B2-floor)."""
 
 import numpy as np
-from fixtures.synthetic_scanner import SCANNER_STRATEGY_PARAMS, ThresholdContinuationScanner, build_known_edge_universe
+from fixtures.synthetic_scanner import SCANNER_STRATEGY_GRID, ThresholdContinuationScanner, build_known_edge_universe
 
 from src.core.validation.base.config_classes import (
     PortfolioValidationConfig,
@@ -24,7 +24,7 @@ def _panel_context(n_assets=4, n_bars=400):
         memory_cache={},
         random_state=11,
         universe=universe,
-        portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+        portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
     )
     wf_config = WalkForwardLayerConfig(train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200)
     WalkForwardLayer()._execute_layer(context, wf_config)

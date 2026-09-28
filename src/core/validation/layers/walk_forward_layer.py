@@ -247,14 +247,17 @@ class WalkForwardLayer(BaseValidationLayer):
         """Panel Layer 3 (design §3, PV2/PV5): calendar walk-forward windows
         over `context.universe`, descriptive-only (RATIFIED A3, no verdict).
 
-        No portfolio grid-search optimizer exists (Slice 2 deviation): every
-        window is scored under the SAME `portfolio_config.fixed_params` --
-        there is no per-window re-optimization on the panel path in v1.
+        No per-window re-optimization on the panel path yet (Slice D): every
+        window is scored under the SAME single combo out of
+        `portfolio_config.param_grid` (`single_combo()`, the pre-Slice-D
+        interim parameter source, design §3/§11). L1 output is never read
+        here (design §3: L1 feeds only L2 and reporting).
         """
         universe = context.universe
         # C4 diagnostic at THIS production entry too, before any panel work.
         MultiMarketOHLC.require_aligned_universe(universe.markets)
         pconfig = context.portfolio_config or PortfolioValidationConfig()
+        single_combo = pconfig.single_combo()
         symbols = list(universe.symbols)
 
         print("Running portfolio panel walk-forward test...")
@@ -268,7 +271,7 @@ class WalkForwardLayer(BaseValidationLayer):
             backtester=gate_backtester,
             min_trades_for_metric=0,
             weights=pconfig.weights,
-        ).evaluate(pconfig.fixed_params)
+        ).evaluate(single_combo)
         if not admission.passes_min_trades_gate:
             raise PanelAdmissionRefusedError(
                 f"Portfolio panel walk-forward refused admission: {admission.total_n_trades} pooled "
@@ -280,16 +283,16 @@ class WalkForwardLayer(BaseValidationLayer):
         memory_cache["_panel_windows"] = windows
         memory_cache["_panel_symbols"] = symbols
         memory_cache["_panel_weights"] = pconfig.weights
-        memory_cache["_panel_fixed_params"] = pconfig.fixed_params
+        memory_cache["_panel_fixed_params"] = single_combo
         memory_cache["_panel_scheme"] = pconfig.scheme
         memory_cache["_panel_justification"] = pconfig.independent_per_asset_justification
-        memory_cache["_panel_allow_long"] = context.strategy_class(pconfig.fixed_params).ALLOW_LONG
-        memory_cache["_panel_allow_short"] = context.strategy_class(pconfig.fixed_params).ALLOW_SHORT
+        memory_cache["_panel_allow_long"] = context.strategy_class(single_combo).ALLOW_LONG
+        memory_cache["_panel_allow_short"] = context.strategy_class(single_combo).ALLOW_SHORT
         oos_bar_returns_cache: Dict[int, np.ndarray] = {}
         per_asset_bar_returns_cache: Dict[int, Dict[str, np.ndarray]] = {}
 
         backtester = Backtester(commission_type="percentage")
-        strategy = context.strategy_class(pconfig.fixed_params)
+        strategy = context.strategy_class(single_combo)
         window_totals: List[float] = []
         window_has_carry: List[bool] = []
 
@@ -311,7 +314,7 @@ class WalkForwardLayer(BaseValidationLayer):
                     oos_start=window.oos_start,
                     oos_end=window.oos_end,
                     warmup_bars=warmup,
-                    best_params=pconfig.fixed_params,
+                    best_params=single_combo,
                     allow_long=strategy.ALLOW_LONG,
                     allow_short=strategy.ALLOW_SHORT,
                     observed_bar_returns=np.empty(0, dtype=np.float64),

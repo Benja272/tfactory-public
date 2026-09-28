@@ -35,6 +35,12 @@ SCANNER_STRATEGY_PARAMS = {
     "holding_period": HOLDING_PERIOD,
 }
 
+# `PortfolioValidationConfig.param_grid` (design §3, Slice B2) is a
+# Dict[str, List[Any]] -- this is SCANNER_STRATEGY_PARAMS reshaped into a
+# single-value grid per key, for every panel test that still declares one
+# fixed, known parameter set rather than exercising a real search.
+SCANNER_STRATEGY_GRID = {key: [value] for key, value in SCANNER_STRATEGY_PARAMS.items()}
+
 
 class ThresholdContinuationScanner(Strategy):
     """Test-only scanner (SE4): detects a large single-day return (a z-score

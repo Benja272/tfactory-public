@@ -5,9 +5,10 @@ This module provides dataclass configurations for each validation layer,
 extracted from the original WalkForwardConfig and PositionSizingConfig.
 """
 
-from dataclasses import dataclass, field
+import itertools
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ....preprocessing import MetricType
 from ....simulation.permutation_scheme import PermutationScheme
@@ -172,19 +173,56 @@ class PortfolioValidationConfig:
     """Panel-wide configuration threaded through every layer's panel branch
     (design §1: `LayerExecutionContext.universe` + `portfolio_config`).
 
-    No portfolio grid-search optimizer exists yet (Slice 2 deviation note:
-    `PanelObjective` evaluates ONE parameter set, it does not search). `fixed_params`
-    is therefore the ONE global parameter set every walk-forward window is scored
-    under in v1 -- there is no in-window re-optimization on the panel path. PS1/PS2
-    still apply: this is never asset-keyed.
+    `param_grid` is the flat, global grid searched by panel Layer 1
+    (`PanelGridEvaluator`, design §3) and, once Slice C lands, every Layer 2
+    replicate. PS1/PS2 still apply: this is never asset-keyed. `objective`
+    is the ONE metric used for L1's argmax, because DG17 requires L2's null
+    to search with the same procedure as the observed run -- v1 accepts only
+    `TOTAL_RETURN` over `ALL_BARS` and raises on anything else (design §3,
+    Open question 3).
+
+    Layer 3 (`walk_forward_layer.py`) does not yet run `PanelGridEvaluator`
+    per window (Slice D): in this build it still reads a SINGLE combo out of
+    `param_grid` via `single_combo()`, the interim pre-Slice-D parameter
+    source (design §11 sequencing; B2 removes `fixed_params` with no alias,
+    B2.15's regression test pins that L3/L4/L5 never read Layer 1 either
+    way).
     """
 
-    fixed_params: Dict[str, Any] = field(default_factory=dict)
+    param_grid: Dict[str, List[Any]]
+    objective: MetricType = MetricType.TOTAL_RETURN
     scheme: PermutationScheme = PermutationScheme.TIME_ALIGNED_JOINT
     independent_per_asset_justification: Optional[str] = None
     weights: Optional[Dict[str, float]] = None
     per_asset_lookback: Optional[Dict[str, int]] = None
     embargo_bars: int = 0
+
+    def __post_init__(self) -> None:
+        if self.objective != MetricType.TOTAL_RETURN:
+            raise ValueError(
+                "PortfolioValidationConfig.objective must be MetricType.TOTAL_RETURN over "
+                f"ALL_BARS in v1 (DG17: L1/L2/L3 must search under the same objective); "
+                f"got {self.objective!r}."
+            )
+
+    def single_combo(self) -> Dict[str, Any]:
+        """The ONE parameter combination in `param_grid`.
+
+        Pre-Slice-D interim accessor for callers (`walk_forward_layer.py`)
+        that still score every window under a single global parameter set
+        instead of running `PanelGridEvaluator` per window. Raises if
+        `param_grid` does not resolve to exactly one combination -- a
+        multi-value grid has no single fixed answer for those callers yet.
+        """
+        keys = list(self.param_grid.keys())
+        combos = list(itertools.product(*self.param_grid.values()))
+        if len(combos) != 1:
+            raise ValueError(
+                f"single_combo() requires exactly one parameter combination; got {len(combos)} "
+                f"from param_grid={self.param_grid!r}. Per-window panel re-optimization "
+                "(design §5-6) is not implemented on this path yet."
+            )
+        return dict(zip(keys, combos[0]))
 
 
 @dataclass

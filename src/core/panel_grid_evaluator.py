@@ -86,12 +86,17 @@ class PanelGridEvaluation:
     column — ``-inf`` where DG22 gates the column out (Contradiction C1: a
     combo that legitimately never trades, not a crash). ``trade_counts`` is
     the portfolio-wide (summed across assets) trade count per column, the
-    SAME quantity DG22 gates on.
+    SAME quantity DG22 gates on. ``bar_returns`` is the (T, P) per-bar
+    cross-sectional log-return matrix ``objective_values`` sums over columns
+    of — panel Layer 1's diagnostics (design §3, VT-P1: DSR/N_eff/MBL) need
+    the per-bar series, not only its sum, and are computed from this SAME
+    matrix rather than re-deriving it.
     """
 
     grid: PanelParameterGrid
     objective_values: NDArray[np.float64]
     trade_counts: NDArray[np.int64]
+    bar_returns: NDArray[np.float64]
     min_trades_threshold: int
     n_admissible: int
     n_gated_out: int
@@ -144,6 +149,7 @@ class PanelGridEvaluator:
             grid=grid,
             objective_values=objective_values,
             trade_counts=trade_counts_total,
+            bar_returns=aggregated,
             min_trades_threshold=min_trades_threshold,
             n_admissible=int(np.sum(admissible_mask)),
             n_gated_out=int(np.sum(~admissible_mask)),

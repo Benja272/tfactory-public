@@ -5,8 +5,9 @@ through Layer 5 (panel cohort resampling), with the known-edge fixture clearing
 the portfolio Layer 4 verdict and the known-no-edge fixture not clearing it.
 """
 
+import numpy as np
 from fixtures.synthetic_scanner import (
-    SCANNER_STRATEGY_PARAMS,
+    SCANNER_STRATEGY_GRID,
     ThresholdContinuationScanner,
     build_known_edge_universe,
     build_known_no_edge_universe,
@@ -35,7 +36,7 @@ def _build_orchestrator(builder, n_assets=4, n_bars=400):
         enable_persistent_cache=False,
         random_state=99,
         universe=universe,
-        portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+        portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
     )
     return orchestrator
 
@@ -84,12 +85,29 @@ class TestPortfolioPipelineEndToEnd:
         l4_result = orchestrator.run_layer(4, config=WFPermutationLayerConfig(n_permutations=25, alpha=0.05))
         assert l4_result.verdict.verdict is not PooledVerdict.PASS
 
-    def test_layer_1_is_never_invoked_on_the_panel_path(self):
-        """No portfolio grid-search optimizer exists (Slice 2 deviation): the
-        panel path never falls back onto the single-asset Layer 1."""
-        orchestrator = _build_orchestrator(build_known_edge_universe)
+    def test_panel_oos_layers_never_read_layer_1(self):
+        """Superseded design §10 (replaces the retired
+        `test_layer_1_is_never_invoked_on_the_panel_path`): its assertion
+        still held, but its rationale flipped once panel Layer 1 started to
+        exist (B2) -- L3 does not read it because L1 output is scoped to L2
+        and reporting only, not because no panel L1 exists. Planting a fake
+        `layer_1_optimization` cache entry before running panel L3 leaves its
+        pooled OOS stream byte-identical to a run where L1 never executed.
+        Interim (B2.15): L3 only -- extended to L4/L5 in Slice D.
+        """
         wf_config = WalkForwardLayerConfig(
             train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200
         )
-        orchestrator.run_layer(3, config=wf_config)
-        assert "layer_1_optimization" not in (orchestrator.context.memory_cache or {})
+
+        baseline = _build_orchestrator(build_known_edge_universe)
+        baseline.run_layer(3, config=wf_config)
+        baseline_cache = baseline.context.memory_cache["_panel_oos_bar_returns_cache"]
+
+        poisoned = _build_orchestrator(build_known_edge_universe)
+        poisoned.context.memory_cache["layer_1_optimization"] = object()  # a fake, unrelated L1 result
+        poisoned.run_layer(3, config=wf_config)
+        poisoned_cache = poisoned.context.memory_cache["_panel_oos_bar_returns_cache"]
+
+        assert set(baseline_cache) == set(poisoned_cache)
+        for period_idx in baseline_cache:
+            assert np.array_equal(baseline_cache[period_idx], poisoned_cache[period_idx])

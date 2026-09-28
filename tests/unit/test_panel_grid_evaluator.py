@@ -144,6 +144,29 @@ class TestExactEqualityWithPanelObjective:
             assert int(evaluation.trade_counts[i]) == oracle.total_n_trades
 
 
+class TestBarReturnsMatrixSumsToObjective:
+    """B2 (design §3): `PanelGridEvaluation.bar_returns` is the (T, P) matrix
+    `objective_values` sums over columns of — panel Layer 1's DSR/N_eff/MBL
+    diagnostics need the per-bar series itself, not only its already-tested
+    sum."""
+
+    def test_bar_returns_shape_and_column_sums(self):
+        markets = _synthetic_universe(n_assets=3, n_bars=90, seed=7)
+        grid = PanelParameterGrid.from_param_grid(
+            MovingAverageCrossStrategy, {"fast_window": [5, 10], "slow_window": [20]}
+        )
+        evaluator = PanelGridEvaluator(
+            strategy_class=MovingAverageCrossStrategy, markets=markets, backtester=Backtester()
+        )
+        evaluation = evaluator.evaluate(grid)
+
+        assert evaluation.bar_returns.shape == (89, len(grid.combos))  # 90 bars -> 89 log returns
+        admissible = np.isfinite(evaluation.objective_values)
+        np.testing.assert_allclose(
+            evaluation.bar_returns[:, admissible].sum(axis=0), evaluation.objective_values[admissible]
+        )
+
+
 class TestCrashPropagatesThroughEvaluator:
     """B1.9: a combo that crashes inside resolve_positions_batch for one
     asset propagates ParameterCombinationError through PanelGridEvaluator —

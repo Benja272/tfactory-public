@@ -4,7 +4,7 @@ defaults to `None`, and single-asset construction never sets it."""
 from types import SimpleNamespace
 
 from fixtures.synthetic_scanner import (
-    SCANNER_STRATEGY_PARAMS,
+    SCANNER_STRATEGY_GRID,
     ThresholdContinuationScanner,
     build_known_edge_universe,
     build_known_no_edge_universe,
@@ -42,10 +42,10 @@ class TestPanelDispatchLock:
             optimizer=None,
             enable_persistent_cache=False,
             universe=universe,
-            portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+            portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
         )
         assert orchestrator.context.universe is universe
-        assert orchestrator.context.portfolio_config.fixed_params == SCANNER_STRATEGY_PARAMS
+        assert orchestrator.context.portfolio_config.param_grid == SCANNER_STRATEGY_GRID
 
     def test_panel_layer_dependencies_skip_layer_1(self):
         markets = [m.slice_by_index(0, 300) for m in build_known_edge_universe()[:3]]
@@ -56,7 +56,7 @@ class TestPanelDispatchLock:
             optimizer=None,
             enable_persistent_cache=False,
             universe=universe,
-            portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+            portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
         )
         assert 1 not in orchestrator.get_layer_dependencies(3)
         assert 1 not in orchestrator.get_layer_dependencies(4)
@@ -70,6 +70,42 @@ class TestPanelDispatchLock:
         assert orchestrator.get_layer_dependencies(4) == [1, 3]
 
 
+class TestPanelDependenciesWithLayer1:
+    """B2.13 (design §3): now that panel Layer 1 exists, the panel
+    dependency graph is `{1: [], 2: [1], 3: [], 4: [3], 5: [3]}` -- L1
+    output is read only by L2 and reporting, never by L3, L4 or L5."""
+
+    def test_panel_dependencies_resolve_as_designed(self):
+        markets = [m.slice_by_index(0, 300) for m in build_known_edge_universe()[:3]]
+        universe = MultiMarketOHLC(markets)
+        orchestrator = ValidationOrchestrator(
+            data=markets[0],
+            strategy_class=ThresholdContinuationScanner,
+            optimizer=None,
+            enable_persistent_cache=False,
+            universe=universe,
+            portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
+        )
+        expected = {1: [], 2: [1], 3: [], 4: [3], 5: [3]}
+        for layer_number, expected_deps in expected.items():
+            assert orchestrator.get_layer_dependencies(layer_number) == expected_deps
+
+    def test_panel_layer_1_is_registered_descriptive(self):
+        markets = [m.slice_by_index(0, 300) for m in build_known_edge_universe()[:3]]
+        universe = MultiMarketOHLC(markets)
+        orchestrator = ValidationOrchestrator(
+            data=markets[0],
+            strategy_class=ThresholdContinuationScanner,
+            optimizer=None,
+            enable_persistent_cache=False,
+            universe=universe,
+            portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
+        )
+        orchestrator.configure_data_boundaries()
+        panel_l1_result = orchestrator.run_layer(1)
+        assert orchestrator._resolve_layer_status(panel_l1_result) == "DESCRIPTIVE"
+
+
 def _panel_orchestrator(builder, n_assets=4, n_bars=400, random_state=99):
     markets = [m.slice_by_index(0, n_bars) for m in builder()[:n_assets]]
     universe = MultiMarketOHLC(markets)
@@ -80,7 +116,7 @@ def _panel_orchestrator(builder, n_assets=4, n_bars=400, random_state=99):
         enable_persistent_cache=False,
         random_state=random_state,
         universe=universe,
-        portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+        portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
     )
 
 

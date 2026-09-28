@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from fixtures.synthetic_scanner import (
+    SCANNER_STRATEGY_GRID,
     SCANNER_STRATEGY_PARAMS,
     ThresholdContinuationScanner,
     build_known_edge_universe,
@@ -123,7 +124,7 @@ def _panel_context(builder, n_assets=4, n_bars=400, n_permutations=25):
         memory_cache={},
         random_state=7,
         universe=universe,
-        portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+        portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
     )
     wf_config = WalkForwardLayerConfig(train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200)
     WalkForwardLayer()._execute_layer(context, wf_config)
@@ -252,7 +253,7 @@ class TestTransitionBarContainment:
             memory_cache={},
             random_state=7,
             universe=universe,
-            portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+            portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
         )
         wf_config = WalkForwardLayerConfig(
             train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200
@@ -476,7 +477,7 @@ class TestDG22TypedAdmissionRefusal:
             memory_cache={},
             random_state=7,
             universe=universe,
-            portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+            portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
         )
 
         def fake_evaluate(self, params):

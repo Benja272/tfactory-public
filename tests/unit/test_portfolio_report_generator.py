@@ -8,7 +8,7 @@ against a mock or a hand-built context dict (the P11 lesson).
 
 import pytest
 from fixtures.synthetic_scanner import (
-    SCANNER_STRATEGY_PARAMS,
+    SCANNER_STRATEGY_GRID,
     ThresholdContinuationScanner,
     build_known_edge_universe,
 )
@@ -39,7 +39,7 @@ def _build_orchestrator(n_assets=4, n_bars=400, **portfolio_kwargs):
         enable_persistent_cache=False,
         random_state=99,
         universe=universe,
-        portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS, **portfolio_kwargs),
+        portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID, **portfolio_kwargs),
     )
 
 

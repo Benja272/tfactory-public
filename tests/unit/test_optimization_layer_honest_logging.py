@@ -24,6 +24,7 @@ def _make_context():
     ctx.strategy_class.__name__ = "TestStrategy"
     ctx.enable_phase_reports = False
     ctx.output_dir = None
+    ctx.universe = None  # panel dispatch lock (design §1): single-asset path
 
     insample_data = MagicMock()
     insample_data.data = pd.DataFrame(
