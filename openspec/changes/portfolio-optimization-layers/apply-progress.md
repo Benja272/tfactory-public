@@ -324,3 +324,69 @@ config field, the not-yet-existing panel dispatch branch, or the not-yet-existin
 
 All Slice B2 tasks (B2.1-B2.18) complete. Ready for Slice C (Panel Layer 2), which
 depends on B2.
+
+---
+
+## Session handoff (2026-09-29)
+
+State at handoff: branch `feat/portfolio-optimization-layers` in the worktree
+`.claude/worktrees/pol`, HEAD `075cba4`, 12 commits over `origin/main` (`f57a6fd`),
+working tree clean, NOT pushed, no PR opened.
+
+### Done
+
+| Slice | Status | Commits |
+|---|---|---|
+| A Prerequisites | done | f118f00, a0a43d0, 7e86a98, 0f8c2bd, e57925d |
+| (contract fix) | done | 2fdfd80 — `generate_signals_batch` overrides return the declared DataFrame; the `resolve_positions_batch` shim is gone |
+| B1 Batched evaluator | done | e5d85cb, 1ddda30, acd5459 |
+| B2 Panel Layer 1 | done | 3830974, 075cba4 |
+| C, D, E, F | not started | — |
+
+Resume point: Slice C (Panel Layer 2), task C.1 in `tasks.md`.
+
+### Health at handoff
+
+- Fast gate `venv/bin/pytest -m fast -n auto`: 1719 passed, 0 failed.
+- `venv/bin/ruff check .` and `ruff format --check .`: clean repo-wide.
+- Full `tests/integration/`: 5 failed / 87 passed on this branch vs 7 failed / 85 passed on
+  `origin/main` — every remaining failure is pre-existing (3 persistent-cache tests,
+  `test_lsm_position_sizing_validation::test_statistical_significance_validation`,
+  `test_comprehensive_robustness_pipeline::test_tester_bar_permutation_functionality`).
+  This branch fails strictly fewer tests than main.
+- Order-dependent quirk, pre-existing:
+  `test_comprehensive_robustness_pipeline::test_comprehensive_robustness_pipeline` fails when
+  run alone or under `-x`, passes in a full-suite run.
+- Known flake under `-n auto`, pre-existing:
+  `test_report_visibility_fields.py::TestMonkeyTestReportGenerator::test_generate_phase_report_writes_html_file`
+  (passes in isolation).
+
+### Process notes for the next session
+
+- The `gentle-ai sdd-attempt` ledger holds ONE objective per change. Settling a slice with
+  `--outcome passed` sets `complete: true`, after which `acquire` returns `{"state":"complete"}`
+  for every later work unit. Each remaining slice therefore needs a maintainer-approved
+  `reset` first. Benjamin asked to be ASKED before each one (2026-09-27).
+- Flags: `--request-id` must be lowercase-canonical; `settle` needs `--evidence-revision`
+  (`sha256:<hex>`), `--diagnosis`, `--harness-disposition` (`reused` on a passing run —
+  `invalidated` yields `blocked`), `--cleanup-evidence`, `--process-evidence`;
+  `--max-changed-lines` counts the TOTAL diff (tests + docs + re-indentation), so set it
+  generously; `reset` needs `--expected-revision` (the error prints the current one),
+  `--reason`, `--actor`.
+- Commits carry NO AI attribution (user rule). The pre-commit hook runs ruff plus the fast
+  suite; never bypass it. Stage interdependent files together — a partially staged cluster
+  can break the hook's own test run.
+- Delivery: `size:exception` approved by the user, so the whole change ships as ONE PR;
+  the slices are internal work units, not separate PRs.
+
+### Open items carried forward (not blockers)
+
+- `SimpleMAStrategy` has no `generate_holding_signals`, so it is abstract and uninstantiable.
+  Slices A, B1 and the contract fix each worked around it with a test-local subclass.
+  Deserves its own ticket.
+- `_panel_fixed_params` is still a single cache entry read by L4
+  (`wf_permutation_layer.py:318`) and L5 (`position_sizing_layer.py:151`). Slice D turns it
+  into the per-window θ̂_w cache; until then the panel OOS layers still score with one
+  parameter set.
+- `test_panel_oos_layers_never_read_layer_1` currently covers Layer 3 only; Slice D extends
+  it to Layers 4 and 5.
