@@ -259,6 +259,35 @@ def derive_permutation_seed(random_state: int, period_idx: int, perm_idx: int) -
     return int(sequence.generate_state(1, dtype=np.uint32)[0])
 
 
+PANEL_L2_STREAM = 2**32 - 1
+"""Spawn-key stream reserved for panel Layer 2 replicates (design §4).
+
+Layer 4 keys its draws `(period_idx, perm_idx)` with `period_idx` a 0-based
+window index, so reserving the top uint32 value as panel Layer 2's first key
+element keeps the two layers' key spaces disjoint for any realistic window
+count."""
+
+
+def derive_panel_l2_seed(random_state: int, replicate_idx: int) -> int:
+    """Seed for one panel Layer 2 replicate — pure and stateless.
+
+    Same construction as `derive_permutation_seed` (a `spawn_key` passed to
+    the constructor, never `SeedSequence.spawn()`), on the `PANEL_L2_STREAM`
+    key so a Layer 2 replicate never reuses a Layer 4 `(window, replicate)`
+    draw. One seed yields ONE shared draw that every asset and every grid
+    column of the replicate is evaluated on.
+
+    Args:
+        random_state: The run's root seed.
+        replicate_idx: 0-based Layer 2 replicate index.
+
+    Returns:
+        A seed in `[0, 2**32)`.
+    """
+    sequence = np.random.SeedSequence(entropy=int(random_state), spawn_key=(PANEL_L2_STREAM, int(replicate_idx)))
+    return int(sequence.generate_state(1, dtype=np.uint32)[0])
+
+
 def pooled_descriptive_profit_factor(bar_returns: NDArray[np.float64]) -> float:
     """Gross gains over gross losses across the pooled BARS.
 

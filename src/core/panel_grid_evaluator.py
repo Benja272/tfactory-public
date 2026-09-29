@@ -101,6 +101,26 @@ class PanelGridEvaluation:
     n_admissible: int
     n_gated_out: int
 
+    def best_index(self) -> Optional[int]:
+        """The ONE grid tie rule (design §3, VDG1), shared by panel Layer 1's
+        selection and every Layer 2 replicate: the lowest grid index among
+        the maxima of the admissible (finite) columns, or ``None`` when DG22
+        gated every column out.
+
+        Raises:
+            ValueError: if any objective is NaN — ``np.argmax`` would select
+                it as the maximum, silently turning a computation defect into
+                a winner.
+        """
+        if np.isnan(self.objective_values).any():
+            raise ValueError(
+                f"PanelGridEvaluation has NaN objective values at grid indices "
+                f"{np.flatnonzero(np.isnan(self.objective_values)).tolist()}; a NaN is a defect, never a selection."
+            )
+        if not np.isfinite(self.objective_values).any():
+            return None
+        return int(np.argmax(self.objective_values))
+
 
 @dataclass
 class PanelGridEvaluator:

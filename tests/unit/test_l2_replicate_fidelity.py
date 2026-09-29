@@ -82,6 +82,7 @@ def _make_context(
 ) -> Any:
     """Minimal mocked LayerExecutionContext for PermutationLayer._execute_layer."""
     ctx = MagicMock()
+    ctx.universe = None  # single-asset path: a bare MagicMock attribute is truthy
     ctx.get_insample_data.return_value = insample_ohlc
     ctx.data = insample_ohlc
     ctx.random_state = 42

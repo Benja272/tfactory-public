@@ -13,6 +13,14 @@ from typing import List, NamedTuple, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from src.core.backtest import Backtester
+from src.core.panel_grid_evaluator import PanelGridEvaluator
+from src.core.result_types.optimization_results import PanelOptimizationLayerResult
+from src.core.validation.layers.wf_permutation_layer import WFPermutationLayer, derive_panel_l2_seed
+from src.core.validation.results.permutation_results import PortfolioPermutationLayerResult
+from src.preprocessing import MultiMarketOHLC
+from src.simulation.permutation_scheme import PermutationScheme
+
 from ....logger_instance import validation_logger
 from ....preprocessing import MetricType, OHLCData
 from ....simulation import MonteCarloEngine
@@ -32,6 +40,20 @@ from ..results.permutation_results import PermutationFidelityResults
 # distribution is considered too degraded to trust.
 MAX_INVALID_PERMUTATION_FRACTION = 0.5
 
+DEGENERATE_NULL_STD_TOLERANCE = 1e-12
+"""Below this replicate-statistic spread the null carries no information:
+an exact `== 0` test would miss floating-point noise like 1e-15."""
+
+
+def is_degenerate_null(null_std: float, invalid_fraction: float) -> bool:
+    """The Layer 2 degenerate-null guard, shared by the single-asset and panel
+    branches: a near-zero-variance null, or one where more than
+    `MAX_INVALID_PERMUTATION_FRACTION` of the attempted replicates are invalid,
+    makes `p = (n_better + 1) / (n_valid + 1)` meaningless, so the layer is
+    forced to NOT_VALIDATABLE with p = NaN."""
+    return bool((null_std < DEGENERATE_NULL_STD_TOLERANCE) or (invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION))
+
+
 # P9: replicates now mirror the original run's search procedure and budget
 # (DG17) and the result carries the M5 trend/training_bias/skill decomposition
 # (DG18). Both change what the layer computes for the SAME inputs whenever the
@@ -45,6 +67,10 @@ MAX_INVALID_PERMUTATION_FRACTION = 0.5
 # inputs, different output for the same result fields (EC4).
 register_algo_token("l2_replicate_search", "v2")
 register_algo_token("m5_decomposition", "v1")
+# Slice C (design §4, §9, PEC2): panel Layer 2 re-runs the full panel Layer 1
+# grid search on every joint replicate. New statistic on the panel path, so a
+# cache entry computed before per-replicate re-optimization shipped misses.
+register_algo_token("panel_l2_replicate_search", "v1")
 
 
 class _M5DecompositionOutcome(NamedTuple):
@@ -275,6 +301,11 @@ class PermutationLayer(BaseValidationLayer):
             if hasattr(config, key):
                 setattr(config, key, value)
 
+        # Panel dispatch lock (design §1, §4): entered ONLY when a universe
+        # is declared. The single-asset body below is unchanged.
+        if context.universe is not None:
+            return self._execute_panel_layer(context, config)
+
         # Get in-sample performance from Layer 1 if not provided
         if in_sample_performance is None:
             memory_cache = context.get_memory_cache()
@@ -453,7 +484,7 @@ class PermutationLayer(BaseValidationLayer):
         # look arbitrarily "significant" for ANY positive finite observed statistic
         # even though the null carries no real information. This must never
         # present as a real PASS.
-        degenerate_null = (permuted_std < 1e-12) or (invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION)
+        degenerate_null = is_degenerate_null(permuted_std, invalid_fraction)
 
         if degenerate_null:
             # A garbage ratio divided by a ~zero std is not a real effect size —
@@ -574,6 +605,179 @@ class PermutationLayer(BaseValidationLayer):
                 traceback.print_exc()
 
         return result
+
+    def _execute_panel_layer(
+        self, context: LayerExecutionContext, config: PermutationLayerConfig
+    ) -> PortfolioPermutationLayerResult:
+        """Panel Layer 2 (design §4, VDG1 — the panel analogue of DG17).
+
+        Each replicate r draws ONE `TIME_ALIGNED_JOINT` permutation of the
+        in-sample universe from `derive_panel_l2_seed(root, r)`, shared by
+        every asset, and re-runs panel Layer 1's FULL grid on it through the
+        same `PanelGridEvaluator` (same strategy, weights, costs and DG22
+        threshold), so the null searches exactly as the observed run did.
+        Replicates are generated one at a time: memory stays O(N·T·P).
+
+        `PermutationLayerConfig.metric` is NOT read here: the objective is
+        `portfolio_config.objective` (v1: TOTAL_RETURN over ALL_BARS), the
+        one panel Layer 1 maximized, because DG17 forbids the null from
+        searching under a different criterion. `n_permutations`,
+        `preserve_trend` and `alpha` are honored.
+        """
+        pconfig = context.portfolio_config
+        if pconfig is None:
+            raise RuntimeError("Panel Layer 2 requires context.portfolio_config with a declared param_grid.")
+        if pconfig.scheme is not PermutationScheme.TIME_ALIGNED_JOINT:
+            raise ValueError(
+                "Panel Layer 2 requires PermutationScheme.TIME_ALIGNED_JOINT (VDG1: one draw shared across "
+                f"every asset); got {pconfig.scheme.name}."
+            )
+        layer_1 = context.get_memory_cache().get("layer_1_optimization")
+        if not isinstance(layer_1, PanelOptimizationLayerResult):
+            raise RuntimeError(
+                "Panel Layer 2 requires the panel Layer 1 result (PanelOptimizationLayerResult) in "
+                f"memory_cache['layer_1_optimization']; found {type(layer_1).__name__}. Run Layer 1 first."
+            )
+        if layer_1.grid.param_grid != pconfig.param_grid:
+            raise ValueError(
+                "Panel Layer 2 must re-run the grid panel Layer 1 searched (DG17): Layer 1 searched "
+                f"param_grid={layer_1.grid.param_grid!r}, portfolio_config declares {pconfig.param_grid!r}."
+            )
+
+        if config.n_permutations < 1:
+            raise ValueError(f"Panel Layer 2 needs n_permutations >= 1; got {config.n_permutations}.")
+
+        insample_universe = context.get_insample_universe()
+        root_seed = WFPermutationLayer._resolve_seed(context)
+        engine = MonteCarloEngine(use_gpu=False)
+        backtester = Backtester(commission_type="percentage")
+        n_attempted = config.n_permutations
+
+        null_statistics = np.full(n_attempted, np.nan, dtype=np.float64)
+        selected_indices: List[Optional[int]] = []
+        shared_index_digests: List[str] = []
+        block_sizes: set[Optional[int]] = set()
+
+        validation_logger.log_progress(
+            f"Panel Layer 2: {n_attempted} joint replicates x {len(layer_1.grid.combos)} grid columns "
+            f"x {len(insample_universe)} assets"
+        )
+        for replicate_idx in range(n_attempted):
+            batch = engine.generate_portfolio_permutation_batch(
+                insample_universe,
+                n_permutations=1,
+                scheme=PermutationScheme.TIME_ALIGNED_JOINT,
+                preserve_trend=config.preserve_trend,
+                seed=derive_panel_l2_seed(root_seed, replicate_idx),
+            )
+            evidence = batch.evidence
+            if evidence.scheme is not PermutationScheme.TIME_ALIGNED_JOINT or evidence.shared_index_digest is None:
+                raise RuntimeError(
+                    f"Panel Layer 2 replicate {replicate_idx} carries no shared joint draw "
+                    f"(scheme={evidence.scheme.name}, digest={evidence.shared_index_digest!r})."
+                )
+            shared_index_digests.append(evidence.shared_index_digest)
+            block_sizes.add(evidence.block_size)
+            evaluation = PanelGridEvaluator(
+                strategy_class=context.strategy_class,
+                markets=self._in_observed_space(batch.replicates[0], insample_universe),
+                backtester=backtester,
+                weights=pconfig.weights,
+            ).evaluate(layer_1.grid)
+            if evaluation.min_trades_threshold != layer_1.min_trades_threshold:
+                raise RuntimeError(
+                    f"Panel Layer 2 replicate {replicate_idx} gated at {evaluation.min_trades_threshold} trades, "
+                    f"Layer 1 at {layer_1.min_trades_threshold}: the null must apply the observed run's DG22 gate."
+                )
+            # Same tie rule as panel Layer 1 (C.11); no admissible column
+            # leaves the replicate NaN (invalid), never 0 or -inf (C.6).
+            best_index = evaluation.best_index()
+            selected_indices.append(best_index)
+            if best_index is not None:
+                null_statistics[replicate_idx] = evaluation.objective_values[best_index]
+
+        # Every replicate permutes the SAME observed movements, so the block
+        # length is one per run by construction; disagreement is a defect.
+        if len(block_sizes) != 1:
+            raise RuntimeError(f"Panel Layer 2 replicates disagree on the permutation block length: {block_sizes}.")
+        block_size = block_sizes.pop()
+
+        # Attrition (C.5-C.7): a gate-invalidated replicate is NaN and counts
+        # against the attempted total exactly like any other invalid draw.
+        n_valid = int(np.sum(np.isfinite(null_statistics)))
+        n_invalid = n_attempted - n_valid
+        invalid_fraction = n_invalid / n_attempted
+        finite_null = null_statistics[np.isfinite(null_statistics)]
+        null_std = float(np.std(finite_null)) if finite_null.size else float("nan")
+        degenerate_null = is_degenerate_null(null_std, invalid_fraction)
+
+        # DG1: the single resampling primitive, unmodified; NaN replicates
+        # leave the denominator (n_valid), the attempted count is R.
+        resampling_result = resampling_p_value(
+            float(layer_1.best_objective), null_statistics, Alternative.GREATER, n_attempted=n_attempted
+        )
+        if degenerate_null:
+            p_value = float("nan")
+            is_significant = False
+            recommendation = "NOT_VALIDATABLE"
+            validation_logger.log_operation(
+                "Panel Layer 2 null distribution DEGENERATE",
+                f"invalid_fraction={invalid_fraction:.1%}, null_std={null_std:.3e} — forced to NOT_VALIDATABLE",
+                show_in_normal=True,
+            )
+        else:
+            p_value = float(resampling_result.p_value)
+            # Same decision rule as the single-asset Layer 2 this ports.
+            is_significant = p_value < config.alpha
+            recommendation = "PASS" if is_significant else "FAIL"
+        validation_logger.log_result(
+            "Panel Layer 2",
+            f"{recommendation}: observed={layer_1.best_objective:.6f}, p={p_value:.4f}, "
+            f"n_valid={n_valid}/{n_attempted}",
+            is_significant,
+            warning=degenerate_null,
+        )
+
+        return PortfolioPermutationLayerResult(
+            observed_statistic=float(layer_1.best_objective),
+            p_value=p_value,
+            p_min=float(resampling_result.p_min),
+            alpha=config.alpha,
+            is_significant=is_significant,
+            recommendation=recommendation,
+            n_valid=n_valid,
+            n_invalid=n_invalid,
+            invalid_fraction=invalid_fraction,
+            degenerate_null=degenerate_null,
+            null_statistics=tuple(float(value) for value in null_statistics),
+            selected_indices=tuple(selected_indices),
+            grid_size=len(layer_1.grid.combos),
+            min_trades_threshold=layer_1.min_trades_threshold,
+            scheme=PermutationScheme.TIME_ALIGNED_JOINT,
+            root_seed=root_seed,
+            shared_index_digests=tuple(shared_index_digests),
+            n_assets=len(insample_universe),
+            preserve_trend=config.preserve_trend,
+            block_size=block_size,
+            n_permutations_attempted=n_attempted,
+            compound_null_declaration=(
+                "Compound null: the panel's in-sample portfolio total return is no better than what the SAME "
+                f"grid search ({len(layer_1.grid.combos)} grid combinations, max over the DG22-admissible ones) "
+                f"finds on {n_attempted} replicates of the in-sample universe, each ONE TIME_ALIGNED_JOINT "
+                "permutation shared by every asset. A significant result means EITHER the grid found genuine "
+                "joint structure OR an equally broad search would have found comparable performance on "
+                "pattern-broken data anyway; on its own it does not certify which."
+            ),
+        )
+
+    @staticmethod
+    def _in_observed_space(replicate: MultiMarketOHLC, observed: MultiMarketOHLC) -> List[OHLCData]:
+        """A permuted replicate is always log space (project convention); it is
+        handed to the evaluator in the space the observed Layer 1 run saw."""
+        return [
+            market.to_price_space() if market.is_log_space and not observed_market.is_log_space else market
+            for market, observed_market in zip(replicate.markets, observed.markets)
+        ]
 
     def _generate_phase_report(
         self, context: LayerExecutionContext, permutation_result: PermutationFidelityResults

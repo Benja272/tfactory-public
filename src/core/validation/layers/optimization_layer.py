@@ -313,16 +313,15 @@ class OptimizationLayer(BaseValidationLayer):
         )
         evaluation = evaluator.evaluate(grid)
 
-        # Tie rule (design §3): np.argmax over grid order, so ties go to the
-        # lowest grid index. Checked before argmax -- argmax of an all -inf
-        # array silently returns 0, which would misreport a fully-gated grid
-        # as an admitted selection.
-        if not np.isfinite(evaluation.objective_values).any():
+        # Tie rule (design §3): `best_index()` is the one rule Layer 1 and
+        # every Layer 2 replicate share -- lowest grid index among the maxima,
+        # None when every combo is gated out.
+        best_index = evaluation.best_index()
+        if best_index is None:
             raise PanelAdmissionRefusedError(
                 f"Panel Layer 1 refused admission: every one of {len(grid.combos)} grid "
                 f"combinations was gated out (< {evaluation.min_trades_threshold} pooled trades, DG22)."
             )
-        best_index = int(np.argmax(evaluation.objective_values))
         best_params = grid.combos[best_index]
         best_objective = float(evaluation.objective_values[best_index])
         best_trade_count = int(evaluation.trade_counts[best_index])

@@ -34,8 +34,10 @@ from src.core.validation.base.config_classes import (
 from src.core.validation.base.execution_context import LayerExecutionContext
 from src.core.validation.layers.walk_forward_layer import PanelAdmissionRefusedError, WalkForwardLayer
 from src.core.validation.layers.wf_permutation_layer import (
+    PANEL_L2_STREAM,
     PortfolioPooledResult,
     WFPermutationLayer,
+    derive_panel_l2_seed,
     derive_permutation_seed,
 )
 from src.core.validation.panel_windows import DateWindow
@@ -496,3 +498,30 @@ class TestDG22TypedAdmissionRefusal:
         )
         with pytest.raises(PanelAdmissionRefusedError):
             WalkForwardLayer()._execute_layer(context, wf_config)
+
+
+class TestDerivePanelL2Seed:
+    """C.1 (design §4): panel Layer 2's per-replicate seed is a pure function
+    of `(root, r)` on its OWN spawn-key stream, disjoint from every
+    `(window, r)` key Layer 4's `derive_permutation_seed` uses."""
+
+    def test_stream_constant_is_the_reserved_top_uint32(self):
+        assert PANEL_L2_STREAM == 2**32 - 1
+
+    def test_seed_is_seed_sequence_on_the_panel_l2_spawn_key(self):
+        for root, replicate in [(0, 0), (12345, 7), (2**31, 998)]:
+            expected = np.random.SeedSequence(entropy=root, spawn_key=(2**32 - 1, replicate)).generate_state(
+                1, dtype=np.uint32
+            )[0]
+            assert derive_panel_l2_seed(root, replicate) == int(expected)
+
+    def test_seed_is_stateless_and_replicate_specific(self):
+        seeds = [derive_panel_l2_seed(20260929, r) for r in range(200)]
+        assert seeds == [derive_panel_l2_seed(20260929, r) for r in range(200)]
+        assert len(set(seeds)) == 200
+
+    def test_never_collides_with_layer_4_window_keys(self):
+        root = 20260929
+        panel_l2_seeds = {derive_panel_l2_seed(root, r) for r in range(200)}
+        layer_4_seeds = {derive_permutation_seed(root, window, r) for window in range(40) for r in range(200)}
+        assert panel_l2_seeds.isdisjoint(layer_4_seeds)
