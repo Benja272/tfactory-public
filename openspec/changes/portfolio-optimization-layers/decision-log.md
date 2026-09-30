@@ -1,0 +1,64 @@
+# Decision log — portfolio-optimization-layers and the multi-asset validation goal
+
+Every material decision taken autonomously under the 2026-09-29 goal directive, for review at
+the end. Format: chosen option first, alternatives, reason. Each entry is mirrored to project notes.
+
+## D-001 — Ledger resets are pre-authorized for the remaining slices (2026-09-29)
+
+- **Chosen**: the orchestrator runs `gentle-ai sdd-attempt reset` itself before each remaining
+  slice (C, D, E, F), recording the reason and actor on the ledger and here.
+- **Alternatives**: ask the maintainer before each reset (the 2026-09-27 request).
+- **Reason**: the goal directive explicitly pre-authorizes resets so the work runs without
+  per-slice interruption. The ledger holds one objective per change, so a reset is the only
+  way to open the next work unit after a `passed` settle. Nothing is discarded by a reset.
+- **Record**: `pol-c-reset-1` (generation 3 reopened, revision `sha256:43fb6eaf…`).
+
+## D-002 — Worker model routed by task difficulty (2026-09-29)
+
+- **Chosen**: the orchestrator never writes code. Statistical or architectural slices (C panel
+  L2, D per-window re-optimization and causality guard, E kernel and Besag-Clifford, strategy
+  signal redesign) go to `opus` workers; mechanical work (docs, CLI plumbing, grid edits,
+  report fields) goes to `sonnet`; copy-style work goes to `haiku`. Verification runs use
+  bounded `sonnet` workers.
+- **Alternatives**: the default SDD table (`sonnet` for every apply phase); a single model.
+- **Reason**: the user asked to optimize token spend by difficulty. The permutation null,
+  the causality guard and the GPU kernel are where a cheaper model is most likely to produce
+  a subtly wrong statistic; the rest is plumbing.
+
+## D-003 — Scope additions ship as a stacked follow-up PR, not inside the SDD change (2026-09-29)
+
+- **Chosen**: the three goal additions that are outside the archived tasks.md scope (panel
+  CLI entry, RSI Range panel adaptation and trade-count redesign, statistical-validity
+  visibility in panel reports) are implemented on a branch stacked on
+  `feat/portfolio-optimization-layers` and opened as a second PR targeting the first.
+- **Alternatives**: fold everything into the single `size:exception` PR.
+- **Reason**: the size exception was granted for the SDD change as specified. Adding a CLI, a
+  strategy redesign and report work to the same PR would make the adversarial review of the
+  panel L2/L3 statistics harder, which is the part that must be reviewed carefully. The goal's
+  "ONE PR" wording applies to the change; the additions are a distinct work unit.
+
+## D-004 — Design/validation split for the RSI Range redesign (2026-09-29, to be filled)
+
+- **Chosen**: universe composition and the dev/held-out split are decided when phase 8 starts;
+  the split is fixed BEFORE any signal-design change is evaluated and recorded here.
+- **Reason**: changing the signal mechanism while looking at the validation data is a
+  forking-paths risk that the L2 selection-in-null does not cover (it covers the grid, not
+  design changes made by hand).
+
+## D-005 — Slice C accepted with two documented deviations and a global cache token (2026-09-30)
+
+- **Chosen**: accept the worker's reading of C.5 (a replicate is invalid only when the
+  portfolio-wide min-trades gate leaves zero admissible grid columns, matching design §4) and
+  the C.12 correction (per-asset price total return is telescoping-invariant under the joint
+  permutation; the buy-and-hold strategy statistic is not, because Contract A never scores the
+  first movement, so the test pins the true fact). Accept `panel_l2_replicate_search` as a
+  global algo token even though it changes single-asset config hashes once.
+- **Alternatives**: invalidate a replicate whenever any single column is gated (rejected: at
+  P=36 most replicates would be invalid and Layer 2 would always be NOT_VALIDATABLE, and the
+  null would search differently from Layer 1); scope the token to the panel path (deferred to
+  Slice F docs, design §9 must list the token).
+- **Reason**: the fresh-context gate returned 9 PASS and 1 CONCERN (the token). A one-time
+  cache miss is harmless; a mis-sized test is not.
+- **Evidence**: C.15 interim size study, 200 histories, 99 replicates, alpha inside the
+  Clopper-Pearson interval at rho 0.0 (11/200), 0.5 (9/200), 0.9 (8/200). Ledger
+  `pol-c-settle-1` passed.
