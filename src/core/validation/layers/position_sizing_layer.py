@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
+import pandas as pd
 
 from ....logger_instance import validation_logger
 from ....preprocessing import MultiMarketOHLC
@@ -37,6 +38,7 @@ from ..base.config_classes import PositionSizingLayerConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
 from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON
+from .walk_forward_layer import pooled_panel_oos_bar_returns
 
 # 11.17: the path-risk diagnostic now carries P6's car_ci_lower/upper and
 # max_dd_ci_lower/upper CI fields (previously discarded), so a persistently
@@ -134,10 +136,13 @@ class PositionSizingLayer(BaseValidationLayer):
 
     def _execute_panel_layer(self, context: LayerExecutionContext, config: PositionSizingLayerConfig):
         """Panel Layer 5 (design §3, PV6): date-cohort/time-block resampling
-        of the PORTFOLIO stream. A self-contained single portfolio backtest
-        over the full pooled OOS range (not stitched from Layer 3/4's
-        per-window caches) so IN_MARKET_BARS and per-asset trade durations are
-        available for the B3+B2-floor cohort width.
+        of the PORTFOLIO stream. One continuous portfolio backtest over the
+        full OOS range, on the positions Layer 3 DECIDED per window under
+        each window's own θ̂_w (`_panel_oos_decided_positions`, concatenated
+        in window order; a non-admitted window is a flat segment), so
+        IN_MARKET_BARS and per-asset trade durations are available for the
+        B3+B2-floor cohort width. The bootstrap stream is Layer 3's pooled
+        cache. Layer 1 is never read.
         """
         universe = context.universe
         MultiMarketOHLC.require_aligned_universe(universe.markets)
@@ -148,25 +153,29 @@ class PositionSizingLayer(BaseValidationLayer):
         windows = memory_cache["_panel_windows"]
         symbols: List[str] = memory_cache["_panel_symbols"]
         weights: Optional[Dict[str, float]] = memory_cache["_panel_weights"]
-        fixed_params = memory_cache["_panel_fixed_params"]
-        warmup_config: int = memory_cache["_panel_warmup_bars"]
+        selections = memory_cache["_panel_window_selections"]
+        decided_positions = memory_cache["_panel_oos_decided_positions"]
         observed_cache = memory_cache["_panel_oos_bar_returns_cache"]
 
-        pooled_bar_returns = (
-            np.concatenate([observed_cache[i] for i in sorted(observed_cache)])
-            if observed_cache
-            else np.empty(0, dtype=np.float64)
-        )
+        pooled_bar_returns = pooled_panel_oos_bar_returns(observed_cache)
 
         oos_start = windows[0].oos_start
         oos_end = windows[-1].oos_end
-        warmup = min(oos_start, warmup_config)
-        strategy = context.strategy_class(fixed_params)
-        warm_universe = universe.slice_by_index(oos_start - warmup, oos_end)
-        panel_positions_full = strategy.resolve_universe_positions(
-            warm_universe, allow_long=strategy.ALLOW_LONG, allow_short=strategy.ALLOW_SHORT
-        )
-        oos_positions = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
+        oos_index = universe.index[oos_start:oos_end]
+        oos_positions = {}
+        for symbol in symbols:
+            segments = [
+                decided_positions[period_idx][symbol]
+                if selections[period_idx].admitted
+                else pd.Series(0, index=universe.index[window.oos_start : window.oos_end], dtype=int)
+                for period_idx, window in enumerate(windows)
+            ]
+            oos_positions[symbol] = pd.concat(segments)
+            if not oos_positions[symbol].index.equals(oos_index):
+                raise RuntimeError(
+                    f"Panel Layer 5: the per-window decided positions for {symbol!r} do not tile "
+                    f"[{oos_start}, {oos_end}) contiguously in window order."
+                )
         oos_markets = [m.slice_by_index(oos_start, oos_end) for m in universe.markets]
         backtester = Backtester(commission_type="percentage")
         full_result = backtester.run_portfolio_backtest(

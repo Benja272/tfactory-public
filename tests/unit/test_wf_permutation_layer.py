@@ -12,6 +12,14 @@ magnitude above float roundoff (~1e-12), not that a specific value emerges.
 import numpy as np
 import pandas as pd
 import pytest
+from fixtures.panel_reoptimization import (
+    REOPT_GRID,
+    LateStarterStrategy,
+    n6_sample,
+    n6_universe,
+    panel_context,
+    reopt_wf_config,
+)
 from fixtures.synthetic_scanner import (
     SCANNER_STRATEGY_GRID,
     SCANNER_STRATEGY_PARAMS,
@@ -21,7 +29,6 @@ from fixtures.synthetic_scanner import (
 )
 
 from src.core.backtest import Backtester
-from src.core.portfolio_objective import PanelObjective, PanelObjectiveResult
 from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
 from src.core.result_types.backtest_results import PanelPositions
 from src.core.return_series import ReturnSeriesKind
@@ -32,7 +39,7 @@ from src.core.validation.base.config_classes import (
     WFPermutationLayerConfig,
 )
 from src.core.validation.base.execution_context import LayerExecutionContext
-from src.core.validation.layers.walk_forward_layer import PanelAdmissionRefusedError, WalkForwardLayer
+from src.core.validation.layers.walk_forward_layer import WalkForwardLayer
 from src.core.validation.layers.wf_permutation_layer import (
     PANEL_L2_STREAM,
     PortfolioPooledResult,
@@ -44,6 +51,7 @@ from src.core.validation.panel_windows import DateWindow
 from src.core.validation.results.wf_permutation_results import PooledRefusalReason, PooledVerdict
 from src.preprocessing import MultiMarketOHLC, OHLCData
 from src.simulation import MonteCarloEngine
+from src.simulation.calibration.panel_optimizer_study import PanelMomentumCalibrationStrategy
 from src.simulation.permutation_scheme import PermutationScheme
 
 ROUNDOFF_STD = 1e-12
@@ -316,9 +324,9 @@ class TestBoundaryCarryPort:
             oos_start=oos_start,
             oos_end=oos_start + 80,
         )
-        observed, _ = WalkForwardLayer._score_panel_window(
-            universe, strategy, backtester, window, warmup, symbols, None, True
-        )
+        observed = WalkForwardLayer._score_panel_window(
+            universe, strategy, backtester, window, warmup, symbols, None, True, True
+        ).observed_bar_returns
         # The full window is recovered -- no bar excluded (task 3.33).
         assert len(observed) == window.oos_size
 
@@ -399,9 +407,9 @@ class TestBoundaryCarryPort:
             oos_start=oos_start,
             oos_end=oos_start + 80,
         )
-        observed, _ = WalkForwardLayer._score_panel_window(
-            universe, strategy, backtester, window, warmup, symbols, None, True
-        )
+        observed = WalkForwardLayer._score_panel_window(
+            universe, strategy, backtester, window, warmup, symbols, None, True, True
+        ).observed_bar_returns
 
         has_boundary_carry = warmup >= 1 and (window.oos_start - warmup - 1) >= 0
         has_prior_bar = window.oos_start >= 1
@@ -464,42 +472,6 @@ class TestBoundaryCarryPort:
         assert len(later_bar_values) > 1
 
 
-class TestDG22TypedAdmissionRefusal:
-    """Judgment Day round 1, Block 3.5: the DG22 admission gate raises a typed
-    exception, consistent with `CausalityViolationError`/`ReplicateAlignmentError`
-    in this same codebase, rather than a bare `RuntimeError`."""
-
-    def test_admission_refusal_raises_typed_exception(self, monkeypatch):
-        markets = [m.slice_by_index(0, 400) for m in build_known_edge_universe()[:4]]
-        universe = MultiMarketOHLC(markets)
-        context = LayerExecutionContext(
-            data=markets[0],
-            strategy_class=ThresholdContinuationScanner,
-            optimizer=None,
-            memory_cache={},
-            random_state=7,
-            universe=universe,
-            portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
-        )
-
-        def fake_evaluate(self, params):
-            return PanelObjectiveResult(
-                params=params,
-                per_asset_n_trades={},
-                total_n_trades=1,
-                min_trades_threshold=100,
-                passes_min_trades_gate=False,
-                portfolio_total_return=float("-inf"),
-            )
-
-        monkeypatch.setattr(PanelObjective, "evaluate", fake_evaluate)
-        wf_config = WalkForwardLayerConfig(
-            train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200
-        )
-        with pytest.raises(PanelAdmissionRefusedError):
-            WalkForwardLayer()._execute_layer(context, wf_config)
-
-
 class TestDerivePanelL2Seed:
     """C.1 (design §4): panel Layer 2's per-replicate seed is a pure function
     of `(root, r)` on its OWN spawn-key stream, disjoint from every
@@ -525,3 +497,67 @@ class TestDerivePanelL2Seed:
         panel_l2_seeds = {derive_panel_l2_seed(root, r) for r in range(200)}
         layer_4_seeds = {derive_permutation_seed(root, window, r) for window in range(40) for r in range(200)}
         assert panel_l2_seeds.isdisjoint(layer_4_seeds)
+
+
+def _reopt_run(strategy_class, grid, n_permutations=3, seed=11):
+    context = panel_context(n6_universe(n6_sample(seed)), strategy_class, grid)
+    l3_result = WalkForwardLayer()._execute_layer(context, reopt_wf_config())
+    return context, l3_result, WFPermutationLayerConfig(n_permutations=n_permutations, alpha=0.05)
+
+
+def _record_scoring_params(monkeypatch, strategy_class):
+    recorded = []
+    original = Strategy.resolve_universe_positions
+
+    def spy(self, universe, allow_long, allow_short):
+        recorded.append(dict(self.parameters))
+        return original(self, universe, allow_long, allow_short)
+
+    monkeypatch.setattr(strategy_class, "resolve_universe_positions", spy)
+    return recorded
+
+
+class TestLayer4ReadsPerWindowSelections:
+    """D.16/D.17 (VDG3, PVP2): every Layer 4 null replicate of window w is
+    scored under θ̂_w from `_panel_window_selections[w]` -- no single
+    up-front parameter set, no re-selection inside the replicate loop (the
+    layer stays conditional on θ̂_w) -- and a non-admitted window is skipped
+    entirely."""
+
+    def test_each_windows_replicates_use_that_windows_selection(self, monkeypatch):
+        context, _, config = _reopt_run(PanelMomentumCalibrationStrategy, REOPT_GRID)
+        selections = context.memory_cache["_panel_window_selections"]
+        assert len({tuple(sorted(sel.params.items())) for sel in selections.values()}) > 1
+
+        recorded = _record_scoring_params(monkeypatch, PanelMomentumCalibrationStrategy)
+        WFPermutationLayer()._execute_layer(context, config)
+
+        expected = [selections[w].params for w in sorted(selections) for _ in range(config.n_permutations)]
+        assert recorded == expected
+
+    def test_non_admitted_window_draws_no_replicate(self, monkeypatch):
+        context, _, config = _reopt_run(LateStarterStrategy, {"period": [3, 4]})
+        selections = context.memory_cache["_panel_window_selections"]
+        assert selections[0].admitted is False
+
+        recorded = _record_scoring_params(monkeypatch, LateStarterStrategy)
+        result = WFPermutationLayer()._execute_layer(context, config)
+
+        assert recorded == [selections[w].params for w in (1, 2, 3) for _ in range(config.n_permutations)]
+        assert result.verdict.n_windows == 3
+        assert len(result.verdict.shared_index_digests) == 3
+
+
+class TestLayer4ObservedEqualsLayer3Pooled:
+    """D.18/D.19 (PVP5): Layer 4's observed criterion IS Layer 3's pooled OOS
+    statistic, bit for bit -- both come from the same cache through the one
+    pooling rule."""
+
+    @pytest.mark.parametrize(
+        "strategy_class, grid",
+        [(PanelMomentumCalibrationStrategy, REOPT_GRID), (LateStarterStrategy, {"period": [3, 4]})],
+    )
+    def test_observed_statistic_is_bitwise_the_layer_3_pooled_total(self, strategy_class, grid):
+        context, l3_result, config = _reopt_run(strategy_class, grid)
+        l4_result = WFPermutationLayer()._execute_layer(context, config)
+        assert l4_result.verdict.observed_statistic == l3_result.pooled_oos_total_return

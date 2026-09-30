@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Type
 
 import numpy as np
+import pandas as pd
 from numpy.typing import NDArray
 
 from ..preprocessing import MultiMarketOHLC, OHLCData
@@ -136,9 +137,40 @@ class PanelGridEvaluator:
     weights: Optional[Dict[str, float]] = None
 
     def evaluate(self, grid: PanelParameterGrid) -> PanelGridEvaluation:
+        """Resolve every grid column's positions on ``markets`` and score them."""
+        return self.score_grid_positions(grid, self.resolve_grid_positions(grid))
+
+    def resolve_grid_positions(self, grid: PanelParameterGrid) -> List[pd.DataFrame]:
+        """Every grid column's held positions, one (T, P) frame per asset in
+        symbol order: ONE ``resolve_positions_batch`` call per asset."""
+        MultiMarketOHLC.require_aligned_universe(self.markets)
+        universe = MultiMarketOHLC(self.markets)
+        positions_per_asset: List[pd.DataFrame] = []
+        for market in universe:
+            strategy = grid.strategy_class(grid.combos[0])
+            positions_per_asset.append(
+                strategy.resolve_positions_batch(
+                    market, grid.combos, allow_long=strategy.ALLOW_LONG, allow_short=strategy.ALLOW_SHORT
+                )
+            )
+        return positions_per_asset
+
+    def score_grid_positions(
+        self, grid: PanelParameterGrid, positions_per_asset: List[pd.DataFrame]
+    ) -> PanelGridEvaluation:
+        """Score already-resolved (T, P) positions against ``markets``: ONE
+        core call per asset, the shared aggregation, then DG22 on the
+        portfolio-wide trade count of each column.
+
+        Raises:
+            ValueError: if the positions do not cover exactly the markets'
+                calendar, one frame per asset with one column per combo.
+        """
         MultiMarketOHLC.require_aligned_universe(self.markets)
         universe = MultiMarketOHLC(self.markets)
         n_combos = len(grid.combos)
+        if len(positions_per_asset) != len(universe):
+            raise ValueError(f"{len(positions_per_asset)} position frames for {len(universe)} assets")
 
         resolved_weights = self.weights or {symbol: 1.0 / len(universe) for symbol in universe.symbols}
         weight_vector = np.array([resolved_weights[symbol] for symbol in universe.symbols])
@@ -146,11 +178,12 @@ class PanelGridEvaluator:
         per_asset_log_returns: List[NDArray[np.float64]] = []
         trade_counts_total = np.zeros(n_combos, dtype=np.int64)
 
-        for market in universe:
-            strategy = grid.strategy_class(grid.combos[0])
-            positions_matrix = strategy.resolve_positions_batch(
-                market, grid.combos, allow_long=strategy.ALLOW_LONG, allow_short=strategy.ALLOW_SHORT
-            )
+        for market, positions_matrix in zip(universe, positions_per_asset):
+            if not positions_matrix.index.equals(market.data.index) or positions_matrix.shape[1] != n_combos:
+                raise ValueError(
+                    f"Positions for {market.symbol!r} have shape {positions_matrix.shape}; expected "
+                    f"({len(market.data.index)}, {n_combos}) on the market's own calendar."
+                )
             log_returns = market.compute_log_returns()
             self.backtester._matrix_backtest_core(
                 positions_matrix, log_returns, signals_are_events=False, allow_long=True, allow_short=True

@@ -1,0 +1,323 @@
+"""Panel Layer 3 per-window re-optimization (Slice D, design §5-6).
+
+Every walk-forward window re-selects its parameters by running the full
+`PanelGridEvaluator` grid search on its TRAIN span only, gates it with the
+DG22 threshold of that span, and scores the OOS span with the selected
+parameters. These tests pin that the selection never sees a bar at or after
+`oos_start`, how a window with no admissible parameter set is excluded, the
+INCREMENTAL prefix-reuse shortcut and its audit, and the 1-bar-extension
+causality guard.
+"""
+
+import numpy as np
+import pytest
+from fixtures.panel_reoptimization import (
+    REOPT_GRID,
+    FullSeriesDemeanStrategy,
+    LateStarterStrategy,
+    NeverTradesStrategy,
+    PeekNextBarStrategy,
+    PriorBarStrategy,
+    n6_sample,
+    n6_universe,
+    panel_context,
+    perturb_from,
+    reopt_wf_config,
+)
+
+from src.core.backtest import Backtester
+from src.core.panel_grid_evaluator import PanelGridEvaluator, PanelParameterGrid
+from src.core.strategies import Strategy
+from src.core.validation.base.config_classes import WindowType
+from src.core.validation.layers.walk_forward_layer import (
+    PanelAdmissionRefusedError,
+    PanelCausalityViolationError,
+    WalkForwardLayer,
+    pooled_panel_oos_bar_returns,
+)
+from src.core.validation.panel_windows import PanelWindowPlanner
+from src.simulation.calibration.panel_optimizer_study import PanelMomentumCalibrationStrategy
+
+_SEED = 11
+
+
+def _run_l3(sample, config=None, strategy_class=PanelMomentumCalibrationStrategy, grid=REOPT_GRID):
+    context = panel_context(n6_universe(sample), strategy_class, grid)
+    result = WalkForwardLayer()._execute_layer(context, config or reopt_wf_config())
+    return context, result
+
+
+class TestSelectionReadsTrainBarsOnly:
+    """D.1 (PVP-M1): θ̂_w = argmax of the grid on `[train_start, train_end)`
+    alone -- redrawing every bar at or after a window's `oos_start` leaves
+    that window's selection (and every earlier window's) bit-identical."""
+
+    def test_perturbing_bars_from_oos_start_leaves_every_earlier_selection_unchanged(self):
+        sample = n6_sample(_SEED)
+        baseline_context, _ = _run_l3(sample)
+        baseline = baseline_context.memory_cache["_panel_window_selections"]
+        windows = baseline_context.memory_cache["_panel_windows"]
+        assert len(windows) == 4
+        assert len({tuple(sorted(s.params.items())) for s in baseline.values()}) > 1, (
+            "fixture must make windows pick different winners, or the test proves nothing"
+        )
+
+        for period_idx, window in enumerate(windows):
+            perturbed_context, _ = _run_l3(perturb_from(sample, window.oos_start, seed=100 + period_idx))
+            perturbed = perturbed_context.memory_cache["_panel_window_selections"]
+            for earlier in range(period_idx + 1):
+                assert perturbed[earlier] == baseline[earlier]
+
+    def test_perturbing_a_training_bar_changes_that_windows_train_objective(self):
+        """Triangulation: the selection DOES read its own TRAIN bars."""
+        sample = n6_sample(_SEED)
+        baseline_context, _ = _run_l3(sample)
+        baseline = baseline_context.memory_cache["_panel_window_selections"]
+
+        perturbed_context, _ = _run_l3(perturb_from(sample, 60, seed=5))
+        perturbed = perturbed_context.memory_cache["_panel_window_selections"]
+        assert perturbed[0].train_objective != baseline[0].train_objective
+
+
+class TestContiguousWindows:
+    """D.2 (PVP-M1): `train_end == oos_start` for every window, with no purge
+    or embargo gap -- `purge_bars()` stays unused on this path (purge belongs
+    to the out-of-scope B7 opt-in mode)."""
+
+    def test_every_window_trains_up_to_its_oos_start(self):
+        context, _ = _run_l3(n6_sample(_SEED))
+        windows = context.memory_cache["_panel_windows"]
+        selections = context.memory_cache["_panel_window_selections"]
+        for period_idx, window in enumerate(windows):
+            assert window.train_end == window.oos_start
+            assert selections[period_idx].train_end == window.oos_start
+
+    def test_purge_bars_is_never_called(self, monkeypatch):
+        def refuse(*args, **kwargs):
+            raise AssertionError("purge_bars must stay unused on the panel walk-forward path")
+
+        monkeypatch.setattr(PanelWindowPlanner, "purge_bars", staticmethod(refuse))
+        _, result = _run_l3(n6_sample(_SEED))
+        assert result.n_windows == 4
+
+
+class TestUniformWarmupUnchanged:
+    """D.3 (PVP-M1): the uniformly sized warm-up before each OOS start is the
+    same mechanism as before re-optimization -- every asset's decided OOS
+    positions come from resolving θ̂_w over `[oos_start - warmup, oos_end)`
+    with `warmup = min(oos_start, warmup_bars)`, clipped to the OOS span."""
+
+    @pytest.mark.parametrize("warmup_bars", [25, 200])
+    def test_decided_positions_use_the_clamped_uniform_warmup(self, warmup_bars):
+        context, _ = _run_l3(n6_sample(_SEED), reopt_wf_config(warmup_bars=warmup_bars))
+        universe = context.universe
+        windows = context.memory_cache["_panel_windows"]
+        selections = context.memory_cache["_panel_window_selections"]
+        decided = context.memory_cache["_panel_oos_decided_positions"]
+        assert context.memory_cache["_panel_warmup_bars"] == warmup_bars
+
+        for period_idx, window in enumerate(windows):
+            warmup = min(window.oos_start, warmup_bars)
+            strategy = PanelMomentumCalibrationStrategy(selections[period_idx].params)
+            for market in universe.markets:
+                expected = strategy.resolve_positions(
+                    market.slice_by_index(window.oos_start - warmup, window.oos_end), allow_long=True, allow_short=False
+                ).iloc[warmup:]
+                actual = decided[period_idx][market.symbol]
+                assert actual.index.equals(universe.index[window.oos_start : window.oos_end])
+                np.testing.assert_array_equal(actual.to_numpy(), expected.to_numpy())
+
+
+class TestAllWindowsRejected:
+    """D.5: when DG22 leaves no admissible parameter set in ANY window's
+    TRAIN span, the layer refuses the run with the typed admission error."""
+
+    def test_zero_admitted_windows_raises_typed_refusal(self):
+        context = panel_context(n6_universe(n6_sample(_SEED)), NeverTradesStrategy, {"unused": [0, 1]})
+        with pytest.raises(PanelAdmissionRefusedError, match="no walk-forward window"):
+            WalkForwardLayer()._execute_layer(context, reopt_wf_config())
+        assert "_panel_base_walk_forward_complete" not in context.memory_cache
+
+    def test_one_admitted_window_is_enough_to_run(self):
+        """Triangulation: the refusal needs ALL windows rejected."""
+        context, result = _run_l3(n6_sample(_SEED), strategy_class=LateStarterStrategy, grid={"period": [3, 4]})
+        assert result.windows_total == 3
+        assert context.memory_cache["_panel_base_walk_forward_complete"] is True
+
+
+class TestNonAdmittedWindowExcluded:
+    """D.7 (Layer 3 side): a window whose TRAIN span admits no parameter set
+    contributes nothing to the pooled stream, the per-asset attribution or
+    the decided-positions cache; every other window is scored normally."""
+
+    def test_gated_first_window_is_left_out_of_every_layer_3_stream(self):
+        context, result = _run_l3(n6_sample(_SEED), strategy_class=LateStarterStrategy, grid={"period": [3, 4]})
+        cache = context.memory_cache
+        selections = cache["_panel_window_selections"]
+
+        assert selections[0].admitted is False
+        assert selections[0].params is None and selections[0].train_objective is None
+        assert selections[0].n_admissible == 0
+        assert all(selections[i].admitted for i in (1, 2, 3))
+
+        for key in (
+            "_panel_oos_bar_returns_cache",
+            "_panel_per_asset_bar_returns_cache",
+            "_panel_oos_decided_positions",
+        ):
+            assert sorted(cache[key]) == [1, 2, 3]
+
+        pooled = pooled_panel_oos_bar_returns(cache["_panel_oos_bar_returns_cache"])
+        windows = cache["_panel_windows"]
+        assert pooled.size == sum(windows[i].oos_size for i in (1, 2, 3))
+        assert result.n_windows == 4
+        assert result.windows_total == 3
+        assert result.windows_positive == sum(
+            1 for i in (1, 2, 3) if np.sum(cache["_panel_oos_bar_returns_cache"][i]) > 0
+        )
+
+
+def _cold_selection(universe, strategy_class, grid, window):
+    """Reference: the grid evaluated COLD on the window's TRAIN slice alone."""
+    evaluation = PanelGridEvaluator(
+        strategy_class=strategy_class,
+        markets=universe.slice_by_index(window.train_start, window.train_end).markets,
+        backtester=Backtester(commission_type="percentage"),
+    ).evaluate(PanelParameterGrid.from_param_grid(strategy_class, grid))
+    best = evaluation.best_index()
+    return evaluation.grid.combos[best], float(evaluation.objective_values[best]), evaluation.min_trades_threshold
+
+
+def _select(universe, strategy_class, grid, window_type):
+    config = reopt_wf_config(window_type=window_type)
+    windows = PanelWindowPlanner.plan(universe, config)
+    parameter_grid = PanelParameterGrid.from_param_grid(strategy_class, grid)
+    return windows, WalkForwardLayer._select_window_params(
+        strategy_class, universe, parameter_grid, windows, config, None
+    )
+
+
+class TestIncrementalPrefixReuse:
+    """D.9/D.10 (design §6): INCREMENTAL windows all start at bar 0, so
+    positions are resolved ONCE per asset and every window reads its
+    `[0, train_end)` prefix. The result must equal the cold per-window
+    search exactly; FIXED windows always run cold."""
+
+    @pytest.mark.parametrize("window_type", [WindowType.INCREMENTAL, WindowType.FIXED])
+    def test_selection_equals_the_cold_train_slice_search(self, window_type):
+        universe = n6_universe(n6_sample(_SEED))
+        windows, selections = _select(universe, PanelMomentumCalibrationStrategy, REOPT_GRID, window_type)
+        for period_idx, window in enumerate(windows):
+            params, objective, threshold = _cold_selection(
+                universe, PanelMomentumCalibrationStrategy, REOPT_GRID, window
+            )
+            assert selections[period_idx].params == params
+            assert selections[period_idx].train_objective == objective
+            assert selections[period_idx].min_trades_threshold == threshold
+
+    @pytest.mark.parametrize(
+        "window_type, expected_calls",
+        [(WindowType.INCREMENTAL, 2 * 4), (WindowType.FIXED, 4 * 4)],
+    )
+    def test_incremental_resolves_positions_once_per_asset_plus_one_audit(
+        self, monkeypatch, window_type, expected_calls
+    ):
+        """INCREMENTAL: one full-history resolve per asset plus one cold audit
+        resolve per asset, whatever the window count. FIXED: one cold resolve
+        per asset per window (4 assets x 4 windows)."""
+        calls = []
+        original = Strategy.resolve_positions_batch
+
+        def spy(self, data, combos, allow_long, allow_short):
+            calls.append(len(data.data))
+            return original(self, data, combos, allow_long, allow_short)
+
+        monkeypatch.setattr(PanelMomentumCalibrationStrategy, "resolve_positions_batch", spy)
+        _select(n6_universe(n6_sample(_SEED)), PanelMomentumCalibrationStrategy, REOPT_GRID, window_type)
+        assert len(calls) == expected_calls
+
+
+class TestPrefixReuseAudit:
+    """D.11/D.12 (design §6): before trusting prefix reuse, the full-history
+    positions truncated at the first window's boundary b must equal a cold
+    resolve on `[0, b)` for every asset and combo. A mismatch refuses BOTH
+    the reuse and the run -- there is no silent fallback to the cold path."""
+
+    def test_slice_dependent_strategy_is_refused_on_incremental_windows(self):
+        universe = n6_universe(n6_sample(_SEED))
+        with pytest.raises(PanelCausalityViolationError, match="Prefix-reuse audit"):
+            _select(universe, FullSeriesDemeanStrategy, {"offset": [0.0, 0.01]}, WindowType.INCREMENTAL)
+
+    def test_refusal_stops_the_whole_layer(self):
+        context = panel_context(n6_universe(n6_sample(_SEED)), FullSeriesDemeanStrategy, {"offset": [0.0, 0.01]})
+        with pytest.raises(PanelCausalityViolationError):
+            WalkForwardLayer()._execute_layer(context, reopt_wf_config())
+        assert "_panel_base_walk_forward_complete" not in context.memory_cache
+
+    def test_fixed_windows_never_reuse_so_never_audit(self):
+        """Triangulation: FIXED windows search cold, so the selection step
+        itself has nothing to audit for the same strategy."""
+        universe = n6_universe(n6_sample(_SEED))
+        windows, selections = _select(universe, FullSeriesDemeanStrategy, {"offset": [0.0, 0.01]}, WindowType.FIXED)
+        assert len(selections) == len(windows) == 4
+
+
+def _score_first_window(strategy, enable_causality_check):
+    universe = n6_universe(n6_sample(_SEED))
+    window = PanelWindowPlanner.plan(universe, reopt_wf_config(window_type=WindowType.FIXED))[0]
+    return WalkForwardLayer._score_panel_window(
+        universe,
+        strategy,
+        Backtester(commission_type="percentage"),
+        window,
+        25,
+        list(universe.symbols),
+        None,
+        True,
+        enable_causality_check,
+    )
+
+
+class TestOneBarExtensionGuard:
+    """D.13/D.14 (VDG2): the panel port of the single-asset 1-bar extension
+    check -- when `oos_end < n` and the check is enabled, the warm OOS slice
+    is re-resolved one bar longer and every asset's positions over
+    `[oos_start, oos_end)` must not move."""
+
+    def test_one_bar_lookahead_strategy_raises(self):
+        with pytest.raises(PanelCausalityViolationError, match="1-bar extension"):
+            _score_first_window(PeekNextBarStrategy({"offset": 0.0}), enable_causality_check=True)
+
+    def test_same_strategy_made_causal_passes(self):
+        score = _score_first_window(PriorBarStrategy({"offset": 0.0}), enable_causality_check=True)
+        assert score.observed_bar_returns.size == 50
+
+    def test_disabled_check_does_not_run(self):
+        score = _score_first_window(PeekNextBarStrategy({"offset": 0.0}), enable_causality_check=False)
+        assert score.observed_bar_returns.size == 50
+
+    def test_layer_refuses_a_lookahead_strategy_on_fixed_windows(self):
+        """FIXED windows skip prefix reuse, so it is the extension guard --
+        not the prefix audit -- that stops this run."""
+        context = panel_context(n6_universe(n6_sample(_SEED)), PeekNextBarStrategy, {"offset": [0.0, 0.001]})
+        with pytest.raises(PanelCausalityViolationError, match="1-bar extension"):
+            WalkForwardLayer()._execute_layer(context, reopt_wf_config(window_type=WindowType.FIXED))
+
+
+class TestLeakArgument:
+    """D.15 (design §5): for a causal strategy, with the causality guard
+    active, redrawing every bar at or after `oos_start` never changes θ̂_w --
+    on both window types."""
+
+    @pytest.mark.parametrize("window_type", [WindowType.INCREMENTAL, WindowType.FIXED])
+    def test_oos_bars_never_reach_the_selection(self, window_type):
+        config = reopt_wf_config(window_type=window_type, enable_causality_check=True)
+        sample = n6_sample(_SEED + 1)
+        baseline_context, _ = _run_l3(sample, config)
+        baseline = baseline_context.memory_cache["_panel_window_selections"]
+        windows = baseline_context.memory_cache["_panel_windows"]
+
+        for period_idx, window in enumerate(windows):
+            perturbed_context, perturbed_result = _run_l3(perturb_from(sample, window.oos_start, seed=7), config)
+            assert perturbed_result.windows_total == len(windows)
+            assert perturbed_context.memory_cache["_panel_window_selections"][period_idx] == baseline[period_idx]

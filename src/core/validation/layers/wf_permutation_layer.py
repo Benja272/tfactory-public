@@ -98,6 +98,7 @@ from ..results.wf_permutation_results import (
     WindowNullResult,
     WindowRefusalReason,
 )
+from .walk_forward_layer import PanelWindowSelection, pooled_panel_oos_bar_returns
 
 PANEL_MIN_NULL_STATISTIC_STD = 1e-12
 """Panel analog of `MIN_NULL_STATISTIC_STD` (below): the pooled portfolio null
@@ -344,7 +345,7 @@ class WFPermutationLayer(BaseValidationLayer):
         windows: List[DateWindow] = memory_cache["_panel_windows"]
         symbols: List[str] = memory_cache["_panel_symbols"]
         weights: Optional[Dict[str, float]] = memory_cache["_panel_weights"]
-        fixed_params = memory_cache["_panel_fixed_params"]
+        selections: Dict[int, PanelWindowSelection] = memory_cache["_panel_window_selections"]
         scheme: PermutationScheme = memory_cache["_panel_scheme"]
         justification: Optional[str] = memory_cache["_panel_justification"]
         allow_long: bool = memory_cache["_panel_allow_long"]
@@ -359,13 +360,10 @@ class WFPermutationLayer(BaseValidationLayer):
             "_panel_transition_bar_exclusion_reason", TRANSITION_BAR_EXCLUSION_REASON
         )
 
-        observed_total = (
-            float(np.sum(np.concatenate([observed_cache[i] for i in sorted(observed_cache)])))
-            if observed_cache
-            else None
-        )
+        # Same pooling rule, same cache as Layer 3's `pooled_oos_total_return`
+        # (PVP5): the observed criterion is Layer 3's pooled statistic.
+        observed_total = float(np.sum(pooled_panel_oos_bar_returns(observed_cache))) if observed_cache else None
 
-        strategy = context.strategy_class(fixed_params)
         backtester = Backtester(commission_type="percentage")
         engine = MonteCarloEngine(use_gpu=False)
         root_seed = self._resolve_seed(context)
@@ -374,7 +372,17 @@ class WFPermutationLayer(BaseValidationLayer):
         null_totals = np.zeros(n_attempted, dtype=np.float64)
         shared_digests: List[Optional[str]] = []
 
+        n_pooled_windows = 0
         for period_idx, window in enumerate(windows):
+            selection = selections[period_idx]
+            if not selection.admitted:
+                # Symmetric with Layer 3: a window that scored nothing on the
+                # observed side contributes nothing to the null either.
+                continue
+            n_pooled_windows += 1
+            # θ̂_w is fixed before the replicate loop and never re-selected
+            # inside it: the test stays conditional on θ̂_w (VDG3).
+            strategy = context.strategy_class(selection.params)
             warmup = min(window.oos_start, warmup_bars_config)
             oos_universe = universe.slice_by_index(window.oos_start, window.oos_end)
             # Contract-A boundary-carry port (Slice 3b, task 3.33): mirrors
@@ -480,7 +488,7 @@ class WFPermutationLayer(BaseValidationLayer):
             universe,
             scheme,
             justification,
-            len(windows),
+            n_pooled_windows,
             shared_digests,
             panel_transition_bar_excluded,
             panel_transition_bar_exclusion_reason,
