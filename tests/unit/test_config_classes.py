@@ -1,8 +1,8 @@
 """Panel configuration surface (design §3, Slice B2).
 
 `PortfolioValidationConfig.fixed_params` is removed with no alias: the panel
-path now declares a `param_grid` (searched by panel Layer 1, and every Layer 2
-replicate once Slice C lands) instead of a single fixed parameter set.
+path now declares a `param_grid` (searched by panel Layer 1, every Layer 2
+replicate and every Layer 3 TRAIN slice) instead of a single fixed parameter set.
 `LayerExecutionContext.get_insample_universe()` is the panel analogue of
 `get_insample_data()`, sliced on the SAME `data_boundaries` every layer shares.
 """
@@ -49,23 +49,19 @@ class TestPortfolioValidationConfigNoFixedParams:
             PortfolioValidationConfig(param_grid={"period": [10]}, objective=MetricType.SHARPE_RATIO)
 
 
-class TestPortfolioValidationConfigSingleCombo:
-    """`single_combo()` is the pre-Slice-D interim accessor Layer 3 still
-    reads (design §3/§11)."""
+class TestPortfolioValidationConfigParamGridContract:
+    """D.24/D.27: the docstring states the one grid every search uses, and
+    the interim pre-Slice-D `single_combo()` accessor is gone with no alias
+    (every panel layer now re-selects from the full grid)."""
 
-    def test_single_combo_returns_the_one_combination(self):
-        config = PortfolioValidationConfig(param_grid={"fast_window": [5], "slow_window": [20]})
-        assert config.single_combo() == {"fast_window": 5, "slow_window": 20}
+    def test_docstring_documents_the_shared_flat_grid(self):
+        doc = " ".join(PortfolioValidationConfig.__doc__.split())
+        assert (
+            "the flat global grid searched by panel L1, every L2 replicate and every L3 TRAIN slice; PS1 applies" in doc
+        )
 
-    def test_single_combo_raises_on_a_real_grid(self):
-        config = PortfolioValidationConfig(param_grid={"fast_window": [5, 10], "slow_window": [20]})
-        with pytest.raises(ValueError, match="single_combo"):
-            config.single_combo()
-
-    def test_single_combo_raises_on_an_empty_grid(self):
-        config = PortfolioValidationConfig(param_grid={"fast_window": []})
-        with pytest.raises(ValueError, match="single_combo"):
-            config.single_combo()
+    def test_interim_single_combo_accessor_is_removed(self):
+        assert not hasattr(PortfolioValidationConfig, "single_combo")
 
 
 class TestGetInsampleUniverse:

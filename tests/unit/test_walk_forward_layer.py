@@ -26,9 +26,12 @@ from fixtures.panel_reoptimization import (
 )
 
 from src.core.backtest import Backtester
+from src.core.cache import algo_registry
+from src.core.cache.fingerprint import generate_strategy_fingerprint
+from src.core.cache.strategy_cache import StrategyCache
 from src.core.panel_grid_evaluator import PanelGridEvaluator, PanelParameterGrid
 from src.core.strategies import Strategy
-from src.core.validation.base.config_classes import WindowType
+from src.core.validation.base.config_classes import PositionSizingLayerConfig, WalkForwardLayerConfig, WindowType
 from src.core.validation.layers.walk_forward_layer import (
     PanelAdmissionRefusedError,
     PanelCausalityViolationError,
@@ -321,3 +324,36 @@ class TestLeakArgument:
             perturbed_context, perturbed_result = _run_l3(perturb_from(sample, window.oos_start, seed=7), config)
             assert perturbed_result.windows_total == len(windows)
             assert perturbed_context.memory_cache["_panel_window_selections"][period_idx] == baseline[period_idx]
+
+
+class TestPanelWindowSelectionAlgoToken:
+    """D.28/D.29 (PEC2): per-window panel re-optimization registers its own
+    algorithm token, folded into every `config_hash`, so a cache entry
+    written under the pre-re-optimization scheme misses and is recomputed."""
+
+    def test_token_is_registered(self):
+        tokens = {token.name: token.version for token in algo_registry.registered_tokens()}
+        assert tokens.get("panel_window_selection") == "v1"
+
+    def test_entry_written_before_the_bump_misses_after_it(self, monkeypatch, tmp_path):
+        market = n6_universe(n6_sample(_SEED)).markets[0]
+
+        def fingerprint():
+            return generate_strategy_fingerprint(
+                "PanelMomentumCalibrationStrategy",
+                "reopt_grid",
+                market,
+                WalkForwardLayerConfig(),
+                PositionSizingLayerConfig(),
+            )
+
+        current = fingerprint()
+        with monkeypatch.context() as patch:
+            patch.delitem(algo_registry._REGISTRY, "panel_window_selection")
+            pre_change = fingerprint()
+
+        cache = StrategyCache(cache_dir=str(tmp_path))
+        cache.save_phase_result(pre_change, "layer_3_walk_forward", {"stale": True})
+        assert cache.has_phase_result(pre_change, "layer_3_walk_forward")
+        assert pre_change.config_hash != current.config_hash
+        assert not cache.has_phase_result(current, "layer_3_walk_forward")

@@ -76,10 +76,10 @@ class ValidationOrchestrator:
 
     # Panel dependency mapping (design §3): panel Layer 1 now exists
     # (PanelGridEvaluator-backed descriptive grid search), but its output is
-    # read ONLY by Layer 2 (once Slice C lands) and reporting -- NEVER by
-    # Layer 3, 4 or 5. Layer 3 has no per-window re-optimization yet (Slice
-    # D): it reads `portfolio_config.single_combo()` directly and has no
-    # dependency on any layer. Layer 6 (monkey test) has no panel branch;
+    # read ONLY by Layer 2 and reporting -- NEVER by Layer 3, 4 or 5. Layer 3
+    # re-selects its parameters per walk-forward window from
+    # `portfolio_config.param_grid` on each TRAIN span and has no dependency
+    # on any layer. Layer 6 (monkey test) has no panel branch;
     # kept dependency-free here exactly as the pre-B2 panel dispatch already
     # stripped its Layer 1 dependency (no panel Layer 1 existed to depend on
     # before this change).

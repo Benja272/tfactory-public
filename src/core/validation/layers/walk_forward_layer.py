@@ -20,6 +20,7 @@ from ....logger_instance import validation_logger
 from ....preprocessing import MultiMarketOHLC
 from ....simulation.bootstrap_engine import BootstrapEngine
 from ...backtest import Backtester
+from ...cache.algo_registry import register_algo_token
 from ...metrics import calculate_performance_metrics
 from ...panel_grid_evaluator import PanelGridEvaluation, PanelGridEvaluator, PanelParameterGrid
 from ...portfolio_return_series import PortfolioReturnSeriesProducer
@@ -47,6 +48,11 @@ from ..panel_windows import (
 )
 from ..results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
 from ..results.wf_permutation_results import OOSWindowArtifact
+
+# PEC2 (design §9): panel Layer 3 re-selects θ̂_w per window on TRAIN, and
+# Layers 4/5 read those per-window selections -- a panel cache entry computed
+# under the one-fixed-parameter-set scheme must miss.
+register_algo_token("panel_window_selection", "v1")
 
 
 def _majority_vote_regime_label(
@@ -314,8 +320,19 @@ class WalkForwardLayer(BaseValidationLayer):
     def _execute_panel_layer(
         self, context: LayerExecutionContext, config: WalkForwardLayerConfig
     ) -> PortfolioConsistencyPanelResult:
-        """Panel Layer 3 (design §3, PV2/PV5): calendar walk-forward windows
-        over `context.universe`, descriptive-only (RATIFIED A3, no verdict).
+        """Panel Layer 3 (design §3, §5-6, PV2/PV5): calendar walk-forward
+        windows over `context.universe`, descriptive-only (RATIFIED A3, no
+        verdict).
+
+        θ̂_w is re-selected per window on TRAIN: the full `param_grid` is
+        evaluated on `[train_start, train_end)` only (`train_end == oos_start`,
+        no purge gap), DG22 applies per window at the TRAIN span's own
+        threshold, and the shared tie rule picks the winner. A window with no
+        admissible parameter set is excluded from every downstream stream;
+        zero admitted windows raise `PanelAdmissionRefusedError`. The
+        causality guard runs: the INCREMENTAL prefix-reuse audit and the 1-bar
+        extension check both raise `PanelCausalityViolationError`. Layer 1 is
+        never read (design §3: L1 feeds only L2 and reporting).
         """
         universe = context.universe
         # C4 diagnostic at THIS production entry too, before any panel work.
