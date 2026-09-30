@@ -265,50 +265,50 @@ Design §3. Depends on B1. Budget: 180-260 production lines.
 
 Design §4. Depends on B2. Budget: 220-320 production lines.
 
-- [ ] C.1 RED `tests/unit/test_wf_permutation_layer.py::TestDerivePanelL2Seed`:
+- [x] C.1 RED `tests/unit/test_wf_permutation_layer.py::TestDerivePanelL2Seed`:
       `derive_panel_l2_seed(root, r)` uses `SeedSequence(root, spawn_key=(PANEL_L2_STREAM, r))` with
       `PANEL_L2_STREAM = 2**32-1`, and never collides with any `(window, r)` key
       `derive_permutation_seed` can produce for L4.
-- [ ] C.2 Add `derive_panel_l2_seed`/`PANEL_L2_STREAM` beside `derive_permutation_seed`
+- [x] C.2 Add `derive_panel_l2_seed`/`PANEL_L2_STREAM` beside `derive_permutation_seed`
       (`wf_permutation_layer.py:240-259`).
-- [ ] C.3 RED `tests/unit/test_permutation_layer.py`: for a replicate with N assets and P grid
+- [x] C.3 RED `tests/unit/test_permutation_layer.py`: for a replicate with N assets and P grid
       columns, the SAME permutation index array from
       `generate_portfolio_permutation_batch(..., n_permutations=1, scheme=TIME_ALIGNED_JOINT,
       seed=derive_panel_l2_seed(root, r))` is applied to every asset AND every grid column (one
       shared draw). `VDG1`
-- [ ] C.4 Add the panel branch to `PermutationLayer._execute_layer` (`:~330-460`): per replicate r,
+- [x] C.4 Add the panel branch to `PermutationLayer._execute_layer` (`:~330-460`): per replicate r,
       one `generate_portfolio_permutation_batch` call (C.2/C.3), run `PanelGridEvaluator.evaluate`
       (B1) over the FULL grid (never reduced), statistic = max over admissible θ. `VDG1`
-- [ ] C.5 RED same file: a replicate where the panel min-trades gate invalidates one asset's column
+- [x] C.5 RED same file: a replicate where the panel min-trades gate invalidates one asset's column
       contributes to `MAX_INVALID_PERMUTATION_FRACTION`'s attrition count exactly like a fully
       invalid replicate. `VDG1`
-- [ ] C.6 RED same file: a replicate with zero admissible θ becomes `NaN` (never `0` or `-inf`).
-- [ ] C.7 Wire C.5/C.6's invalid-replicate accounting, reusing `MAX_INVALID_PERMUTATION_FRACTION`
+- [x] C.6 RED same file: a replicate with zero admissible θ becomes `NaN` (never `0` or `-inf`).
+- [x] C.7 Wire C.5/C.6's invalid-replicate accounting, reusing `MAX_INVALID_PERMUTATION_FRACTION`
       (`:33`) and the degenerate-null guard (`:456`) as-is. `VDG1`
-- [ ] C.8 RED same file: `resampling_p_value(observed=L1.best_objective, null, GREATER,
+- [x] C.8 RED same file: `resampling_p_value(observed=L1.best_objective, null, GREATER,
       n_attempted=R)` is called unmodified from the existing primitive.
-- [ ] C.9 Wire C.8's p-value call into the panel branch (`:435-437` pattern).
-- [ ] C.10 RED same file: two grid columns tied at max_θ resolve via the SAME deterministic rule as
+- [x] C.9 Wire C.8's p-value call into the panel branch (`:435-437` pattern).
+- [x] C.10 RED same file: two grid columns tied at max_θ resolve via the SAME deterministic rule as
       B2.5 (lowest grid index), independent of iteration order. `VDG1`
-- [ ] C.11 Reuse B2.5/B2.6's tie rule inside the panel L2 loop (no second implementation).
-- [ ] C.12 RED same file: per-asset buy-and-hold total-return telescoping invariance (established by
+- [x] C.11 Reuse B2.5/B2.6's tie rule inside the panel L2 loop (no second implementation).
+- [x] C.12 RED same file: per-asset buy-and-hold total-return telescoping invariance (established by
       the merged scanner change's SC12 study) still holds unchanged under the panel L2 grid-based
       statistic — regression only, not new implementation.
-- [ ] C.13 Create `PortfolioPermutationEvidence`/`PortfolioPermutationLayerResult` panel fields in
+- [x] C.13 Create `PortfolioPermutationEvidence`/`PortfolioPermutationLayerResult` panel fields in
       `src/core/validation/results/permutation_results.py` (scheme, shared-draw digest per
       replicate, grid size, degenerate-null flag).
-- [ ] C.14 Bump the algo token covering panel L2 re-optimization into the `config_hash` (§9). `PEC2`
-- [ ] C.15 RED `tests/unit/test_panel_optimizer_calibration_size.py` (NEW file — mirrors the
+- [x] C.14 Bump the algo token covering panel L2 re-optimization into the `config_hash` (§9). `PEC2`
+- [x] C.15 RED `tests/unit/test_panel_optimizer_calibration_size.py` (NEW file — mirrors the
       established pattern in the already-merged `tests/unit/test_panel_calibration_size.py`: real
       machinery, Clopper-Pearson, `CALIBRATION_FAST` tier, never asserted by principle; do NOT edit
       that file, it is Slice-1-of-the-archived-change's exclusive ownership): on a no-edge N6 panel
       at ρ=0.5, P≥36, ≥200 histories, run L1→L2 only (L3/L4 not required at this slice), Layer 2's
       rejection rate at α lies inside the Clopper-Pearson interval — interim measurement; the final
       L2+L4-with-per-window-re-selection gate is Slice D's D.28. `SC-P1`
-- [ ] C.16 Extend the calibration harness (`src/simulation/calibration/`) as needed for C.15,
+- [x] C.16 Extend the calibration harness (`src/simulation/calibration/`) as needed for C.15,
       reusing `N6PanelOHLCAdapter`/`null_generators.n6_asset_panel` at ρ∈{0,0.5,0.9}, P≥36, ≥200
       histories.
-- [ ] C.17 Phase gate — Slice C: C.1-C.16 green, DoD 1-3 (C.15 attached as interim evidence).
+- [x] C.17 Phase gate — Slice C: C.1-C.16 green, DoD 1-3 (C.15 attached as interim evidence).
 
 ## Slice D — L3 per-window re-optimization, causality guard, L4/L5 readers
 

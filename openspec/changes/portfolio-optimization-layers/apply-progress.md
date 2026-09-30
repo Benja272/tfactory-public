@@ -390,3 +390,158 @@ Resume point: Slice C (Panel Layer 2), task C.1 in `tasks.md`.
   parameter set.
 - `test_panel_oos_layers_never_read_layer_1` currently covers Layer 3 only; Slice D extends
   it to Layers 4 and 5.
+
+---
+
+## Slice C — Panel Layer 2 (DONE)
+
+Tasks C.1-C.17 complete (see `tasks.md`, all checked). Mode: **Strict TDD**. Delivery:
+`size:exception` (single PR, slices are internal work units). Work unit ledger acquired by the
+orchestrator (`slice-c-panel-layer-2`).
+
+### What changed
+
+- `src/core/validation/layers/wf_permutation_layer.py` (C's region only): `PANEL_L2_STREAM =
+  2**32-1` and `derive_panel_l2_seed(root, r)` =
+  `SeedSequence(root, spawn_key=(PANEL_L2_STREAM, r))`, beside `derive_permutation_seed`.
+- `src/core/validation/layers/permutation_layer.py`: panel dispatch lock
+  (`context.universe is not None`) after the config overrides, delegating to new
+  `_execute_panel_layer`. Per replicate r: ONE `generate_portfolio_permutation_batch(insample,
+  n_permutations=1, TIME_ALIGNED_JOINT, preserve_trend, seed=derive_panel_l2_seed(root, r))`, the
+  replicate converted back to the observed markets' space, then `PanelGridEvaluator.evaluate`
+  over panel Layer 1's OWN `PanelParameterGrid` (the full grid, never reduced), statistic = max
+  over admissible columns via the shared tie rule; a replicate with no admissible column is NaN.
+  Guards that raise: missing/non-panel Layer 1 result, `param_grid` differing from the grid Layer 1
+  searched, a non-`TIME_ALIGNED_JOINT` `portfolio_config.scheme` (VDG1 MUST), a replicate gated at
+  a different DG22 threshold than Layer 1, a replicate without a shared joint digest, replicates
+  disagreeing on block length, `n_permutations < 1`. p-value = `resampling_p_value(L1.best_objective,
+  null, GREATER, n_attempted=R)` unmodified. The degenerate-null guard is extracted into
+  `is_degenerate_null(null_std, invalid_fraction)` (+ `DEGENERATE_NULL_STD_TOLERANCE = 1e-12`) and
+  the single-asset body now calls it too (same semantics). Decision rule `p < alpha`, as in the
+  single-asset Layer 2 it ports. Registers `panel_l2_replicate_search v1` (PEC2). Root seed via
+  `WFPermutationLayer._resolve_seed` (same helper L4 uses).
+- `src/core/panel_grid_evaluator.py` (B1's file, minimal): `PanelGridEvaluation.best_index()` — the
+  ONE tie rule (lowest grid index among the maxima, `None` when every column is gated, raises on a
+  NaN objective because `np.argmax` would select it).
+- `src/core/validation/layers/optimization_layer.py` (B2's file, minimal): panel Layer 1 selects
+  through `evaluation.best_index()` instead of its inline `np.isfinite(...).any()` + `np.argmax`.
+- `src/core/validation/results/permutation_results.py`: `PortfolioPermutationLayerResult` (frozen):
+  observed statistic, p-value, p_min, alpha, is_significant, recommendation, n_valid/n_invalid,
+  invalid_fraction, degenerate_null, null_statistics, selected_indices, grid_size,
+  min_trades_threshold, scheme, root_seed, one shared-draw digest per replicate, n_assets,
+  preserve_trend, block_size, n_permutations_attempted, compound_null_declaration. The orchestrator
+  resolves it through its `recommendation` attribute (no orchestrator edit).
+- `src/simulation/calibration/panel_optimizer_study.py` (NEW, C.16): `PANEL_CALIBRATION_GRID` (6x6 =
+  36), `PanelMomentumCalibrationStrategy` (causal long/flat momentum, vectorized
+  `generate_signals_batch`), `run_panel_l2_history` (one N6 history through the production
+  `OptimizationLayer` + `PermutationLayer`), `measure_panel_l2_size` (histories in a `spawn`
+  `ProcessPoolExecutor`). Reuses `n6_asset_panel` + `N6PanelOHLCAdapter`; rho is a parameter.
+- Tests: new `tests/unit/test_permutation_layer.py` (29 tests), new
+  `tests/unit/test_panel_optimizer_calibration_size.py` (3 fast contract tests + 3 calibration
+  studies), `TestDerivePanelL2Seed` (4) in `tests/unit/test_wf_permutation_layer.py`. Four
+  single-asset Layer 2 test builders on a bare `MagicMock()` context got one `ctx.universe = None`
+  line (B2's precedent) — the new dispatch lock misrouted them otherwise:
+  `test_l2_replicate_fidelity.py`, `test_permutation_layer_threshold_fields.py`,
+  `test_permutation_layer_degenerate_null.py`, `test_return_series.py`.
+
+### TDD Cycle Evidence
+
+| Task | Test file | Layer | Safety net | RED | GREEN | Triangulate | Refactor |
+|---|---|---|---|---|---|---|---|
+| C.1/C.2 | `test_wf_permutation_layer.py::TestDerivePanelL2Seed` | Unit | 74/74 (touched-file baseline) | ImportError `PANEL_L2_STREAM` | 4 passed | 3 roots, 200 replicates, 40x200 L4 keys | none needed |
+| C.3/C.4 | `test_permutation_layer.py::TestPanelLayer2SharedDrawFullGrid` | Unit (real machinery) | new file | ImportError `PortfolioPermutationLayerResult` | 6 passed | digests, exact null, varying winners, 3 refusal guards | docstring |
+| C.5/C.7 | `::TestPanelLayer2GateInvalidatedReplicates` | Unit | 74 + new | AttributeError `n_invalid`/`invalid_fraction` | passed after guard extraction | minority (0<k<R/2) and majority (>50% → NOT_VALIDATABLE) | `is_degenerate_null` shared with single-asset |
+| C.6 | same class | Unit | — | passed on first run: C.4's minimal branch already wrote NaN (recorded, not hidden) | passed | majority case + NaN/None pattern | — |
+| C.8/C.9 | `::TestPanelLayer2PValue` | Unit | — | fake-it p=NaN failed `== primitive` | 3 passed | primitive, by-hand formula, zero-invalid panel | — |
+| C.10/C.11 | `::TestGridTieRule` | Unit | L1 tests 6/6 | AttributeError `best_index` (4 tests) | 35 passed incl. B2 tie tests | reversed grid order, NaN raises, all-gated None | L1 + L2 both route through `best_index()` |
+| C.12 | `::TestBuyAndHoldTelescopingInvariance`, `::TestZeroSpreadNullIsRefused` | Unit | — | first draft FAILED (measured: grid statistic not invariant, see Deviations) | 4 passed | price-space gap panel + log-space N6 panel | — |
+| C.13 | `::TestPanelLayer2ResultEvidence`, `::TestPanelLayer2Orchestrator` | Unit + orchestrator | — | AttributeError `compound_null_declaration`; later `n_assets`/`preserve_trend` | passed | pickle round trip after `test_cupy_optional` reload | engine objects → plain fields |
+| C.14 | `::TestPanelLayer2AlgoToken` | Unit | — | `None == 'v1'` | passed | — (structural: one token) | — |
+| C.15/C.16 | `test_panel_optimizer_calibration_size.py` | Calibration | new file | ModuleNotFoundError harness | contract 3 passed; size study below | rho 0, 0.5, 0.9 | assertion moved from admissible count to grid size |
+
+### Work Unit Evidence
+
+| Evidence | Value |
+|---|---|
+| Focused test command | `venv/bin/pytest tests/unit/test_permutation_layer.py tests/unit/test_wf_permutation_layer.py::TestDerivePanelL2Seed` — 33 passed (29 + 4) |
+| Runtime harness | `venv/bin/pytest tests/unit/test_panel_optimizer_calibration_size.py -m calibration_fast` — 3 passed, 3 deselected in 164.50s (all three rho asserted) |
+| Rollback boundary | Revert the Slice C commits: the panel branch, `derive_panel_l2_seed`, `PortfolioPermutationLayerResult`, the harness module and the new tests go; `best_index()` + the `is_degenerate_null` extraction revert with them and panel L1 / single-asset L2 return to their inline (identical-behavior) code. |
+
+### C.15 interim evidence (SC-P1, L1 -> L2 only)
+
+N6 no-edge panels, 5 assets x 60 daily bars, P = 36, `CALIBRATION_FAST` (200 histories, B = 99,
+alpha = 0.05), Clopper-Pearson level 0.001, data and permutation seeds on disjoint
+`SeedSequence(20260929)` children.
+
+| rho | Rejections (layer PASS) | Measured size | Clopper-Pearson (level 0.001) | alpha inside | NOT_VALIDATABLE | min n_valid | min L1 admissible / grid |
+|---|---|---|---|---|---|---|---|
+| 0.0 | 11/200 | 0.0550 | (0.0163, 0.1285) | yes | 0 | 99/99 | 33 / 36 |
+| 0.5 | 9/200 | 0.0450 | (0.0113, 0.1144) | yes | 0 | 99/99 | 26 / 36 |
+| 0.9 | 8/200 | 0.0400 | (0.0090, 0.1072) | yes | 0 | 99/99 | 23 / 36 |
+
+rho = 0.5 is the task's required point; rho 0 and 0.9 are measured with the same seeds (common
+random numbers) and asserted the same way. `CALIBRATION_FAST` detects roughly 2x size inflation
+only; these intervals do not exclude a modest conservative or liberal bias. The decision rule is
+`p < alpha` (as in single-asset Layer 2), so p = 0.05 exactly reads FAIL.
+
+Wall clock: 2 min 47 s for the three rho values (about 55 s each) on 28 cores (spawn process pool). Over `CALIBRATION_FAST`'s nominal 60 s,
+so the file carries `calibration_fast` + `slow` (same markers as `test_panel_calibration_size.py`)
+and stays out of the pre-commit fast set.
+
+### Deviations from tasks.md
+
+1. **C.5 reading.** "A replicate where the panel min-trades gate invalidates one asset's column"
+   is implemented as design §4 states it: a replicate is invalid when the portfolio-wide DG22 gate
+   leaves NO admissible column. There is no per-asset gate on the panel path (DG22 counts pooled
+   trades). Invalidating a whole replicate because ONE column is gated would make the null search
+   differently from the observed Layer 1 run (which tolerates gated columns), contradicting the
+   same requirement's first MUST (same procedure, DG17). The test uses a strategy that trades on one
+   asset only, so the gate is decided by that asset's column, which matches the scenario literally.
+2. **C.12 is false as worded for the grid statistic.** Per-asset buy-and-hold PRICE total return
+   stays invariant on every Layer 2 replicate (tested on both spaces). The panel Layer 2 STRATEGY
+   statistic of a buy-and-hold column is NOT invariant: Contract A holds bar 0 flat, so the first
+   movement is never scored and the entry cost lands on the first held bar. Verified exactly: the
+   statistic equals the pooled telescoping total minus that unscored movement (1e-12). The test
+   pins that measured fact instead of the false invariance, and the zero-variance half of the
+   degenerate guard is tested on a constant-drift panel instead.
+3. **Files outside C's manifest, minimal**: `panel_grid_evaluator.py` (B1) gains
+   `best_index()` and `optimization_layer.py` (B2) calls it. C.11 requires ONE tie rule and B2 had
+   it inline, so it had to be extracted. Behavior unchanged (B2's own tie tests pass). Four
+   single-asset test files got the one-line `ctx.universe = None` (B2 precedent).
+4. **Scheme is enforced, not inherited**: panel Layer 2 raises on a non-`TIME_ALIGNED_JOINT`
+   `portfolio_config.scheme` rather than silently using it (VDG1 MUST) or silently overriding it.
+   A panel configured `INDEPENDENT_PER_ASSET` for Layer 4 cannot run Layer 2.
+5. **Result evidence as plain fields**: `PortfolioPermutationEvidence` objects are NOT stored on the
+   result; their digest/scheme/block size are copied into typed fields. `test_cupy_optional`
+   re-imports `monte_carlo_engine`, after which pickling an engine-class instance fails in the same
+   worker (reproduced deterministically; it rejected the first commit attempt).
+6. **Budget**: production lines ≈ 330 (layer + results + seed + tie rule) + ≈ 200 (calibration
+   harness) vs the 220-320 forecast; covered by the approved `size:exception`.
+
+### Verification
+
+- Focused: 33 passed (29 + 4)
+- Fast gate: `venv/bin/pytest -m fast -n auto` — 1755 passed, 0 failed (baseline 1719 + 36 new fast tests)
+- Ruff: `ruff check .` all checks passed; `ruff format --check .` 245 files already formatted
+- Also green: `tests/integration/test_single_asset_regression.py` + `tests/integration/test_portfolio_pipeline.py` (5 passed) after the guard extraction.
+
+### Commits
+
+- `2250b9e` feat(validation): add panel Layer 2 permutation re-search over the full grid (C.1-C.14)
+- `5036438` test(validation): measure panel Layer 2 size on no-edge N6 panels (C.15-C.16)
+- docs tick commit (this file + `tasks.md`)
+
+### Open items (not blockers)
+
+- `PermutationLayerConfig.metric` (default SHARPE_RATIO) is ignored on the panel path by design
+  (the objective is `portfolio_config.objective`); documented in the docstring, not warned.
+- No panel Layer 2 section in the HTML portfolio report yet (design §11 lists "report" under C; no
+  C task covers it).
+- `derive_permutation_seed` does not reject `period_idx == PANEL_L2_STREAM`; unreachable with real
+  window counts, owned by Slice D's region.
+- The panel null excludes gate-invalidated replicates from the denominator (existing convention,
+  bounded by the 50% attrition floor). C.15 measures its size; the effect is not separately studied.
+
+### Status
+
+All Slice C tasks (C.1-C.17) complete. Resume point: Slice D, task D.1 in `tasks.md`.
