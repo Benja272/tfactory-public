@@ -155,3 +155,15 @@ class PriorBarStrategy(_HoldingStrategy):
 
     def _held(self, close):
         return np.where(close.to_numpy() > close.shift(1).to_numpy() + self.parameters["offset"], 1, 0)
+
+
+class TogglesThenHoldsStrategy(_HoldingStrategy):
+    """Date-based: flips long/flat every two calendar days until
+    `switch_day` days after `N6_START_DATE`, then holds long forever. With
+    `reopt_wf_config()` every TRAIN span holds enough pooled trades to be
+    admitted, while every warm-up and OOS span (from bar 95 on) is constant
+    long -- no trade inside any scored window."""
+
+    def _held(self, close):
+        switch = pd.Timestamp(N6_START_DATE) + pd.Timedelta(days=int(self.parameters["switch_day"]))
+        return np.where(close.index < switch, (close.index.dayofyear // 2) % 2, 1)

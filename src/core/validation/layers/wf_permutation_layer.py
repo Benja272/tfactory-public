@@ -420,7 +420,15 @@ class WFPermutationLayer(BaseValidationLayer):
                 )
                 window_digest = batch.evidence.shared_index_digest
                 replicate_log = batch.replicates[0]
-                replicate_markets = [m.to_price_space() if m.is_log_space else m for m in replicate_log.markets]
+                # The engine returns log-space replicates. Each is stitched onto
+                # the OBSERVED warm-up/prior bars below, so it must be in the
+                # observed market's space (as in the single-asset layer and
+                # panel Layer 2), or a log-space universe gets a level jump at
+                # the junction.
+                replicate_markets = [
+                    perm_m.to_price_space() if perm_m.is_log_space and not observed_m.is_log_space else perm_m
+                    for perm_m, observed_m in zip(replicate_log.markets, universe.markets)
+                ]
 
                 combined_markets = []
                 for warm_m, perm_m in zip(warm_markets, replicate_markets):

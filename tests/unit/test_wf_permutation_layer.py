@@ -13,8 +13,10 @@ import numpy as np
 import pandas as pd
 import pytest
 from fixtures.panel_reoptimization import (
+    N6_START_DATE,
     REOPT_GRID,
     LateStarterStrategy,
+    TogglesThenHoldsStrategy,
     n6_sample,
     n6_universe,
     panel_context,
@@ -561,3 +563,34 @@ class TestLayer4ObservedEqualsLayer3Pooled:
         context, l3_result, config = _reopt_run(strategy_class, grid)
         l4_result = WFPermutationLayer()._execute_layer(context, config)
         assert l4_result.verdict.observed_statistic == l3_result.pooled_oos_total_return
+
+
+class TestPanelNullReplicateSpace:
+    """A Layer 4 null replicate is stitched onto the observed warm-up and
+    prior bars in the OBSERVED markets' space. The engine always returns log
+    space replicates; converting them to price space unconditionally puts a
+    spurious level jump at the junction of a log-space universe and makes the
+    null unbeatable.
+
+    Exact invariant used: a panel held long through every warm-up and OOS bar
+    trades nowhere inside the windows, the joint permutation keeps each
+    window's first bar anchored and its bar returns' multiset intact, so every
+    replicate's pooled total telescopes to the observed pooled total."""
+
+    @pytest.mark.parametrize("space", ["log", "price"])
+    def test_held_long_null_equals_the_observed_statistic(self, space):
+        universe = n6_universe(n6_sample(11))
+        if space == "price":
+            universe = universe.to_price_space()
+        assert all(m.is_log_space is (space == "log") for m in universe.markets)
+        context = panel_context(universe, TogglesThenHoldsStrategy, {"switch_day": [90]})
+        WalkForwardLayer()._execute_layer(context, reopt_wf_config())
+        assert all(s.admitted for s in context.memory_cache["_panel_window_selections"].values())
+
+        result = WFPermutationLayer()._execute_layer(context, WFPermutationLayerConfig(n_permutations=5, alpha=0.05))
+        observed = result.verdict.observed_statistic
+        np.testing.assert_allclose(result.null_statistics, observed, rtol=0.0, atol=1e-12)
+        assert (
+            pd.Timestamp(N6_START_DATE) + pd.Timedelta(days=90)
+            < universe.index[context.memory_cache["_panel_windows"][0].oos_start - 25]
+        )
