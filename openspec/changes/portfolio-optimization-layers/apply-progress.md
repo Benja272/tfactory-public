@@ -638,7 +638,7 @@ rho*phi), same pipeline and seeds, nothing asserted.
 2. **L4 window count.** The result's `n_windows` now counts pooled (admitted) windows, not planned
    windows, to match the symmetric exclusion (D.7).
 3. **D.30 panel shape.** Tasks require P >= 36 and >= 200 histories; the study uses 5 assets, 240
-   bars, 3 windows (a small N6 panel is what keeps 3 x 600 permutation runs per rho affordable).
+   bars, 3 windows (chosen by the prior worker; the study took about 11 minutes on 28 cores).
    Panel width is not a task requirement.
 4. **Removed `single_combo()`** (interim accessor from B2) instead of keeping an alias, per D.27's
    no-compatibility-alias rule.
@@ -647,8 +647,8 @@ rho*phi), same pipeline and seeds, nothing asserted.
 
 | Token | Version | Meaning |
 |---|---|---|
-| `panel_grid_evaluator` | v1 | Batched grid evaluator numerics (Slice B1). |
-| `portfolio_permutation_joint` | v1 | TIME_ALIGNED_JOINT permutation engine semantics (Slice A). |
+| `panel_grid_evaluator` | v1 | Batched grid evaluator numerics. |
+| `portfolio_permutation_joint` | v1 | TIME_ALIGNED_JOINT permutation engine semantics. |
 | `panel_l2_replicate_search` | v1 | Panel L2 re-searches the full grid per replicate (Slice C); global, changes single-asset config hashes once (D-005). |
 | `panel_window_selection` | v1 | Panel per-window re-selection on TRAIN (Slice D); pre-change panel entries miss (PEC2). |
 

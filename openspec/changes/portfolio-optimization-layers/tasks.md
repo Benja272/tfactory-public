@@ -391,18 +391,18 @@ linear chain also sequences it after C). Budget: 230-330 production lines.
       re-optimization (`panel_window_selection v1`) so pre-change panel cache entries miss. `PEC2`
 - [x] D.29 RED a cache-token test: a panel cache entry computed under the pre-re-optimization scheme
       misses after D.28's bump and is recomputed. `PEC2`
-- [ ] D.30 RED `tests/unit/test_panel_optimizer_calibration_size.py` (from Slice C): full L1→L4
+- [x] D.30 RED `tests/unit/test_panel_optimizer_calibration_size.py` (from Slice C): full L1→L4
       pipeline with per-window re-selection, no-edge N6 panels at ρ∈{0,0.5,0.9}, P≥36, ≥200
       histories — Layer 2 AND Layer 4 rejection rates both lie inside the Clopper-Pearson interval
       at nominal α. `SC-P1`
 - [x] D.31 Extend the calibration harness so D.30 exercises the real per-window `PanelGridEvaluator`
       selection end-to-end, reusing C.16's scaffolding.
-- [ ] D.32 Report-only power measurement: run a common-factor known-edge N6 panel through the same
+- [x] D.32 Report-only power measurement: run a common-factor known-edge N6 panel through the same
       full pipeline, record Layer 4's rejection rate; assert nothing (no gate, no minimum target).
       `SC-P1`
 - [x] D.33 RED `tests/integration/test_single_asset_regression.py`: re-confirm byte-identical after
       all Slice D changes. `PVP6`
-- [ ] D.34 Phase gate — Slice D: D.1-D.33 green, DoD 1-3 (D.30/D.32 evidence attached), D.33
+- [x] D.34 Phase gate — Slice D: D.1-D.33 green, DoD 1-3 (D.30/D.32 evidence attached), D.33
       byte-identical.
 
 ## Slice E — GPU batching + Besag-Clifford
