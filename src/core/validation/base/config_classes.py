@@ -48,6 +48,13 @@ class PermutationLayerConfig:
     # Caching
     enable_cache: bool = True
 
+    # Opt-in Besag-Clifford sequential stopping (panel Layer 2 only, GP4)
+    sequential_stop_h: Optional[int] = None
+    """None (default): all `n_permutations` replicates run and p = (g+1)/(R+1).
+    An int h >= 1: replicates run in seed order and stop at the first L with h
+    valid exceedances, reporting p = h/L; every attempted replicate still
+    re-searches the FULL grid. Refused on the single-asset path."""
+
 
 @dataclass
 class WalkForwardLayerConfig:

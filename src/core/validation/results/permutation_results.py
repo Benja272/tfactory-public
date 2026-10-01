@@ -156,5 +156,14 @@ class PortfolioPermutationLayerResult:
     """The shared block length when `preserve_trend` (one per run: every
     replicate permutes the same observed movements), else None."""
     n_permutations_attempted: int
+    """Replicates actually run: the Besag-Clifford stop point L when sequential
+    stopping fired, otherwise `n_permutations_planned`."""
+    n_permutations_planned: int
+    """`PermutationLayerConfig.n_permutations`, the replicate budget R."""
+    sequential_stop_h: Optional[int]
+    """The Besag-Clifford h, or None for the fixed-R loop (GP4)."""
+    sequential_stop_reached: bool
+    """True when the h-th valid exceedance occurred within R replicates, so
+    `p_value = h / n_valid`; False means p = (g+1)/(n_valid+1)."""
     compound_null_declaration: str
     """Plain-language statement of what a rejection means (VT3)."""

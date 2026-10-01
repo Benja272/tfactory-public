@@ -46,7 +46,7 @@ from src.simulation.calibration.null_generators import n6_asset_panel
 from src.simulation.calibration.panel_adapter import N6PanelOHLCAdapter
 from src.simulation.gpu_backend import cp, gpu_device_available
 from src.simulation.permutation_scheme import PermutationScheme
-from src.simulation.resampling import Alternative, resampling_p_value
+from src.simulation.resampling import Alternative, besag_clifford_p_value, resampling_p_value
 
 ROOT_SEED = 20260929
 
@@ -782,3 +782,150 @@ class TestGPUParity:
         )
         assert np.array_equal(rescored[0].objective_values, cpu[0].objective_values)
         assert rescored[1] is device_like[1]
+
+
+def _run_layer_2_sequential(context: LayerExecutionContext, n_permutations: int, stop_h: Optional[int]):
+    return PermutationLayer()._execute_layer(
+        context, PermutationLayerConfig(n_permutations=n_permutations, sequential_stop_h=stop_h)
+    )
+
+
+def _cpu_only(monkeypatch) -> None:
+    monkeypatch.setattr(panel_kernel, "gpu_device_available", lambda: False)
+
+
+class TestPanelLayer2SequentialStopping:
+    """E.16/E.17 (GP4): opt-in Besag-Clifford stopping in the panel Layer 2 loop.
+    Replicates run in seed order, every attempted replicate re-searches the FULL
+    Layer 1 grid, attrition is counted on attempted replicates."""
+
+    N_PERMUTATIONS = 40
+    STOP_H = 2
+
+    def test_every_attempted_replicate_scores_the_full_layer_1_grid(self, monkeypatch):
+        _cpu_only(monkeypatch)
+        recorder = _record_scoring(monkeypatch)
+        context = _trend_panel_context()
+        layer_1 = _run_layer_1(context)
+        result = _run_layer_2_sequential(context, self.N_PERMUTATIONS, self.STOP_H)
+
+        assert result.sequential_stop_reached is True
+        assert result.n_permutations_attempted < self.N_PERMUTATIONS
+        assert sum(recorder.batch_sizes) == result.n_permutations_attempted
+        assert all(grid is layer_1.grid for grid in recorder.grids)
+        assert result.grid_size == len(layer_1.grid.combos)
+
+    def test_stopped_run_is_the_seed_order_prefix_of_the_fixed_run(self, monkeypatch):
+        _cpu_only(monkeypatch)
+        context = _trend_panel_context()
+        layer_1 = _run_layer_1(context)
+        fixed = _run_layer_2(context, self.N_PERMUTATIONS)
+        sequential = _run_layer_2_sequential(context, self.N_PERMUTATIONS, self.STOP_H)
+
+        n_attempted = sequential.n_permutations_attempted
+        assert sequential.null_statistics == fixed.null_statistics[:n_attempted]
+        assert sequential.shared_index_digests == fixed.shared_index_digests[:n_attempted]
+        assert sequential.selected_indices == fixed.selected_indices[:n_attempted]
+        expected = besag_clifford_p_value(
+            float(layer_1.best_objective),
+            np.asarray(fixed.null_statistics),
+            Alternative.GREATER,
+            stop_h=self.STOP_H,
+            n_planned=self.N_PERMUTATIONS,
+        )
+        assert sequential.p_value == expected.p_value == self.STOP_H / sequential.n_valid
+        assert sequential.sequential_stop_h == self.STOP_H
+        assert sequential.n_permutations_planned == self.N_PERMUTATIONS
+
+    def test_the_stop_point_does_not_depend_on_the_planned_count(self, monkeypatch):
+        _cpu_only(monkeypatch)
+        context = _trend_panel_context()
+        _run_layer_1(context)
+        short = _run_layer_2_sequential(context, self.N_PERMUTATIONS, self.STOP_H)
+        long = _run_layer_2_sequential(context, 10 * self.N_PERMUTATIONS, self.STOP_H)
+        assert long.null_statistics == short.null_statistics
+        assert long.p_value == short.p_value
+        assert long.n_permutations_attempted == short.n_permutations_attempted
+
+    def test_a_rule_that_never_stops_reports_the_fixed_r_p_value(self, monkeypatch):
+        _cpu_only(monkeypatch)
+        context = _trend_panel_context()
+        _run_layer_1(context)
+        fixed = _run_layer_2(context, self.N_PERMUTATIONS)
+        sequential = _run_layer_2_sequential(context, self.N_PERMUTATIONS, stop_h=self.N_PERMUTATIONS + 1)
+        assert sequential.sequential_stop_reached is False
+        assert sequential.n_permutations_attempted == self.N_PERMUTATIONS
+        assert sequential.p_value == fixed.p_value
+        assert sequential.null_statistics == fixed.null_statistics
+
+    def test_attrition_is_counted_on_attempted_replicates(self, monkeypatch):
+        _cpu_only(monkeypatch)
+        # Measured: stops at replicate 7 of 40 with one gate-invalidated replicate.
+        context = _lead_asset_context([16, 20], market_seed=2)
+        _run_layer_1(context)
+        result = _run_layer_2_sequential(context, self.N_PERMUTATIONS, stop_h=3)
+
+        null = np.asarray(result.null_statistics)
+        assert result.sequential_stop_reached is True
+        assert len(null) == result.n_permutations_attempted < self.N_PERMUTATIONS
+        assert result.n_invalid == int(np.sum(np.isnan(null))) > 0
+        assert result.n_valid + result.n_invalid == result.n_permutations_attempted
+        assert result.invalid_fraction == result.n_invalid / result.n_permutations_attempted
+        assert result.p_value == 3 / result.n_valid
+
+    @requires_gpu
+    def test_device_chunks_give_the_cpu_stopped_result(self, monkeypatch):
+        """A device chunk scores replicates past the stop point; they are
+        discarded, so the stopped result is the CPU run's."""
+        cpu_context = _trend_panel_context()
+        _run_layer_1(cpu_context)
+        _cpu_only(monkeypatch)
+        cpu = _run_layer_2_sequential(cpu_context, self.N_PERMUTATIONS, self.STOP_H)
+        monkeypatch.undo()
+
+        gpu_context = _trend_panel_context()
+        _run_layer_1(gpu_context)
+        gpu = _run_layer_2_sequential(gpu_context, self.N_PERMUTATIONS, self.STOP_H)
+        assert gpu.n_permutations_attempted == cpu.n_permutations_attempted
+        assert gpu.p_value == cpu.p_value
+        assert gpu.shared_index_digests == cpu.shared_index_digests
+
+    @pytest.mark.parametrize("stop_h", [0, -1])
+    def test_stop_h_below_one_is_refused(self, stop_h):
+        context = _trend_panel_context()
+        _run_layer_1(context)
+        with pytest.raises(ValueError, match="sequential_stop_h"):
+            _run_layer_2_sequential(context, self.N_PERMUTATIONS, stop_h)
+
+    def test_single_asset_layer_2_refuses_sequential_stopping(self):
+        market = _market("SYM0", n_bars=120, seed=100)
+        context = LayerExecutionContext(
+            data=market, strategy_class=_TrendStrategy, optimizer=None, memory_cache={}, random_state=ROOT_SEED
+        )
+        with pytest.raises(ValueError, match="panel"):
+            PermutationLayer()._execute_layer(context, PermutationLayerConfig(n_permutations=10, sequential_stop_h=2))
+
+
+class TestFixedReplicateDefaultIsUnchanged:
+    """E.18: `sequential_stop_h=None` (the default) is today's fixed-R loop."""
+
+    def test_sequential_stopping_is_off_by_default(self):
+        assert PermutationLayerConfig().sequential_stop_h is None
+
+    def test_default_run_is_the_pinned_fixed_r_computation(self, monkeypatch):
+        _cpu_only(monkeypatch)
+        context = _trend_panel_context()
+        layer_1 = _run_layer_1(context)
+        result = _run_layer_2(context, n_permutations=PINNED_TREND_REPLICATES)
+
+        assert result.sequential_stop_h is None
+        assert result.sequential_stop_reached is False
+        assert result.n_permutations_planned == result.n_permutations_attempted == PINNED_TREND_REPLICATES
+        assert _null_sha256(result) == PINNED_TREND_NULL_SHA256
+        fixed = resampling_p_value(
+            float(layer_1.best_objective),
+            np.asarray(result.null_statistics),
+            Alternative.GREATER,
+            n_attempted=PINNED_TREND_REPLICATES,
+        )
+        assert result.p_value == fixed.p_value == PINNED_TREND_P_VALUE

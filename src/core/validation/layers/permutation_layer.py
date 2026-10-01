@@ -35,7 +35,12 @@ from src.simulation.permutation_scheme import PermutationScheme
 from ....logger_instance import validation_logger
 from ....preprocessing import MetricType, OHLCData
 from ....simulation import MonteCarloEngine
-from ....simulation.resampling import Alternative, resampling_p_value
+from ....simulation.resampling import (
+    Alternative,
+    besag_clifford_p_value,
+    count_valid_exceedances,
+    resampling_p_value,
+)
 from ...cache.algo_registry import register_algo_token
 from ...optimization import compute_adaptive_min_trades
 from ...result_types.optimization_results import OptimizationResult
@@ -311,6 +316,15 @@ class PermutationLayer(BaseValidationLayer):
         for key, value in layer_params.items():
             if hasattr(config, key):
                 setattr(config, key, value)
+
+        if config.sequential_stop_h is not None:
+            if config.sequential_stop_h < 1:
+                raise ValueError(f"sequential_stop_h must be >= 1 or None; got {config.sequential_stop_h}.")
+            if context.universe is None:
+                raise ValueError(
+                    "sequential_stop_h (Besag-Clifford stopping) is implemented for panel Layer 2 only; "
+                    "the single-asset Layer 2 always runs all n_permutations replicates."
+                )
 
         # Panel dispatch lock (design §1, §4): entered ONLY when a universe
         # is declared. The single-asset body below is unchanged.
@@ -664,7 +678,8 @@ class PermutationLayer(BaseValidationLayer):
         backtester = Backtester(commission_type="percentage")
         grid = layer_1.grid
         observed_statistic = float(layer_1.best_objective)
-        n_attempted = config.n_permutations
+        n_planned = config.n_permutations
+        stop_h = config.sequential_stop_h
 
         # Design §7: randomness stays host-side numpy (the engine above is pinned to
         # CPU); only the deterministic scoring may run on a device, chunked to VRAM.
@@ -677,17 +692,27 @@ class PermutationLayer(BaseValidationLayer):
             )
         )
 
-        null_statistics = np.full(n_attempted, np.nan, dtype=np.float64)
+        replicate_statistics: List[float] = []
         selected_indices: List[Optional[int]] = []
         shared_index_digests: List[str] = []
         block_sizes: set[Optional[int]] = set()
 
         validation_logger.log_progress(
-            f"Panel Layer 2: {n_attempted} joint replicates x {len(grid.combos)} grid columns "
-            f"x {len(insample_universe)} assets on {xp.__name__} (chunk {chunk_size})"
+            f"Panel Layer 2: up to {n_planned} joint replicates x {len(grid.combos)} grid columns "
+            f"x {len(insample_universe)} assets on {xp.__name__} (chunk {chunk_size}, sequential_stop_h={stop_h})"
         )
-        for chunk_start in range(0, n_attempted, chunk_size):
-            chunk = range(chunk_start, min(chunk_start + chunk_size, n_attempted))
+        while len(replicate_statistics) < n_planned:
+            pass_size = min(chunk_size, n_planned - len(replicate_statistics))
+            if stop_h is not None:
+                # Besag-Clifford (GP4): the rule cannot stop before `missing` more
+                # replicates, so a pass never scores one past the stop point.
+                missing = stop_h - count_valid_exceedances(
+                    observed_statistic, np.asarray(replicate_statistics), Alternative.GREATER
+                )
+                if missing <= 0:
+                    break
+                pass_size = min(pass_size, missing)
+            chunk = range(len(replicate_statistics), len(replicate_statistics) + pass_size)
             evaluators: List[PanelGridEvaluator] = []
             positions: List[List[pd.DataFrame]] = []
             for replicate_idx in chunk:
@@ -732,8 +757,12 @@ class PermutationLayer(BaseValidationLayer):
                 # leaves the replicate NaN (invalid), never 0 or -inf (C.6).
                 best_index = evaluation.best_index()
                 selected_indices.append(best_index)
-                if best_index is not None:
-                    null_statistics[replicate_idx] = evaluation.objective_values[best_index]
+                replicate_statistics.append(
+                    float("nan") if best_index is None else float(evaluation.objective_values[best_index])
+                )
+
+        null_statistics = np.asarray(replicate_statistics, dtype=np.float64)
+        n_attempted = len(replicate_statistics)
 
         # Every replicate permutes the SAME observed movements, so the block
         # length is one per run by construction; disagreement is a defect.
@@ -752,9 +781,16 @@ class PermutationLayer(BaseValidationLayer):
 
         # DG1: the single resampling primitive, unmodified; NaN replicates
         # leave the denominator (n_valid), the attempted count is R.
-        resampling_result = resampling_p_value(
-            observed_statistic, null_statistics, Alternative.GREATER, n_attempted=n_attempted
-        )
+        if stop_h is None:
+            resampling_result = resampling_p_value(
+                observed_statistic, null_statistics, Alternative.GREATER, n_attempted=n_attempted
+            )
+            sequential_stop_reached = False
+        else:
+            resampling_result = besag_clifford_p_value(
+                observed_statistic, null_statistics, Alternative.GREATER, stop_h=stop_h, n_planned=n_planned
+            )
+            sequential_stop_reached = resampling_result.stop_reached
         if degenerate_null:
             p_value = float("nan")
             is_significant = False
@@ -799,6 +835,9 @@ class PermutationLayer(BaseValidationLayer):
             preserve_trend=config.preserve_trend,
             block_size=block_size,
             n_permutations_attempted=n_attempted,
+            n_permutations_planned=n_planned,
+            sequential_stop_h=stop_h,
+            sequential_stop_reached=sequential_stop_reached,
             compound_null_declaration=(
                 "Compound null: the panel's in-sample portfolio total return is no better than what the SAME "
                 f"grid search ({len(layer_1.grid.combos)} grid combinations, max over the DG22-admissible ones) "
