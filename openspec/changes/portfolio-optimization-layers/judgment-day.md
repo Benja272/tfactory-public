@@ -24,3 +24,18 @@ Judge A reported `skill_resolution: none` (Bash disabled in its session; reviewe
 
 Counts: confirmed severe 0 (JD-01 pending verification), suspect 4 (JD-04..06 B-only, JD-07..12 single-judge),
 contradictions 0 (severity split on JD-01 is not a contradiction of fact), info 11.
+
+## Round 1 — verification and correction decision (2026-10-01)
+
+JD-01 empirically REFUTED as a present defect: panel Layer 1 run 60 times (N=5, T∈{250,1500,2500},
+36-combo grid, 20 seeds each) never raised; 0 exact mismatches among 1368 finite column comparisons.
+Mechanism: the aggregated (1,T,P) array is Fortran-contiguous, so the `axis=-2` reduction and the
+oracle's 1-D sum both use pairwise summation. On a C-ordered array 29/36 columns differ by up to 2.8e-16,
+so the bit-identity is a layout invariant, not a guarantee → downgraded to WARNING, hardened in round 1.
+
+Confirmed severe: 0. Round-one correction is pre-authorized by the goal directive (decision-log D-001
+scope); the orchestrator applies the deterministic cheap fixes as one bounded delta and leaves the
+inferential GPU-memory items (JD-03, JD-04) and the design-level items (JD-08, JD-10, JD-11) as
+documented follow-ups.
+
+Fix scope (round 1): JD-01 hardening, JD-02, JD-05, JD-06, JD-07, JD-09, JD-12.
