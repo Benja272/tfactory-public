@@ -9,6 +9,8 @@ INCREMENTAL prefix-reuse shortcut and its audit, and the 1-bar-extension
 causality guard.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 from fixtures.panel_reoptimization import (
@@ -39,6 +41,7 @@ from src.core.validation.layers.walk_forward_layer import (
     pooled_panel_oos_bar_returns,
 )
 from src.core.validation.panel_windows import PanelWindowPlanner
+from src.simulation.bootstrap_engine import BootstrapEngine
 from src.simulation.calibration.panel_optimizer_study import PanelMomentumCalibrationStrategy
 
 _SEED = 11
@@ -358,3 +361,22 @@ class TestPanelWindowSelectionAlgoToken:
         assert cache.has_phase_result(pre_change, "layer_3_walk_forward")
         assert pre_change.config_hash != current.config_hash
         assert not cache.has_phase_result(current, "layer_3_walk_forward")
+
+
+class TestPanelBootstrapRangeIsNotSwallowed:
+    """JD-06: a failed bootstrap range is never reported as 'bootstrap disabled'."""
+
+    def test_enabled_bootstrap_populates_the_range(self):
+        config = dataclasses.replace(reopt_wf_config(), enable_bootstrap_test=True, n_bootstrap=200)
+        _, result = _run_l3(n6_sample(_SEED), config=config)
+        assert result.bootstrap_ci_lower is not None
+        assert result.bootstrap_ci_upper is not None
+
+    def test_bootstrap_failure_propagates_instead_of_returning_none_bounds(self, monkeypatch):
+        def failing(self, *args, **kwargs):
+            raise RuntimeError("bootstrap engine defect")
+
+        monkeypatch.setattr(BootstrapEngine, "bootstrap_ttest", failing)
+        config = dataclasses.replace(reopt_wf_config(), enable_bootstrap_test=True, n_bootstrap=200)
+        with pytest.raises(RuntimeError, match="bootstrap engine defect"):
+            _run_l3(n6_sample(_SEED), config=config)

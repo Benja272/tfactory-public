@@ -450,20 +450,20 @@ class WalkForwardLayer(BaseValidationLayer):
         bootstrap_ci_lower: Optional[float] = None
         bootstrap_ci_upper: Optional[float] = None
         if config.enable_bootstrap_test and len(pooled_bar_returns) >= 20:
-            try:
-                engine = BootstrapEngine(financial_mode=True, use_gpu=False, random_state=config.bootstrap_seed)
-                bootstrap_result = engine.bootstrap_ttest(
-                    returns=pooled_bar_returns,
-                    null_mean=0.0,
-                    n_bootstrap=config.n_bootstrap,
-                    method="block",
-                    ci_method=config.bootstrap_ci_method,
-                    financial_mode=True,
-                )
-                bootstrap_ci_lower = float(bootstrap_result.confidence_interval[0])
-                bootstrap_ci_upper = float(bootstrap_result.confidence_interval[1])
-            except Exception as exc:
-                warnings.warn(f"Portfolio block-bootstrap range failed (non-fatal): {exc}", UserWarning, stacklevel=2)
+            # The < 20-bar series is the one expected skip (guarded above); any
+            # other failure is a defect and propagates rather than yielding
+            # `None` bounds indistinguishable from "bootstrap disabled".
+            engine = BootstrapEngine(financial_mode=True, use_gpu=False, random_state=config.bootstrap_seed)
+            bootstrap_result = engine.bootstrap_ttest(
+                returns=pooled_bar_returns,
+                null_mean=0.0,
+                n_bootstrap=config.n_bootstrap,
+                method="block",
+                ci_method=config.bootstrap_ci_method,
+                financial_mode=True,
+            )
+            bootstrap_ci_lower = float(bootstrap_result.confidence_interval[0])
+            bootstrap_ci_upper = float(bootstrap_result.confidence_interval[1])
 
         result = PortfolioConsistencyPanelResult(
             windows_positive=sum(1 for t in window_totals if t > 0),
