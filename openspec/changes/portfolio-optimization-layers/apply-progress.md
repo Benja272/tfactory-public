@@ -819,6 +819,18 @@ ever enabled, `sequential_stop_h` must enter the panel Layer 2 key.
   tasks.md "Known spec/design conflict" note saying it was not corrected looks stale. Slice F to check.
 - Besag-Clifford is not exercised by the panel calibration study (primitive size measured only).
 
+### Fix after gate: degenerate-null guard on an early-stopped prefix
+
+The fresh-context gate found that the zero-variance half of `is_degenerate_null` ran on the
+Besag-Clifford stopped prefix. With `sequential_stop_h=1` and replicate 1 above the observed
+statistic, the prefix holds one finite value (std 0), so the layer returned NOT_VALIDATABLE with
+p = NaN instead of FAIL with p = h / L = 1. The std test was designed for a full-R sample, where it
+detects a broken resampler. When stopping fires, the stop itself proves the null is not collapsed, so
+the std half is skipped and only the invalid-fraction half applies, over the first L attempted
+replicates. When stopping does not fire (`sequential_stop_h=None`, or R reached), the guard is
+unchanged and the E.18 pin test passes untouched. Regression test:
+`test_an_early_stop_on_the_first_replicate_is_not_a_degenerate_null`.
+
 ### Status
 
 All Slice E tasks (E.1-E.19) complete. Resume point: Slice F (docs and end-of-change gate), task F.1.

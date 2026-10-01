@@ -777,7 +777,6 @@ class PermutationLayer(BaseValidationLayer):
         invalid_fraction = n_invalid / n_attempted
         finite_null = null_statistics[np.isfinite(null_statistics)]
         null_std = float(np.std(finite_null)) if finite_null.size else float("nan")
-        degenerate_null = is_degenerate_null(null_std, invalid_fraction)
 
         # DG1: the single resampling primitive, unmodified; NaN replicates
         # leave the denominator (n_valid), the attempted count is R.
@@ -791,6 +790,16 @@ class PermutationLayer(BaseValidationLayer):
                 observed_statistic, null_statistics, Alternative.GREATER, stop_h=stop_h, n_planned=n_planned
             )
             sequential_stop_reached = resampling_result.stop_reached
+        if sequential_stop_reached:
+            # An early stop by construction observed `stop_h` exceedances, which already
+            # proves the null is not collapsed; the near-zero-std test is made for a
+            # full-R sample (a broken resampler) and would misfire on a short stopped
+            # prefix (h=1, L=1 gives std 0). Only the invalid-attrition half applies,
+            # over the replicates attempted up to the stop point L.
+            prefix_invalid = resampling_result.n_attempted - resampling_result.n_valid
+            degenerate_null = is_degenerate_null(float("inf"), prefix_invalid / resampling_result.n_attempted)
+        else:
+            degenerate_null = is_degenerate_null(null_std, invalid_fraction)
         if degenerate_null:
             p_value = float("nan")
             is_significant = False

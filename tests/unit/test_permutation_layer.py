@@ -873,6 +873,23 @@ class TestPanelLayer2SequentialStopping:
         assert result.invalid_fraction == result.n_invalid / result.n_permutations_attempted
         assert result.p_value == 3 / result.n_valid
 
+    def test_an_early_stop_on_the_first_replicate_is_not_a_degenerate_null(self, monkeypatch):
+        """h=1 with replicate 1 above the observed statistic stops at L=1: the
+        prefix holds one finite value (std 0), but the stop itself proves the
+        null is not collapsed, so the verdict is FAIL with p = h / L = 1."""
+        _cpu_only(monkeypatch)
+        context = _trend_panel_context()
+        layer_1 = _run_layer_1(context)
+        context.memory_cache["layer_1_optimization"] = dataclasses.replace(layer_1, best_objective=-1e9)
+        result = _run_layer_2_sequential(context, self.N_PERMUTATIONS, stop_h=1)
+
+        assert result.sequential_stop_reached is True
+        assert result.n_permutations_attempted == 1
+        assert result.degenerate_null is False
+        assert result.recommendation != "NOT_VALIDATABLE"
+        assert np.isfinite(result.p_value)
+        assert result.p_value == 1.0
+
     @requires_gpu
     def test_device_chunks_give_the_cpu_stopped_result(self, monkeypatch):
         """A device chunk scores replicates past the stop point; they are
