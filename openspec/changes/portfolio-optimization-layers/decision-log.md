@@ -62,3 +62,22 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
 - **Evidence**: C.15 interim size study, 200 histories, 99 replicates, alpha inside the
   Clopper-Pearson interval at rho 0.0 (11/200), 0.5 (9/200), 0.9 (8/200). Ledger
   `pol-c-settle-1` passed.
+
+## D-006 — Slice D accepted; pre-existing panel Layer 4 stitching bug fixed in passing (2026-10-01)
+
+- **Chosen**: accept Slice D (34/34) including commit 60724df, which fixes a bug that was
+  already on the panel path: Layer 4 null replicates were converted to price space and stitched
+  onto log-space observed bars, leaving a level jump of about one log unit, so panel Layer 4
+  could never reject on log-space universes. The fix stitches in the observed markets' space;
+  the single-asset path is byte-identical (9bd3af0). A detector test fails on the old code.
+- **Alternatives**: leave the bug for its own ticket (rejected: every D.30 size number would
+  have been computed on a Layer 4 that cannot reject, making the evidence meaningless).
+- **Carried concerns**: INCREMENTAL prefix reuse relies on the causal audit at the first
+  boundary only, exactly as design §6 specifies; FIXED windows run cold. Any earlier panel
+  Layer 4 verdict computed on a log-space universe before this change is suspect.
+  `apply-progress.md`'s token table omits `signals_batch_contract` v1 and the
+  `portfolio_return_series` v1→v2 bump; Slice F must list all six tokens in design §9.
+- **Evidence**: full L1→L4 per-window size study (200 histories, B=99, P=36, 5 assets × 240
+  bars, 3 windows, Clopper-Pearson 0.001): L2 10/3/5 and L4 12/10/15 of 200 at rho 0/0.5/0.9,
+  all inside; power on a common-factor AR(1) panel: L2 47/200, L4 48/200. Fresh gate 10 PASS
+  with 1 CONCERN. Ledger `pol-d-settle-1` passed.
