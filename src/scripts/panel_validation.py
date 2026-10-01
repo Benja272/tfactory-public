@@ -36,6 +36,24 @@ STATUS_DIAGNOSTIC = "DIAGNOSTIC"
 STATUS_DIAGNOSTIC_REFUSED = "DIAGNOSTIC_REFUSED"
 
 
+class DesignLeakageError(ValueError):
+    """A symbol used to design the strategy is also in the validated universe."""
+
+
+def require_disjoint_design_symbols(design_symbols: List[str], validated_symbols: List[str]) -> None:
+    """Refuse a validated universe that contains any design symbol.
+
+    Raises:
+        DesignLeakageError: naming every symbol present in both sets.
+    """
+    leaked = sorted(set(design_symbols) & set(validated_symbols))
+    if leaked:
+        raise DesignLeakageError(
+            f"Design symbols {leaked} are also in the validated universe {validated_symbols}: a strategy "
+            "tuned on a symbol cannot be validated on it."
+        )
+
+
 def _finite_or_none(value: Optional[float]) -> Optional[float]:
     """JSON has no NaN: a non-finite statistic is stored as null (the degenerate flag explains why)."""
     if value is None or not math.isfinite(value):
@@ -125,6 +143,9 @@ class PanelValidationSummary:
 
     strategy_name: str
     symbols: List[str]
+    """The VALIDATED universe."""
+    design_symbols: Optional[List[str]]
+    """Symbols the strategy was designed on, disjoint from `symbols`; None when the split was not declared."""
     n_bars: int
     start_date: str
     end_date: str
@@ -146,6 +167,7 @@ class PanelValidationSummary:
         return cls(
             strategy_name=raw["strategy_name"],
             symbols=raw["symbols"],
+            design_symbols=raw["design_symbols"],
             n_bars=raw["n_bars"],
             start_date=raw["start_date"],
             end_date=raw["end_date"],
@@ -262,15 +284,19 @@ def run_panel_validation(
     output_dir: Path,
     random_state: int,
     layer_configs: Optional[PanelLayerConfigs] = None,
+    design_symbols: Optional[List[str]] = None,
 ) -> PanelValidationRunResult:
     """Run panel layers 1-5 over aligned `markets` and write the HTML report plus JSON summary.
 
     Raises:
         ValueError: fewer than two markets, or calendars that are not aligned
             (the diagnostic names the offending symbols and first divergent timestamp).
+        DesignLeakageError: `design_symbols` overlaps the validated universe.
     """
     if len(markets) < MIN_PANEL_ASSETS:
         raise ValueError(f"A panel run needs at least {MIN_PANEL_ASSETS} markets, got {len(markets)}")
+    if design_symbols is not None:
+        require_disjoint_design_symbols(design_symbols, [market.symbol for market in markets])
     MultiMarketOHLC.require_aligned_universe(markets)
     layer_configs = layer_configs or PanelLayerConfigs()
 
@@ -299,6 +325,7 @@ def run_panel_validation(
     summary = PanelValidationSummary(
         strategy_name=strategy_name,
         symbols=list(universe.symbols),
+        design_symbols=None if design_symbols is None else list(design_symbols),
         n_bars=len(index),
         start_date=index[0].date().isoformat(),
         end_date=index[-1].date().isoformat(),

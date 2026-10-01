@@ -49,3 +49,27 @@ class TestPanelRouting:
     def test_panel_refuses_custom_without_name_before_any_fetch(self):
         args = build_arg_parser().parse_args(["--symbols", "XOM,CVX", "--strategy", "custom"])
         assert run_panel_cli(args) == 1
+
+
+class TestDesignSymbolsArgument:
+    def test_accepts_and_normalizes_design_symbols(self):
+        args = build_arg_parser().parse_args(["--symbols", "AAA,BBB", "--design-symbols", "xom, cop,slb"])
+        assert args.design_symbols == ["XOM", "COP", "SLB"]
+
+    def test_absent_flag_means_split_not_declared(self):
+        args = build_arg_parser().parse_args(["--symbols", "AAA,BBB"])
+        assert args.design_symbols is None
+
+    def test_rejects_duplicate_design_symbols(self):
+        with pytest.raises(SystemExit):
+            build_arg_parser().parse_args(["--symbols", "AAA,BBB", "--design-symbols", "XOM,XOM"])
+
+    def test_rejects_an_empty_design_list(self):
+        with pytest.raises(SystemExit):
+            build_arg_parser().parse_args(["--symbols", "AAA,BBB", "--design-symbols", " , "])
+
+    def test_overlap_is_refused_before_any_fetch(self):
+        args = build_arg_parser().parse_args(
+            ["--symbols", "XOM,CVX", "--strategy", "ma", "--design-symbols", "COP,CVX"]
+        )
+        assert run_panel_cli(args) == 1

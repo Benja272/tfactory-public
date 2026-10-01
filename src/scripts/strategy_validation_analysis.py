@@ -28,7 +28,12 @@ from src.core.metrics import compute_lsm_metrics
 from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
-from src.scripts.panel_validation import MIN_PANEL_ASSETS, run_panel_validation
+from src.scripts.panel_validation import (
+    MIN_PANEL_ASSETS,
+    DesignLeakageError,
+    require_disjoint_design_symbols,
+    run_panel_validation,
+)
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
 from src.visualization.generators.summary_generator import SummaryGenerator
 from src.visualization.generators.validation_generator import ValidationReportGenerator
@@ -690,6 +695,16 @@ def parse_symbols(raw: str) -> List[str]:
     return symbols
 
 
+def parse_design_symbols(raw: str) -> List[str]:
+    """Parse `--design-symbols`: comma-separated, upper-cased, at least one distinct ticker."""
+    symbols = [part.strip().upper() for part in raw.split(",") if part.strip()]
+    if not symbols:
+        raise argparse.ArgumentTypeError("--design-symbols needs at least one symbol")
+    if len(set(symbols)) != len(symbols):
+        raise argparse.ArgumentTypeError(f"--design-symbols contains duplicates: {symbols}")
+    return symbols
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Strategy Validation Analysis")
     target = parser.add_mutually_exclusive_group()
@@ -699,6 +714,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=parse_symbols,
         help="Comma-separated universe (e.g. XOM,CVX,COP) for panel validation; "
         "needs --strategy ma|breakout|meanrev, or custom with --custom-strategy",
+    )
+    parser.add_argument(
+        "--design-symbols",
+        type=parse_design_symbols,
+        help="Comma-separated symbols the strategy was designed on (e.g. XOM,COP,SLB,KMI); must be disjoint "
+        "from --symbols. Declared in the panel report and JSON; panel runs only",
     )
     parser.add_argument(
         "--strategy", choices=["ma", "breakout", "meanrev", "custom", "all"], default="all", help="Strategy to validate"
@@ -758,6 +779,13 @@ def run_panel_cli(args: argparse.Namespace) -> int:
         print(f"❌ Custom strategy folder not found: {args.custom_strategy}")
         return 1
 
+    if args.design_symbols is not None:
+        try:
+            require_disjoint_design_symbols(args.design_symbols, args.symbols)
+        except DesignLeakageError as error:
+            print(f"❌ {error}")
+            return 1
+
     strategies = select_strategies(args.strategy, args.custom_strategy, load_custom_strategies())
     if len(strategies) != 1:
         print(f"❌ Expected exactly one strategy for the panel run, found {len(strategies)}")
@@ -779,6 +807,7 @@ def run_panel_cli(args: argparse.Namespace) -> int:
         param_grid=param_grid,
         output_dir=output_dir,
         random_state=42,
+        design_symbols=args.design_symbols,
     )
     verdicts = {layer.layer: layer.verdict or layer.status for layer in run.summary.layers}
     print(f"\n✅ Panel validation complete: {verdicts}")
@@ -793,6 +822,8 @@ def main():
     parser = build_arg_parser()
     args = parser.parse_args()
 
+    if args.design_symbols is not None and not args.symbols:
+        parser.error("--design-symbols requires --symbols (panel validation)")
     if args.symbols:
         return run_panel_cli(args)
 
