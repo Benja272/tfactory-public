@@ -52,8 +52,10 @@ class PermutationLayerConfig:
     sequential_stop_h: Optional[int] = None
     """None (default): all `n_permutations` replicates run and p = (g+1)/(R+1).
     An int h >= 1: replicates run in seed order and stop at the first L with h
-    valid exceedances, reporting p = h/L; every attempted replicate still
-    re-searches the FULL grid. Refused on the single-asset path."""
+    valid exceedances, reporting p = h / n_valid(L), where n_valid(L) counts the
+    valid replicates among the first L (invalid ones still count in n_attempted
+    but leave the denominator); every attempted replicate still re-searches
+    the FULL grid. Refused on the single-asset path."""
 
 
 @dataclass
