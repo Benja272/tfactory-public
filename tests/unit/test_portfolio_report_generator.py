@@ -6,6 +6,8 @@ file on disk, and assertions match against the produced markup -- never
 against a mock or a hand-built context dict (the P11 lesson).
 """
 
+import dataclasses
+
 import pytest
 from fixtures.synthetic_scanner import (
     SCANNER_STRATEGY_GRID,
@@ -18,6 +20,7 @@ from src.core.validation.base.config_classes import (
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
 )
+from src.core.validation.layers.walk_forward_layer import BootstrapStatus
 from src.core.validation.layers.wf_permutation_layer import (
     PooledRefusalReason,
     PortfolioPooledResult,
@@ -229,3 +232,28 @@ class TestPortfolioReportAttributionUndefinedDomain:
         assert "N/A" in html
         assert "attribution undefined" in html.lower()
         assert "0.0 of" not in html
+
+    def test_skipped_bootstrap_range_renders_its_reason(self, tmp_path):
+        l3 = dataclasses.replace(
+            self._l3_stub_undefined_attribution(), bootstrap_status=BootstrapStatus.SKIPPED_ZERO_VARIANCE
+        )
+        verdict = PortfolioPooledVerdict(
+            observed_statistic=None,
+            p_value=None,
+            p_min=1.0,
+            n_valid_replicates=0,
+            n_attempted_replicates=25,
+            alpha=0.05,
+            verdict=PooledVerdict.NOT_VALIDATABLE,
+            scheme_name="TIME_ALIGNED_JOINT",
+            independent_per_asset_justification=None,
+            symbols=l3.symbols,
+            as_of_date=l3.as_of_date,
+            n_windows=5,
+            shared_index_digests=[[] for _ in range(5)],
+            refusal_reason=PooledRefusalReason.NO_TESTABLE_WINDOWS,
+        )
+        path = PortfolioValidationReportGenerator().generate_portfolio_report(
+            l3, PortfolioPooledResult(verdict=verdict, null_statistics=[]), None, tmp_path / "bootstrap_skipped.html"
+        )
+        assert "skipped zero variance" in path.read_text(encoding="utf-8")

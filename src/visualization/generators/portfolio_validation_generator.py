@@ -138,6 +138,7 @@ class PortfolioValidationReportGenerator(BaseGenerator):
             "dispersion": l3.dispersion,
             "bootstrap_ci_lower": l3.bootstrap_ci_lower,
             "bootstrap_ci_upper": l3.bootstrap_ci_upper,
+            "bootstrap_status": l3.bootstrap_status.value,
             "recommendation": l3.recommendation,
             "transition_bar_excluded": l3.transition_bar_excluded,
             "transition_bar_exclusion_reason": l3.transition_bar_exclusion_reason,

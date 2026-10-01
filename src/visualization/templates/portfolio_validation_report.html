@@ -142,7 +142,7 @@
     {% if descriptive_panel.bootstrap_ci_lower is not none and descriptive_panel.bootstrap_ci_upper is not none %}
     <p>Bootstrap range on the pooled OOS mean: [{{ "%.4f" | format(descriptive_panel.bootstrap_ci_lower) }}, {{ "%.4f" | format(descriptive_panel.bootstrap_ci_upper) }}]</p>
     {% else %}
-    <p>Bootstrap range: not computed for this run.</p>
+    <p>Bootstrap range: not computed for this run ({{ descriptive_panel.bootstrap_status | replace("_", " ") }}).</p>
     {% endif %}
     {% if descriptive_panel.transition_bar_excluded %}
     <div class="caveat-box">

@@ -8,6 +8,7 @@ Extracted from TesterCore.run_walk_forward_test() lines 687-898.
 import traceback
 import warnings
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -53,6 +54,11 @@ from ..results.wf_permutation_results import OOSWindowArtifact
 # Layers 4/5 read those per-window selections -- a panel cache entry computed
 # under the one-fixed-parameter-set scheme must miss.
 register_algo_token("panel_window_selection", "v1")
+
+# Same degenerate-stream tolerance as `permutation_layer.DEGENERATE_NULL_STD_TOLERANCE`
+# (not imported: that module reaches this one through the Layer 4 import chain).
+# Exact `== 0` would miss floating-point noise such as 1e-15.
+DEGENERATE_BOOTSTRAP_STD_TOLERANCE = 1e-12
 
 
 def _majority_vote_regime_label(
@@ -251,6 +257,16 @@ def pooled_panel_oos_bar_returns(cache: Dict[int, NDArray[np.float64]]) -> NDArr
     return np.concatenate([cache[i] for i in sorted(cache)])
 
 
+class BootstrapStatus(Enum):
+    """Why the Layer 3 panel bootstrap range is, or is not, populated: a `None`
+    range is never ambiguous between a disabled test and a skipped one."""
+
+    RAN = "ran"
+    DISABLED = "disabled"
+    SKIPPED_TOO_SHORT = "skipped_too_short"
+    SKIPPED_ZERO_VARIANCE = "skipped_zero_variance"
+
+
 @dataclass(frozen=True)
 class PortfolioConsistencyPanelResult:
     """Panel Layer 3 descriptive result (PV5, RATIFIED A3): NO PASS/FAIL badge.
@@ -303,6 +319,8 @@ class PortfolioConsistencyPanelResult:
     back to Slice 3a's containment (warm-up disabled, or the true series
     origin) -- see `transition_bar_exclusion_reason`."""
     transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
+    bootstrap_status: BootstrapStatus = BootstrapStatus.DISABLED
+    """Outcome of the bootstrap range on the pooled OOS mean (see `BootstrapStatus`)."""
 
 
 class WalkForwardLayer(BaseValidationLayer):
@@ -449,9 +467,17 @@ class WalkForwardLayer(BaseValidationLayer):
 
         bootstrap_ci_lower: Optional[float] = None
         bootstrap_ci_upper: Optional[float] = None
-        if config.enable_bootstrap_test and len(pooled_bar_returns) >= 20:
-            # The < 20-bar series is the one expected skip (guarded above); any
-            # other failure is a defect and propagates rather than yielding
+        bootstrap_status = BootstrapStatus.DISABLED
+        if config.enable_bootstrap_test and len(pooled_bar_returns) < 20:
+            bootstrap_status = BootstrapStatus.SKIPPED_TOO_SHORT
+        elif config.enable_bootstrap_test and float(np.std(pooled_bar_returns)) < DEGENERATE_BOOTSTRAP_STD_TOLERANCE:
+            # A flat pooled OOS stream (e.g. a strategy that trades in TRAIN and
+            # stays flat OOS) has no sampling variance: the bootstrap range is
+            # undefined and statsmodels refuses an effect size of 0. That is an
+            # honest outcome, recorded in `bootstrap_status`, not an error.
+            bootstrap_status = BootstrapStatus.SKIPPED_ZERO_VARIANCE
+        elif config.enable_bootstrap_test:
+            # Any failure here is a defect and propagates rather than yielding
             # `None` bounds indistinguishable from "bootstrap disabled".
             engine = BootstrapEngine(financial_mode=True, use_gpu=False, random_state=config.bootstrap_seed)
             bootstrap_result = engine.bootstrap_ttest(
@@ -464,6 +490,7 @@ class WalkForwardLayer(BaseValidationLayer):
             )
             bootstrap_ci_lower = float(bootstrap_result.confidence_interval[0])
             bootstrap_ci_upper = float(bootstrap_result.confidence_interval[1])
+            bootstrap_status = BootstrapStatus.RAN
 
         result = PortfolioConsistencyPanelResult(
             windows_positive=sum(1 for t in window_totals if t > 0),
@@ -483,7 +510,10 @@ class WalkForwardLayer(BaseValidationLayer):
             pooled_oos_total_return=float(np.sum(pooled_bar_returns)),
             transition_bar_excluded=transition_bar_excluded,
             transition_bar_exclusion_reason=transition_bar_exclusion_reason,
+            bootstrap_status=bootstrap_status,
         )
+        if bootstrap_status in (BootstrapStatus.SKIPPED_TOO_SHORT, BootstrapStatus.SKIPPED_ZERO_VARIANCE):
+            validation_logger.log_result("Panel Layer 3 bootstrap range", bootstrap_status.value, warning=True)
         print(
             f"Portfolio panel walk-forward complete: {result.windows_positive}/{result.windows_total} "
             "windows positive (descriptive, no verdict)"

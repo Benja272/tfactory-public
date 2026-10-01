@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 from fixtures.panel_reoptimization import (
     REOPT_GRID,
+    EarlyOnlyStrategy,
     FullSeriesDemeanStrategy,
     LateStarterStrategy,
     NeverTradesStrategy,
@@ -34,7 +35,9 @@ from src.core.cache.strategy_cache import StrategyCache
 from src.core.panel_grid_evaluator import PanelGridEvaluator, PanelParameterGrid
 from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import PositionSizingLayerConfig, WalkForwardLayerConfig, WindowType
+from src.core.validation.layers import walk_forward_layer as walk_forward_module
 from src.core.validation.layers.walk_forward_layer import (
+    BootstrapStatus,
     PanelAdmissionRefusedError,
     PanelCausalityViolationError,
     WalkForwardLayer,
@@ -45,6 +48,7 @@ from src.simulation.bootstrap_engine import BootstrapEngine
 from src.simulation.calibration.panel_optimizer_study import PanelMomentumCalibrationStrategy
 
 _SEED = 11
+EARLY_GRID = {"period": [7, 11]}
 
 
 def _run_l3(sample, config=None, strategy_class=PanelMomentumCalibrationStrategy, grid=REOPT_GRID):
@@ -380,3 +384,32 @@ class TestPanelBootstrapRangeIsNotSwallowed:
         config = dataclasses.replace(reopt_wf_config(), enable_bootstrap_test=True, n_bootstrap=200)
         with pytest.raises(RuntimeError, match="bootstrap engine defect"):
             _run_l3(n6_sample(_SEED), config=config)
+
+
+class TestPanelBootstrapStatusIsExplicit:
+    """JD-06 (round 2): a skipped bootstrap range carries its reason; a flat OOS
+    stream is an honest outcome, not an error."""
+
+    _BOOTSTRAP = dataclasses.replace(reopt_wf_config(), enable_bootstrap_test=True, n_bootstrap=200)
+
+    def test_zero_variance_pooled_oos_skips_the_bootstrap_with_a_recorded_status(self):
+        _, result = _run_l3(n6_sample(_SEED), config=self._BOOTSTRAP, strategy_class=EarlyOnlyStrategy, grid=EARLY_GRID)
+        assert result.windows_total > 0
+        assert result.pooled_oos_total_return == 0.0
+        assert result.bootstrap_ci_lower is None and result.bootstrap_ci_upper is None
+        assert result.bootstrap_status is BootstrapStatus.SKIPPED_ZERO_VARIANCE
+
+    def test_a_pooled_stream_below_twenty_bars_is_skipped_as_too_short(self, monkeypatch):
+        monkeypatch.setattr(walk_forward_module, "pooled_panel_oos_bar_returns", lambda cache: np.arange(10.0))
+        _, result = _run_l3(n6_sample(_SEED), config=self._BOOTSTRAP)
+        assert result.bootstrap_ci_lower is None
+        assert result.bootstrap_status is BootstrapStatus.SKIPPED_TOO_SHORT
+
+    def test_normal_path_reports_ran_with_finite_bounds(self):
+        _, result = _run_l3(n6_sample(_SEED), config=self._BOOTSTRAP)
+        assert result.bootstrap_status is BootstrapStatus.RAN
+        assert np.isfinite(result.bootstrap_ci_lower) and np.isfinite(result.bootstrap_ci_upper)
+
+    def test_disabled_bootstrap_reports_disabled(self):
+        _, result = _run_l3(n6_sample(_SEED))
+        assert result.bootstrap_status is BootstrapStatus.DISABLED

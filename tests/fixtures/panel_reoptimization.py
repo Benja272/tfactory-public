@@ -167,3 +167,19 @@ class TogglesThenHoldsStrategy(_HoldingStrategy):
     def _held(self, close):
         switch = pd.Timestamp(N6_START_DATE) + pd.Timedelta(days=int(self.parameters["switch_day"]))
         return np.where(close.index < switch, (close.index.dayofyear // 2) % 2, 1)
+
+
+EARLY_ONLY_END = pd.Timestamp(N6_START_DATE) + pd.Timedelta(days=100)
+"""`EarlyOnlyStrategy` is flat from this date on, i.e. across every OOS span of
+`reopt_wf_config()` (the first OOS starts at bar 120)."""
+
+
+class EarlyOnlyStrategy(_HoldingStrategy):
+    """Trades in alternating `period`-day blocks before `EARLY_ONLY_END`, then
+    stays flat: admissible on every TRAIN span (DG22 counts TRAIN trades
+    only), but its pooled OOS stream is identically zero."""
+
+    def _held(self, close):
+        period = int(self.parameters["period"])
+        day_blocks = (close.index.dayofyear // period) % 2 == 0
+        return np.where((close.index < EARLY_ONLY_END) & day_blocks, 1, 0)
