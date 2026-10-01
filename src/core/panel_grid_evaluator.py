@@ -203,13 +203,12 @@ def _host_panel(evaluator: PanelGridEvaluator, n_combos: int, positions_per_asse
             )
         positions_frame, log_returns = align_positions_and_returns(positions_matrix, market.compute_log_returns())
         values = positions_frame.to_numpy()
-        as_int8 = values.astype(np.int8)
         if not np.isin(values, (-1, 0, 1)).all():
             raise ValueError(
                 f"Positions for {market.symbol!r} hold values outside {{-1, 0, 1}}; the panel kernel carries "
                 "positions as int8 and refuses a lossy cast."
             )
-        aligned_positions.append(as_int8)
+        aligned_positions.append(values.astype(np.int8))
         aligned_returns.append(log_returns.to_numpy(dtype=np.float64))
 
     return _HostPanel(

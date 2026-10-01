@@ -6,13 +6,20 @@ grid combination matches the reference aggregator"),
 applies to the batched grid path"), design.md §1-2.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from src.core.backtest import Backtester
 from src.core.optimization import compute_portfolio_min_trades
-from src.core.panel_grid_evaluator import PanelGridEvaluation, PanelGridEvaluator, PanelParameterGrid
+from src.core.panel_grid_evaluator import (
+    PanelGridEvaluation,
+    PanelGridEvaluator,
+    PanelParameterGrid,
+    _host_panel,
+)
 from src.core.portfolio_objective import PanelObjective
 from src.core.strategies import (
     BreakoutStrategy,
@@ -235,3 +242,20 @@ class TestGridIterationOrderPinned:
             {"slow_window": 20, "fast_window": 5},
             {"slow_window": 20, "fast_window": 3},
         ]
+
+
+class TestPositionValidationPrecedesCast:
+    """JD-07: the {-1, 0, 1} check runs on the original values, before the int8 cast."""
+
+    def test_nan_position_raises_value_error_without_a_cast_warning(self):
+        markets = _synthetic_universe(n_assets=1, n_bars=30)
+        evaluator = PanelGridEvaluator(
+            strategy_class=MovingAverageCrossStrategy, markets=markets, backtester=Backtester()
+        )
+        positions = pd.DataFrame(np.zeros((30, 1)), index=markets[0].data.index)
+        positions.iloc[5, 0] = np.nan
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(ValueError, match="outside"):
+                _host_panel(evaluator, 1, [positions])
