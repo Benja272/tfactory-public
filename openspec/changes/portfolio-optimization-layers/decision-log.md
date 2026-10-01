@@ -37,13 +37,32 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   panel L2/L3 statistics harder, which is the part that must be reviewed carefully. The goal's
   "ONE PR" wording applies to the change; the additions are a distinct work unit.
 
-## D-004 — Design/validation split for the RSI Range redesign (2026-09-29, to be filled)
+## D-004 — Universe and design/validation split for the RSI Range redesign (2026-10-01)
 
-- **Chosen**: universe composition and the dev/held-out split are decided when phase 8 starts;
-  the split is fixed BEFORE any signal-design change is evaluated and recorded here.
-- **Reason**: changing the signal mechanism while looking at the validation data is a
-  forking-paths risk that the L2 selection-in-null does not cover (it covers the grid, not
-  design changes made by hand).
+- **Chosen**: US energy large caps on daily bars, last 3650 days (2016-10-03 to 2026-09-30,
+  2512 aligned bars each). Twelve names, split into two DISJOINT sets fixed before any
+  signal-design change is evaluated:
+  - **Development set (4)**: XOM, COP, SLB, KMI. Used only to redesign the signal and grid so
+    that trade frequency rises across the grid, not just at its loosest corner.
+  - **Held-out validation set (8)**: CVX, EOG, OXY, DVN, HAL, PSX, VLO, WMB. Never used during
+    design; the final L1→L5 panel run and all reported verdicts come from this set only.
+  - Excluded: MPC (duplicates VLO and PSX at 0.83-0.86 correlation), XLE (holds the other
+    names), HES (delisted 2025-07), BKR (listed 2017-07).
+- **Alternatives**: two sets of 6 (rejected: the goal requires at least 8 symbols in the
+  validated universe, and design iteration only needs to measure trade frequency, which works
+  on any N); a time split on the same symbols (rejected: the pipeline already splits in time
+  inside each run, and a symbol split is the only one that is independent of the per-window
+  machinery); a cross-sector universe (rejected for now: a range strategy's regime assumptions
+  are sector-specific and a mixed panel would hide that).
+- **Reason / evidence** (probe on the CURRENT strategy, 320-combo grid, pooled threshold 100
+  trades over the full period and 60 over the 60% in-sample prefix, independent of N):
+  per asset the median combo trades 0.4-0.6 times per year and the best 3.2-4.6; the best combo
+  (RSI period 10, openness 2, lookback 60, min/max frequency 2/10) pools about 250 trades on
+  any 6 names and 325 on 8, but only 10-26 of 320 combos clear 2x the threshold at N=6-8 and
+  the median combo pools 29-71 trades. Mean pairwise correlation of daily log returns is 0.69
+  (min 0.50, max 0.86), so effective N is well below nominal N. The redesign target is
+  therefore a grid whose median combo clears the pooled gate on the held-out 8, with the
+  selected combo at ≥ 2x, without relaxing the gate.
 
 ## D-005 — Slice C accepted with two documented deviations and a global cache token (2026-09-30)
 
