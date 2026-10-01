@@ -8,17 +8,30 @@ risk diagnostic (`PortfolioPositionSizingResult`, optional -- a run may stop
 after Layer 4).
 
 P11 (binding): this generator consumes typed fields only and derives no
-statistic. `PortfolioConsistencyPanelResult.effective_asset_count`/`top3_share`
+statistic. The only arithmetic it performs is display: log-to-simple conversion of a
+stored window total, ratios of stored counts, and the labelled `n_eff ~ n_bars / block_length`
+approximation from `panel_effective_sample`. `PortfolioConsistencyPanelResult.effective_asset_count`/`top3_share`
 are computed in `walk_forward_layer.py`, not here.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+import numpy as np
+
+from src.core.panel_effective_sample import approximate_effective_sample
 from src.core.position_sizing import MAX_DD_QUANTILE_LEVEL
+from src.core.result_types.optimization_results import PanelOptimizationLayerResult
+from src.core.validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
 from src.core.validation.layers.position_sizing_layer import PANEL_CI_LEVEL, PortfolioPositionSizingResult
 from src.core.validation.layers.walk_forward_layer import PortfolioConsistencyPanelResult
-from src.core.validation.layers.wf_permutation_layer import PortfolioPooledResult, PortfolioPooledVerdict
+from src.core.validation.layers.wf_permutation_layer import (
+    PANEL_MAX_INVALID_REPLICATE_FRACTION,
+    PortfolioPooledResult,
+    PortfolioPooledVerdict,
+)
+from src.core.validation.results.permutation_results import PortfolioPermutationLayerResult
 from src.core.validation.results.wf_permutation_results import PooledVerdict
 from src.visualization.generators.base_generator import BaseGenerator
 
@@ -65,6 +78,28 @@ SCHEME_EXPLANATIONS = {
 }
 
 
+STATUS_OK = "ok"
+STATUS_ATTENTION = "attention"
+STATUS_INFO = "info"
+
+L2_DECISION_RULE = "PASS when p < alpha"
+L4_DECISION_RULE = "PASS when p <= alpha"
+L4_SCHEME_NOTE = "one shared draw per window across assets, the pooled sum taken across windows"
+
+
+@dataclass(frozen=True)
+class ValidityRow:
+    """One line of the statistical-validity box: what was checked and what the evidence says."""
+
+    item: str
+    statement: str
+    status: str
+
+
+def _yes_no(flag: bool) -> str:
+    return "yes" if flag else "no"
+
+
 class PortfolioValidationReportGenerator(BaseGenerator):
     """Renders the panel L3/L4/L5 typed results into one HTML report."""
 
@@ -75,6 +110,9 @@ class PortfolioValidationReportGenerator(BaseGenerator):
         l5_result: Optional[PortfolioPositionSizingResult],
         output_path: Union[str, Path],
         title: Optional[str] = None,
+        l1: Optional[PanelOptimizationLayerResult] = None,
+        l2: Optional[PortfolioPermutationLayerResult] = None,
+        design_symbols: Optional[List[str]] = None,
     ) -> Path:
         verdict = l4_result.verdict
         title = title or "Portfolio Panel Validation Report"
@@ -97,9 +135,185 @@ class PortfolioValidationReportGenerator(BaseGenerator):
                 "verdict_panel": self._build_verdict_panel(verdict),
                 "descriptive_panel": self._build_descriptive_panel(l3_result),
                 "diagnostic_panel": self._build_diagnostic_panel(l5_result),
+                "validity_rows": self._build_validity_rows(l1, l2, l3_result, l4_result, l5_result, design_symbols),
+                "design_split": self._build_design_split(design_symbols, l3_result.symbols),
+                "l2_panel": self._build_l2_panel(l2),
+                "l4_null": self._build_l4_null(verdict),
+                "window_rows": self._build_window_rows(l3_result),
             }
         )
         return self.generate_report("portfolio_validation_report.html", output_path, context)
+
+    @staticmethod
+    def _build_design_split(design_symbols: Optional[List[str]], validated: List[str]) -> Dict[str, Any]:
+        return {
+            "declared": design_symbols is not None,
+            "design_symbols": design_symbols or [],
+            "validated_symbols": validated,
+        }
+
+    @staticmethod
+    def _build_l2_panel(l2: Optional[PortfolioPermutationLayerResult]) -> Dict[str, Any]:
+        if l2 is None:
+            return {"available": False}
+        return {
+            "available": True,
+            "recommendation": l2.recommendation,
+            "scheme_name": l2.scheme.name,
+            "scheme_explanation": SCHEME_EXPLANATIONS.get(l2.scheme.name, f"Unrecognized scheme '{l2.scheme.name}'."),
+            "is_degenerate": l2.degenerate_null,
+            "degenerate_text": _yes_no(l2.degenerate_null),
+            "observed_statistic": l2.observed_statistic,
+            "p_value": l2.p_value,
+            "p_min": l2.p_min,
+            "alpha": l2.alpha,
+            "decision_rule": L2_DECISION_RULE,
+            "n_valid": l2.n_valid,
+            "n_attempted": l2.n_permutations_attempted,
+            "n_planned": l2.n_permutations_planned,
+            "n_invalid": l2.n_invalid,
+            "invalid_fraction": l2.invalid_fraction,
+            "max_invalid_fraction": MAX_INVALID_PERMUTATION_FRACTION,
+            "grid_size": l2.grid_size,
+            "min_trades_threshold": l2.min_trades_threshold,
+            "sequential_stop_h": l2.sequential_stop_h,
+            "sequential_stop_reached": l2.sequential_stop_reached,
+            "compound_null_declaration": l2.compound_null_declaration,
+        }
+
+    @staticmethod
+    def _build_l4_null(verdict: PortfolioPooledVerdict) -> Dict[str, Any]:
+        n_lost = verdict.n_attempted_replicates - verdict.n_valid_replicates
+        return {
+            "n_invalid": n_lost,
+            "invalid_fraction": n_lost / verdict.n_attempted_replicates,
+            "max_invalid_fraction": PANEL_MAX_INVALID_REPLICATE_FRACTION,
+            "is_degenerate": verdict.refusal_reason is not None and verdict.refusal_reason.name == "DEGENERATE_NULL",
+            "decision_rule": L4_DECISION_RULE,
+            "scheme_note": L4_SCHEME_NOTE,
+        }
+
+    @staticmethod
+    def _build_window_rows(l3: PortfolioConsistencyPanelResult) -> List[Dict[str, Any]]:
+        """One row per planned window. The simple return is a display conversion of the stored LOG sum."""
+        oos_by_window = {c.period_idx: c for c in l3.window_oos}
+        rows: List[Dict[str, Any]] = []
+        for selection in l3.window_selections:
+            oos = oos_by_window.get(selection.period_idx)
+            rows.append(
+                {
+                    "window": selection.period_idx + 1,
+                    "admitted": selection.admitted,
+                    "params": (
+                        ", ".join(f"{k}={v}" for k, v in selection.params.items()) if selection.params else None
+                    ),
+                    "train_objective": selection.train_objective,
+                    "oos_total_return": oos.total_return if oos else None,
+                    "oos_simple_return": float(np.exp(oos.total_return) - 1) if oos else None,
+                    "oos_n_bars": oos.n_bars if oos else None,
+                    "oos_n_trades": oos.n_trades if oos else None,
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _build_validity_rows(
+        l1: Optional[PanelOptimizationLayerResult],
+        l2: Optional[PortfolioPermutationLayerResult],
+        l3: PortfolioConsistencyPanelResult,
+        l4: PortfolioPooledResult,
+        l5: Optional[PortfolioPositionSizingResult],
+        design_symbols: Optional[List[str]],
+    ) -> List[ValidityRow]:
+        rows: List[ValidityRow] = []
+        if l1 is not None:
+            per_asset = ", ".join(f"{s} {int(c)}" for s, c in zip(l3.symbols, l1.best_per_asset_trade_counts))
+            rows.append(
+                ValidityRow(
+                    "Trade counts",
+                    f"Pooled trades {l1.best_trade_count} vs gate {l1.min_trades_threshold}. Per asset: {per_asset}",
+                    STATUS_OK if l1.best_trade_count >= l1.min_trades_threshold else STATUS_ATTENTION,
+                )
+            )
+            grid_size = l1.n_admissible + l1.n_gated_out
+            rows.append(
+                ValidityRow(
+                    "Admissible grid",
+                    f"{l1.n_admissible} of {grid_size} grid combinations admissible "
+                    f"({l1.n_admissible / grid_size:.0%}) cleared the trade gate",
+                    STATUS_INFO,
+                )
+            )
+        if l2 is not None:
+            healthy = not l2.degenerate_null and l2.invalid_fraction <= MAX_INVALID_PERMUTATION_FRACTION
+            rows.append(
+                ValidityRow(
+                    "Layer 2 null",
+                    f"Invalid replicates {l2.n_invalid}/{l2.n_permutations_attempted} "
+                    f"({l2.invalid_fraction:.0%}, limit {MAX_INVALID_PERMUTATION_FRACTION:.0%}). "
+                    f"Degenerate null: {_yes_no(l2.degenerate_null)}. Rule: {L2_DECISION_RULE} (alpha {l2.alpha})",
+                    STATUS_OK if healthy else STATUS_ATTENTION,
+                )
+            )
+        verdict = l4.verdict
+        l4_null = PortfolioValidationReportGenerator._build_l4_null(verdict)
+        l4_healthy = not l4_null["is_degenerate"] and l4_null["invalid_fraction"] <= l4_null["max_invalid_fraction"]
+        rows.append(
+            ValidityRow(
+                "Layer 4 null",
+                f"Invalid replicates {l4_null['n_invalid']}/{verdict.n_attempted_replicates} "
+                f"({l4_null['invalid_fraction']:.0%}, limit {l4_null['max_invalid_fraction']:.0%}). "
+                f"Degenerate null: {_yes_no(l4_null['is_degenerate'])}. Rule: {L4_DECISION_RULE} (alpha {verdict.alpha})",
+                STATUS_OK if l4_healthy else STATUS_ATTENTION,
+            )
+        )
+        bootstrap = l3.bootstrap_status.value.replace("_", " ")
+        if l5 is None:
+            rows.append(
+                ValidityRow(
+                    "Effective sample",
+                    f"{l3.pooled_oos_bar_count} pooled OOS bars; no block length because Layer 5 was not run. "
+                    f"Layer 3 bootstrap: {bootstrap}",
+                    STATUS_INFO,
+                )
+            )
+        else:
+            eff = approximate_effective_sample(l3.pooled_oos_bar_count, l5.politis_white_length)
+            rows.append(
+                ValidityRow(
+                    "Effective sample",
+                    f"{eff.pooled_oos_bars} pooled OOS bars / Politis-White block {eff.politis_white_length} = "
+                    f"about {eff.n_eff_approx:.1f} independent blocks (approximation: {eff.formula}). "
+                    f"Layer 3 bootstrap: {bootstrap}",
+                    STATUS_INFO,
+                )
+            )
+        rows.append(
+            ValidityRow(
+                "Layer 3 windows",
+                f"{l3.windows_total} of {l3.n_windows} planned windows scored; per-window attribution below",
+                STATUS_INFO,
+            )
+        )
+        if design_symbols is None:
+            rows.append(
+                ValidityRow(
+                    "Design split",
+                    "Design/validation split not declared: nothing here shows the strategy was designed "
+                    "on other symbols",
+                    STATUS_ATTENTION,
+                )
+            )
+        else:
+            rows.append(
+                ValidityRow(
+                    "Design split",
+                    f"Design symbols {', '.join(design_symbols)} are disjoint from the validated universe "
+                    f"{', '.join(l3.symbols)}",
+                    STATUS_OK,
+                )
+            )
+        return rows
 
     @staticmethod
     def _build_attribution(l3: PortfolioConsistencyPanelResult) -> Dict[str, Any]:

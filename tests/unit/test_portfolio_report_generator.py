@@ -7,6 +7,7 @@ against a mock or a hand-built context dict (the P11 lesson).
 """
 
 import dataclasses
+import html as html_lib
 
 import pytest
 from fixtures.synthetic_scanner import (
@@ -16,6 +17,7 @@ from fixtures.synthetic_scanner import (
 )
 
 from src.core.validation.base.config_classes import (
+    PermutationLayerConfig,
     PortfolioValidationConfig,
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
@@ -263,3 +265,93 @@ class TestPortfolioReportAttributionUndefinedDomain:
             l3, PortfolioPooledResult(verdict=verdict, null_statistics=[]), None, tmp_path / "bootstrap_skipped.html"
         )
         assert "skipped zero variance" in path.read_text(encoding="utf-8")
+
+
+class TestStatisticalValidityBoxAndLayer2Section:
+    """The panel report states, from the report alone, whether each verdict is statistically
+    trustworthy: trade counts vs the gate, grid admissibility, null attrition and degeneracy,
+    effective sample size, per-window attribution and the design/validation split."""
+
+    DESIGN = ["XOM", "COP"]
+
+    @pytest.fixture(scope="class")
+    def rendered(self, tmp_path_factory):
+        orchestrator = _build_orchestrator()
+        orchestrator.configure_data_boundaries(insample_ratio=0.60)
+        l1 = orchestrator.run_layer(1)
+        l2 = orchestrator.run_layer(2, config=PermutationLayerConfig(n_permutations=25, alpha=0.05))
+        l3, l4, l5 = _run_l3_l4_l5(orchestrator)
+        out_dir = tmp_path_factory.mktemp("validity_report")
+        generator = PortfolioValidationReportGenerator()
+        full = generator.generate_portfolio_report(
+            l3, l4, l5, out_dir / "full.html", l1=l1, l2=l2, design_symbols=self.DESIGN
+        )
+        undeclared = generator.generate_portfolio_report(l3, l4, l5, out_dir / "undeclared.html", l1=l1, l2=l2)
+        # Autoescaping renders "p < alpha" as "p &lt; alpha"; assert on the text a reader sees.
+        return (
+            html_lib.unescape(full.read_text(encoding="utf-8")),
+            html_lib.unescape(undeclared.read_text(encoding="utf-8")),
+            (l1, l2, l3, l4, l5),
+        )
+
+    def test_validity_box_leads_the_report(self, rendered):
+        html, _, _ = rendered
+        assert 'id="statistical-validity"' in html
+        assert html.index("Statistical validity") < html.index("Layer 4: pooled portfolio verdict")
+
+    def test_pooled_and_per_asset_trade_counts_against_the_gate(self, rendered):
+        html, _, (l1, *_) = rendered
+        assert f"Pooled trades {l1.best_trade_count} vs gate {l1.min_trades_threshold}" in html
+        for symbol, count in zip(rendered[2][2].symbols, l1.best_per_asset_trade_counts):
+            assert f"{symbol} {int(count)}" in html
+
+    def test_admissible_grid_fraction(self, rendered):
+        html, _, (l1, *_) = rendered
+        grid_size = l1.n_admissible + l1.n_gated_out
+        assert f"{l1.n_admissible} of {grid_size} grid combinations admissible" in html
+
+    def test_layer_2_section_states_scheme_replicates_attrition_and_rule(self, rendered):
+        html, _, (_, l2, *_) = rendered
+        assert "Layer 2: panel permutation test" in html
+        assert "TIME_ALIGNED_JOINT" in html
+        assert f"{l2.n_valid} / {l2.n_permutations_attempted}" in html
+        assert f"Invalid replicates {l2.n_invalid}/{l2.n_permutations_attempted}" in html
+        assert "limit 50%" in html
+        assert f"Degenerate null: {'yes' if l2.degenerate_null else 'no'}" in html
+        assert "PASS when p < alpha" in html
+        assert f"Replicates run: {l2.n_permutations_attempted} of {l2.n_permutations_planned} planned" in html
+
+    def test_layer_4_attrition_degeneracy_and_rule(self, rendered):
+        html, _, (_, _, _, l4, _) = rendered
+        verdict = l4.verdict
+        lost = verdict.n_attempted_replicates - verdict.n_valid_replicates
+        assert f"Invalid replicates {lost}/{verdict.n_attempted_replicates}" in html
+        assert "PASS when p <= alpha" in html
+        assert "one shared draw per window across assets" in html
+
+    def test_effective_sample_size_is_labelled_an_approximation(self, rendered):
+        html, _, (_, _, l3, _, l5) = rendered
+        n_eff = l3.pooled_oos_bar_count / l5.politis_white_length
+        assert f"{l3.pooled_oos_bar_count} pooled OOS bars" in html
+        assert f"Politis-White block {l5.politis_white_length}" in html
+        assert f"{n_eff:.1f}" in html
+        assert "approximation" in html and "n_eff ~ n_bars / block_length" in html
+        assert f"Layer 3 bootstrap: {l3.bootstrap_status.value.replace('_', ' ')}" in html
+
+    def test_per_window_attribution_table(self, rendered):
+        html, _, (_, _, l3, *_) = rendered
+        assert "Per-window OOS attribution" in html
+        for contribution in l3.window_oos:
+            assert f"{contribution.total_return:.4f}" in html
+            assert f"<td>{contribution.n_trades}</td>" in html
+
+    def test_design_split_declared(self, rendered):
+        html, _, (_, _, l3, *_) = rendered
+        assert "Design symbols: XOM, COP" in html
+        assert "disjoint from the validated universe" in html
+        assert "Validated symbols: " + ", ".join(l3.symbols) in html
+
+    def test_design_split_not_declared(self, rendered):
+        _, html, _ = rendered
+        assert "Design/validation split not declared" in html
+        assert "Design symbols:" not in html

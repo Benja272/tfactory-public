@@ -412,7 +412,14 @@ def run_panel_validation(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     html_path = PortfolioValidationReportGenerator().generate_portfolio_report(
-        l3, l4, l5, output_dir / PANEL_HTML_NAME, title=f"{strategy_name} panel validation"
+        l3,
+        l4,
+        l5,
+        output_dir / PANEL_HTML_NAME,
+        title=f"{strategy_name} panel validation",
+        l1=l1,
+        l2=l2,
+        design_symbols=design_symbols,
     )
     json_path = output_dir / PANEL_JSON_NAME
     summary.to_json(json_path)

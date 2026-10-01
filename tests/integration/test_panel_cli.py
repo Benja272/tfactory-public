@@ -1,5 +1,6 @@
 """Panel validation entry point: run_panel_validation end to end on synthetic data (no network)."""
 
+import html as html_lib
 import json
 import math
 
@@ -167,6 +168,19 @@ class TestStatisticalValidityFields:
     def test_json_round_trip_keeps_the_new_fields(self, run):
         _, _, result = run
         assert PanelValidationSummary.from_json(result.json_path) == result.summary
+
+
+class TestPanelHtmlStatesValidity:
+    def test_html_carries_the_validity_box_layer_2_section_and_design_split(self, run):
+        _, _, result = run
+        html = html_lib.unescape(result.html_path.read_text(encoding="utf-8"))
+        l1 = result.summary.l1
+        assert 'id="statistical-validity"' in html
+        assert f"Pooled trades {l1.best_trade_count} vs gate {l1.min_trades_threshold}" in html
+        assert "Layer 2: panel permutation test" in html
+        assert "Design symbols: XOM, COP" in html
+        assert "Per-window OOS attribution" in html
+        assert "n_eff ~ n_bars / block_length" in html
 
 
 class TestRunPanelValidationGuards:
