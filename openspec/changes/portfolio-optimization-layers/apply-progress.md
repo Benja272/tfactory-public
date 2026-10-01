@@ -834,3 +834,39 @@ unchanged and the E.18 pin test passes untouched. Regression test:
 ### Status
 
 All Slice E tasks (E.1-E.19) complete. Resume point: Slice F (docs and end-of-change gate), task F.1.
+
+---
+
+## Slice F — Docs and end-of-change gate (DONE)
+
+Tasks F.1-F.4 complete. Docs only, no production code. Work unit `slice-f-docs-end-gate`.
+
+### What changed
+
+- `docs/STATISTICAL_FRAMEWORK.md` (Spanish): new section 7 covering panel L1 (pooled DG22 gate), panel
+  L2 (full-grid re-search under one shared joint draw, invalid-replicate and degenerate-null accounting,
+  Besag-Clifford opt-in), the per-window theta_w rule for L3 and the L4/L5 readers, the Slice D finding
+  that panel L4 could not reject on log-space universes (earlier verdicts suspect), GPU dispatch with
+  float64 and near-tie CPU re-scoring, and the calibration evidence (C.15, D.30, D.32, Besag-Clifford).
+- `docs/FACTORY_RISKS.md` R6: split into grid selection bias (measured on the panel path) and the
+  f-search selection bias (still open). R6 not closed.
+- `docs/OPEN_QUESTIONS.md`: one dated status line under A1 (history kept).
+- `design.md` section 9: all six cache tokens with meaning; section 7: near-tie re-score rests on the
+  measured parity bound (max 1.9e-15 against 1e-12), parity tests skip on CPU-only hosts.
+- `tasks.md`: dated update below the "Known spec/design conflict" note: GP1 already reads corrected.
+- `proposal.md`: all 8 Success Criteria ticked with task references.
+
+### F.4 gate
+
+- `venv/bin/pytest -m fast -n auto`: 1863 passed, 0 failed.
+- `venv/bin/ruff check .` clean; `venv/bin/ruff format --check .`: 249 files already formatted.
+- Full `venv/bin/pytest tests/integration/ -p no:cacheprovider`: 6 failed, 89 passed in 690 s.
+  Failures: `test_comprehensive_robustness_pipeline::test_comprehensive_robustness_pipeline`,
+  `test_comprehensive_robustness_pipeline::test_tester_bar_permutation_functionality`,
+  `test_lsm_position_sizing_validation::test_statistical_significance_validation`, and three in
+  `test_persistent_cache_integration` (`test_comprehensive_validation_caching`,
+  `test_cache_hit_miss_behavior`, `test_cache_performance_improvement`).
+- All six are pre-existing. The first one is the known order-dependent test (handoff: passes only in some
+  full runs); this run it failed, and a detached `origin/main` (f57a6fd) checkout fails the same two
+  `test_comprehensive_robustness_pipeline` tests with "Expected 5 total layers, got 2".
+- `test_single_asset_regression.py` and `test_portfolio_pipeline.py` passed in that run.

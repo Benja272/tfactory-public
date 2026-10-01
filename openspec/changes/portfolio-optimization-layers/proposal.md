@@ -99,16 +99,16 @@ Merged `portfolio-scanner-validation` (panel L3/L4/L5, `generate_portfolio_permu
 
 ## Success Criteria
 
-- [ ] Size: no-edge N6 panels, ρ ∈ {0, 0.5, 0.9}, P ≥ 36, full L1→L4 with per-window re-selection,
-      ≥200 histories — L2 and L4 rejection rates at α inside a Clopper-Pearson interval.
-- [ ] Power: common-factor known-edge panel — L4 rejection rate reported (not gated).
-- [ ] A crashing or never-trading grid combo raises; never enters as a zero column.
-- [ ] Causality guard passes on causal strategies, fails on a deliberately non-causal test strategy.
-- [ ] L4 observed statistic equals L3 pooled bit-for-bit; buy-and-hold telescoping invariance holds.
-- [ ] `tests/integration/test_single_asset_regression.py` byte-identical.
-- [ ] Traps tested: argmax ties by grid order; uneven min-trades invalidation; shared seed across
-      assets and grid; cache token bumped.
-- [ ] CPU/GPU parity asserted on every batched path.
+- [x] Size: no-edge N6 panels, ρ ∈ {0, 0.5, 0.9}, P ≥ 36, full L1→L4 with per-window re-selection,
+      ≥200 histories — L2 and L4 rejection rates at α inside a Clopper-Pearson interval. _(D.30 (final) and C.15 (interim); results in apply-progress.md)_
+- [x] Power: common-factor known-edge panel — L4 rejection rate reported (not gated). _(D.32, reported only (L4 48/200))_
+- [x] A crashing or never-trading grid combo raises; never enters as a zero column. _(A.1-A.4, B1.9; never-trading combos are gated to `-inf`, not raised (Contradiction C1))_
+- [x] Causality guard passes on causal strategies, fails on a deliberately non-causal test strategy. _(D.11-D.15)_
+- [x] L4 observed statistic equals L3 pooled bit-for-bit; buy-and-hold telescoping invariance holds. _(D.18-D.19 (bit-for-bit) and C.12 (telescoping, measured form recorded in Deviation 2 of Slice C))_
+- [x] `tests/integration/test_single_asset_regression.py` byte-identical. _(D.33, re-run in Slice F.4)_
+- [x] Traps tested: argmax ties by grid order; uneven min-trades invalidation; shared seed across
+      assets and grid; cache token bumped. _(B2.5 (ties), C.5-C.7 (uneven invalidation), C.3-C.4 (shared seed), D.28-D.29 and Slice A/B1 tokens (cache))_
+- [x] CPU/GPU parity asserted on every batched path. _(E.10-E.11 (kernel and Layer 2, 1.9e-15 max))_
 
 ## Proposal question round (for user review; design is ratified)
 

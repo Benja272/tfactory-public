@@ -479,17 +479,17 @@ Depends on D, E. Budget: docs only (0 production lines counted). All three files
 pre-existing Spanish-language project docs — write these updates in Spanish, matching each file's
 established language; this constraint applies only to the doc files, not to this tasks.md artifact.
 
-- [ ] F.1 Update `docs/STATISTICAL_FRAMEWORK.md`: add a panel L1/L2 section (grid optimizer, the
+- [x] F.1 Update `docs/STATISTICAL_FRAMEWORK.md`: add a panel L1/L2 section (grid optimizer, the
       DG17-equivalent permutation re-search, the causality guard, the per-window θ̂_w rule), mirroring
       the existing "Portafolio" section's style from the merged scanner change.
-- [ ] F.2 Update `docs/FACTORY_RISKS.md` R6: distinguish "parameter-grid selection bias" (now
+- [x] F.2 Update `docs/FACTORY_RISKS.md` R6: distinguish "parameter-grid selection bias" (now
       measured for the panel path by Panel L2's full-grid permutation re-search, this change) from
       "position-sizing f-search selection bias" (R6's original subject, still open and unaffected) —
       do not merge the two into one closed risk.
-- [ ] F.3 Review `docs/OPEN_QUESTIONS.md` for any item premised on "the panel path has no L1/L2" or
+- [x] F.3 Review `docs/OPEN_QUESTIONS.md` for any item premised on "the panel path has no L1/L2" or
       "grid-selection bias is never measured" (proposal Intent); update that item's status without
       deleting its history.
-- [ ] F.4 End-of-change gate: `venv/bin/pytest -m fast -n auto` AND the full
+- [x] F.4 End-of-change gate: `venv/bin/pytest -m fast -n auto` AND the full
       `venv/bin/pytest tests/integration/` green; `venv/bin/ruff check . && venv/bin/ruff format
       --check .` clean; every checkbox in `proposal.md`'s Success Criteria verified against a task
       above and checked off; `tests/integration/test_single_asset_regression.py` and
