@@ -21,12 +21,13 @@ guards forward-spanning labels, which this path does not have. Causality is enfo
 the panel causality guard instead.)
 (Decision: items 2+3, 11; an earlier note orchestrator gate note; Phase: slice 3.)
 
-#### Scenario: Per-asset warm-up is real
+#### Scenario: Uniform warm-up is real
 
-- GIVEN assets with different indicator lookbacks
-- WHEN a window's OOS slice begins
-- THEN each asset was preceded by its own real, unpermuted warm-up of at least its
-  lookback
+- GIVEN a panel of assets and a window whose OOS slice begins at `oos_start`
+- WHEN the window is scored
+- THEN every asset was preceded by the same real, unpermuted warm-up of
+  `min(oos_start, warmup_bars)` bars, and only `[oos_start, oos_end)` is scored
+  (`tests/unit/test_walk_forward_layer.py:107`; narrowing recorded in D-008)
 
 #### Scenario: Contiguous windows carry no TRAIN-to-OOS dependency
 

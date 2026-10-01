@@ -8,8 +8,9 @@ Panel Layer 2 null replicates MUST generate joint (`TIME_ALIGNED_JOINT`) permuta
 re-run the SAME Panel L1 grid search on each replicate, comparing the max_θ metric
 statistic. `resampling_p_value`, the `MAX_INVALID_PERMUTATION_FRACTION` attrition guard,
 and the degenerate-null guard MUST be reused as-is. One permutation draw MUST be shared
-across every asset AND every grid column within a replicate; a replicate invalidated by
-the panel min-trades gate MUST count against the attrition floor. Argmax ties MUST be
+across every asset AND every grid column within a replicate; a replicate is invalid ONLY when the
+portfolio-wide min-trades gate leaves zero admissible grid columns (there is no per-asset
+gate), and an invalid replicate MUST count against the attrition floor (D-005). Argmax ties MUST be
 resolved by one deterministic, documented rule, never by incidental grid iteration order.
 (Registry: panel analogue of DG17; Design: an earlier note trap list.)
 
@@ -27,9 +28,18 @@ resolved by one deterministic, documented rule, never by incidental grid iterati
 
 #### Scenario: Min-trades invalidation counts against attrition
 
-- GIVEN a replicate where the panel min-trades gate invalidates one asset's column
+- GIVEN a replicate where the portfolio-wide min-trades gate leaves zero admissible grid
+  columns
 - WHEN the attrition fraction is computed
-- THEN that replicate counts as invalid toward `MAX_INVALID_PERMUTATION_FRACTION`
+- THEN that replicate is NaN and counts as invalid toward `MAX_INVALID_PERMUTATION_FRACTION`
+  (pinned by `tests/unit/test_permutation_layer.py:284`; D-005)
+
+#### Scenario: A gated single asset does not invalidate the replicate
+
+- GIVEN a replicate where at least one grid column is admissible under the portfolio-wide
+  min-trades gate
+- WHEN the replicate statistic is computed
+- THEN the replicate is valid and its statistic is the max over the admissible columns
 
 #### Scenario: Tie-break is deterministic
 
@@ -69,3 +79,36 @@ slice.
 - GIVEN a Layer 4 replicate for window w
 - WHEN its criterion is computed
 - THEN θ̂_w is held fixed and no optimizer call happens inside the replicate loop
+
+### Requirement: Panel Layer 2 verdicts do not depend on the host (near-tie CPU re-score)
+
+When Panel Layer 2 scores a replicate batch on a device, every replicate whose device
+statistic lies within `1e-12 * max(1, |observed|)` of the observed statistic MUST be re-scored
+on the CPU before the exceedance comparison, so the p-value equals the CPU-only host's.
+The guarantee relies on the measured GPU/CPU parity bound (max observed 1.9e-15); that bound
+is re-verified only where a device is present, because the parity tests skip on CPU-only CI.
+(Decision: D-007; Design: §7.)
+
+#### Scenario: Near-tie replicates are re-scored on CPU
+
+- GIVEN a device-scored replicate whose max is within the tolerance of the observed statistic
+- WHEN the exceedance decision is made
+- THEN that replicate carries the CPU-scored evaluation and replicates far from the observed
+  statistic keep their device evaluation
+  (`tests/unit/test_permutation_layer.py:749`, `_cpu_rescored_near_observed`)
+
+### Requirement: Panel Layer 4 null replicates are stitched in the observed markets' space
+
+Each Panel Layer 4 null replicate MUST be stitched onto the observed warm-up and prior bars
+in the observed market's own space (log or price). The engine returns log-space replicates;
+converting them to price space unconditionally puts a level jump at the junction on a
+log-space universe, so the layer could never reject. This corrects a defect that predates
+this change (commit 60724df; D-006); the single-asset path is byte-identical.
+
+#### Scenario: Replicates telescope to the observed total in either space
+
+- GIVEN a panel held long through every warm-up and OOS bar, on a log-space or a price-space
+  universe
+- WHEN null replicates are stitched
+- THEN every replicate's pooled total equals the observed pooled total
+  (`tests/unit/test_wf_permutation_layer.py`, `TestPanelNullReplicateSpace`)

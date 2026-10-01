@@ -124,3 +124,15 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   trials with 95% early stops (≈19 of 99 replicates); fast gate 1863; no new cache token
   (CPU path pinned bit-identical; panel persistent cache disabled). Fresh gate 10 PASS.
   Ledger `pol-e-settle-1` passed.
+
+## D-008 — Warm-up requirement narrowed to one uniform length (2026-10-01)
+
+- **Chosen**: the panel walk-forward spec states what was built and what tasks.md D.3 specified:
+  one uniform warm-up length, `min(oos_start, warmup_bars)`, applied to every asset before
+  `oos_start`.
+- **Alternatives**: true per-asset warm-up lengths, each at least that asset's own lookback
+  (rejected).
+- **Reason**: D.3 was written as a uniform-warm-up regression, the panel evaluator needs
+  calendar-aligned bars across assets, the per-asset lookback API is out of scope in the
+  proposal, and no test or design section ever required per-asset lengths. The earlier spec
+  wording was stronger than any task or test.

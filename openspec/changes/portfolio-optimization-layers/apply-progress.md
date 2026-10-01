@@ -1,16 +1,10 @@
 # Apply progress: portfolio-optimization-layers
 
-## Checkpoint (shutdown wrap-up)
+## Status
 
-Working tree is clean — nothing uncommitted, nothing mid-RED. HEAD is `1ddda30` on
-`feat/portfolio-optimization-layers` in the `pol` worktree. Per-task status:
-
-- Slice A (A.1-A.14): **all done**, all committed (see below).
-- Slice B1 (B1.1-B1.16): **all done**, all committed (see below).
-- Slice B2-F: **not started**.
-
-Resume from: **B2.1** (`tests/unit/test_config_classes.py`: `PortfolioValidationConfig` has
-no `fixed_params` field — design.md §3).
+All slices (A through F) are done; see the per-slice sections below and `verify-report.md`.
+The opening checkpoint written at the first shutdown (slices B2-F "not started", resume from
+B2.1) is superseded and removed; its content survives in the Slice A and B1 sections.
 
 ## Slice A — Prerequisites (DONE)
 

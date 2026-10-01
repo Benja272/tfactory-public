@@ -77,7 +77,7 @@ optimization.py:248-252.
   corrcoef of the admissible non-constant `R_port` columns, metrics.py:622, with the T-1 assert
   from optimization.py:636), and `mbl_years` (metrics.py:581). Each has a unit label. DSR and N_eff
   now share one basis (bar returns), which removes the mixed-units defect from #2041. The result has
-  no verdict field. The orchestrator treats panel L1 as descriptive (`DESCRIPTIVE_PANEL_LAYERS`).
+  no verdict field. Panel L1 becomes descriptive through status resolution, not through `DESCRIPTIVE_PANEL_LAYERS` (which stays `(3,)`): `_resolved_gate_statuses` excludes a formal-gate layer that resolves DESCRIPTIVE on a panel run, and the summary builder recovers it as `descriptive_via_formal_gate` (`orchestrator.py:994-1001`).
 - Orchestrator (orchestrator.py:230-238): the panel dependencies become `{1:[], 2:[1], 3:[], 4:[3],
   5:[3]}`. **L1 output is read only by L2 and reporting**, never by L3, L4 or L5.
 
@@ -192,7 +192,7 @@ separate histories, so nothing is reused across them.
 - Expected speedup is bounded by signal generation on the CPU (pandas). The slice measures and
   records the wall-clock gain.
 - Besag-Clifford (opt-in `PermutationLayerConfig.sequential_stop_h: Optional[int]`): replicates run
-  in seed order. The run stops at the first L with h valid exceedances and reports p = h/L.
+  in seed order. The run stops at the first L with h valid exceedances and reports p = h/L_valid, where L_valid counts the valid replicates among the first L (invalid ones stay in the attempted count).
   Otherwise p = (g+1)/(R+1). This is valid because stateless seeds make the first L replicates
   independent of R. It is a new sibling primitive in `src/simulation/resampling.py`. Attrition is
   counted on replicates attempted. **Shrinking the grid on the null side is forbidden**: every
