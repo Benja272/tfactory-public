@@ -5,6 +5,8 @@ Ground truth: `specs/portfolio-validation-pipeline/spec.md` (PVP1),
 `specs/validation-transparency/spec.md` (VT-P1), design.md §3.
 """
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -130,6 +132,32 @@ class TestPanelLayer1RuntimeOracleCrossCheck:
         with pytest.raises(RuntimeError, match="objective"):
             layer._cross_check_against_runtime_oracle(
                 context, pconfig, result.best_params, result.best_objective + 1e-6, oracle.total_n_trades
+            )
+
+    def test_oracle_check_refuses_a_non_finite_oracle_value(self, monkeypatch):
+        """JD-01h: a NaN comparison is False under `>`, so it must be refused explicitly."""
+        context = _panel_context({"variant": ["tie_a", "never_trades"]})
+        layer = OptimizationLayer()
+        result = layer._execute_layer(context, OptimizationLayerConfig())
+        real_evaluate = PanelObjective.evaluate
+
+        def nan_oracle(self, params):
+            return dataclasses.replace(real_evaluate(self, params), portfolio_total_return=float("nan"))
+
+        monkeypatch.setattr(PanelObjective, "evaluate", nan_oracle)
+        trades = real_evaluate(
+            PanelObjective(
+                strategy_class=context.strategy_class,
+                markets=context.get_insample_universe().markets,
+                backtester=Backtester(commission_type="percentage"),
+                min_trades_for_metric=0,
+                weights=context.portfolio_config.weights,
+            ),
+            result.best_params,
+        ).total_n_trades
+        with pytest.raises(RuntimeError, match="non-finite"):
+            layer._cross_check_against_runtime_oracle(
+                context, context.portfolio_config, result.best_params, result.best_objective, trades
             )
 
 

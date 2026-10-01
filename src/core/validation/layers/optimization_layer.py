@@ -5,6 +5,7 @@ This layer performs parameter optimization on in-sample data (first 10% of datas
 Extracted from TesterCore.run_comprehensive_validation() lines 1882-1947.
 """
 
+import math
 import traceback
 from pathlib import Path
 from typing import Optional
@@ -369,6 +370,12 @@ class OptimizationLayer(BaseValidationLayer):
                 f"PanelObjective trade count {oracle_result.total_n_trades} for params {best_params!r}."
             )
         oracle_return = oracle_result.portfolio_total_return
+        if not (math.isfinite(best_objective) and math.isfinite(oracle_return)):
+            raise RuntimeError(
+                f"Panel Layer 1 runtime-oracle mismatch: non-finite value (grid objective {best_objective!r}, "
+                f"PanelObjective total return {oracle_return!r}) for params {best_params!r}. The selected "
+                "column is admissible, so neither side may be NaN or infinite."
+            )
         if abs(best_objective - oracle_return) > PARITY_RELATIVE_TOLERANCE * max(1.0, abs(oracle_return)):
             raise RuntimeError(
                 f"Panel Layer 1 runtime-oracle mismatch: grid objective {best_objective!r} != "
