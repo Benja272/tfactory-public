@@ -69,3 +69,14 @@ Fix delta `git diff 29fc825..54f287b` (sha256 fd462b0b…). Both judges reported
 
 Round 2 fix scope (final): JD-01h finite guard; JD-06 explicit, typed skip of the bootstrap range on a
 zero-variance pooled OOS stream (recorded reason, no silent swallow, no raise on an honest flat outcome).
+
+## Round 2 — fix delta
+
+| ID | Status | Commit | Test |
+|---|---|---|---|
+| JD-01h | fixed | 7f506d9 | tests/unit/test_optimization_layer.py::TestPanelLayer1RuntimeOracleCrossCheck::test_oracle_check_refuses_a_non_finite_oracle_value (NaN oracle -> RuntimeError; the selected column is admissible, so any non-finite side is refused) |
+| JD-06 | fixed | cd083b3 | tests/unit/test_walk_forward_layer.py::TestPanelBootstrapStatusIsExplicit (SKIPPED_ZERO_VARIANCE, SKIPPED_TOO_SHORT, RAN, DISABLED); tests/unit/test_portfolio_report_generator.py (status rendered) |
+
+JD-06 uses a typed `BootstrapStatus` enum on the Layer 3 panel result, a 1e-12 std threshold (same value as the
+permutation layer's degenerate tolerance, redefined locally because importing it creates a circular import), and the
+report renders the reason. No bare try/except was reintroduced.
