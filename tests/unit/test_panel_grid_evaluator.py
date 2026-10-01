@@ -258,3 +258,23 @@ class TestPositionValidationPrecedesCast:
             warnings.simplefilter("error")
             with pytest.raises(ValueError, match="outside"):
                 _host_panel(evaluator, 1, [positions])
+
+
+class TestPerAssetTradeCountsRetained:
+    """Panel visibility: the per-asset trade counts the evaluator already computes are
+    retained as an (N, P) matrix whose column sums ARE `trade_counts`, bit-identical."""
+
+    def test_per_asset_counts_sum_to_pooled_trade_counts(self):
+        markets = _synthetic_universe(n_assets=3, n_bars=90, seed=11)
+        grid = PanelParameterGrid.from_param_grid(
+            MovingAverageCrossStrategy, {"fast_window": [3, 5], "slow_window": [10, 20]}
+        )
+        evaluator = PanelGridEvaluator(
+            strategy_class=MovingAverageCrossStrategy, markets=markets, backtester=Backtester()
+        )
+        evaluation = evaluator.evaluate(grid)
+
+        assert evaluation.per_asset_trade_counts.shape == (3, len(grid.combos))
+        assert evaluation.per_asset_trade_counts.dtype == np.int64
+        np.testing.assert_array_equal(evaluation.per_asset_trade_counts.sum(axis=0), evaluation.trade_counts)
+        assert evaluation.trade_counts.sum() > 0

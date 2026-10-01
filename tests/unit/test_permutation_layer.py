@@ -408,6 +408,7 @@ def _evaluation_with(objective_values) -> PanelGridEvaluation:
         grid=grid,
         objective_values=values,
         trade_counts=np.zeros(values.size, dtype=np.int64),
+        per_asset_trade_counts=np.zeros((1, values.size), dtype=np.int64),
         bar_returns=np.zeros((2, values.size)),
         min_trades_threshold=2,
         n_admissible=int(np.isfinite(values).sum()),

@@ -89,7 +89,9 @@ class PanelGridEvaluation:
     column — ``-inf`` where DG22 gates the column out (Contradiction C1: a
     combo that legitimately never trades, not a crash). ``trade_counts`` is
     the portfolio-wide (summed across assets) trade count per column, the
-    SAME quantity DG22 gates on. ``bar_returns`` is the (T, P) per-bar
+    SAME quantity DG22 gates on. ``per_asset_trade_counts`` is the (N, P) matrix
+    of each asset's own count (symbol order); its column sums ARE ``trade_counts``.
+    ``bar_returns`` is the (T, P) per-bar
     cross-sectional log-return matrix ``objective_values`` sums over columns
     of — panel Layer 1's diagnostics (design §3, VT-P1: DSR/N_eff/MBL) need
     the per-bar series, not only its sum, and are computed from this SAME
@@ -99,6 +101,7 @@ class PanelGridEvaluation:
     grid: PanelParameterGrid
     objective_values: NDArray[np.float64]
     trade_counts: NDArray[np.int64]
+    per_asset_trade_counts: NDArray[np.int64]
     bar_returns: NDArray[np.float64]
     min_trades_threshold: int
     n_admissible: int
@@ -251,16 +254,20 @@ def score_replicate_batch(
     device_returns = xp.asarray(np.stack([panel.log_returns for panel in panels]))  # (C, N, T)
     per_asset_net_returns = []
     device_trade_counts = xp.zeros((len(panels), n_combos), dtype=xp.int64)
+    per_asset_device_counts = []
     for asset_idx in range(reference.positions.shape[0]):
         bars = net_bar_returns(
             xp, device_positions[:, asset_idx], device_returns[:, asset_idx], reference.cost_per_unit
         )
         per_asset_net_returns.append(bars.net_returns)
-        device_trade_counts = device_trade_counts + trade_counts(xp, bars.held_positions)
+        asset_counts = trade_counts(xp, bars.held_positions)
+        per_asset_device_counts.append(asset_counts)
+        device_trade_counts = device_trade_counts + asset_counts
     aggregated = aggregate_cross_sectional(per_asset_net_returns, reference.weights, xp=xp)
     raw_objective_values = to_host(xp, reduce_total_return(xp, aggregated))
     bar_returns = to_host(xp, aggregated)
     trade_counts_total = to_host(xp, device_trade_counts)
+    per_asset_counts = to_host(xp, xp.stack(per_asset_device_counts, axis=1))  # (C, N, P)
 
     evaluations: List[PanelGridEvaluation] = []
     for replicate_idx, panel in enumerate(panels):
@@ -270,6 +277,7 @@ def score_replicate_batch(
                 grid=grid,
                 objective_values=np.where(admissible_mask, raw_objective_values[replicate_idx], -np.inf),
                 trade_counts=trade_counts_total[replicate_idx],
+                per_asset_trade_counts=per_asset_counts[replicate_idx],
                 bar_returns=bar_returns[replicate_idx],
                 min_trades_threshold=panel.min_trades_threshold,
                 n_admissible=int(np.sum(admissible_mask)),

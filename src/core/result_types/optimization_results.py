@@ -8,7 +8,9 @@ from optimization functions, providing type safety and clear interfaces.
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from .backtest_results import BacktestResult
 from .metrics_results import DeflatedSharpeResult, MinBtlResult, ParticipationRatioResult
@@ -235,6 +237,9 @@ class PanelOptimizationLayerResult:
     best_trade_count: int
     """Pooled trade count (all assets, in-sample) of the selected column; at least
     `min_trades_threshold` by the DG22 admission gate."""
+    best_per_asset_trade_counts: NDArray[np.int64]
+    """In-sample trade count of the selected column per asset, shape (N,), in universe
+    symbol order; sums to `best_trade_count`."""
 
 
 # Backward compatibility alias
