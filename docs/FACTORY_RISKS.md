@@ -94,6 +94,19 @@ los muestra hoy; ver el hallazgo registrado en `apply-progress.md` (P11) para el
 registrada. **Mitigación futura**: sensibilidad de f (meseta vs punto) en el reporte de capa 5, y
 cablear los campos de CI recién agregados hasta el reporte.
 
+**Desglose (portfolio-optimization-layers, 2026-10-01).** R6 agrupaba dos sesgos de selección distintos;
+conviene no fusionarlos:
+
+- **Sesgo de selección de la grilla de parámetros — ahora MEDIDO en el camino de panel.** La Capa 2 del
+  panel re-busca la grilla completa en cada réplica permutada (un sorteo conjunto alineado en el tiempo
+  compartido por activos y columnas), de modo que la nula incluye la selección del máximo sobre `P`.
+  Calibración: L2 y L4 con tamaño dentro del intervalo Clopper-Pearson a ρ ∈ {0, 0.5, 0.9}
+  (`STATISTICAL_FRAMEWORK.md` §7.6). Esto cubre solo la grilla del panel; el camino de un solo activo
+  ya medía esto con su Capa 2.
+- **Sesgo de selección de la búsqueda del f óptimo (capa 5) — SIGUE ABIERTO, sin cambios.** Nada en este
+  cambio corrige ni mide la multiplicidad del espacio de f. Todo el texto de arriba (severidad,
+  mitigación futura, campos de CI sin cablear) sigue vigente. R6 NO se cierra.
+
 ## R7 — Calidad y disponibilidad de datos
 
 Fuentes: Tiingo/Yahoo diarios (Alpha Vantage intermitente). Sin validación cruzada sistemática
