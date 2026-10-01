@@ -545,3 +545,127 @@ and stays out of the pre-commit fast set.
 ### Status
 
 All Slice C tasks (C.1-C.17) complete. Resume point: Slice D, task D.1 in `tasks.md`.
+
+---
+
+## Slice D — per-window re-optimization (DONE)
+
+Tasks D.1-D.34 complete (see `tasks.md`). Mode: **Strict TDD**. Delivery: `size:exception` (single
+PR, slices are internal work units). Work unit built by a prior worker (D.1-D.29, D.31, D.33) and
+finished on resume (D.30, D.32, D.34 plus this record).
+
+### What changed (per commit)
+
+- `392b387` feat(validation): re-select panel parameters per walk-forward window. Panel Layer 3
+  runs the full `PanelGridEvaluator` grid on every window's TRAIN span, DG22 at that span's own
+  threshold, shared `best_index()` tie rule. A window with no admissible θ becomes
+  `PanelWindowSelection(admitted=False)` and is excluded from the L3 pooled stream, the L4
+  observed/null sums and L5 (flat segment); zero admitted windows raise
+  `PanelAdmissionRefusedError`. INCREMENTAL windows reuse one positions resolve per asset after a
+  prefix audit against a cold resolve at the first boundary; FIXED windows run cold. The 1-bar
+  extension causality guard is ported into `_score_panel_window` and raises
+  `PanelCausalityViolationError`, as does a failed prefix audit. L4 instantiates the strategy per
+  window from `_panel_window_selections`; L5 backtests `_panel_oos_decided_positions`. Neither
+  reads Layer 1.
+- `b706e0c` feat(validation): pin the per-window selection contract and bump its cache token.
+  Removes the interim `PortfolioValidationConfig.single_combo()`, rewrites the config / L3 /
+  orchestrator docstrings, registers `panel_window_selection v1`, extends the never-read-L1
+  integration coverage to L4 and L5 with a per-window parameter trace.
+- `60724df` fix(validation): stitch panel L4 null replicates in the observed markets' space (see
+  Deviations 1).
+- `d65dc9e` test(validation): size study of panel L2 and L4 through the full per-window pipeline
+  (D.30, D.31, D.32 scaffold). Harness: `run_panel_pipeline_history`, `measure_panel_pipeline`,
+  `common_factor_momentum_panel`, `pipeline_universe`; adapter gains a raw log-return entry point.
+- `9bd3af0` test(validation): single-asset L3-L5 pinned byte-identical to the build before
+  per-window selection (D.33, PVP6).
+- docs commit (this file + `tasks.md`): D.30, D.32, D.34 ticks and this section.
+
+### TDD Cycle Evidence
+
+| Tasks | Evidence |
+|---|---|
+| D.1-D.29, D.31, D.33 | Inherited from `392b387`, `b706e0c`, `60724df`, `d65dc9e`, `9bd3af0`; tests observed green on resume (fast gate 1792 passed; D.33 file 3 passed; harness contract tests 10 passed). RED observations were made by the prior worker and are not re-claimed here. |
+| D.30 | Test scaffold inherited from `d65dc9e`; the size study observed green on resume (below). No code added. |
+| D.32 | Report-only test inherited from `d65dc9e` (asserts only `n_sim`); observed green on resume. No code added. |
+| D.34 | Gate commands run on resume (Verification). |
+
+### D.30 evidence: SC-P1 final gate (L1 -> L4, per-window re-selection)
+
+No-edge N6 panels, 5 assets x 240 daily bars, in-sample 120, 3 INCREMENTAL windows
+(train 120, step 40, OOS >= 40, warm-up 25), P = 36, `CALIBRATION_FAST` (200 histories, B = 99,
+alpha = 0.05), Clopper-Pearson level 0.001, disjoint data/permutation seeds from
+`SeedSequence(20260930)`. 0 NOT_VALIDATABLE, min n_valid 99/99, all 3 windows admitted in every
+history, mean distinct θ̂_w per history about 1.9-2.0 of 3 (re-selection is real).
+
+| rho | Layer | Rejected | Size | Clopper-Pearson | alpha inside |
+|---|---|---|---|---|---|
+| 0.0 | L2 | 10/200 | 0.0500 | (0.0137, 0.1215) | yes |
+| 0.0 | L4 | 12/200 | 0.0600 | (0.0190, 0.1354) | yes |
+| 0.5 | L2 | 3/200 | 0.0150 | (0.0008, 0.0678) | yes |
+| 0.5 | L4 | 10/200 | 0.0500 | (0.0137, 0.1215) | yes |
+| 0.9 | L2 | 5/200 | 0.0250 | (0.0032, 0.0844) | yes |
+| 0.9 | L4 | 15/200 | 0.0750 | (0.0276, 0.1555) | yes |
+
+Command: `venv/bin/pytest tests/unit/test_panel_optimizer_calibration_size.py -m "calibration_fast and slow" -k Pipeline -p no:cacheprovider -s`
+-> 4 passed in 646 s (28 cores). Caveat: `CALIBRATION_FAST` only detects roughly 2x size inflation.
+Layer 2 at rho 0.5 (0.015) and 0.9 (0.025) sits below nominal; the intervals still contain alpha,
+and a conservative L2 is the safe direction, but it is not shown to be exactly nominal.
+
+### D.32 evidence: power, report-only
+
+Common-factor AR(1) momentum panel (rho = 0.5, phi = 0.3, per-asset lag-1 autocorrelation
+rho*phi), same pipeline and seeds, nothing asserted.
+
+| Layer | Rejected | Rate | Clopper-Pearson (level 0.001) |
+|---|---|---|---|
+| L2 | 47/200 | 0.2350 | (0.1453, 0.3451) |
+| L4 | 48/200 | 0.2400 | (0.1494, 0.3506) |
+
+0 NOT_VALIDATABLE, 3/3 windows admitted. Power is modest by design of the weak edge (phi = 0.3 on
+240 bars); no target was set (D.32).
+
+### Deviations from tasks.md
+
+1. **`60724df` fixes a pre-existing defect in panel L4, found by D.30.** The replicate loop
+   converted every engine replicate to price space before stitching it onto the OBSERVED warm-up and
+   prior bars. On a log-space universe those bars are log space, so each replicate carried a level
+   jump of about one log unit at the junction, the null sat far above the observed statistic, and L4
+   could never reject (size measured near 0 would have passed a naive check; power would have been
+   zero). Fix: convert only when the observed market is in price space, matching single-asset L4 and
+   panel L2. Pinned by a held-long panel on both spaces (every replicate's pooled total telescopes to
+   the observed total). No task text covers it; it lives in `wf_permutation_layer.py`, a Slice D
+   file. Single-asset L4 is untouched (D.33 byte-identical confirms).
+2. **L4 window count.** The result's `n_windows` now counts pooled (admitted) windows, not planned
+   windows, to match the symmetric exclusion (D.7).
+3. **D.30 panel shape.** Tasks require P >= 36 and >= 200 histories; the study uses 5 assets, 240
+   bars, 3 windows (a small N6 panel is what keeps 3 x 600 permutation runs per rho affordable).
+   Panel width is not a task requirement.
+4. **Removed `single_combo()`** (interim accessor from B2) instead of keeping an alias, per D.27's
+   no-compatibility-alias rule.
+
+### Cache algo tokens registered in this change
+
+| Token | Version | Meaning |
+|---|---|---|
+| `panel_grid_evaluator` | v1 | Batched grid evaluator numerics (Slice B1). |
+| `portfolio_permutation_joint` | v1 | TIME_ALIGNED_JOINT permutation engine semantics (Slice A). |
+| `panel_l2_replicate_search` | v1 | Panel L2 re-searches the full grid per replicate (Slice C); global, changes single-asset config hashes once (D-005). |
+| `panel_window_selection` | v1 | Panel per-window re-selection on TRAIN (Slice D); pre-change panel entries miss (PEC2). |
+
+### Verification
+
+- Fast gate `venv/bin/pytest -m fast -n auto`: 1792 passed, 0 failed (the pre-commit hook runs the same set).
+- `venv/bin/ruff check .`: all checks passed; `ruff format --check .`: 247 files already formatted.
+- `tests/integration/test_single_asset_regression.py`: 3 passed (D.33 byte-identical).
+- `rg -n "fixed_params" src/`: no matches (D.27 recheck).
+- Not re-run here: full `tests/integration/` (known pre-existing failures per the handoff are unchanged by this slice).
+
+### Open items (not blockers)
+
+- L2 size at rho 0.5/0.9 is conservative (0.015, 0.025); a tier above `CALIBRATION_FAST` would be needed to claim exact nominal size.
+- The size study uses a small panel (5 assets, 3 windows); behavior at larger N / more windows is unmeasured.
+- Carried: panel L2/L4/L5 sections in the HTML portfolio report, `SimpleMAStrategy` abstractness, `derive_permutation_seed` not rejecting `PANEL_L2_STREAM`.
+
+### Status
+
+All Slice D tasks (D.1-D.34) complete. Resume point: Slice E (GPU batching + Besag-Clifford), task E.1.

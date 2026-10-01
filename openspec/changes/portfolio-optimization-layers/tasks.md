@@ -315,92 +315,92 @@ Design §4. Depends on B2. Budget: 220-320 production lines.
 Design §5-6. Depends on B1 (config/orchestrator surface shared with B2 — sequence after B2; suggested
 linear chain also sequences it after C). Budget: 230-330 production lines.
 
-- [ ] D.1 RED `tests/unit/test_walk_forward_layer.py`: for each window,
+- [x] D.1 RED `tests/unit/test_walk_forward_layer.py`: for each window,
       `selection_w = argmax(PanelGridEvaluator.evaluate(universe.slice(train_start, train_end)))`
       depends ONLY on bars inside `[train_start, train_end)` — a perturbation test alters bars ≥
       `oos_start` and asserts every θ̂_w is unchanged. `PVP-M1`
-- [ ] D.2 RED same file: window construction still sets `train_end == oos_start`
+- [x] D.2 RED same file: window construction still sets `train_end == oos_start`
       (`panel_windows.py:100-101`, no purge/embargo gap inserted) after the re-optimization change —
       `purge_bars()` remains unused/dead on this path, per the corrected spec (purge belongs to the
       out-of-scope B7 opt-in mode). `PVP-M1`
-- [ ] D.3 RED same file: the existing per-asset (uniformly-sized) warm-up before OOS start is
+- [x] D.3 RED same file: the existing per-asset (uniformly-sized) warm-up before OOS start is
       unaffected by the re-optimization change — regression only, no new warm-up mechanism is built
       (per-asset lookback declaration is out of scope). `PVP-M1`
-- [ ] D.4 Replace the single pre-loop `PanelObjective(...).evaluate(fixed_params)` admission gate +
+- [x] D.4 Replace the single pre-loop `PanelObjective(...).evaluate(fixed_params)` admission gate +
       one `strategy_class(fixed_params)` instantiation (`walk_forward_layer.py:264-292`) with the
       per-window loop from D.1: DG22 computed on each window's TRAIN span, B2.5's tie rule. A window
       with no admissible θ becomes `PanelWindowSelection(admitted=False)`. `PVP-M1`
-- [ ] D.5 RED same file: if zero windows are admitted, `PanelAdmissionRefusedError` is raised.
-- [ ] D.6 Wire D.5's all-windows-rejected raise.
-- [ ] D.7 RED same file: a non-admitted window is symmetrically excluded from the L3 pooled stream,
+- [x] D.5 RED same file: if zero windows are admitted, `PanelAdmissionRefusedError` is raised.
+- [x] D.6 Wire D.5's all-windows-rejected raise.
+- [x] D.7 RED same file: a non-admitted window is symmetrically excluded from the L3 pooled stream,
       the L4 observed/null sums, and L5.
-- [ ] D.8 Replace `_panel_fixed_params` with `_panel_window_selections: Dict[int,
+- [x] D.8 Replace `_panel_fixed_params` with `_panel_window_selections: Dict[int,
       PanelWindowSelection]` (panel analogue of `_optimization_cache`); `_panel_allow_long/short`
       read `strategy_class.ALLOW_*` directly. Add `_panel_oos_decided_positions: Dict[int, Dict[str,
       pd.Series]]` holding θ̂_w positions for `[oos_start, oos_end)`. `PVP-M1`
-- [ ] D.9 RED same file: with INCREMENTAL windows (train_start=0 for every window), prefix reuse
+- [x] D.9 RED same file: with INCREMENTAL windows (train_start=0 for every window), prefix reuse
       (`resolve_positions_batch` run once per asset over the full history, each window reading rows
       `[0, train_end)`) produces the SAME per-window selections as running `PanelGridEvaluator` cold
       on each window's slice independently.
-- [ ] D.10 Implement INCREMENTAL prefix reuse per D.9; FIXED windows always run cold (no reuse), per
+- [x] D.10 Implement INCREMENTAL prefix reuse per D.9; FIXED windows always run cold (no reuse), per
       design §6.
-- [ ] D.11 RED same file: before trusting prefix reuse on a non-built-in strategy, the evaluator
+- [x] D.11 RED same file: before trusting prefix reuse on a non-built-in strategy, the evaluator
       checks `full[0:b] == cold([0,b))` for all assets and θ at the first window's boundary `b`; a
       mismatch raises `PanelCausalityViolationError` and refuses BOTH the reuse and the run.
-- [ ] D.12 Wire D.11's causal-audit prefix check.
-- [ ] D.13 RED same file: a deliberately non-causal test strategy (signal at bar t depends on bar
+- [x] D.12 Wire D.11's causal-audit prefix check.
+- [x] D.13 RED same file: a deliberately non-causal test strategy (signal at bar t depends on bar
       t+1) makes the 1-bar-extension guard raise `PanelCausalityViolationError`; the same strategy
       made causal (offending shift removed) passes. `VDG2`
-- [ ] D.14 Add `PanelCausalityViolationError` beside `PanelAdmissionRefusedError` (`:173-180`); port
+- [x] D.14 Add `PanelCausalityViolationError` beside `PanelAdmissionRefusedError` (`:173-180`); port
       the 1-bar-extension check (`:689-707`) into `_score_panel_window` (`:428`): when `oos_end < n`
       and `enable_causality_check`, extend the warm slice by one bar, re-run
       `resolve_universe_positions`, compare per asset, raise on mismatch. `VDG2`
-- [ ] D.15 RED same file: for a causal strategy, altering bars ≥ `oos_start` never changes θ̂_w with
+- [x] D.15 RED same file: for a causal strategy, altering bars ≥ `oos_start` never changes θ̂_w with
       the causality guard active (combined leak-argument test, design §5).
-- [ ] D.16 RED `tests/unit/test_wf_permutation_layer.py`: Layer 4 instantiates the strategy PER
+- [x] D.16 RED `tests/unit/test_wf_permutation_layer.py`: Layer 4 instantiates the strategy PER
       WINDOW from `_panel_window_selections[period_idx].params`; a non-admitted window is skipped
       entirely. `VDG3` `PVP2`
-- [ ] D.17 Rewire `wf_permutation_layer.py` (`:318`, `:339`) per D.16: drop the single up-front
+- [x] D.17 Rewire `wf_permutation_layer.py` (`:318`, `:339`) per D.16: drop the single up-front
       `_panel_fixed_params` read; no re-selection call happens inside the replicate loop (Layer 4
       stays conditional). `VDG3` `PVP2`
-- [ ] D.18 RED same file: Layer 4's observed criterion equals Layer 3's pooled OOS statistic
+- [x] D.18 RED same file: Layer 4's observed criterion equals Layer 3's pooled OOS statistic
       bit-for-bit, for the same run. `PVP5`
-- [ ] D.19 Confirm D.18 holds by construction after D.17 (both read the same cache); add the
+- [x] D.19 Confirm D.18 holds by construction after D.17 (both read the same cache); add the
       bit-for-bit assertion as a permanent regression test. `PVP5`
-- [ ] D.20 RED `tests/unit/test_position_sizing_layer.py`: Layer 5's pooled OOS stream is the ordered
+- [x] D.20 RED `tests/unit/test_position_sizing_layer.py`: Layer 5's pooled OOS stream is the ordered
       concatenation of `_panel_oos_decided_positions` (D.8) in window order, with non-admitted
       windows contributing a flat segment. `PVP3`
-- [ ] D.21 Rewire `position_sizing_layer.py` (`:151`, `:164-174`) per D.20: consume
+- [x] D.21 Rewire `position_sizing_layer.py` (`:151`, `:164-174`) per D.20: consume
       `_panel_oos_decided_positions` instead of `_panel_fixed_params`; bootstrap stream stays L3's
       pooled cache. `PVP3`
-- [ ] D.22 RED `tests/integration/test_portfolio_pipeline.py` (extends B2.15/B2.16): planting a fake
+- [x] D.22 RED `tests/integration/test_portfolio_pipeline.py` (extends B2.15/B2.16): planting a fake
       `layer_1_optimization` leaves L4's observed statistic AND L5's pooled stream unchanged too
       (full L1-never-read coverage across L3/L4/L5). `PVP1`
-- [ ] D.23 RED same file: on a full L1→L4 panel run, tracing the parameters used to score EVERY OOS
+- [x] D.23 RED same file: on a full L1→L4 panel run, tracing the parameters used to score EVERY OOS
       window shows none originate from the full-history L1 selection. `PVP1`
-- [ ] D.24 RED `tests/unit/test_config_classes.py`: the `PortfolioValidationConfig` docstring
+- [x] D.24 RED `tests/unit/test_config_classes.py`: the `PortfolioValidationConfig` docstring
       documents `param_grid` as "the flat global grid searched by panel L1, every L2 replicate and
       every L3 TRAIN slice; PS1 applies" (docstring-content assertion pinning the rewrite).
-- [ ] D.25 Rewrite the `config_classes.py:175-179` docstring per D.24 and design §10.
-- [ ] D.26 Rewrite the `walk_forward_layer.py:250-252` docstring: θ̂_w is re-selected per window on
+- [x] D.25 Rewrite the `config_classes.py:175-179` docstring per D.24 and design §10.
+- [x] D.26 Rewrite the `walk_forward_layer.py:250-252` docstring: θ̂_w is re-selected per window on
       TRAIN, DG22 applies per window, the causality guard runs, L1 is never read (design §10).
-- [ ] D.27 Repo-wide grep: no remaining reference to `fixed_params` on the panel path outside removed
+- [x] D.27 Repo-wide grep: no remaining reference to `fixed_params` on the panel path outside removed
       code; migrate every caller/fixture/test that constructed
       `PortfolioValidationConfig(fixed_params=...)` to `param_grid=...` — no compatibility alias.
-- [ ] D.28 Bump the persistent-cache algo token(s) covering panel per-window/per-replicate
+- [x] D.28 Bump the persistent-cache algo token(s) covering panel per-window/per-replicate
       re-optimization (`panel_window_selection v1`) so pre-change panel cache entries miss. `PEC2`
-- [ ] D.29 RED a cache-token test: a panel cache entry computed under the pre-re-optimization scheme
+- [x] D.29 RED a cache-token test: a panel cache entry computed under the pre-re-optimization scheme
       misses after D.28's bump and is recomputed. `PEC2`
 - [ ] D.30 RED `tests/unit/test_panel_optimizer_calibration_size.py` (from Slice C): full L1→L4
       pipeline with per-window re-selection, no-edge N6 panels at ρ∈{0,0.5,0.9}, P≥36, ≥200
       histories — Layer 2 AND Layer 4 rejection rates both lie inside the Clopper-Pearson interval
       at nominal α. `SC-P1`
-- [ ] D.31 Extend the calibration harness so D.30 exercises the real per-window `PanelGridEvaluator`
+- [x] D.31 Extend the calibration harness so D.30 exercises the real per-window `PanelGridEvaluator`
       selection end-to-end, reusing C.16's scaffolding.
 - [ ] D.32 Report-only power measurement: run a common-factor known-edge N6 panel through the same
       full pipeline, record Layer 4's rejection rate; assert nothing (no gate, no minimum target).
       `SC-P1`
-- [ ] D.33 RED `tests/integration/test_single_asset_regression.py`: re-confirm byte-identical after
+- [x] D.33 RED `tests/integration/test_single_asset_regression.py`: re-confirm byte-identical after
       all Slice D changes. `PVP6`
 - [ ] D.34 Phase gate — Slice D: D.1-D.33 green, DoD 1-3 (D.30/D.32 evidence attached), D.33
       byte-identical.
