@@ -112,7 +112,6 @@ BUILTIN_STRATEGIES_AND_GRIDS = [
             "openness": [0, 5],
             "frequency_lookback": [20],
             "min_frequency": [1],
-            "max_frequency": [10],
         },
     ),
     (_TestableSimpleMA, {"fast_period": [3, 5], "slow_period": [10, 20], "min_holding_period": [1]}),
