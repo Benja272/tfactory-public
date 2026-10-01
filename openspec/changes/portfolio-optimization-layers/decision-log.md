@@ -81,3 +81,27 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   bars, 3 windows, Clopper-Pearson 0.001): L2 10/3/5 and L4 12/10/15 of 200 at rho 0/0.5/0.9,
   all inside; power on a common-factor AR(1) panel: L2 47/200, L4 48/200. Fresh gate 10 PASS
   with 1 CONCERN. Ledger `pol-d-settle-1` passed.
+
+## D-007 — Slice E accepted after one post-gate fix; Besag-Clifford and GPU additions ratified (2026-10-01)
+
+- **Chosen**: accept Slice E (19/19) plus fix 6736c85: on an early-stopped Besag-Clifford
+  prefix the zero-variance null guard is skipped (a stop at h exceedances already proves the
+  null is not collapsed); the invalid-fraction guard still applies over the first L attempted
+  replicates. Without the fix, `sequential_stop_h=1` with an exceedance on replicate 1 returned
+  NOT_VALIDATABLE with p=NaN instead of FAIL with p̂=1. Also ratified, both beyond tasks.md:
+  (a) near-tie CPU re-scoring of any device replicate within 1e-12 of the observed statistic,
+  so a GPU host reports exactly the CPU p-value; (b) panel scoring refuses positions outside
+  {-1, 0, 1} (int8 transport) instead of scoring fractional or NaN positions silently.
+- **Alternatives**: require a minimum L before applying the std guard (rejected: arbitrary
+  threshold; the exceedance argument is exact); drop near-tie re-scoring and accept device-
+  dependent p-values at ties (rejected: verdicts must not depend on the host).
+- **Carried to Slice F**: document the re-score guarantee's reliance on the measured 1e-12
+  parity bound (observed max 1.9e-15, kernel at design scale); reconcile the tasks.md "Known
+  spec/design conflict" note with apply-progress's statement that GP1 already reads corrected;
+  list the six cache tokens in design §9 (five added or bumped by this change,
+  `portfolio_permutation_joint` pre-existed); note that parity tests skip on CPU-only CI.
+- **Evidence**: parity 1.9e-15 (26 assets × 1500 bars × 100 combos) and ≤4.2e-17 across three
+  Layer 2 runs with identical p-values; Besag-Clifford size 0.0494 at α=0.05 over 20,000 null
+  trials with 95% early stops (≈19 of 99 replicates); fast gate 1863; no new cache token
+  (CPU path pinned bit-identical; panel persistent cache disabled). Fresh gate 10 PASS.
+  Ledger `pol-e-settle-1` passed.
