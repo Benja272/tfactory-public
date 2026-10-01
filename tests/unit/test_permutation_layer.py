@@ -12,6 +12,8 @@ separate formula (`np.max` over the finite mask, lowest index via
 `np.flatnonzero`) rather than the layer's own selection helper.
 """
 
+import dataclasses
+import hashlib
 import pickle
 from typing import List, NamedTuple, Optional
 
@@ -20,6 +22,7 @@ import pandas as pd
 import pytest
 from fixtures.synthetic_scanner import SCANNER_STRATEGY_GRID, ThresholdContinuationScanner, build_known_edge_universe
 
+from src.core import panel_kernel
 from src.core.backtest import Backtester
 from src.core.cache.algo_registry import registered_tokens
 from src.core.panel_grid_evaluator import PanelGridEvaluation, PanelGridEvaluator, PanelParameterGrid
@@ -31,6 +34,7 @@ from src.core.validation.base.config_classes import (
     PortfolioValidationConfig,
 )
 from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.layers import permutation_layer
 from src.core.validation.layers.optimization_layer import OptimizationLayer
 from src.core.validation.layers.permutation_layer import PermutationLayer
 from src.core.validation.layers.wf_permutation_layer import derive_panel_l2_seed
@@ -40,6 +44,7 @@ from src.preprocessing import MultiMarketOHLC, OHLCData, create_ohlc_data
 from src.simulation import MonteCarloEngine
 from src.simulation.calibration.null_generators import n6_asset_panel
 from src.simulation.calibration.panel_adapter import N6PanelOHLCAdapter
+from src.simulation.gpu_backend import cp, gpu_device_available
 from src.simulation.permutation_scheme import PermutationScheme
 from src.simulation.resampling import Alternative, resampling_p_value
 
@@ -165,6 +170,15 @@ def _independent_null(context: LayerExecutionContext, layer_1: PanelOptimization
     return _IndependentNull(statistics=statistics, selected_indices=selected, digests=digests)
 
 
+def _assert_within_parity(actual: np.ndarray, expected: np.ndarray) -> None:
+    """Exact on a CPU-only host; on a device host the null is scored on the device
+    and GP2's `|x_gpu - x| <= 1e-12 * max(1, |x|)` is the contract (Slice E)."""
+    assert np.array_equal(np.isfinite(actual), np.isfinite(expected))
+    finite = np.isfinite(expected)
+    bound = panel_kernel.PARITY_RELATIVE_TOLERANCE * np.maximum(1.0, np.abs(expected[finite]))
+    assert np.all(np.abs(actual[finite] - expected[finite]) <= bound)
+
+
 def _trend_panel_context():
     markets = [_market(f"SYM{i}", n_bars=120, seed=100 + i) for i in range(3)]
     return _panel_context(_TrendStrategy, {"lookback": [5, 10, 20]}, markets)
@@ -197,7 +211,7 @@ class TestPanelLayer2SharedDrawFullGrid:
         expected = _independent_null(context, layer_1, self.N_PERMUTATIONS)
 
         assert result.grid_size == len(layer_1.grid.combos) == 3
-        np.testing.assert_array_equal(np.asarray(result.null_statistics), expected.statistics)
+        _assert_within_parity(np.asarray(result.null_statistics), expected.statistics)
 
     def test_replicates_re_select_the_grid_winner(self):
         """A null that only re-scored Layer 1's θ would select one column
@@ -634,3 +648,137 @@ class TestPanelLayer2AlgoToken:
     def test_panel_l2_replicate_search_token_is_registered(self):
         tokens = {token.name: token.version for token in registered_tokens()}
         assert tokens.get("panel_l2_replicate_search") == "v1"
+
+
+# Panel Layer 2 on `_trend_panel_context()` with 40 replicates, captured on the
+# pre-Slice-E build (HEAD 6a248a5, pristine `git archive`): the CPU dispatch
+# must reproduce it bit for bit, and every device the same p-value.
+PINNED_TREND_P_VALUE = 0.926829268292683
+PINNED_TREND_NULL_SHA256 = "5aa801b98631e6d386cafb8d1b1f605782e041d9efc8f2f0f136f0b2099c3e1c"
+PINNED_TREND_REPLICATES = 40
+
+requires_gpu = pytest.mark.skipif(not gpu_device_available(), reason="no usable CUDA device on this host")
+
+
+class _ScoreRecorder:
+    """Wraps `score_replicate_batch`: records each kernel pass's device, batch size
+    and the grid it scored."""
+
+    def __init__(self, score):
+        self.score = score
+        self.devices = []
+        self.batch_sizes = []
+        self.grids = []
+
+    def __call__(self, grid, evaluators, positions, xp):
+        self.devices.append(xp)
+        self.batch_sizes.append(len(evaluators))
+        self.grids.append(grid)
+        return self.score(grid, evaluators, positions, xp)
+
+
+def _null_sha256(result: PortfolioPermutationLayerResult) -> str:
+    return hashlib.sha256(np.array(result.null_statistics, dtype=np.float64).tobytes()).hexdigest()
+
+
+def _record_scoring(monkeypatch) -> _ScoreRecorder:
+    recorder = _ScoreRecorder(permutation_layer.score_replicate_batch)
+    monkeypatch.setattr(permutation_layer, "score_replicate_batch", recorder)
+    return recorder
+
+
+class TestPanelLayer2Dispatch:
+    """E.9 (GP1): the replicate loop picks the device through the kernel's probe;
+    numpy scores one replicate per pass, a device scores VRAM-sized chunks."""
+
+    def test_no_device_scores_one_replicate_per_pass_on_numpy(self, monkeypatch):
+        monkeypatch.setattr(panel_kernel, "gpu_device_available", lambda: False)
+        recorder = _record_scoring(monkeypatch)
+        context = _trend_panel_context()
+        _run_layer_1(context)
+        result = _run_layer_2(context, n_permutations=6)
+        assert recorder.devices == [np] * 6
+        assert recorder.batch_sizes == [1] * 6
+        assert result.n_permutations_attempted == 6
+
+    def test_cpu_dispatch_reproduces_the_pre_slice_e_null_bit_for_bit(self, monkeypatch):
+        monkeypatch.setattr(panel_kernel, "gpu_device_available", lambda: False)
+        context = _trend_panel_context()
+        _run_layer_1(context)
+        result = _run_layer_2(context, n_permutations=PINNED_TREND_REPLICATES)
+        assert _null_sha256(result) == PINNED_TREND_NULL_SHA256
+        assert result.p_value == PINNED_TREND_P_VALUE
+
+    @requires_gpu
+    def test_device_scores_replicate_chunks_on_cupy(self, monkeypatch):
+        recorder = _record_scoring(monkeypatch)
+        context = _trend_panel_context()
+        _run_layer_1(context)
+        _run_layer_2(context, n_permutations=6)
+        assert recorder.devices and all(device is cp for device in recorder.devices)
+        assert sum(recorder.batch_sizes) == 6 and max(recorder.batch_sizes) > 1
+
+
+class TestGPUParity:
+    """E.10/E.11 (GP2): the permanent CPU/GPU parity regression at the layer.
+    Same host-side replicates, per replicate `|max_gpu - max_cpu| <= 1e-12 *
+    max(1, |x|)`, identical validity and identical reported p-values."""
+
+    @requires_gpu
+    def test_gpu_run_matches_the_cpu_run(self, monkeypatch):
+        cpu_context = _trend_panel_context()
+        _run_layer_1(cpu_context)
+        monkeypatch.setattr(panel_kernel, "gpu_device_available", lambda: False)
+        cpu = _run_layer_2(cpu_context, n_permutations=PINNED_TREND_REPLICATES)
+        monkeypatch.undo()
+
+        gpu_context = _trend_panel_context()
+        _run_layer_1(gpu_context)
+        gpu = _run_layer_2(gpu_context, n_permutations=PINNED_TREND_REPLICATES)
+
+        cpu_null = np.array(cpu.null_statistics)
+        gpu_null = np.array(gpu.null_statistics)
+        assert np.array_equal(np.isfinite(cpu_null), np.isfinite(gpu_null))
+        finite = np.isfinite(cpu_null)
+        bound = panel_kernel.PARITY_RELATIVE_TOLERANCE * np.maximum(1.0, np.abs(cpu_null[finite]))
+        assert np.all(np.abs(gpu_null[finite] - cpu_null[finite]) <= bound)
+        assert gpu.p_value == cpu.p_value == PINNED_TREND_P_VALUE
+        assert gpu.n_valid == cpu.n_valid
+        assert gpu.shared_index_digests == cpu.shared_index_digests
+
+    def test_device_replicates_within_tolerance_of_the_observed_are_rescored_on_cpu(self):
+        """A device max within GP2's tolerance of the observed statistic could flip
+        `null >= observed`; such a replicate is re-scored on the CPU, so the
+        exceedance decision is the CPU-only host's. Replicates far from the
+        observed statistic keep their device evaluation."""
+        context = _trend_panel_context()
+        layer_1 = _run_layer_1(context)
+        evaluators, positions, cpu = [], [], []
+        for replicate_idx in range(2):
+            batch = MonteCarloEngine(use_gpu=False).generate_portfolio_permutation_batch(
+                context.get_insample_universe(),
+                n_permutations=1,
+                scheme=PermutationScheme.TIME_ALIGNED_JOINT,
+                seed=derive_panel_l2_seed(ROOT_SEED, replicate_idx),
+            )
+            evaluator = PanelGridEvaluator(
+                strategy_class=context.strategy_class,
+                markets=PermutationLayer._in_observed_space(batch.replicates[0], context.get_insample_universe()),
+                backtester=Backtester(commission_type="percentage"),
+            )
+            evaluators.append(evaluator)
+            positions.append(evaluator.resolve_grid_positions(layer_1.grid))
+            cpu.append(evaluator.evaluate(layer_1.grid))
+
+        observed = float(cpu[0].objective_values[cpu[0].best_index()])
+        device_like = [
+            dataclasses.replace(evaluation, objective_values=evaluation.objective_values * (1 + 4e-16))
+            for evaluation in cpu
+        ]
+        assert device_like[0].objective_values[device_like[0].best_index()] != observed
+
+        rescored = PermutationLayer._cpu_rescored_near_observed(
+            layer_1.grid, evaluators, positions, device_like, observed
+        )
+        assert np.array_equal(rescored[0].objective_values, cpu[0].objective_values)
+        assert rescored[1] is device_like[1]

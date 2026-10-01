@@ -13,11 +13,14 @@ with equal weights ``w_i = 1/N`` (equal notional per universe slot) in v1.
 """
 
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+
+from src.simulation.gpu_backend import ArrayLike
 
 from .backtest import Backtester
 from .cache.algo_registry import register_algo_token
@@ -30,8 +33,8 @@ register_algo_token("portfolio_return_series", "v2")
 
 
 def aggregate_cross_sectional(
-    per_asset_log_returns: List[NDArray[np.float64]], weights: NDArray[np.float64]
-) -> NDArray[np.float64]:
+    per_asset_log_returns: List[ArrayLike], weights: NDArray[np.float64], xp: ModuleType = np
+) -> ArrayLike:
     """The ONE cross-sectional aggregation formula (design §1-2, Contradiction
     C2): ``log(1 + sum_i(w_i * (exp(r_i) - 1)))``, log returns are NOT
     additive across assets at the same bar, so the combination happens in
@@ -50,13 +53,20 @@ def aggregate_cross_sectional(
     bit for N=2, ~1e-18 absolute drift for N=26). The `portfolio_return_series`
     cache token is bumped for this reason (design §9).
 
+    xp-generic (design §7): ``xp`` is ``numpy`` or ``cupy`` and every array in
+    ``per_asset_log_returns`` lives on it, with any leading axes (e.g. a
+    (C, T, P) chunk of permutation replicates). Inputs are cast to float64
+    first and the accumulator is float64 (GP3), whatever dtype arrives.
+
     Args:
         per_asset_log_returns: one array per asset, in the SAME order as
             ``weights``, all the same shape.
-        weights: one weight per asset, same order as ``per_asset_log_returns``.
+        weights: one weight per asset (host array), same order as
+            ``per_asset_log_returns``.
+        xp: the array module the inputs live on.
 
     Returns:
-        Array of the same shape as each input, in log space.
+        Array of the same shape as each input, in log space, on ``xp``.
     """
     if not per_asset_log_returns:
         raise ValueError("per_asset_log_returns must contain at least one asset")
@@ -64,10 +74,10 @@ def aggregate_cross_sectional(
         raise ValueError(
             f"per_asset_log_returns has {len(per_asset_log_returns)} asset(s) but weights has {len(weights)}"
         )
-    accumulator = np.zeros_like(per_asset_log_returns[0], dtype=np.float64)
+    accumulator = xp.zeros_like(per_asset_log_returns[0], dtype=xp.float64)
     for asset_log_returns, weight in zip(per_asset_log_returns, weights):
-        accumulator = accumulator + weight * np.expm1(asset_log_returns)
-    return np.log1p(accumulator)
+        accumulator = accumulator + float(weight) * xp.expm1(asset_log_returns.astype(xp.float64, copy=False))
+    return xp.log1p(accumulator)
 
 
 @dataclass(frozen=True)

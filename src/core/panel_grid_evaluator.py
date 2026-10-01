@@ -16,16 +16,18 @@ cycle documented in ``portfolio_objective.py`` is not touched.
 
 import itertools
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Type
+from types import ModuleType
+from typing import Any, Dict, List, Optional, Sequence, Type
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
 from ..preprocessing import MultiMarketOHLC, OHLCData
-from .backtest import Backtester
+from .backtest import Backtester, align_positions_and_returns
 from .cache.algo_registry import register_algo_token
 from .optimization import compute_portfolio_min_trades
+from .panel_kernel import net_bar_returns, reduce_total_return, to_host, trade_counts
 from .portfolio_objective import reject_per_asset_scope
 from .portfolio_return_series import aggregate_cross_sectional
 from .strategies import ParameterCombinationError, Strategy
@@ -158,52 +160,121 @@ class PanelGridEvaluator:
     def score_grid_positions(
         self, grid: PanelParameterGrid, positions_per_asset: List[pd.DataFrame]
     ) -> PanelGridEvaluation:
-        """Score already-resolved (T, P) positions against ``markets``: ONE
-        core call per asset, the shared aggregation, then DG22 on the
-        portfolio-wide trade count of each column.
-
-        Raises:
-            ValueError: if the positions do not cover exactly the markets'
-                calendar, one frame per asset with one column per combo.
+        """Score already-resolved (T, P) positions against ``markets`` on the CPU:
+        the kernel per asset, the shared aggregation, then DG22 on the portfolio-wide
+        trade count of each column. Always numpy: selection (panel Layer 1, every
+        Layer 3 window) never reaches the device dispatch (design §7, E.12/E.13).
         """
-        MultiMarketOHLC.require_aligned_universe(self.markets)
-        universe = MultiMarketOHLC(self.markets)
-        n_combos = len(grid.combos)
-        if len(positions_per_asset) != len(universe):
-            raise ValueError(f"{len(positions_per_asset)} position frames for {len(universe)} assets")
+        return score_replicate_batch(grid, [self], [positions_per_asset], np)[0]
 
-        resolved_weights = self.weights or {symbol: 1.0 / len(universe) for symbol in universe.symbols}
-        weight_vector = np.array([resolved_weights[symbol] for symbol in universe.symbols])
 
-        per_asset_log_returns: List[NDArray[np.float64]] = []
-        trade_counts_total = np.zeros(n_combos, dtype=np.int64)
+@dataclass(frozen=True)
+class _HostPanel:
+    """One replicate's aligned host arrays, ready for the kernel."""
 
-        for market, positions_matrix in zip(universe, positions_per_asset):
-            if not positions_matrix.index.equals(market.data.index) or positions_matrix.shape[1] != n_combos:
-                raise ValueError(
-                    f"Positions for {market.symbol!r} have shape {positions_matrix.shape}; expected "
-                    f"({len(market.data.index)}, {n_combos}) on the market's own calendar."
-                )
-            log_returns = market.compute_log_returns()
-            self.backtester._matrix_backtest_core(
-                positions_matrix, log_returns, signals_are_events=False, allow_long=True, allow_short=True
+    positions: NDArray[np.int8]  # (N, T, P)
+    log_returns: NDArray[np.float64]  # (N, T)
+    weights: NDArray[np.float64]  # (N,)
+    cost_per_unit: float
+    min_trades_threshold: int
+
+
+def _host_panel(evaluator: PanelGridEvaluator, n_combos: int, positions_per_asset: List[pd.DataFrame]) -> _HostPanel:
+    """Validate and align one replicate (the engine's alignment rule per asset).
+
+    Raises:
+        ValueError: if the positions do not cover exactly the markets' calendar, one
+            frame per asset with one column per combo, or hold a value outside
+            {-1, 0, 1} (positions travel as int8, a lossy cast is refused).
+    """
+    MultiMarketOHLC.require_aligned_universe(evaluator.markets)
+    universe = MultiMarketOHLC(evaluator.markets)
+    if len(positions_per_asset) != len(universe):
+        raise ValueError(f"{len(positions_per_asset)} position frames for {len(universe)} assets")
+
+    resolved_weights = evaluator.weights or {symbol: 1.0 / len(universe) for symbol in universe.symbols}
+    aligned_positions: List[NDArray[np.int8]] = []
+    aligned_returns: List[NDArray[np.float64]] = []
+    for market, positions_matrix in zip(universe, positions_per_asset):
+        if not positions_matrix.index.equals(market.data.index) or positions_matrix.shape[1] != n_combos:
+            raise ValueError(
+                f"Positions for {market.symbol!r} have shape {positions_matrix.shape}; expected "
+                f"({len(market.data.index)}, {n_combos}) on the market's own calendar."
             )
-            per_asset_log_returns.append(self.backtester.net_bar_returns_matrix())
-            trade_counts_total = trade_counts_total + self.backtester.trade_counts()
+        positions_frame, log_returns = align_positions_and_returns(positions_matrix, market.compute_log_returns())
+        values = positions_frame.to_numpy()
+        as_int8 = values.astype(np.int8)
+        if not np.isin(values, (-1, 0, 1)).all():
+            raise ValueError(
+                f"Positions for {market.symbol!r} hold values outside {{-1, 0, 1}}; the panel kernel carries "
+                "positions as int8 and refuses a lossy cast."
+            )
+        aligned_positions.append(as_int8)
+        aligned_returns.append(log_returns.to_numpy(dtype=np.float64))
 
-        aggregated = aggregate_cross_sectional(per_asset_log_returns, weight_vector)
-        raw_objective_values = np.sum(aggregated, axis=0)
+    return _HostPanel(
+        positions=np.stack(aligned_positions),
+        log_returns=np.stack(aligned_returns),
+        weights=np.array([resolved_weights[symbol] for symbol in universe.symbols], dtype=np.float64),
+        cost_per_unit=evaluator.backtester.cost_per_position_unit(),
+        min_trades_threshold=max(2, compute_portfolio_min_trades(evaluator.markets)),
+    )
 
-        min_trades_threshold = max(2, compute_portfolio_min_trades(self.markets))
-        admissible_mask = trade_counts_total >= min_trades_threshold
-        objective_values = np.where(admissible_mask, raw_objective_values, -np.inf)
 
-        return PanelGridEvaluation(
-            grid=grid,
-            objective_values=objective_values,
-            trade_counts=trade_counts_total,
-            bar_returns=aggregated,
-            min_trades_threshold=min_trades_threshold,
-            n_admissible=int(np.sum(admissible_mask)),
-            n_gated_out=int(np.sum(~admissible_mask)),
+def score_replicate_batch(
+    grid: PanelParameterGrid,
+    evaluators: Sequence[PanelGridEvaluator],
+    positions: Sequence[List[pd.DataFrame]],
+    xp: ModuleType,
+) -> List[PanelGridEvaluation]:
+    """Score C replicates of one panel in ONE kernel pass on ``xp`` (design §7).
+
+    Replicate c is ``evaluators[c]``'s markets with ``positions[c]`` (one (T, P) frame
+    per asset). Positions travel as int8 on a leading replicate axis, every
+    accumulation is float64, and the results come back to the host, where DG22 gates
+    each column exactly as ``score_grid_positions`` does (the CPU path IS this
+    function with ``xp=numpy`` and C = 1).
+
+    Raises:
+        ValueError: if the replicates disagree on cost, weights or aligned shape (they
+            cannot share one kernel pass), plus every ``_host_panel`` refusal.
+    """
+    n_combos = len(grid.combos)
+    panels = [_host_panel(evaluator, n_combos, frames) for evaluator, frames in zip(evaluators, positions)]
+    reference = panels[0]
+    for panel in panels[1:]:
+        if panel.cost_per_unit != reference.cost_per_unit:
+            raise ValueError("Replicates in one batch must share the backtester's cost per position unit.")
+        if not np.array_equal(panel.weights, reference.weights) or panel.positions.shape != reference.positions.shape:
+            raise ValueError("Replicates in one batch must share weights and the aligned (N, T, P) shape.")
+
+    device_positions = xp.asarray(np.stack([panel.positions for panel in panels]))  # (C, N, T, P) int8
+    device_returns = xp.asarray(np.stack([panel.log_returns for panel in panels]))  # (C, N, T)
+    per_asset_net_returns = []
+    device_trade_counts = xp.zeros((len(panels), n_combos), dtype=xp.int64)
+    for asset_idx in range(reference.positions.shape[0]):
+        bars = net_bar_returns(
+            xp, device_positions[:, asset_idx], device_returns[:, asset_idx], reference.cost_per_unit
         )
+        per_asset_net_returns.append(bars.net_returns)
+        device_trade_counts = device_trade_counts + trade_counts(xp, bars.held_positions)
+    aggregated = aggregate_cross_sectional(per_asset_net_returns, reference.weights, xp=xp)
+    raw_objective_values = to_host(xp, reduce_total_return(xp, aggregated))
+    bar_returns = to_host(xp, aggregated)
+    trade_counts_total = to_host(xp, device_trade_counts)
+
+    evaluations: List[PanelGridEvaluation] = []
+    for replicate_idx, panel in enumerate(panels):
+        admissible_mask = trade_counts_total[replicate_idx] >= panel.min_trades_threshold
+        evaluations.append(
+            PanelGridEvaluation(
+                grid=grid,
+                objective_values=np.where(admissible_mask, raw_objective_values[replicate_idx], -np.inf),
+                trade_counts=trade_counts_total[replicate_idx],
+                bar_returns=bar_returns[replicate_idx],
+                min_trades_threshold=panel.min_trades_threshold,
+                n_admissible=int(np.sum(admissible_mask)),
+                n_gated_out=int(np.sum(~admissible_mask)),
+            )
+        )
+    return evaluations

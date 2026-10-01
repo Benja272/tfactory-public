@@ -14,7 +14,18 @@ import numpy as np
 import pandas as pd
 
 from src.core.backtest import Backtester
-from src.core.panel_grid_evaluator import PanelGridEvaluator
+from src.core.panel_grid_evaluator import (
+    PanelGridEvaluation,
+    PanelGridEvaluator,
+    PanelParameterGrid,
+    score_replicate_batch,
+)
+from src.core.panel_kernel import (
+    PARITY_RELATIVE_TOLERANCE,
+    device_free_bytes,
+    replicate_chunk_size,
+    select_array_module,
+)
 from src.core.result_types.optimization_results import PanelOptimizationLayerResult
 from src.core.validation.layers.wf_permutation_layer import WFPermutationLayer, derive_panel_l2_seed
 from src.core.validation.results.permutation_results import PortfolioPermutationLayerResult
@@ -651,7 +662,20 @@ class PermutationLayer(BaseValidationLayer):
         root_seed = WFPermutationLayer._resolve_seed(context)
         engine = MonteCarloEngine(use_gpu=False)
         backtester = Backtester(commission_type="percentage")
+        grid = layer_1.grid
+        observed_statistic = float(layer_1.best_objective)
         n_attempted = config.n_permutations
+
+        # Design §7: randomness stays host-side numpy (the engine above is pinned to
+        # CPU); only the deterministic scoring may run on a device, chunked to VRAM.
+        xp = select_array_module()
+        chunk_size = (
+            1
+            if xp is np
+            else replicate_chunk_size(
+                len(insample_universe), len(insample_universe.index), len(grid.combos), device_free_bytes(xp)
+            )
+        )
 
         null_statistics = np.full(n_attempted, np.nan, dtype=np.float64)
         selected_indices: List[Optional[int]] = []
@@ -659,42 +683,57 @@ class PermutationLayer(BaseValidationLayer):
         block_sizes: set[Optional[int]] = set()
 
         validation_logger.log_progress(
-            f"Panel Layer 2: {n_attempted} joint replicates x {len(layer_1.grid.combos)} grid columns "
-            f"x {len(insample_universe)} assets"
+            f"Panel Layer 2: {n_attempted} joint replicates x {len(grid.combos)} grid columns "
+            f"x {len(insample_universe)} assets on {xp.__name__} (chunk {chunk_size})"
         )
-        for replicate_idx in range(n_attempted):
-            batch = engine.generate_portfolio_permutation_batch(
-                insample_universe,
-                n_permutations=1,
-                scheme=PermutationScheme.TIME_ALIGNED_JOINT,
-                preserve_trend=config.preserve_trend,
-                seed=derive_panel_l2_seed(root_seed, replicate_idx),
-            )
-            evidence = batch.evidence
-            if evidence.scheme is not PermutationScheme.TIME_ALIGNED_JOINT or evidence.shared_index_digest is None:
-                raise RuntimeError(
-                    f"Panel Layer 2 replicate {replicate_idx} carries no shared joint draw "
-                    f"(scheme={evidence.scheme.name}, digest={evidence.shared_index_digest!r})."
+        for chunk_start in range(0, n_attempted, chunk_size):
+            chunk = range(chunk_start, min(chunk_start + chunk_size, n_attempted))
+            evaluators: List[PanelGridEvaluator] = []
+            positions: List[List[pd.DataFrame]] = []
+            for replicate_idx in chunk:
+                batch = engine.generate_portfolio_permutation_batch(
+                    insample_universe,
+                    n_permutations=1,
+                    scheme=PermutationScheme.TIME_ALIGNED_JOINT,
+                    preserve_trend=config.preserve_trend,
+                    seed=derive_panel_l2_seed(root_seed, replicate_idx),
                 )
-            shared_index_digests.append(evidence.shared_index_digest)
-            block_sizes.add(evidence.block_size)
-            evaluation = PanelGridEvaluator(
-                strategy_class=context.strategy_class,
-                markets=self._in_observed_space(batch.replicates[0], insample_universe),
-                backtester=backtester,
-                weights=pconfig.weights,
-            ).evaluate(layer_1.grid)
-            if evaluation.min_trades_threshold != layer_1.min_trades_threshold:
-                raise RuntimeError(
-                    f"Panel Layer 2 replicate {replicate_idx} gated at {evaluation.min_trades_threshold} trades, "
-                    f"Layer 1 at {layer_1.min_trades_threshold}: the null must apply the observed run's DG22 gate."
+                evidence = batch.evidence
+                if evidence.scheme is not PermutationScheme.TIME_ALIGNED_JOINT or evidence.shared_index_digest is None:
+                    raise RuntimeError(
+                        f"Panel Layer 2 replicate {replicate_idx} carries no shared joint draw "
+                        f"(scheme={evidence.scheme.name}, digest={evidence.shared_index_digest!r})."
+                    )
+                shared_index_digests.append(evidence.shared_index_digest)
+                block_sizes.add(evidence.block_size)
+                evaluator = PanelGridEvaluator(
+                    strategy_class=context.strategy_class,
+                    markets=self._in_observed_space(batch.replicates[0], insample_universe),
+                    backtester=backtester,
+                    weights=pconfig.weights,
                 )
-            # Same tie rule as panel Layer 1 (C.11); no admissible column
-            # leaves the replicate NaN (invalid), never 0 or -inf (C.6).
-            best_index = evaluation.best_index()
-            selected_indices.append(best_index)
-            if best_index is not None:
-                null_statistics[replicate_idx] = evaluation.objective_values[best_index]
+                evaluators.append(evaluator)
+                # The FULL Layer 1 grid on every replicate: never a reduced one (GP4).
+                positions.append(evaluator.resolve_grid_positions(grid))
+
+            evaluations = score_replicate_batch(grid, evaluators, positions, xp)
+            if xp is not np:
+                evaluations = self._cpu_rescored_near_observed(
+                    grid, evaluators, positions, evaluations, observed_statistic
+                )
+            for replicate_idx, evaluation in zip(chunk, evaluations):
+                if evaluation.min_trades_threshold != layer_1.min_trades_threshold:
+                    raise RuntimeError(
+                        f"Panel Layer 2 replicate {replicate_idx} gated at {evaluation.min_trades_threshold} "
+                        f"trades, Layer 1 at {layer_1.min_trades_threshold}: the null must apply the observed "
+                        "run's DG22 gate."
+                    )
+                # Same tie rule as panel Layer 1 (C.11); no admissible column
+                # leaves the replicate NaN (invalid), never 0 or -inf (C.6).
+                best_index = evaluation.best_index()
+                selected_indices.append(best_index)
+                if best_index is not None:
+                    null_statistics[replicate_idx] = evaluation.objective_values[best_index]
 
         # Every replicate permutes the SAME observed movements, so the block
         # length is one per run by construction; disagreement is a defect.
@@ -714,7 +753,7 @@ class PermutationLayer(BaseValidationLayer):
         # DG1: the single resampling primitive, unmodified; NaN replicates
         # leave the denominator (n_valid), the attempted count is R.
         resampling_result = resampling_p_value(
-            float(layer_1.best_objective), null_statistics, Alternative.GREATER, n_attempted=n_attempted
+            observed_statistic, null_statistics, Alternative.GREATER, n_attempted=n_attempted
         )
         if degenerate_null:
             p_value = float("nan")
@@ -769,6 +808,31 @@ class PermutationLayer(BaseValidationLayer):
                 "pattern-broken data anyway; on its own it does not certify which."
             ),
         )
+
+    @staticmethod
+    def _cpu_rescored_near_observed(
+        grid: PanelParameterGrid,
+        evaluators: List[PanelGridEvaluator],
+        positions: List[List[pd.DataFrame]],
+        evaluations: List[PanelGridEvaluation],
+        observed_statistic: float,
+    ) -> List[PanelGridEvaluation]:
+        """Device sums may differ from the CPU by up to the GP2 tolerance, which could
+        flip `null >= observed` only for a replicate whose max sits within that
+        tolerance of the observed statistic. Those replicates are re-scored on the CPU,
+        so every exceedance decision, and therefore the p-value, is the CPU-only
+        host's (E.10)."""
+        tolerance = PARITY_RELATIVE_TOLERANCE * max(1.0, abs(observed_statistic))
+        rescored: List[PanelGridEvaluation] = []
+        for evaluator, replicate_positions, evaluation in zip(evaluators, positions, evaluations):
+            best_index = evaluation.best_index()
+            if (
+                best_index is not None
+                and abs(evaluation.objective_values[best_index] - observed_statistic) <= tolerance
+            ):
+                [evaluation] = score_replicate_batch(grid, [evaluator], [replicate_positions], np)
+            rescored.append(evaluation)
+        return rescored
 
     @staticmethod
     def _in_observed_space(replicate: MultiMarketOHLC, observed: MultiMarketOHLC) -> List[OHLCData]:

@@ -12,13 +12,14 @@ Key Features:
 - Simplified BacktestResult objects for fast processing
 """
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
 from ..preprocessing import MultiMarketOHLC, OHLCData
 from .cache.algo_registry import register_algo_token
+from .panel_kernel import net_bar_returns, trade_counts
 
 # Removed align_signals_and_prices import - no longer needed
 from .result_types.backtest_results import (
@@ -38,6 +39,19 @@ from .signal_conversion import events_to_positions
 # invalidates cleanly (fingerprint.py hashes this into config_hash). Bump the
 # version string whenever the engine's position/return semantics change.
 register_algo_token("execution_contract", "contract_a_v1")
+
+
+def align_positions_and_returns(signals_df: pd.DataFrame, log_returns: pd.Series) -> Tuple[pd.DataFrame, pd.Series]:
+    """Align positions and log returns on their common dates, sorted (the engine's one
+    alignment rule, shared with the batched panel path).
+
+    Raises:
+        ValueError: if the two share no date.
+    """
+    common_index = signals_df.index.intersection(log_returns.index)
+    if len(common_index) == 0:
+        raise ValueError("No common dates found between signals and log returns")
+    return signals_df.loc[common_index].sort_index(), log_returns.loc[common_index].sort_index()
 
 
 class Backtester:
@@ -72,6 +86,11 @@ class Backtester:
         self.commission_type = commission_type
         self.fixed_cost_per_trade = fixed_cost_per_trade
         self.dynamic_stepping = dynamic_stepping
+
+    def cost_per_position_unit(self) -> float:
+        """Slippage plus commission charged per unit of held-position change (the
+        kernel's ``cost_per_unit``), from this backtester's own settings."""
+        return self.slippage + self._calculate_commission_cost_percentage()
 
     def _calculate_commission_cost_percentage(self) -> float:
         """
@@ -252,49 +271,25 @@ class Backtester:
         if isinstance(signals_df, pd.Series):
             signals_df = signals_df.to_frame(name="strategy_0")
 
-        # Align signals and returns to common index
-        common_index = signals_df.index.intersection(log_returns.index)
-        if len(common_index) == 0:
-            raise ValueError("No common dates found between signals and log returns")
-
-        aligned_signals = signals_df.loc[common_index].sort_index()
-        aligned_returns = log_returns.loc[common_index].sort_index()
+        aligned_signals, aligned_returns = align_positions_and_returns(signals_df, log_returns)
 
         # Convert sparse event signals to dense held positions if needed
         if signals_are_events:
             aligned_signals = events_to_positions(aligned_signals, allow_long, allow_short)
 
-        # Convert to numpy arrays for matrix operations
-        decided_positions = aligned_signals.values.astype(np.float64)  # (n_periods, n_strategies)
-        returns_vector = aligned_returns.values.astype(np.float64)  # (n_periods,)
-
-        # --- Contract A execution shift (D1) ---------------------------------------------
-        # A signal/position decided using information up to bar t executes from bar t+1.
-        # This is the SINGLE place in the engine the shift is applied — it lands here,
-        # after the optional events_to_positions() conversion above and BEFORE the
-        # transition/cost computation below, so both signals_are_events paths (True and
-        # False) are covered by the same shift. Bar 0 starts flat (no prior information).
-        signals_matrix = np.vstack(
-            [np.zeros((1, decided_positions.shape[1])), decided_positions[:-1, :]]
-        )  # (n_periods, n_strategies) — the position actually HELD during each bar
-
-        # Calculate commission cost percentage
+        # --- Contract A execution shift (D1) + transition costs -----------------------------
+        # A signal/position decided using information up to bar t executes from bar t+1;
+        # bar 0 starts flat. The shift lands AFTER the optional events_to_positions()
+        # conversion above, so both signals_are_events paths share it. Costs are charged on
+        # the bar the (already-shifted) position changes: 1x entry/exit, 2x reversal. The
+        # arithmetic is the xp-generic kernel's (panel_kernel.py, design §7): ONE formula
+        # for this engine and the batched panel grid.
         commission_cost_pct = self._calculate_commission_cost_percentage()
-
-        # Matrix multiplication: returns * positions for all strategies simultaneously
-        returns_matrix = returns_vector.reshape(-1, 1) * signals_matrix  # (n_periods, n_strategies)
-
-        # Apply costs at position transitions only (entry/exit/reversal) - vectorized
-        # prev[0] is 0 (start flat), prev[i] = signals_matrix[i-1] for i > 0.
-        # Costs are charged on the bar the (already-shifted) position actually changes.
-        prev = np.vstack([np.zeros((1, signals_matrix.shape[1])), signals_matrix[:-1, :]])
-        transition_mask = signals_matrix != prev  # True where position changed (used for reporting)
-        # Cost magnitude: 1× for entry/exit (0→±1 or ±1→0), 2× for direct reversal (±1→∓1).
-        # np.abs(signals_matrix - prev) gives exactly this: |1-0|=1, |-1-1|=2, |0-1|=1, etc.
-        cost_matrix = np.abs(signals_matrix - prev) * (slippage + commission_cost_pct)
-
-        # Net returns matrix
-        net_returns_matrix = returns_matrix - cost_matrix
+        bars = net_bar_returns(np, aligned_signals.values, aligned_returns.values, slippage + commission_cost_pct)
+        signals_matrix = bars.held_positions  # (n_periods, n_strategies) — the position HELD during each bar
+        transition_mask = signals_matrix != bars.previous_held  # True where position changed (reporting)
+        cost_matrix = bars.cost_matrix
+        net_returns_matrix = bars.net_returns
 
         # Sum returns per strategy (column-wise sum)
         strategy_total_returns = np.sum(net_returns_matrix, axis=0)  # (n_strategies,)
@@ -385,10 +380,7 @@ class Backtester:
         """
         if not hasattr(self, "_matrix_cache") or not self._matrix_cache.is_valid_for_extraction():
             raise ValueError("Must run run_backtest() first to cache matrix results")
-        held = self._matrix_cache.signals_matrix
-        previous_held = np.vstack([np.zeros((1, held.shape[1])), held[:-1, :]])
-        entries = (held != previous_held) & (held != 0)
-        return np.sum(entries, axis=0).astype(int)
+        return trade_counts(np, self._matrix_cache.signals_matrix)
 
     def extract_trades(
         self,
