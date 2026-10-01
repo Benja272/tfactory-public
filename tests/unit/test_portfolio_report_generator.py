@@ -144,6 +144,8 @@ class TestPortfolioReportRendersRefusalAndOptIn:
             independent_per_asset_justification="Assets are pre-screened for near-zero pairwise correlation.",
             n_windows=5,
             pooled_oos_total_return=0.0,
+            pooled_oos_bar_count=0,
+            window_oos=(),
         )
 
     def test_not_validatable_refusal_reason_rendered_verbatim(self, tmp_path):
@@ -204,6 +206,8 @@ class TestPortfolioReportAttributionUndefinedDomain:
             independent_per_asset_justification=None,
             n_windows=5,
             pooled_oos_total_return=0.0,
+            pooled_oos_bar_count=0,
+            window_oos=(),
         )
 
     def test_undefined_attribution_renders_explicit_na_not_zero_of_n(self, tmp_path):

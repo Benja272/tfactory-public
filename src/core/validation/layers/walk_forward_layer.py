@@ -10,7 +10,7 @@ import warnings
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -245,6 +245,20 @@ class PanelWindowScore:
     observed_bar_returns: NDArray[np.float64]
     per_asset_bar_returns: Dict[str, NDArray[np.float64]]
     oos_positions: Dict[str, pd.Series]
+    oos_trade_count: int
+    """Trade entries over the scored OOS span, summed across assets (the same
+    `trade_counts` kernel definition Layer 1's gate uses)."""
+
+
+@dataclass(frozen=True)
+class PanelWindowOOSContribution:
+    """One scored window's OOS contribution, read from the series Layer 3 cached."""
+
+    period_idx: int
+    total_return: float
+    """Sum of the window's portfolio OOS bar log returns (a LOG return, not a percentage)."""
+    n_bars: int
+    n_trades: int
 
 
 def pooled_panel_oos_bar_returns(cache: Dict[int, NDArray[np.float64]]) -> NDArray[np.float64]:
@@ -311,6 +325,10 @@ class PortfolioConsistencyPanelResult:
     pooled_oos_total_return: float
     """Sum of the pooled OOS bar-return stream (log space): the statistic
     Layer 4 tests, computed through the same `pooled_panel_oos_bar_returns`."""
+    pooled_oos_bar_count: int
+    """Length of the pooled OOS bar-return stream the statistic is summed over."""
+    window_oos: Tuple[PanelWindowOOSContribution, ...]
+    """One entry per scored (admitted) window, in window order."""
     recommendation: str = L3_PANEL_STATUS
     transition_bar_excluded: bool = True
     """Slice 3b (task 3.33): `False` when the Contract-A boundary carry
@@ -388,6 +406,7 @@ class WalkForwardLayer(BaseValidationLayer):
 
         backtester = Backtester(commission_type="percentage")
         window_totals: List[float] = []
+        window_oos: List[PanelWindowOOSContribution] = []
         window_has_carry: List[bool] = []
 
         for period_idx, window in enumerate(windows):
@@ -440,6 +459,14 @@ class WalkForwardLayer(BaseValidationLayer):
             per_asset_bar_returns_cache[period_idx] = score.per_asset_bar_returns
             oos_decided_positions[period_idx] = score.oos_positions
             window_totals.append(float(np.sum(score.observed_bar_returns)))
+            window_oos.append(
+                PanelWindowOOSContribution(
+                    period_idx=period_idx,
+                    total_return=window_totals[-1],
+                    n_bars=int(score.observed_bar_returns.size),
+                    n_trades=score.oos_trade_count,
+                )
+            )
 
         # Slice 3b (task 3.33): the result-level declaration is honest about
         # THIS run -- `False`/ported only when every window recovered its own
@@ -508,6 +535,8 @@ class WalkForwardLayer(BaseValidationLayer):
             independent_per_asset_justification=pconfig.independent_per_asset_justification,
             n_windows=len(windows),
             pooled_oos_total_return=float(np.sum(pooled_bar_returns)),
+            pooled_oos_bar_count=int(pooled_bar_returns.size),
+            window_oos=tuple(window_oos),
             transition_bar_excluded=transition_bar_excluded,
             transition_bar_exclusion_reason=transition_bar_exclusion_reason,
             bootstrap_status=bootstrap_status,
@@ -746,10 +775,14 @@ class WalkForwardLayer(BaseValidationLayer):
             symbol: panel_result.per_asset_backtesters[symbol].net_bar_returns(0) for symbol in symbols
         }
         decided_positions = {s: panel_positions_full[s].iloc[warmup:] for s in symbols}
+        oos_trade_count = sum(int(panel_result.per_asset_backtesters[s].trade_counts()[0]) for s in symbols)
         if not has_prior_bar:
-            return PanelWindowScore(all_bars.values, per_asset_returns, decided_positions)
+            return PanelWindowScore(all_bars.values, per_asset_returns, decided_positions, oos_trade_count)
         return PanelWindowScore(
-            all_bars.values[1:], {symbol: arr[1:] for symbol, arr in per_asset_returns.items()}, decided_positions
+            all_bars.values[1:],
+            {symbol: arr[1:] for symbol, arr in per_asset_returns.items()},
+            decided_positions,
+            oos_trade_count,
         )
 
     def _execute_layer(
