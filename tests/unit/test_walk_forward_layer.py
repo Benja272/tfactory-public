@@ -326,6 +326,16 @@ class TestLeakArgument:
             assert perturbed_context.memory_cache["_panel_window_selections"][period_idx] == baseline[period_idx]
 
 
+def _fingerprint(market):
+    return generate_strategy_fingerprint(
+        "PanelMomentumCalibrationStrategy",
+        "reopt_grid",
+        market,
+        WalkForwardLayerConfig(),
+        PositionSizingLayerConfig(),
+    )
+
+
 class TestPanelWindowSelectionAlgoToken:
     """D.28/D.29 (PEC2): per-window panel re-optimization registers its own
     algorithm token, folded into every `config_hash`, so a cache entry
@@ -338,19 +348,10 @@ class TestPanelWindowSelectionAlgoToken:
     def test_entry_written_before_the_bump_misses_after_it(self, monkeypatch, tmp_path):
         market = n6_universe(n6_sample(_SEED)).markets[0]
 
-        def fingerprint():
-            return generate_strategy_fingerprint(
-                "PanelMomentumCalibrationStrategy",
-                "reopt_grid",
-                market,
-                WalkForwardLayerConfig(),
-                PositionSizingLayerConfig(),
-            )
-
-        current = fingerprint()
+        current = _fingerprint(market)
         with monkeypatch.context() as patch:
             patch.delitem(algo_registry._REGISTRY, "panel_window_selection")
-            pre_change = fingerprint()
+            pre_change = _fingerprint(market)
 
         cache = StrategyCache(cache_dir=str(tmp_path))
         cache.save_phase_result(pre_change, "layer_3_walk_forward", {"stale": True})
