@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from src.core.panel_effective_sample import PanelEffectiveSample, approximate_effective_sample
 from src.core.result_types.optimization_results import PanelOptimizationLayerResult
 from src.core.validation.base.config_classes import (
     PermutationLayerConfig,
@@ -17,11 +18,16 @@ from src.core.validation.base.config_classes import (
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
 )
+from src.core.validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
 from src.core.validation.layers.position_sizing_layer import PortfolioPositionSizingResult
 from src.core.validation.layers.walk_forward_layer import PortfolioConsistencyPanelResult
-from src.core.validation.layers.wf_permutation_layer import PortfolioPooledResult
+from src.core.validation.layers.wf_permutation_layer import (
+    PANEL_MAX_INVALID_REPLICATE_FRACTION,
+    PortfolioPooledResult,
+)
 from src.core.validation.orchestrator import ValidationOrchestrator
 from src.core.validation.results.permutation_results import PortfolioPermutationLayerResult
+from src.core.validation.results.wf_permutation_results import PooledRefusalReason
 from src.preprocessing import MultiMarketOHLC, OHLCData
 from src.visualization.generators.portfolio_validation_generator import PortfolioValidationReportGenerator
 
@@ -80,6 +86,12 @@ class PanelLayerStatus:
 
 
 @dataclass(frozen=True)
+class PanelAssetTradeCount:
+    symbol: str
+    trade_count: int
+
+
+@dataclass(frozen=True)
 class PanelL1Summary:
     best_params: Dict[str, Any]
     best_objective: float
@@ -88,6 +100,9 @@ class PanelL1Summary:
     n_admissible: int
     n_gated_out: int
     admissible_fraction: float
+    grid_size: int
+    best_per_asset_trade_counts: List[PanelAssetTradeCount]
+    """In-sample trades of the selected combo per asset, in universe order; sums to `best_trade_count`."""
 
 
 @dataclass(frozen=True)
@@ -98,6 +113,14 @@ class PanelL2Summary:
     degenerate_null: bool
     alpha: float
     observed_statistic: float
+    scheme: str
+    n_invalid: int
+    invalid_fraction: float
+    max_invalid_fraction: float
+    n_planned: int
+    sequential_stop_h: Optional[int]
+    sequential_stop_reached: bool
+    p_min: float
 
 
 @dataclass(frozen=True)
@@ -106,6 +129,10 @@ class PanelWindowSelectionSummary:
     admitted: bool
     params: Optional[Dict[str, Any]]
     train_objective: Optional[float]
+    oos_total_return: Optional[float]
+    """Window OOS portfolio total LOG return; None when the window was not admitted."""
+    oos_n_bars: Optional[int]
+    oos_n_trades: Optional[int]
 
 
 @dataclass(frozen=True)
@@ -114,6 +141,8 @@ class PanelL3Summary:
     windows_total: int
     windows_positive: int
     pooled_oos_total_return: float
+    pooled_oos_bar_count: int
+    bootstrap_status: str
     selections: List[PanelWindowSelectionSummary]
 
 
@@ -126,6 +155,12 @@ class PanelL4Summary:
     alpha: float
     observed_statistic: Optional[float]
     refusal_reason: Optional[str]
+    scheme: str
+    degenerate_null: bool
+    invalid_fraction: float
+    max_invalid_fraction: float
+    p_min: float
+    n_pooled_windows: int
 
 
 @dataclass(frozen=True)
@@ -156,6 +191,7 @@ class PanelValidationSummary:
     l3: PanelL3Summary
     l4: PanelL4Summary
     l5: PanelL5Summary
+    effective_sample: PanelEffectiveSample
 
     def to_json(self, path: Path) -> None:
         path.write_text(json.dumps(asdict(self), indent=2, allow_nan=False))
@@ -173,11 +209,19 @@ class PanelValidationSummary:
             end_date=raw["end_date"],
             random_state=raw["random_state"],
             layers=[PanelLayerStatus(**layer) for layer in raw["layers"]],
-            l1=PanelL1Summary(**raw["l1"]),
+            l1=PanelL1Summary(
+                **{
+                    **raw["l1"],
+                    "best_per_asset_trade_counts": [
+                        PanelAssetTradeCount(**c) for c in raw["l1"]["best_per_asset_trade_counts"]
+                    ],
+                }
+            ),
             l2=PanelL2Summary(**raw["l2"]),
             l3=PanelL3Summary(**{**l3, "selections": [PanelWindowSelectionSummary(**s) for s in l3["selections"]]}),
             l4=PanelL4Summary(**raw["l4"]),
             l5=PanelL5Summary(**raw["l5"]),
+            effective_sample=PanelEffectiveSample(**raw["effective_sample"]),
         )
 
 
@@ -200,7 +244,7 @@ class PanelValidationRunResult:
     json_path: Path
 
 
-def _summarize_l1(l1: PanelOptimizationLayerResult) -> PanelL1Summary:
+def _summarize_l1(l1: PanelOptimizationLayerResult, symbols: List[str]) -> PanelL1Summary:
     return PanelL1Summary(
         best_params=l1.best_params,
         best_objective=l1.best_objective,
@@ -209,6 +253,11 @@ def _summarize_l1(l1: PanelOptimizationLayerResult) -> PanelL1Summary:
         n_admissible=l1.n_admissible,
         n_gated_out=l1.n_gated_out,
         admissible_fraction=l1.n_admissible / (l1.n_admissible + l1.n_gated_out),
+        grid_size=l1.n_admissible + l1.n_gated_out,
+        best_per_asset_trade_counts=[
+            PanelAssetTradeCount(symbol=symbol, trade_count=int(count))
+            for symbol, count in zip(symbols, l1.best_per_asset_trade_counts)
+        ],
     )
 
 
@@ -220,21 +269,37 @@ def _summarize_l2(l2: PortfolioPermutationLayerResult) -> PanelL2Summary:
         degenerate_null=l2.degenerate_null,
         alpha=l2.alpha,
         observed_statistic=l2.observed_statistic,
+        scheme=l2.scheme.name,
+        n_invalid=l2.n_invalid,
+        invalid_fraction=l2.invalid_fraction,
+        max_invalid_fraction=MAX_INVALID_PERMUTATION_FRACTION,
+        n_planned=l2.n_permutations_planned,
+        sequential_stop_h=l2.sequential_stop_h,
+        sequential_stop_reached=l2.sequential_stop_reached,
+        p_min=l2.p_min,
     )
 
 
 def _summarize_l3(l3: PortfolioConsistencyPanelResult, selections: Dict[int, Any]) -> PanelL3Summary:
+    oos_by_window = {contribution.period_idx: contribution for contribution in l3.window_oos}
     return PanelL3Summary(
         n_windows=l3.n_windows,
         windows_total=l3.windows_total,
         windows_positive=l3.windows_positive,
         pooled_oos_total_return=l3.pooled_oos_total_return,
+        pooled_oos_bar_count=l3.pooled_oos_bar_count,
+        bootstrap_status=l3.bootstrap_status.value,
         selections=[
             PanelWindowSelectionSummary(
                 period_idx=sel.period_idx,
                 admitted=sel.admitted,
                 params=sel.params,
                 train_objective=_finite_or_none(sel.train_objective),
+                oos_total_return=_finite_or_none(oos.total_return)
+                if (oos := oos_by_window.get(sel.period_idx))
+                else None,
+                oos_n_bars=oos.n_bars if oos else None,
+                oos_n_trades=oos.n_trades if oos else None,
             )
             for _, sel in sorted(selections.items())
         ],
@@ -251,6 +316,12 @@ def _summarize_l4(l4: PortfolioPooledResult) -> PanelL4Summary:
         alpha=verdict.alpha,
         observed_statistic=_finite_or_none(verdict.observed_statistic),
         refusal_reason=None if verdict.refusal_reason is None else verdict.refusal_reason.name,
+        scheme=verdict.scheme_name,
+        degenerate_null=verdict.refusal_reason is PooledRefusalReason.DEGENERATE_NULL,
+        invalid_fraction=1.0 - verdict.n_valid_replicates / verdict.n_attempted_replicates,
+        max_invalid_fraction=PANEL_MAX_INVALID_REPLICATE_FRACTION,
+        p_min=verdict.p_min,
+        n_pooled_windows=len(verdict.shared_index_digests),
     )
 
 
@@ -331,11 +402,12 @@ def run_panel_validation(
         end_date=index[-1].date().isoformat(),
         random_state=random_state,
         layers=_layer_statuses(results, l4_summary, l5_summary),
-        l1=_summarize_l1(l1),
+        l1=_summarize_l1(l1, list(universe.symbols)),
         l2=_summarize_l2(l2),
         l3=_summarize_l3(l3, orchestrator.context.memory_cache["_panel_window_selections"]),
         l4=l4_summary,
         l5=l5_summary,
+        effective_sample=approximate_effective_sample(l3.pooled_oos_bar_count, l5.politis_white_length),
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)

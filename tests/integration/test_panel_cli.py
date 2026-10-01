@@ -18,6 +18,7 @@ from src.scripts.panel_validation import (
     run_panel_validation,
 )
 
+DESIGN_SYMBOLS = ["XOM", "COP"]
 GRID = {"zscore_lookback": [20], "zscore_threshold": [2.5, 3.0], "holding_period": [3, 5]}
 LAYER_CONFIGS = PanelLayerConfigs(
     permutation=PermutationLayerConfig(n_permutations=25, alpha=0.05),
@@ -38,6 +39,7 @@ def run(tmp_path_factory):
         output_dir=output_dir,
         random_state=7,
         layer_configs=LAYER_CONFIGS,
+        design_symbols=DESIGN_SYMBOLS,
     )
     return markets, output_dir, result
 
@@ -102,6 +104,69 @@ class TestRunPanelValidation:
         assert result.summary.l4.verdict == result.results.l4.verdict.verdict.name
         assert result.summary.l4.n_attempted == result.results.l4.verdict.n_attempted_replicates
         assert result.summary.l5.cohort_width == result.results.l5.cohort_width
+
+
+class TestStatisticalValidityFields:
+    """The JSON carries what a reader needs to judge whether each verdict is trustworthy."""
+
+    def test_design_split_is_declared(self, run):
+        markets, _, result = run
+        assert result.summary.design_symbols == DESIGN_SYMBOLS
+        assert result.summary.symbols == [m.symbol for m in markets]
+        raw = json.loads(result.json_path.read_text())
+        assert raw["design_symbols"] == DESIGN_SYMBOLS
+
+    def test_l1_per_asset_trade_counts_and_grid_size(self, run):
+        markets, _, result = run
+        l1 = result.summary.l1
+        assert [a.symbol for a in l1.best_per_asset_trade_counts] == [m.symbol for m in markets]
+        assert sum(a.trade_count for a in l1.best_per_asset_trade_counts) == l1.best_trade_count
+        assert l1.grid_size == l1.n_admissible + l1.n_gated_out == 4
+
+    def test_l2_null_attrition_and_scheme(self, run):
+        _, _, result = run
+        l2, layer = result.summary.l2, result.results.l2
+        assert l2.scheme == layer.scheme.name == "TIME_ALIGNED_JOINT"
+        assert l2.n_invalid == layer.n_invalid
+        assert l2.invalid_fraction == layer.invalid_fraction
+        assert l2.max_invalid_fraction == 0.5
+        assert l2.n_planned == 25
+        assert l2.sequential_stop_h == layer.sequential_stop_h
+        assert l2.sequential_stop_reached == layer.sequential_stop_reached
+        assert l2.p_min == layer.p_min
+
+    def test_l3_window_attribution_and_bootstrap_status(self, run):
+        _, _, result = run
+        l3, layer = result.summary.l3, result.results.l3
+        assert l3.bootstrap_status == layer.bootstrap_status.value
+        assert l3.pooled_oos_bar_count == layer.pooled_oos_bar_count
+        scored = [s for s in l3.selections if s.admitted]
+        assert [s.oos_n_bars for s in scored] == [c.n_bars for c in layer.window_oos]
+        assert [s.oos_total_return for s in scored] == [c.total_return for c in layer.window_oos]
+        assert [s.oos_n_trades for s in scored] == [c.n_trades for c in layer.window_oos]
+        assert all(s.oos_total_return is None for s in l3.selections if not s.admitted)
+
+    def test_l4_scheme_degeneracy_and_attrition(self, run):
+        _, _, result = run
+        l4, verdict = result.summary.l4, result.results.l4.verdict
+        assert l4.scheme == verdict.scheme_name == "TIME_ALIGNED_JOINT"
+        assert l4.degenerate_null == (l4.refusal_reason == "DEGENERATE_NULL")
+        assert l4.invalid_fraction == pytest.approx(1 - verdict.n_valid_replicates / verdict.n_attempted_replicates)
+        assert l4.max_invalid_fraction == 0.5
+        assert l4.p_min == verdict.p_min
+        assert l4.n_pooled_windows == len(verdict.shared_index_digests)
+
+    def test_effective_sample_size_is_labelled_as_an_approximation(self, run):
+        _, _, result = run
+        eff = result.summary.effective_sample
+        assert eff.pooled_oos_bars == result.results.l3.pooled_oos_bar_count
+        assert eff.politis_white_length == result.results.l5.politis_white_length
+        assert eff.n_eff_approx == pytest.approx(eff.pooled_oos_bars / eff.politis_white_length)
+        assert "n_bars / block_length" in eff.formula
+
+    def test_json_round_trip_keeps_the_new_fields(self, run):
+        _, _, result = run
+        assert PanelValidationSummary.from_json(result.json_path) == result.summary
 
 
 class TestRunPanelValidationGuards:
