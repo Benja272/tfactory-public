@@ -413,57 +413,57 @@ Design §7. Depends on C. Budget: 180-320 production lines.
 > spec/design conflict" above. It gates ONLY the new deterministic kernel used by Slice C's L2
 > replicate loop.
 
-- [ ] E.1 RED a pinning test: forcing `gpu_device_available()` to return `True` does NOT change the
+- [x] E.1 RED a pinning test: forcing `gpu_device_available()` to return `True` does NOT change the
       RNG stream or engine dispatch at the 4 pre-existing sites (`walk_forward_layer.py`'s two
       `BootstrapEngine`/replicate calls, `permutation_layer.py`'s non-panel replicate call,
       `wf_permutation_layer.py`'s two replicate calls) — they remain hardcoded CPU per ratified
       design §7/G1. This documents the GP1-vs-design conflict; it does not implement GP1's literal
       text for these 4 sites. `GP1` (partial — see conflict note)
-- [ ] E.2 RED `tests/unit/test_panel_kernel.py` (new): the CPU (`xp=numpy`) kernel invocation
+- [x] E.2 RED `tests/unit/test_panel_kernel.py` (new): the CPU (`xp=numpy`) kernel invocation
       produces output bit-identical to today's `_matrix_backtest_core` (`:268-297`) on a fixed
       fixture — extraction changes no numbers.
-- [ ] E.3 Extract the core P&L arithmetic of `_matrix_backtest_core` into a pure `xp`-generic kernel
+- [x] E.3 Extract the core P&L arithmetic of `_matrix_backtest_core` into a pure `xp`-generic kernel
       (`xp ∈ {numpy, cupy}`, optional leading replicate axis) in `src/core/panel_kernel.py` (new);
       `_matrix_backtest_core` calls it with `xp=numpy`. Positions live as int8, cast to float64 at
       the multiply.
-- [ ] E.4 RED same file: `aggregate_cross_sectional` and the `TOTAL_RETURN` reducer are also
+- [x] E.4 RED same file: `aggregate_cross_sectional` and the `TOTAL_RETURN` reducer are also
       `xp`-generic and bit-identical to their pre-extraction CPU form.
-- [ ] E.5 Extend `aggregate_cross_sectional`/the reducer to be `xp`-generic per E.4.
-- [ ] E.6 RED same file: any cumulative log-return sum computed through the GPU path accumulates in
+- [x] E.5 Extend `aggregate_cross_sectional`/the reducer to be `xp`-generic per E.4.
+- [x] E.6 RED same file: any cumulative log-return sum computed through the GPU path accumulates in
       float64, matching the CPU float64 result within float64 rounding error on a multi-year
       fixture. `GP3`
-- [ ] E.7 Ensure every accumulation in the kernel's GPU path runs in float64 per E.6. `GP3`
-- [ ] E.8 RED same file: gating for the NEW kernel's batched dispatch (panel L1/L2 loop only) uses
+- [x] E.7 Ensure every accumulation in the kernel's GPU path runs in float64 per E.6. `GP3`
+- [x] E.8 RED same file: gating for the NEW kernel's batched dispatch (panel L1/L2 loop only) uses
       `gpu_device_available()` — the only sanctioned probe — never an unguarded `import cupy`. `GP1`
       (new-site scenario, no conflict)
-- [ ] E.9 Wire Slice C's panel L2 replicate loop to dispatch the kernel with `xp=cupy` when
+- [x] E.9 Wire Slice C's panel L2 replicate loop to dispatch the kernel with `xp=cupy` when
       `gpu_device_available()` is true, else `xp=numpy`; VRAM chunking:
       `bytes_per_replicate = N·T·P·(1+3·8)`, `chunk = floor(0.5·free_mem / bytes_per_replicate)`.
       `GP1`
-- [ ] E.10 RED same file: per replicate, `|max_gpu - max_cpu| <= 1e-12*max(1, |x|)` on the observed
+- [x] E.10 RED same file: per replicate, `|max_gpu - max_cpu| <= 1e-12*max(1, |x|)` on the observed
       statistic, and reported p-values are identical between a CPU-only run and a GPU-enabled run on
       the same fixture. `GP2`
-- [ ] E.11 Assert E.10 as a permanent CPU/GPU parity regression test, run when a GPU device is
+- [x] E.11 Assert E.10 as a permanent CPU/GPU parity regression test, run when a GPU device is
       present (skipped, not failed, when absent). `GP2`
-- [ ] E.12 RED same file: L1 and L3 selection (argmax identity) always run on CPU regardless of
+- [x] E.12 RED same file: L1 and L3 selection (argmax identity) always run on CPU regardless of
       `gpu_device_available()`.
-- [ ] E.13 Enforce E.12 by construction (B2/D's argmax calls never pass through the xp-generic kernel
+- [x] E.13 Enforce E.12 by construction (B2/D's argmax calls never pass through the xp-generic kernel
       dispatch).
-- [ ] E.14 RED `src/simulation/resampling.py` tests (new): replicates run in seed order; the loop
+- [x] E.14 RED `src/simulation/resampling.py` tests (new): replicates run in seed order; the loop
       stops at the first L with h valid exceedances and reports `p = h/L`; otherwise
       `p = (g+1)/(R+1)`; stopping early still returns a valid resampling p-value. `GP4`
-- [ ] E.15 Implement Besag-Clifford sequential stopping as a new sibling primitive in
+- [x] E.15 Implement Besag-Clifford sequential stopping as a new sibling primitive in
       `src/simulation/resampling.py` per E.14; stateless per-replicate seeds make the first L
       replicates independent of R. `GP4`
-- [ ] E.16 RED same file: with Besag-Clifford stopping active, every attempted replicate still
+- [x] E.16 RED same file: with Besag-Clifford stopping active, every attempted replicate still
       evaluates the FULL grid — the null side's grid is never shrunk relative to the observed
       statistic's full-grid search. `GP4`
-- [ ] E.17 Wire `PermutationLayerConfig.sequential_stop_h: Optional[int]` (opt-in) into Slice C's
+- [x] E.17 Wire `PermutationLayerConfig.sequential_stop_h: Optional[int]` (opt-in) into Slice C's
       panel L2 loop, enforcing E.16 by construction; attrition counted on replicates attempted.
       `GP4`
-- [ ] E.18 RED same file: `sequential_stop_h=None` (default) reproduces today's fixed-`R`-replicate
+- [x] E.18 RED same file: `sequential_stop_h=None` (default) reproduces today's fixed-`R`-replicate
       p-value computation unchanged.
-- [ ] E.19 Phase gate — Slice E: E.1-E.18 green, DoD 1-2, E.10/E.11 parity evidence attached (or
+- [x] E.19 Phase gate — Slice E: E.1-E.18 green, DoD 1-2, E.10/E.11 parity evidence attached (or
       explicitly skipped with a stated reason if no GPU device is present in the gating
       environment).
 

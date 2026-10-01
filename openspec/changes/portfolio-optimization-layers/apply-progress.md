@@ -669,3 +669,156 @@ rho*phi), same pipeline and seeds, nothing asserted.
 ### Status
 
 All Slice D tasks (D.1-D.34) complete. Resume point: Slice E (GPU batching + Besag-Clifford), task E.1.
+
+---
+
+## Slice E — GPU batching + Besag-Clifford (DONE)
+
+Tasks E.1-E.19 complete (see `tasks.md`). Mode: **Strict TDD**. Delivery: `size:exception` (single
+PR, slices are internal work units). Work unit `slice-e-gpu-besag-clifford`. Gating host: RTX 4060
+Laptop GPU (8 GB), cupy 13.4.1, so every GPU test ran for real (none skipped).
+
+### What changed (per commit)
+
+- `abdebf9` feat(core): kernel + device dispatch (E.1-E.13).
+  - `src/core/panel_kernel.py` (new): `net_bar_returns(xp, positions, log_returns, cost)` (Contract A
+    shift, transition costs, optional leading replicate axis, positions cast to float64 at the
+    multiply), `trade_counts`, `reduce_total_return` (float64 sum over T), `select_array_module`
+    (the only reader of `gpu_device_available()`), `bytes_per_replicate` = N·T·P·(1+3·8),
+    `replicate_chunk_size` = floor(0.5·free/bytes, raises when 0), `device_free_bytes`, `to_host`,
+    `PARITY_RELATIVE_TOLERANCE = 1e-12`. No cupy import: `cp` comes from `gpu_backend`.
+  - `src/core/backtest.py`: `_matrix_backtest_core` and `trade_counts()` call the kernel with
+    `xp=numpy`; `align_positions_and_returns` (the one alignment rule) and
+    `Backtester.cost_per_position_unit()` extracted.
+  - `src/core/portfolio_return_series.py`: `aggregate_cross_sectional(..., xp=np)` xp-generic, inputs
+    cast to float64.
+  - `src/core/panel_grid_evaluator.py`: `score_replicate_batch(grid, evaluators, positions, xp)` scores
+    C replicates in one kernel pass (int8 positions on a leading axis), DG22 on the host;
+    `score_grid_positions` IS that function with `xp=numpy`, C=1 (L1 and every L3 window).
+  - `permutation_layer.py` panel L2: device chosen by `select_array_module()`, chunk 1 on numpy,
+    VRAM chunk on a device; permutation draws stay host-side numpy (engine pinned `use_gpu=False`).
+    Device maxima within 1e-12 of the observed statistic are re-scored on the CPU.
+- `5f3bbfd` feat(simulation): Besag-Clifford (E.14-E.18).
+  - `src/simulation/resampling.py`: `_at_least_as_extreme` (the ONE exceedance rule, now also used by
+    `resampling_p_value`), `count_valid_exceedances`, `besag_clifford_stop_point`,
+    `besag_clifford_p_value` -> `SequentialResamplingPValue`.
+  - `PermutationLayerConfig.sequential_stop_h: Optional[int] = None`; refused when < 1 and on the
+    single-asset path. `PortfolioPermutationLayerResult` gains `n_permutations_planned`,
+    `sequential_stop_h`, `sequential_stop_reached`.
+- docs commit: this section + `tasks.md` ticks.
+
+### TDD Cycle Evidence
+
+| Task | Test | RED observed | GREEN | Triangulate / notes |
+|---|---|---|---|---|
+| E.1 | `test_panel_kernel.py::TestPreExistingEngineSitesStayOnCpu` (AST pin of 6 literal `use_gpu=False` calls + forced-probe engine flags + forced-probe stream equality, 128 perms x 200 bars so the GPU branch would trigger) | collection ImportError only; the pin passed on first run (documents existing behaviour, no production change) | 5 passed | 3 modules, MC + bootstrap engines |
+| E.2/E.3 | `::TestKernelMatchesTheEngine` vs a frozen copy of the pre-extraction formula | ImportError `panel_kernel` | 5 passed, `np.array_equal` | P=1 and P=7, replicate axis, trade counts |
+| E.4/E.5 | `::TestAggregationAndReducerAreXpGeneric` | TypeError `xp`, AttributeError `reduce_total_return` | passed | shapes (T,), (T,P), (C,T,P); GPU aggregation |
+| E.6/E.7 | `::TestAccumulationsAreFloat64` | float32 in -> float32 out (same run) | passed | 10-year fixture; float32 error > 100x tolerance (discriminating) |
+| E.8 | `::TestDeviceGating` | AttributeError `select_array_module` | passed | probe asked per call; no `import cupy` in 3 sources |
+| E.9 | `::TestReplicateChunking`, `::TestBatchScoring`, `test_permutation_layer.py::TestPanelLayer2Dispatch` | ImportError `score_replicate_batch`; layer AttributeError | passed | 3 chunk cases + refusal; cost/shape/{-1,0,1} refusals; CPU pin sha256 of the pre-Slice-E null |
+| E.10/E.11 | `test_panel_kernel.py::TestGpuParity`, `test_permutation_layer.py::TestGPUParity` | layer test passed before wiring (both runs CPU then); meaningful after E.9 | passed on device | near-observed re-score test written after its code: RED shown by mutating the method to a no-op (1 failed), restored GREEN |
+| E.12/E.13 | `::TestBatchScoring::test_layer_1_and_layer_3_selection_never_probe_the_device` | AttributeError on the spy target | passed | INCREMENTAL and FIXED windows; probe forced True, never called |
+| E.14/E.15 | `test_resampling_primitive.py::TestBesagCliffordStopPoint`, `::TestBesagCliffordPValue` | ImportError `SequentialResamplingPValue` | 14 passed | ties, NaN, LESS/TWO_SIDED, overrun invariance, stop at L=R, size under the null |
+| E.16/E.17 | `test_permutation_layer.py::TestPanelLayer2SequentialStopping` | TypeError `sequential_stop_h` (9) | 9 passed | full-grid spy, prefix of fixed run, R-independence, never-stop branch, attrition, device chunks, refusals |
+| E.18 | `::TestFixedReplicateDefaultIsUnchanged` | AttributeError on config/result | 2 passed | pinned sha256 + p from pristine HEAD 6a248a5 |
+
+### Work Unit Evidence
+
+| Evidence | Value |
+|---|---|
+| Focused tests | `venv/bin/pytest tests/unit/test_panel_kernel.py tests/unit/test_permutation_layer.py tests/unit/test_resampling_primitive.py tests/unit/test_config_classes.py` — 115 passed, 0 skipped (GPU host) |
+| Runtime harness | `venv/bin/pytest tests/integration/test_portfolio_pipeline.py tests/integration/test_single_asset_regression.py tests/unit/test_panel_optimizer_calibration_size.py -m "not slow"` — 18 passed |
+| Rollback boundary | Revert `5f3bbfd` removes Besag-Clifford only (default path is bit-identical). Revert `abdebf9` restores the per-asset engine path; no B2/C/D statistic depends on the kernel (CPU outputs are bit-identical). |
+
+### E.10/E.11 parity evidence (this RTX 4060)
+
+| Fixture | Max relative deviation, `|gpu - cpu| / max(1, |cpu|)` |
+|---|---|
+| Kernel, momentum panels N=4 T=320 P=9, C=64 replicates, replicate max | 4.2e-17 (all columns 1.7e-16) |
+| Kernel, synthetic design scale N=26 T=1500 P=100, C=8, replicate max | 1.9e-15 (all columns 3.0e-15) |
+| Layer 2, trend panel R=40 | 4.2e-17; p 0.926829268292683 on both |
+| Layer 2, N5 T240 P36 R=99 | 1.4e-17; p 0.9 on both |
+| Layer 2, same panel, Besag-Clifford h=10 | 1.0e-17; L=11, p 0.9090909090909091 on both |
+
+All three orders of magnitude inside the 1e-12 contract. Device chunk at design scale on 7.6 GB free:
+39 replicates.
+
+### Besag-Clifford behaviour evidence
+
+- Size under an exchangeable null (20,000 trials, R=99, h=5): rejection rate 0.0097 / 0.0494 / 0.0998
+  / 0.252 / 0.5003 at alpha 0.01 / 0.05 / 0.1 / 0.25 / 0.5; 95% of trials stop early, mean L = 19.5.
+- Panel L2 trend fixture, h=2: the stopped null is the exact seed-order prefix of the fixed-R null;
+  R=40 and R=400 give identical results.
+
+### Wall clock (design §7 asks to measure)
+
+| Run | CPU | GPU |
+|---|---|---|
+| Kernel only, N=26 T=1500 P=100 C=8 | 0.330 s | 0.027 s |
+| Panel L2 end to end, N5 T240 P36 R=99 | 2.60 s | 2.78 s |
+| Same, Besag-Clifford h=10 (L=11) | 0.29 s | 0.96 s |
+
+End to end the GPU gives no gain at this scale: CPU signal generation (pandas) dominates, as design §7
+predicted. Besag-Clifford is the real saving (about 9x here).
+
+### Deviations from tasks.md / design
+
+1. **Files outside E's manifest, minimal**: `panel_grid_evaluator.py` (B1: `score_replicate_batch`,
+   `score_grid_positions` delegates), `permutation_layer.py` and `permutation_results.py` (C: E.9/E.17
+   wiring, three result fields), and layer-level tests in `test_permutation_layer.py` /
+   `test_resampling_primitive.py` (helpers live there).
+2. **One C.4 assertion relaxed to the GP2 contract**: the layer null vs an independent CPU null was
+   exact equality; on a device host it now holds within `1e-12·max(1,|x|)` (still exact on CPU hosts).
+3. **Panel positions must be in {-1, 0, 1}** (int8 transport): the panel scoring path raises
+   `ValueError` otherwise, on both devices. Before, a fractional or NaN position was scored silently.
+   Single-asset path untouched.
+4. **Near-observed CPU re-score (addition)**: makes "identical p-values" hold by construction, not
+   only on the fixture.
+5. **Besag-Clifford pass size**: under `sequential_stop_h`, a kernel pass is at most
+   `h - exceedances so far` replicates, so no replicate past the stop point is ever scored. The
+   primitive still ignores any overrun.
+6. **Besag-Clifford with failed replicates**: `p = h / n_valid` among the first L attempted
+   (DG2: failures leave the denominator), `n_attempted = L` for attrition. Identical to `h/L` when no
+   replicate fails.
+7. **E.1 site count**: 6 literal `use_gpu=False` engine calls are pinned (walk-forward 2,
+   wf_permutation 2, permutation 2 including panel L2's own permutation engine).
+8. **Budget**: src 591 insertions / 143 deletions (docstrings included) vs the 180-320 forecast;
+   covered by `size:exception`.
+
+### Cache algo tokens registered in this change
+
+| Token | Version | Meaning |
+|---|---|---|
+| `signals_batch_contract` | v1 | Batch signal generation raises `ParameterCombinationError` instead of swallowing (Slice A, PEC2). |
+| `panel_grid_evaluator` | v1 | Batched grid evaluator numerics (B1). |
+| `portfolio_return_series` | v1 -> v2 | `_all_bars` uses the ordered accumulation of `aggregate_cross_sectional` (B1, may move 1 ULP). |
+| `portfolio_permutation_joint` | v1 | TIME_ALIGNED_JOINT permutation engine semantics. |
+| `panel_l2_replicate_search` | v1 | Panel L2 re-searches the full grid per replicate (C); global (D-005). |
+| `panel_window_selection` | v1 | Panel per-window re-selection on TRAIN (D). |
+
+**Slice E registers no token.** The kernel extraction and the CPU dispatch change no number (pinned
+bit-identical), so `execution_contract` stays `contract_a_v1`. Device results differ by at most 1e-12
+relative with identical p-values. Besag-Clifford changes the replicate set only when opted in, it is
+refused on the single-asset path, the panel persistent cache is disabled (`StrategyCache` only when
+`universe is None`), and `PermutationLayerConfig` is not part of `generate_config_hash`. No cached
+statistic can therefore go stale; a global bump would only cost a one-time miss. If panel caching is
+ever enabled, `sequential_stop_h` must enter the panel Layer 2 key.
+
+### Verification
+
+- Fast gate `venv/bin/pytest -m fast -n auto`: 1862 passed, 0 failed.
+- `venv/bin/ruff check .`: all checks passed; `ruff format --check .`: 249 files already formatted.
+- Integration subset above: 18 passed (single-asset regression byte-identical).
+
+### Open items (not blockers)
+
+- GPU end-to-end gain is nil at tested scale; a larger panel or batched signal generation is needed
+  to benefit. Device-host `null_statistics` are not bitwise equal to CPU-host ones (within 1e-12).
+- `specs/gpu-execution-parity/spec.md` GP1 already reads as corrected (the four sites stay CPU); the
+  tasks.md "Known spec/design conflict" note saying it was not corrected looks stale. Slice F to check.
+- Besag-Clifford is not exercised by the panel calibration study (primitive size measured only).
+
+### Status
+
+All Slice E tasks (E.1-E.19) complete. Resume point: Slice F (docs and end-of-change gate), task F.1.
