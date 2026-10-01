@@ -229,3 +229,19 @@ class TestParameterValidation:
         assert set(grid) == {"rsi_period", "openness", "frequency_lookback", "min_frequency"}
         assert all(isinstance(v, (int, float)) and not isinstance(v, bool) for values in grid.values() for v in values)
         assert len(_declared_grid_combos()) >= 48
+
+
+class TestFrequencySanity:
+    @pytest.mark.parametrize("seed", [42, 7])
+    def test_declared_grid_trades_a_ranging_series_often_but_not_every_week(self, seed):
+        """A 10-year mean-reverting synthetic series: the MEDIAN declared-grid combo
+        must clear the D-004 per-asset rate (2.5 trades/year) and no combo may
+        degenerate into a weekly-churn signal."""
+        ohlc = _ohlc(_mean_reverting_closes(2520, seed=seed))
+        combos = _declared_grid_combos()
+        held = RSIRangeStrategy(combos[0]).resolve_positions_batch(ohlc, combos, allow_long=True, allow_short=False)
+        values = held.to_numpy()
+        previous = np.vstack([np.zeros((1, values.shape[1]), dtype=values.dtype), values[:-1]])
+        trades_per_year = ((values != previous) & (values != 0)).sum(axis=0) / 10.0
+        assert np.median(trades_per_year) >= 2.5, np.median(trades_per_year)
+        assert trades_per_year.max() <= 26.0, trades_per_year.max()
