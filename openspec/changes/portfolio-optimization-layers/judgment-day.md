@@ -39,3 +39,15 @@ inferential GPU-memory items (JD-03, JD-04) and the design-level items (JD-08, J
 documented follow-ups.
 
 Fix scope (round 1): JD-01 hardening, JD-02, JD-05, JD-06, JD-07, JD-09, JD-12.
+
+## Round 1 — fix delta
+
+| ID | Status | Commit | Test |
+|---|---|---|---|
+| JD-01 | fixed | 3f06b1d | tests/unit/test_optimization_layer.py (tolerance check + bit-identical pin at N=5, T=1500, 36 combos) |
+| JD-02 | fixed | 4816047 | tests/unit/test_resampling_primitive.py::TestBesagCliffordCapAtPlanned |
+| JD-05 | fixed | 39d7264 | tests/unit/test_wf_permutation_layer.py::TestPanelVerdictGuards (TypeError propagates, ValueError counted) |
+| JD-06 | fixed | a7fe20d | tests/unit/test_walk_forward_layer.py::TestPanelBootstrapRangeIsNotSwallowed |
+| JD-07 | fixed | 13d4c3d | tests/unit/test_panel_grid_evaluator.py::TestPositionValidationPrecedesCast |
+| JD-09 | fixed | 97d0103 | tests/unit/test_wf_permutation_layer.py::TestPanelSharedDrawPP4 |
+| JD-12 | fixed | 2aa5367 | docstring only, N/A |
