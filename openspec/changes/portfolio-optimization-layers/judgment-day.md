@@ -51,3 +51,21 @@ Fix scope (round 1): JD-01 hardening, JD-02, JD-05, JD-06, JD-07, JD-09, JD-12.
 | JD-07 | fixed | 13d4c3d | tests/unit/test_panel_grid_evaluator.py::TestPositionValidationPrecedesCast |
 | JD-09 | fixed | 97d0103 | tests/unit/test_wf_permutation_layer.py::TestPanelSharedDrawPP4 |
 | JD-12 | fixed | 2aa5367 | docstring only, N/A |
+
+## Round 1 — scoped re-judgment (2026-10-01)
+
+Fix delta `git diff 29fc825..54f287b` (sha256 fd462b0b…). Both judges reported `skill_resolution: none`
+(no shell in their sessions; files reviewed at HEAD).
+
+| ID | A | B | Outcome |
+|---|---|---|---|
+| JD-01h | resolved | WARNING: `>` comparison is False on NaN, so a NaN oracle value now passes where exact `!=` raised | fix-caused strictness loss → round 2 (finite guard) |
+| JD-02 | resolved | resolved | closed |
+| JD-05 | WARNING: `ValueError` boundary still swallows numpy/pandas shape errors | same (pre-existing/unknown) | both judges, WARNING → follow-up: needs a typed domain refusal at `backtest.py:53` before the boundary can be narrowed further; attrition guard bounds the damage |
+| JD-06 | WARNING: zero-variance pooled OOS now raises in `estimate_power` | resolved (flat series return d=0) | CONTRADICTION → empirically CONFIRMED (A right): `bootstrap_ttest` raises statsmodels `ValueError: Cannot detect an effect-size of 0` on a zero-variance pooled OOS of < ~250 bars; reachable end to end by a strategy that trades in TRAIN and is flat in OOS (DG22 checks TRAIN only). Pre-fix returned None bounds with a warning. → round 2 |
+| JD-07 | resolved | resolved | closed |
+| JD-09 | resolved | resolved | closed |
+| JD-12 | resolved | resolved | closed |
+
+Round 2 fix scope (final): JD-01h finite guard; JD-06 explicit, typed skip of the bootstrap range on a
+zero-variance pooled OOS stream (recorded reason, no silent swallow, no raise on an honest flat outcome).
