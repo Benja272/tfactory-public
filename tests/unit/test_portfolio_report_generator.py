@@ -146,6 +146,7 @@ class TestPortfolioReportRendersRefusalAndOptIn:
             pooled_oos_total_return=0.0,
             pooled_oos_bar_count=0,
             window_oos=(),
+            window_selections=(),
         )
 
     def test_not_validatable_refusal_reason_rendered_verbatim(self, tmp_path):
@@ -208,6 +209,7 @@ class TestPortfolioReportAttributionUndefinedDomain:
             pooled_oos_total_return=0.0,
             pooled_oos_bar_count=0,
             window_oos=(),
+            window_selections=(),
         )
 
     def test_undefined_attribution_renders_explicit_na_not_zero_of_n(self, tmp_path):

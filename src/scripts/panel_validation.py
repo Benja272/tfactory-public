@@ -280,7 +280,7 @@ def _summarize_l2(l2: PortfolioPermutationLayerResult) -> PanelL2Summary:
     )
 
 
-def _summarize_l3(l3: PortfolioConsistencyPanelResult, selections: Dict[int, Any]) -> PanelL3Summary:
+def _summarize_l3(l3: PortfolioConsistencyPanelResult) -> PanelL3Summary:
     oos_by_window = {contribution.period_idx: contribution for contribution in l3.window_oos}
     return PanelL3Summary(
         n_windows=l3.n_windows,
@@ -301,7 +301,7 @@ def _summarize_l3(l3: PortfolioConsistencyPanelResult, selections: Dict[int, Any
                 oos_n_bars=oos.n_bars if oos else None,
                 oos_n_trades=oos.n_trades if oos else None,
             )
-            for _, sel in sorted(selections.items())
+            for sel in l3.window_selections
         ],
     )
 
@@ -404,7 +404,7 @@ def run_panel_validation(
         layers=_layer_statuses(results, l4_summary, l5_summary),
         l1=_summarize_l1(l1, list(universe.symbols)),
         l2=_summarize_l2(l2),
-        l3=_summarize_l3(l3, orchestrator.context.memory_cache["_panel_window_selections"]),
+        l3=_summarize_l3(l3),
         l4=l4_summary,
         l5=l5_summary,
         effective_sample=approximate_effective_sample(l3.pooled_oos_bar_count, l5.politis_white_length),

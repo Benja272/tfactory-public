@@ -436,3 +436,16 @@ class TestPerWindowOOSContribution:
     def test_some_window_records_trades_for_a_trading_strategy(self):
         _, result = _run_l3(n6_sample(_SEED))
         assert sum(c.n_trades for c in result.window_oos) > 0
+
+
+class TestWindowSelectionsOnTheResult:
+    """The per-window selections (admitted, params, train objective) ride on the result so a
+    report never has to read the layer's private cache."""
+
+    def test_selections_cover_every_planned_window_including_the_gated_one(self):
+        context, result = _run_l3(n6_sample(_SEED), strategy_class=LateStarterStrategy, grid={"period": [3, 4]})
+        cached = context.memory_cache["_panel_window_selections"]
+
+        assert result.window_selections == tuple(cached[i] for i in sorted(cached))
+        assert len(result.window_selections) == result.n_windows == 4
+        assert [s.admitted for s in result.window_selections] == [False, True, True, True]

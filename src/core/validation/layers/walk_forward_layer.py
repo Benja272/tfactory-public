@@ -329,6 +329,8 @@ class PortfolioConsistencyPanelResult:
     """Length of the pooled OOS bar-return stream the statistic is summed over."""
     window_oos: Tuple[PanelWindowOOSContribution, ...]
     """One entry per scored (admitted) window, in window order."""
+    window_selections: Tuple[PanelWindowSelection, ...]
+    """One entry per PLANNED window, in window order, admitted or not."""
     recommendation: str = L3_PANEL_STATUS
     transition_bar_excluded: bool = True
     """Slice 3b (task 3.33): `False` when the Contract-A boundary carry
@@ -537,6 +539,7 @@ class WalkForwardLayer(BaseValidationLayer):
             pooled_oos_total_return=float(np.sum(pooled_bar_returns)),
             pooled_oos_bar_count=int(pooled_bar_returns.size),
             window_oos=tuple(window_oos),
+            window_selections=tuple(selections[i] for i in sorted(selections)),
             transition_bar_excluded=transition_bar_excluded,
             transition_bar_exclusion_reason=transition_bar_exclusion_reason,
             bootstrap_status=bootstrap_status,
