@@ -23,6 +23,7 @@ from src.core.metrics import (
 )
 from src.core.optimization import compute_adaptive_min_trades
 from src.core.panel_grid_evaluator import PanelGridEvaluation, PanelGridEvaluator, PanelParameterGrid
+from src.core.panel_kernel import PARITY_RELATIVE_TOLERANCE
 from src.core.portfolio_objective import PanelObjective
 from src.core.result_types.optimization_results import (
     OptimizationLayerResult,
@@ -367,7 +368,8 @@ class OptimizationLayer(BaseValidationLayer):
                 f"Panel Layer 1 runtime-oracle mismatch: grid trade count {best_trade_count} != "
                 f"PanelObjective trade count {oracle_result.total_n_trades} for params {best_params!r}."
             )
-        if oracle_result.portfolio_total_return != best_objective:
+        oracle_return = oracle_result.portfolio_total_return
+        if abs(best_objective - oracle_return) > PARITY_RELATIVE_TOLERANCE * max(1.0, abs(oracle_return)):
             raise RuntimeError(
                 f"Panel Layer 1 runtime-oracle mismatch: grid objective {best_objective!r} != "
                 f"PanelObjective total return {oracle_result.portfolio_total_return!r} for params {best_params!r}."

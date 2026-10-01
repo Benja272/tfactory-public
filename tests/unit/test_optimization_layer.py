@@ -9,8 +9,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.core.backtest import Backtester
+from src.core.panel_grid_evaluator import PanelGridEvaluator, PanelParameterGrid
+from src.core.portfolio_objective import PanelObjective
 from src.core.result_types.optimization_results import PanelOptimizationLayerResult
-from src.core.strategies import Strategy
+from src.core.strategies import MovingAverageCrossStrategy, Strategy
 from src.core.validation.base.config_classes import OptimizationLayerConfig, PortfolioValidationConfig
 from src.core.validation.base.execution_context import LayerExecutionContext
 from src.core.validation.layers.optimization_layer import OptimizationLayer
@@ -107,6 +110,56 @@ class TestPanelLayer1RuntimeOracleCrossCheck:
         # this already passed; assert the result is the one we expect too.
         assert result.best_params == {"variant": "tie_a"}
         assert np.isfinite(result.best_objective)
+
+    def test_oracle_check_tolerates_summation_order_noise_but_not_real_divergence(self):
+        """JD-01: the check is bounded by the GP2 parity tolerance, not exact `!=`."""
+        context = _panel_context({"variant": ["tie_a", "never_trades"]})
+        layer = OptimizationLayer()
+        result = layer._execute_layer(context, OptimizationLayerConfig())
+        pconfig = context.portfolio_config
+        oracle = PanelObjective(
+            strategy_class=context.strategy_class,
+            markets=context.get_insample_universe().markets,
+            backtester=Backtester(commission_type="percentage"),
+            min_trades_for_metric=0,
+            weights=pconfig.weights,
+        ).evaluate(result.best_params)
+
+        noisy = result.best_objective + 1e-14
+        layer._cross_check_against_runtime_oracle(context, pconfig, result.best_params, noisy, oracle.total_n_trades)
+        with pytest.raises(RuntimeError, match="objective"):
+            layer._cross_check_against_runtime_oracle(
+                context, pconfig, result.best_params, result.best_objective + 1e-6, oracle.total_n_trades
+            )
+
+
+class TestPanelGridMatchesOracleBitForBitAtRealisticSize:
+    """JD-01: pins the layout invariant (Fortran-contiguous aggregate -> pairwise
+    summation on both paths) on finite columns, not vacuously on -inf ones."""
+
+    def test_cpu_grid_objective_is_bit_identical_to_panel_objective(self):
+        markets = [_market(f"SYM{i}", n_bars=1500, seed=i) for i in range(5)]
+        grid = PanelParameterGrid.from_param_grid(
+            MovingAverageCrossStrategy,
+            {"fast_window": [3, 5, 8, 10, 12, 15], "slow_window": [20, 30, 40, 50, 60, 80]},
+        )
+        evaluation = PanelGridEvaluator(
+            strategy_class=MovingAverageCrossStrategy,
+            markets=markets,
+            backtester=Backtester(commission_type="percentage"),
+        ).evaluate(grid)
+
+        finite = np.flatnonzero(np.isfinite(evaluation.objective_values))
+        assert len(grid.combos) == 36
+        assert finite.size > 0
+        for index in finite:
+            oracle = PanelObjective(
+                strategy_class=MovingAverageCrossStrategy,
+                markets=markets,
+                backtester=Backtester(commission_type="percentage"),
+                min_trades_for_metric=0,
+            ).evaluate(grid.combos[index])
+            assert evaluation.objective_values[index] == oracle.portfolio_total_return
 
 
 class TestPanelSelectionDiagnostics:
