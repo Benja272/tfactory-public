@@ -96,6 +96,12 @@ after design validation. Tasks below implement the ratified DESIGN, not GP1's li
 four old sites (see task E.1). **This conflict needs a spec correction before or during apply** —
 out of scope for this phase (`openspec/specs/` may not be modified here).
 
+**Update 2026-10-01 (Slice F):** the paragraph above describes the spec as it read at planning time. As
+checked in Slice F, `specs/gpu-execution-parity/spec.md` GP1 now reads as corrected: it gates only the
+new panel Layer 1/2 batch kernel on `gpu_device_available()` and requires the four pre-existing
+randomness-drawing engine sites to stay pinned to CPU. The statement that this spec was not corrected
+is stale; no spec edit is pending.
+
 ## Definition of Done — every slice
 
 1. `venv/bin/pytest -m fast -n auto` green plus the slice's own unit tests green.

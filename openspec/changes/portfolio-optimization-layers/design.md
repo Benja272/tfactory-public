@@ -184,7 +184,11 @@ separate histories, so nothing is reused across them.
   N=26, T=1500, P=100 that is about 97 MB per replicate, so about 40 replicates per 4 GB.
 - Parity: the same host indices go through both paths. Per replicate, `|max_gpu − max_cpu| ≤
   1e-12·max(1,|x|)`, and the p-values are identical on the fixture. Reductions are not bitwise
-  across devices. L1 and L3 selection (argmax identity) always run on CPU.
+  across devices. L1 and L3 selection (argmax identity) always run on CPU. Device maxima within
+  1e-12 of the observed statistic are re-scored on the CPU, so verdicts do not depend on the host.
+  That guarantee rests on the MEASURED parity bound: the 1e-12 contract holds with a large margin
+  (max observed deviation 1.9e-15 at 26 assets × 1500 bars × 100 combos). The GPU parity tests skip
+  on CPU-only hosts, so the bound is only re-verified where a device is present.
 - Expected speedup is bounded by signal generation on the CPU (pandas). The slice measures and
   records the wall-clock gain.
 - Besag-Clifford (opt-in `PermutationLayerConfig.sequential_stop_h: Optional[int]`): replicates run
@@ -207,9 +211,19 @@ separate histories, so nothing is reused across them.
 
 ## 9. Cache
 
-Tokens fold into every `config_hash` (algo_registry.py:9-12), so a bump only ever causes a miss:
-`signals_batch_contract v1`, `panel_grid_evaluator v1`, `panel_window_selection v1`,
-`portfolio_return_series v1→v2`. `execution_contract` stays `contract_a_v1`, because the kernel
+Tokens fold into every `config_hash` (algo_registry.py:9-12), so a bump only ever causes a miss.
+Six tokens are involved (verified with `rg register_algo_token src/`):
+
+| Token | Version | Meaning |
+|---|---|---|
+| `signals_batch_contract` | v1 | Batch signal generation raises `ParameterCombinationError` instead of swallowing (Slice A). |
+| `panel_grid_evaluator` | v1 | Batched grid evaluator numerics (Slice B1). |
+| `portfolio_permutation_joint` | v1 | `TIME_ALIGNED_JOINT` permutation engine semantics; pre-existing, not added by this change. |
+| `panel_l2_replicate_search` | v1 | Panel L2 re-searches the full grid per replicate (Slice C). GLOBAL: single-asset config hashes change once (D-005). |
+| `panel_window_selection` | v1 | Panel per-window re-selection on TRAIN bars (Slice D). |
+| `portfolio_return_series` | v1→v2 | `_all_bars` uses the ordered accumulation of `aggregate_cross_sectional` (Slice B1, may move 1 ULP). |
+
+Slice E registers no token: the kernel extraction and CPU dispatch change no number. `execution_contract` stays `contract_a_v1`, because the kernel
 extraction does not change numbers (the regression test enforces it). **Out of scope:** the
 unreachable universe branch of `fingerprint.py` and `orchestrator.py:117`. The panel persistent
 cache stays disabled, and nothing here requires it.
