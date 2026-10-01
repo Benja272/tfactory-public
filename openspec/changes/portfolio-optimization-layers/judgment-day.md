@@ -80,3 +80,29 @@ zero-variance pooled OOS stream (recorded reason, no silent swallow, no raise on
 JD-06 uses a typed `BootstrapStatus` enum on the Layer 3 panel result, a 1e-12 std threshold (same value as the
 permutation layer's degenerate tolerance, redefined locally because importing it creates a circular import), and the
 report renders the reason. No bare try/except was reintroduced.
+
+## Round 2 — scoped re-judgment and terminal verdict (2026-10-01)
+
+Both judges returned `{"findings": []}` over the round-2 delta (7f506d9, cd083b3). Independent final
+verification by the orchestrator at 84ac9f3: fast suite 1878 passed; ruff check and format clean;
+single-asset regression and portfolio pipeline 8 passed.
+
+```yaml
+target_identity: sha256:ec716809965b6a030cd28addf95ebe99fcb18d19b9629f788c11baf3e902336d
+round: 2
+confirmed: []            # no CRITICAL/MAJOR confirmed by both judges; JD-01 refuted empirically, hardened
+suspect: [JD-04, JD-05, JD-06(round-1 state)]
+contradictions: [JD-06 at re-judgment 1 → resolved empirically in favour of judge A]
+info: [JD-02, JD-03, JD-07, JD-08, JD-09, JD-10, JD-11, JD-12]
+fix_work_units: [3f06b1d, 4816047, 2aa5367, 13d4c3d, 39d7264, 97d0103, a7fe20d, 7f506d9, cd083b3]
+scoped_rejudgment: approved
+terminal_state: approved
+skill_resolution: judges none (no shell in judge sessions) · fix actors paths-injected
+```
+
+Follow-ups left open (info): JD-03/JD-04 device and host memory budgets for the GPU chunking (inferential,
+no reproduction on the RTX 4060); JD-05 the `ValueError` boundary in the panel Layer 4 replicate loop
+needs a typed domain refusal at `backtest.py:53` before it can be narrowed further; JD-11 `selected_indices`
+may differ between GPU and CPU runs within the parity tolerance while the p-value is protected.
+
+JUDGMENT: APPROVED ✅

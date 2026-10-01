@@ -136,3 +136,21 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   calendar-aligned bars across assets, the per-asset lookback API is out of scope in the
   proposal, and no test or design section ever required per-asset lengths. The earlier spec
   wording was stronger than any task or test.
+
+## D-009 — Judgment Day on PR #36 approved after two bounded fix rounds (2026-10-01)
+
+- **Chosen**: run the project's dual blind review with receipt-driven review disabled
+  (`disabled/unmanaged`, ledger in `judgment-day.md`), take round-one correction without asking
+  (goal pre-authorization), and apply the deterministic cheap WARNINGs in the same bounded delta.
+  JD-01 (exact oracle cross-check) was verified empirically before any fix: refuted as a present
+  defect, hardened as a layout invariant. JD-06's round-1 fix introduced a reachable crash on a
+  zero-variance OOS stream (judges contradicted; verified empirically) and was replaced in round 2
+  by a typed `BootstrapStatus` skip.
+- **Alternatives**: fix only confirmed-severe findings (none) and leave every WARNING (rejected:
+  two of them violated the project's no-swallowing rule and three were one-line defects); a third
+  fix round (not allowed by the protocol; not needed).
+- **Open follow-ups**: JD-03/JD-04 GPU and host memory budgets; JD-05 typed domain refusal in
+  `backtest.py` so the Layer 4 replicate loop can stop catching `ValueError`; JD-11 document that
+  `selected_indices` may differ across devices within tolerance.
+- **Evidence**: nine fix commits, final gates 1878 fast / ruff clean / 8 integration; both judges
+  clean on round 2. `JUDGMENT: APPROVED`.
