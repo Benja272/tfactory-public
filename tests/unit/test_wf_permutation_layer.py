@@ -217,7 +217,7 @@ class TestPanelVerdictGuards:
         def flaky(self, *args, **kwargs):
             calls["n"] += 1
             if calls["n"] % 2 == 1:
-                raise RuntimeError("forced replicate failure")
+                raise ValueError("forced replicate failure")
             return original(self, *args, **kwargs)
 
         monkeypatch.setattr(Backtester, "run_portfolio_backtest", flaky)
@@ -227,6 +227,17 @@ class TestPanelVerdictGuards:
         assert result.verdict.refusal_reason is PooledRefusalReason.REPLICATE_ATTRITION
         assert result.verdict.p_value is None
         assert result.verdict.n_valid_replicates < result.verdict.n_attempted_replicates
+
+    def test_programming_error_in_the_replicate_loop_propagates(self, monkeypatch):
+        """JD-05: only domain refusals (ValueError) count as failed replicates."""
+        context, config = _panel_context(build_known_no_edge_universe, n_bars=250, n_permutations=5)
+
+        def defective(self, *args, **kwargs):
+            raise TypeError("programming defect")
+
+        monkeypatch.setattr(Backtester, "run_portfolio_backtest", defective)
+        with pytest.raises(TypeError, match="programming defect"):
+            WFPermutationLayer()._execute_layer(context, config)
 
     def test_insufficient_granularity_refuses_not_validatable(self):
         context, config = _panel_context(build_known_no_edge_universe, n_bars=250, n_permutations=2)

@@ -457,7 +457,11 @@ class WFPermutationLayer(BaseValidationLayer):
                     null_result = backtester.run_portfolio_backtest(
                         PanelPositions(symbols=symbols, positions_by_symbol=null_positions), scored_markets
                     )
-                except Exception as error:
+                except ValueError as error:
+                    # Only a domain refusal (ValueError: a replicate with no
+                    # common dates, a parameter-combination refusal, ...) is a
+                    # failed replicate. Programming defects (TypeError,
+                    # KeyError, ...) and `ReplicateAlignmentError` propagate.
                     # Block 1 (Judgment Day round 1): COUNTED, not silently
                     # swallowed -- the pooled attrition guard reads through
                     # `null_totals`' finiteness, but the per-window count is
