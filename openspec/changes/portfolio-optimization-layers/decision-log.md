@@ -154,3 +154,26 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   `selected_indices` may differ across devices within tolerance.
 - **Evidence**: nine fix commits, final gates 1878 fast / ruff clean / 8 integration; both judges
   clean on round 2. `JUDGMENT: APPROVED`.
+
+## D-010 — RSI Range panel redesign accepted: midline exit plus pruned grid (2026-10-01)
+
+- **Chosen**: a long closes on the first bar after entry where RSI ≥ 50 (fixed at the
+  oscillator midline, not a grid parameter; shorts mirror it when enabled); entry and the
+  range filter are unchanged, so the strategy stays mean-reverting. One shared state machine
+  serves the single, holding and batch paths (batch == single pinned bit for bit). The inert
+  `max_frequency` parameter is removed. Grid pruned to the trade-producing region:
+  rsi_period {8,10,12,14} × openness {1,3,5} × frequency_lookback {40,60} × min_frequency
+  {1,2,3} = 72 combos, chosen by trade frequency and sanity only.
+- **Alternatives**: a time stop (not needed to reach the target; left out to keep one exit
+  rule); exposing the exit level in the grid (rejected: it would add a tuned degree of freedom
+  with no range-strategy rationale); keeping the 320-combo grid (rejected: the midline exit
+  alone moved the pooled median only from 20 to 30 trades; the dead regions were the problem).
+- **Evidence (development set XOM, COP, SLB, KMI only; held-out never fetched; no return or
+  Sharpe figures looked at)**: per-asset median trades/year 0.4-0.5 → 3.75-4.6; pooled
+  against the unchanged threshold of 100 (full) and 60 (in-sample): median 20 → 169 (1.69×),
+  best 164 → 332 (3.32×), combos clearing 2× 0 → 28 of 72; in-sample median 93 (1.55×), best
+  193 (3.22×). Linear extrapolation to the held-out 8: median ≈ 338 (3.4×), best ≈ 664.
+  Full tables in `strategies/cvx_rsi_range/PANEL_REDESIGN.md`. Commits 7d06cbb, 0a0786f,
+  d6ab77b (rebased onto 29655f9 as part of the stacked branch).
+- **Caveat**: `strategy_config.json` still names CVX (a held-out symbol) as the single-symbol
+  default; panel runs pass `--symbols` explicitly, and no single-symbol run was made on it.
