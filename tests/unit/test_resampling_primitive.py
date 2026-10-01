@@ -214,3 +214,21 @@ class TestBesagCliffordPValue:
             rejection_rate = np.mean(p_values <= alpha)
             margin = 4 * np.sqrt(alpha * (1 - alpha) / n_trials)
             assert rejection_rate <= alpha + margin, (alpha, rejection_rate)
+
+
+class TestBesagCliffordCapAtPlanned:
+    """JD-02: the stop point is searched only within the first ``n_planned`` replicates."""
+
+    def test_exceedance_past_the_plan_returns_the_fixed_r_result(self):
+        # The 2nd exceedance sits at attempted replicate 6, past n_planned=4.
+        null_stats = np.array([0.1, 2.0, 0.3, 0.2, 0.4, 3.0, 4.0])
+        result = besag_clifford_p_value(1.0, null_stats, Alternative.GREATER, stop_h=2, n_planned=4)
+        assert result.stop_reached is False
+        assert result.n_attempted == 4
+        assert result.n_better == 1
+        assert result.p_value == pytest.approx(2 / 5)
+
+    def test_stop_point_is_capped_by_n_planned(self):
+        null_stats = np.array([0.1, 2.0, 0.3, 0.2, 0.4, 3.0, 4.0])
+        assert besag_clifford_stop_point(1.0, null_stats, Alternative.GREATER, stop_h=2, n_planned=4) is None
+        assert besag_clifford_stop_point(1.0, null_stats, Alternative.GREATER, stop_h=2, n_planned=6) == 6

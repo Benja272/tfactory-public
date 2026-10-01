@@ -170,19 +170,25 @@ def count_valid_exceedances(observed: float, null_stats: NDArray[np.float64], al
 
 
 def besag_clifford_stop_point(
-    observed: float, null_stats: NDArray[np.float64], alternative: Alternative, stop_h: int
+    observed: float,
+    null_stats: NDArray[np.float64],
+    alternative: Alternative,
+    stop_h: int,
+    n_planned: Optional[int] = None,
 ) -> Optional[int]:
     """The Besag-Clifford stop point: the number L of replicates attempted, in seed
     order, when the ``stop_h``-th VALID exceedance occurs; ``None`` if ``null_stats``
     holds fewer than ``stop_h`` exceedances. Non-finite entries are attempted
-    replicates that never exceed (DG2).
+    replicates that never exceed (DG2). When ``n_planned`` is given only the first
+    ``n_planned`` replicates are searched, so L never exceeds the plan.
 
     Raises:
         ValueError: if ``stop_h < 1``.
     """
     if stop_h < 1:
         raise ValueError(f"stop_h must be >= 1; got {stop_h}.")
-    exceedance_positions = np.flatnonzero(_valid_exceedances(observed, null_stats, alternative))
+    searched = null_stats if n_planned is None else np.asarray(null_stats)[:n_planned]
+    exceedance_positions = np.flatnonzero(_valid_exceedances(observed, searched, alternative))
     if exceedance_positions.size < stop_h:
         return None
     return int(exceedance_positions[stop_h - 1]) + 1
@@ -211,7 +217,7 @@ def besag_clifford_p_value(
             holds fewer than ``n_planned`` replicates.
     """
     null_array = np.asarray(null_stats, dtype=np.float64)
-    stop_point = besag_clifford_stop_point(observed, null_array, alternative, stop_h)
+    stop_point = besag_clifford_stop_point(observed, null_array, alternative, stop_h, n_planned)
     if stop_point is None:
         if null_array.size < n_planned:
             raise ValueError(
