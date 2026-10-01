@@ -232,6 +232,9 @@ class PanelOptimizationLayerResult:
     n_gated_out: int
     min_trades_threshold: int
     diagnostics: PanelSelectionDiagnostics
+    best_trade_count: int
+    """Pooled trade count (all assets, in-sample) of the selected column; at least
+    `min_trades_threshold` by the DG22 admission gate."""
 
 
 # Backward compatibility alias
