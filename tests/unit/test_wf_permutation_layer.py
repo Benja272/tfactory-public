@@ -191,7 +191,8 @@ class TestPanelSharedDrawPP4:
         # recycling a single draw for every window (`derive_permutation_seed`
         # is keyed on `period_idx`, so a collision here would be a real bug).
         assert len(digests) == result.verdict.n_windows
-        assert all(d is not None for d in digests)
+        assert all(len(window_digests) == config.n_permutations for window_digests in digests)
+        assert all(d is not None for window_digests in digests for d in window_digests)
         # Judgment Day round 2, fix 4: this distinctness assertion relies on
         # `_panel_context`'s windows being large enough (~80 bars each here)
         # that a permutation-space birthday collision across windows is
@@ -199,9 +200,16 @@ class TestPanelSharedDrawPP4:
         # assertion flaky BY CONSTRUCTION (a real, if rare, digest collision
         # between two independently-drawn permutations) rather than by an
         # actual regression in `derive_permutation_seed`'s per-window keying.
-        assert len(set(digests)) == len(digests), (
-            f"expected every window's recorded digest to be distinct, got {digests}"
-        )
+        flat = [d for window_digests in digests for d in window_digests]
+        assert len(set(flat)) == len(flat), f"expected every recorded digest to be distinct, got {digests}"
+
+    def test_every_replicate_of_a_window_records_its_own_digest(self):
+        """JD-09: two replicates -> two digests per window, not just the last one."""
+        context, config = _panel_context(build_known_no_edge_universe, n_permutations=2)
+        result = WFPermutationLayer()._execute_layer(context, config)
+
+        assert config.n_permutations == 2
+        assert all(len(window_digests) == 2 for window_digests in result.verdict.shared_index_digests)
 
 
 class TestPanelVerdictGuards:

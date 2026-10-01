@@ -158,7 +158,7 @@ class TestPortfolioReportRendersRefusalAndOptIn:
             symbols=l3.symbols,
             as_of_date=l3.as_of_date,
             n_windows=5,
-            shared_index_digests=[None] * 5,
+            shared_index_digests=[[] for _ in range(5)],
             refusal_reason=PooledRefusalReason.NO_TESTABLE_WINDOWS,
         )
         l4 = PortfolioPooledResult(verdict=verdict, null_statistics=[])
@@ -218,7 +218,7 @@ class TestPortfolioReportAttributionUndefinedDomain:
             symbols=l3.symbols,
             as_of_date=l3.as_of_date,
             n_windows=5,
-            shared_index_digests=[None] * 5,
+            shared_index_digests=[[] for _ in range(5)],
             refusal_reason=PooledRefusalReason.NO_TESTABLE_WINDOWS,
         )
         l4 = PortfolioPooledResult(verdict=verdict, null_statistics=[])

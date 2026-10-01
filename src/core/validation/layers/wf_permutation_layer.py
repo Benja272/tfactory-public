@@ -138,9 +138,10 @@ class PortfolioPooledVerdict:
     symbols: List[str]
     as_of_date: pd.Timestamp
     n_windows: int
-    shared_index_digests: List[Optional[str]]
-    """One digest per pooled window (PP4): proof that every asset in that
-    window shared the identical permutation draw."""
+    shared_index_digests: List[List[str]]
+    """One inner list per pooled window, holding one digest per attempted
+    replicate in seed order (PP4): each digest is proof that every asset in
+    that replicate shared the identical permutation draw."""
     refusal_reason: Optional[PooledRefusalReason] = None
     """Judgment Day round 1, Block 1: set exactly when `verdict` is
     NOT_VALIDATABLE, reusing the single-asset `PooledRefusalReason` enum so a
@@ -370,7 +371,7 @@ class WFPermutationLayer(BaseValidationLayer):
         n_attempted = config.n_permutations
 
         null_totals = np.zeros(n_attempted, dtype=np.float64)
-        shared_digests: List[Optional[str]] = []
+        shared_digests: List[List[str]] = []
 
         n_pooled_windows = 0
         for period_idx, window in enumerate(windows):
@@ -406,7 +407,7 @@ class WFPermutationLayer(BaseValidationLayer):
                 else None
             )
             window_null_totals = np.full(n_attempted, np.nan, dtype=np.float64)
-            window_digest: Optional[str] = None
+            window_digests: List[str] = []
             window_failed = 0
 
             for perm_idx in range(n_attempted):
@@ -418,7 +419,7 @@ class WFPermutationLayer(BaseValidationLayer):
                     seed=derive_permutation_seed(root_seed, period_idx, perm_idx),
                     independent_per_asset_justification=justification,
                 )
-                window_digest = batch.evidence.shared_index_digest
+                window_digests.append(batch.evidence.shared_index_digest)
                 replicate_log = batch.replicates[0]
                 # The engine returns log-space replicates. Each is stitched onto
                 # the OBSERVED warm-up/prior bars below, so it must be in the
@@ -485,7 +486,7 @@ class WFPermutationLayer(BaseValidationLayer):
             # replicate's pooled total non-finite, matching the single-asset
             # pooled contract.
             null_totals += window_null_totals
-            shared_digests.append(window_digest)
+            shared_digests.append(window_digests)
             if window_failed:
                 print(
                     f"   Window {period_idx + 1}: {window_failed}/{n_attempted} null replicates failed "
@@ -518,7 +519,7 @@ class WFPermutationLayer(BaseValidationLayer):
         scheme: PermutationScheme,
         justification: Optional[str],
         n_windows: int,
-        shared_digests: List[Optional[str]],
+        shared_digests: List[List[str]],
         transition_bar_excluded: bool = True,
         transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON,
     ) -> PortfolioPooledVerdict:
