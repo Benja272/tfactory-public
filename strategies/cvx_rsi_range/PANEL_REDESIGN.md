@@ -117,3 +117,103 @@ Sharpe, and never per asset. No validation gate, `MIN_TRADES_PER_YEAR`, or anyth
 The single-symbol default in `config/strategy_config.json` is still CVX, which is a held-out
 name. Any single-symbol run made before the held-out panel run must pass `--symbol` with a
 development name.
+
+## Held-out validation run (2026-10-01)
+
+Measurement only. No gate, grid, parameter, config or statistic was changed for this run.
+Code: branch `feat/panel-cli-rsi-range-visibility` at a213c36.
+
+Command:
+
+```
+venv/bin/python src/scripts/strategy_validation_analysis.py --symbols CVX,EOG,OXY,DVN,HAL,PSX,VLO,WMB --design-symbols XOM,COP,SLB,KMI --strategy custom --custom-strategy cvx_rsi_range --days 3650 --non-interactive
+```
+
+Universe (held-out, never used in design): CVX, EOG, OXY, DVN, HAL, PSX, VLO, WMB.
+Declared design symbols (D-004): XOM, COP, SLB, KMI. Bars: 2513 aligned daily bars,
+2016-10-03 to 2026-10-01, random_state 42. Wall time of the whole run: about 23.7 minutes.
+Objective for L1/L2/L3 is total return over all bars, a LOG return. Percentages below are exp(x)-1.
+
+### Layer results
+
+| layer | field | value |
+|---|---|---|
+| L1 (descriptive) | best params (rsi_period/openness/lookback/min_freq) | 12/5/40/2 |
+| | best objective (in-sample, log) | 0.012076 (+1.21%) |
+| | best trade count vs threshold | 142 vs 60 (2.37x) |
+| | per-asset trades of best combo | CVX 14, EOG 16, OXY 16, DVN 21, HAL 23, PSX 20, VLO 19, WMB 13 |
+| | admissible / grid | 70/72 (0.972); gated out 2 |
+| L2 | verdict | FAIL |
+| | p-value (alpha 0.05, p_min 0.0010) | 0.8861 |
+| | valid / attempted replicates | 1000/1000 (invalid fraction 0.00) |
+| | degenerate null / scheme | False / TIME_ALIGNED_JOINT |
+| L3 (descriptive) | windows admitted / total | 29/29 |
+| | windows with positive OOS return | 18/29 |
+| | pooled OOS total return (log) | -0.1617 (-14.93%) over 2318 bars |
+| | bootstrap status | ran |
+| L4 | verdict | FAIL |
+| | p-value (alpha 0.05) | 0.3796 |
+| | valid / attempted replicates | 1000/1000 (invalid fraction 0.00) |
+| | degenerate null / scheme / pooled windows | False / TIME_ALIGNED_JOINT / 29 |
+| L5 (diagnostic) | computed / refusal | True / None |
+| | cohort width, Politis-White length, p90 holding days | 28, 3, 28.0 |
+| Effective sample | pooled OOS bars, block length, n_eff approx | 2318, 3, 773 (n_eff ~ n_bars / block_length) |
+
+### Per-window table (L3)
+
+Params are rsi_period/openness/lookback/min_frequency. Train objective and OOS return are log returns.
+
+| window | admitted | params | train objective | OOS total return | OOS bars | OOS trades |
+|---|---|---|---|---|---|---|
+| 0 | yes | 14/5/40/1 | +0.0053 | -0.0032 (-0.32%) | 79 | 13 |
+| 1 | yes | 14/5/60/1 | +0.0054 | +0.0210 (+2.13%) | 79 | 11 |
+| 2 | yes | 14/5/60/1 | +0.0362 | -0.0304 (-2.99%) | 80 | 9 |
+| 3 | yes | 12/1/40/1 | +0.0142 | -0.0037 (-0.36%) | 80 | 9 |
+| 4 | yes | 14/3/60/2 | +0.0127 | -0.0975 (-9.29%) | 80 | 17 |
+| 5 | yes | 10/5/40/2 | +0.0186 | +0.0638 (+6.59%) | 80 | 12 |
+| 6 | yes | 12/5/60/1 | +0.0845 | -0.0545 (-5.30%) | 80 | 11 |
+| 7 | yes | 10/5/40/2 | +0.0548 | +0.0064 (+0.64%) | 80 | 16 |
+| 8 | yes | 10/5/40/2 | +0.0614 | -0.2879 (-25.02%) | 80 | 11 |
+| 9 | yes | 12/1/40/3 | -0.1644 | +0.0280 (+2.84%) | 80 | 7 |
+| 10 | yes | 10/5/40/3 | -0.0300 | -0.0162 (-1.60%) | 80 | 7 |
+| 11 | yes | 10/5/40/3 | -0.0459 | +0.0430 (+4.39%) | 80 | 6 |
+| 12 | yes | 12/5/40/2 | +0.0480 | +0.0085 (+0.86%) | 80 | 4 |
+| 13 | yes | 12/5/40/2 | +0.0565 | +0.0188 (+1.90%) | 80 | 13 |
+| 14 | yes | 12/5/40/2 | +0.0759 | +0.0024 (+0.24%) | 80 | 1 |
+| 15 | yes | 12/5/40/2 | +0.0783 | +0.0170 (+1.72%) | 80 | 3 |
+| 16 | yes | 12/5/40/2 | +0.0953 | -0.0685 (-6.62%) | 80 | 9 |
+| 17 | yes | 12/5/40/2 | +0.0268 | +0.0358 (+3.65%) | 80 | 9 |
+| 18 | yes | 12/5/60/2 | +0.0649 | -0.0019 (-0.19%) | 80 | 9 |
+| 19 | yes | 12/5/60/2 | +0.0630 | +0.0186 (+1.88%) | 80 | 5 |
+| 20 | yes | 12/5/60/2 | +0.0818 | +0.0098 (+0.98%) | 80 | 11 |
+| 21 | yes | 12/5/60/2 | +0.0916 | +0.0005 (+0.05%) | 80 | 12 |
+| 22 | yes | 12/5/60/2 | +0.0921 | -0.0015 (-0.15%) | 80 | 16 |
+| 23 | yes | 12/5/60/2 | +0.0913 | -0.0227 (-2.24%) | 80 | 14 |
+| 24 | yes | 12/5/60/2 | +0.0689 | +0.0492 (+5.04%) | 80 | 22 |
+| 25 | yes | 12/5/60/2 | +0.1191 | +0.0251 (+2.54%) | 80 | 14 |
+| 26 | yes | 12/5/60/2 | +0.1459 | +0.0254 (+2.57%) | 80 | 7 |
+| 27 | yes | 12/5/60/2 | +0.1716 | +0.0101 (+1.02%) | 80 | 2 |
+| 28 | yes | 12/5/60/2 | +0.1817 | +0.0429 (+4.38%) | 80 | 10 |
+
+### Reading
+
+- **Trade frequency target met.** The best combo pools 142 trades against a
+  threshold of 2.37x the gate, and 70 of 72 combos
+  are admissible. The redesign fixed the earlier trade-starvation problem on the held-out set.
+- **L2 FAIL at p=0.89 with 1000/1000 valid replicates.** Sufficient
+  trades, no evidence of in-sample edge. The best combo returned +1.21% in log-converted
+  terms over the in-sample window, and about 89% of joint-permuted panels found a combo at least that good.
+- **L3 is descriptive.** 18 of 29 windows had a positive OOS return,
+  yet the pooled OOS total return is -14.93%. The loss is concentrated in a few
+  windows (largest: window 8 at -25.02%, window 4 at -9.29%).
+- **L4 FAIL at p=0.38 with 1000/1000 valid replicates.** The pooled OOS
+  statistic is not distinguishable from the permutation null. Because the observed value is negative,
+  this p-value does not indicate edge in either direction.
+- **Overall:** with sufficient trades, there is no evidence of edge on the held-out panel. The
+  strategy does not pass validation. No result here supports deployment.
+- No selection among runs was made: this is the single held-out run, executed once.
+
+### Report files
+
+- `strategies/cvx_rsi_range/reports/panel/panel_validation_report.html`
+- `strategies/cvx_rsi_range/reports/panel/panel_summary.json`
