@@ -177,3 +177,24 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   d6ab77b (rebased onto 29655f9 as part of the stacked branch).
 - **Caveat**: `strategy_config.json` still names CVX (a held-out symbol) as the single-symbol
   default; panel runs pass `--symbols` explicitly, and no single-symbol run was made on it.
+
+## D-011 — Held-out panel run recorded as an honest FAIL with sufficient trades (2026-10-02)
+
+- **Chosen**: the final RSI Range verdict is the held-out run exactly as produced (CVX, EOG,
+  OXY, DVN, HAL, PSX, VLO, WMB; design symbols XOM, COP, SLB, KMI declared and checked disjoint):
+  L1 best combo 12/5/40/2 with 142 pooled trades against the in-sample threshold of 60 (2.37×),
+  70 of 72 combos admissible; L2 FAIL at p = 0.886 with 1000/1000 valid replicates and a
+  non-degenerate null; L3 29/29 windows admitted, 18 positive, pooled OOS −14.9% over 2318
+  bars; L4 FAIL at p = 0.380, 1000/1000 valid; L5 diagnostic computed (block length 3,
+  n_eff ≈ 773). No parameter, grid, gate or replicate count was touched after seeing the
+  numbers. The generated `panel_validation_report.html` and `panel_summary.json` (44 KB) are
+  committed as evidence, following the repository's practice of tracking `test_outputs/`
+  reports.
+- **Alternatives**: iterate the design on the held-out set (rejected: that would be the
+  forking-paths contamination D-004 exists to prevent; any further design work must return
+  to the development set and, ideally, a fresh held-out set); report only the markdown
+  summary without the generated files (rejected: the files are the evidence).
+- **Reading**: the redesign solved trade starvation; it did not produce a demonstrated edge.
+  Roughly 89% of joint-permuted panels found a combo at least as good in-sample, and the
+  pooled OOS statistic is negative. The goal's item (3) is met as written: a real verdict on
+  L1, L2 and L3 with statistically sufficient trades.
