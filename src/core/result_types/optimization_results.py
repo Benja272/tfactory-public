@@ -6,12 +6,22 @@ from optimization functions, providing type safety and clear interfaces.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
+import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from .backtest_results import BacktestResult
 from .metrics_results import DeflatedSharpeResult, MinBtlResult, ParticipationRatioResult
+
+if TYPE_CHECKING:
+    # Deferred to break the cache/validation import cycle: `panel_grid_evaluator.py`
+    # imports `.optimization`, which imports THIS module (`optimization_results.py`)
+    # for `OptimizationResult`/`OptimizationTimings` -- a runtime import of
+    # `PanelParameterGrid` here would close that loop (same pattern as
+    # `fingerprint.py`'s `TYPE_CHECKING` use for config class types).
+    from ..panel_grid_evaluator import PanelParameterGrid
 
 
 @dataclass
@@ -181,6 +191,55 @@ class OptimizationLayerResult:
     # only on legacy construction paths (tester.py), which resolve through
     # optimization_success instead.
     recommendation: Optional[str] = None
+
+
+@dataclass
+class PanelSelectionDiagnostics:
+    """Reporting-only diagnostics for panel Layer 1 (design §3, `VT-P1`).
+
+    All three diagnostics share ONE basis: per-bar, non-annualized, portfolio
+    `ALL_BARS` log returns of the SELECTED grid column, over the in-sample
+    universe -- `basis` names it explicitly so a reader never has to guess
+    the unit. None of the three is a gate; a missing (`None`) diagnostic
+    means it was not computable for this run (too few bars, a degenerate
+    correlation matrix, or a non-positive Sharpe variance factor), never a
+    fabricated placeholder.
+    """
+
+    basis: str
+    dsr: Optional[DeflatedSharpeResult] = None
+    n_eff: Optional[ParticipationRatioResult] = None
+    mbl_years: Optional[float] = None
+    # B2.11: `dsr` is the Bailey/Lopez de Prado Sharpe-based deflation --
+    # meaningful only when the selection criterion IS argmax-Sharpe. Panel
+    # L1's actual selection criterion is `config.objective` (v1: always
+    # TOTAL_RETURN, design §3), so `dsr` here describes a hypothetical
+    # argmax-Sharpe selection, not the one that actually ran. `None` only
+    # when the configured objective IS Sharpe (no mismatch to disclose).
+    dsr_selection_caveat: Optional[str] = None
+
+
+@dataclass
+class PanelOptimizationLayerResult:
+    """Panel Layer 1 result (design §3): DESCRIPTIVE, no verdict field --
+    the orchestrator's panel dispatch registers this layer in
+    `DESCRIPTIVE_PANEL_LAYERS` rather than routing it through the
+    PASS/FAIL/NOT_VALIDATABLE trinary (`VT-P1`, B2.17).
+    """
+
+    best_params: Dict[str, Any]
+    best_objective: float  # log-space portfolio TOTAL_RETURN of the best admissible grid column
+    grid: "PanelParameterGrid"
+    n_admissible: int
+    n_gated_out: int
+    min_trades_threshold: int
+    diagnostics: PanelSelectionDiagnostics
+    best_trade_count: int
+    """Pooled trade count (all assets, in-sample) of the selected column; at least
+    `min_trades_threshold` by the DG22 admission gate."""
+    best_per_asset_trade_counts: NDArray[np.int64]
+    """In-sample trade count of the selected column per asset, shape (N,), in universe
+    symbol order; sums to `best_trade_count`."""
 
 
 # Backward compatibility alias

@@ -10,13 +10,43 @@ Maintains backward compatibility with DataFrame inputs.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 
 from ..preprocessing import MultiMarketOHLC, OHLCData
+from .cache.algo_registry import register_algo_token
 from .result_types.backtest_results import PanelPositions
 from .signal_conversion import SignalCode, events_to_positions
+
+# B1.14/PEC2: registers resolve_positions_batch's contract (column p ==
+# resolve_positions for combos[p]) so a persistent-cache fingerprint
+# invalidates cleanly if this contract's semantics ever change.
+register_algo_token("signals_batch_contract", "v1")
+
+
+class ParameterCombinationError(ValueError):
+    """Raised when a single parameter combination fails inside batch signal
+    generation (``generate_signals_batch``).
+
+    Contract PEC1: a combo that crashes (bad params, an indicator that raises,
+    an invalid derived threshold) MUST propagate — never emit an all-zero
+    column and print-and-continue. A combo that legitimately never trades
+    (zero signal, no crash) is NOT an error; it is gated downstream instead
+    (design Contradiction C1).
+
+    Attributes:
+        index: position of the failing combo in the batch, or None when the
+            failure is tied to a shared precomputed value (e.g. one openness
+            value reused by several combos) rather than a single combo index.
+        params: the failing parameter dict (or the offending sub-dict, when
+            index is None).
+    """
+
+    def __init__(self, index: Optional[int], params: Dict[str, Any], cause: Exception) -> None:
+        self.index = index
+        self.params = params
+        super().__init__(f"Parameter combination {index} {params} failed: {cause}")
 
 
 class Strategy(ABC):
@@ -174,6 +204,54 @@ class Strategy(ABC):
                 return held.iloc[:, 0].astype(int)
             return held.astype(int)
 
+    def resolve_positions_batch(
+        self,
+        data: Union[OHLCData, pd.DataFrame],
+        param_combinations: List[Dict[str, Any]],
+        allow_long: bool,
+        allow_short: bool,
+    ) -> pd.DataFrame:
+        """
+        Batched analogue of resolve_positions (design §1-2): column p equals
+        ``self.__class__(param_combinations[p]).resolve_positions(data, allow_long,
+        allow_short)``, computed for the whole grid at once.
+
+        When SIGNALS_ARE_EVENTS is True, generate_signals_batch() (the
+        strategy's own vectorized override, or the sequential default) is
+        called ONCE and every column is converted through
+        events_to_positions() with the SAME allow_long/allow_short flags used
+        by resolve_positions — events_to_positions already processes a
+        DataFrame column-wise with no state bleeding between columns.
+
+        When SIGNALS_ARE_EVENTS is False, generate_signals_batch() is the
+        WRONG method: resolve_positions calls generate_holding_signals()
+        directly, never generate_signals() (Contradiction C3). Equality with
+        resolve_positions therefore requires a per-combo
+        generate_holding_signals() loop instead.
+
+        Args:
+            data: OHLC data passed through to the underlying signal generator(s).
+            param_combinations: List of parameter dictionaries, one per column.
+            allow_long: Allow opening / holding long positions.
+            allow_short: Allow opening / holding short positions.
+
+        Returns:
+            (T, P) DataFrame of held positions (dtype int, values in {-1, 0, 1}).
+        """
+        if self.SIGNALS_ARE_EVENTS:
+            raw = self.generate_signals_batch(data, param_combinations)
+            return events_to_positions(raw, allow_long=allow_long, allow_short=allow_short)
+
+        ohlc_data = self._ensure_ohlc_data(data)
+        columns = {}
+        for i, params in enumerate(param_combinations):
+            temp_strategy = self.__class__(params, color=self.color)
+            held = temp_strategy.generate_holding_signals(data)
+            if isinstance(held, pd.DataFrame):
+                held = held.iloc[:, 0]
+            columns[f"strategy_{i}"] = held.reindex(ohlc_data.index, fill_value=0).astype(int)
+        return pd.DataFrame(columns, index=ohlc_data.index)
+
     def resolve_universe_positions(
         self,
         universe: MultiMarketOHLC,
@@ -267,8 +345,7 @@ class Strategy(ABC):
                 signals_matrix.iloc[:, i] = signals_column.reindex(ohlc_data.index, fill_value=0)
 
             except Exception as e:
-                print(f"Skipping parameter set {i} {params}: {e}")
-                # Column already initialized with zeros
+                raise ParameterCombinationError(i, params, e) from e
 
         return signals_matrix
 
@@ -359,7 +436,7 @@ class MovingAverageCrossStrategy(Strategy):
 
     def generate_signals_batch(
         self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]
-    ) -> List[pd.Series]:
+    ) -> pd.DataFrame:
         """
         Vectorized signal generation for Moving Average Cross strategy.
 
@@ -370,7 +447,7 @@ class MovingAverageCrossStrategy(Strategy):
             param_combinations: List of parameter dictionaries
 
         Returns:
-            List of signal series (one per parameter combination)
+            DataFrame with one column per parameter combination (base-class contract).
         """
         ohlc_data = self._ensure_ohlc_data(data)
         close_prices = ohlc_data["Close"]
@@ -421,8 +498,7 @@ class MovingAverageCrossStrategy(Strategy):
                 signals_dict[i] = signals
 
             except Exception as e:
-                print(f"Skipping MA parameters {i} {params}: {e}")
-                signals_dict[i] = pd.Series(0, index=ohlc_data.index)
+                raise ParameterCombinationError(i, params, e) from e
 
         # Return DataFrame instead of list of Series
         return pd.DataFrame(signals_dict)

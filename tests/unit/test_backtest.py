@@ -488,6 +488,59 @@ class TestBacktester:
                 assert abs(trades[0].total_return - calculated_total) < 1e-12
 
 
+class TestPanelBatchAccessors:
+    """B1.3/B1.4 (design §1-2): net_bar_returns_matrix() and trade_counts() are
+    the batched (all-columns-at-once) analogues of net_bar_returns() and
+    extract_trades()'s num_trades, read from the SAME cached matrix — never a
+    second, independently derived formula.
+    """
+
+    def setup_method(self):
+        np.random.seed(7)
+        dates = pd.date_range("2024-01-01", periods=30, freq="D")
+        base_prices = np.linspace(100.0, 115.0, len(dates))
+        closes = base_prices + np.random.normal(0, 0.3, len(dates))
+        self.log_returns = compute_log_returns(pd.Series(closes, index=dates)).reindex(dates).fillna(0.0)
+
+        # Column 0: no trades at all (stays flat).
+        # Column 1: one closed round-trip trade.
+        # Column 2: a trade still open at series end (design §2's "trade still
+        #           open at the end" case).
+        col0 = [0] * len(dates)
+        col1 = [0, 0, 1, 1, 1, 0] + [0] * (len(dates) - 6)
+        col2 = [0] * 10 + [1] * (len(dates) - 10)
+        self.signals = pd.DataFrame({"strategy_0": col0, "strategy_1": col1, "strategy_2": col2}, index=dates)
+
+        self.backtester = Backtester(initial_capital=10000.0, slippage=0.001, commission=0.001)
+        self.backtester.run_backtest(self.signals, self.log_returns, signals_are_events=False)
+
+    def test_net_bar_returns_matrix_matches_per_column_accessor(self):
+        matrix = self.backtester.net_bar_returns_matrix()
+        assert matrix.shape == (len(self.signals.index), 3)
+        for i in range(3):
+            np.testing.assert_array_equal(matrix[:, i], self.backtester.net_bar_returns(i))
+
+    def test_trade_counts_matches_extract_trades_num_trades(self):
+        trade_counts = self.backtester.trade_counts()
+        detailed = self.backtester.extract_trades([0, 1, 2])
+
+        assert trade_counts.shape == (3,)
+        for i in range(3):
+            assert int(trade_counts[i]) == detailed[i].num_trades
+
+        # Sanity: the three fixtures actually exercise 0, 1, and "still open" trades.
+        assert trade_counts[0] == 0
+        assert trade_counts[1] == 1
+        assert trade_counts[2] == 1
+
+    def test_accessors_raise_before_any_run(self):
+        fresh = Backtester()
+        with pytest.raises(ValueError):
+            fresh.net_bar_returns_matrix()
+        with pytest.raises(ValueError):
+            fresh.trade_counts()
+
+
 # ================================================================================
 # PHASE 4 VECTORIZATION VALIDATION TESTS
 # ================================================================================

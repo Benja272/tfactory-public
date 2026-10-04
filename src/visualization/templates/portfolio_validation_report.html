@@ -57,6 +57,22 @@
         border-bottom: 1px solid #E0E0E0;
         text-align: left;
     }
+
+    table.validity-table, table.window-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    table.validity-table td, table.validity-table th, table.window-table td, table.window-table th {
+        padding: 6px 10px;
+        border-bottom: 1px solid #E0E0E0;
+        text-align: left;
+        vertical-align: top;
+    }
+
+    .status-ok { color: #1B5E20; font-weight: bold; }
+    .status-attention { color: #B71C1C; font-weight: bold; }
+    .status-info { color: #37474F; font-weight: bold; }
 </style>
 {% endblock %}
 
@@ -71,6 +87,26 @@
         Portfolio Layer 4 verdict: {{ verdict_panel.verdict }}
     </div>
 </div>
+
+<section class="panel-section" id="statistical-validity">
+    <h2>Statistical validity</h2>
+    <p>Read this box before any verdict below: it states, from this report alone, whether each result rests on enough trades, replicates and independent data.</p>
+    <table class="validity-table">
+        <thead><tr><th>Check</th><th>Status</th><th>Evidence</th></tr></thead>
+        <tbody>
+        {% for row in validity_rows %}
+            <tr><td>{{ row.item }}</td><td class="status-{{ row.status }}">{{ row.status | upper }}</td><td>{{ row.statement }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% if design_split.declared %}
+    <p>Design symbols: {{ design_split.design_symbols | join(", ") }}</p>
+    <p>Validated symbols: {{ design_split.validated_symbols | join(", ") }}</p>
+    <p>The design symbols are disjoint from the validated universe.</p>
+    {% else %}
+    <div class="caveat-box"><strong>Design/validation split not declared</strong> (run with <code>--design-symbols</code> to declare it).</div>
+    {% endif %}
+</section>
 
 <section class="panel-section">
     <h2>Permutation scheme and composite null</h2>
@@ -113,6 +149,34 @@
     </table>
 </section>
 
+{% if l2_panel.available %}
+<section class="panel-section">
+    <h2>Layer 2: panel permutation test (in-sample search)</h2>
+    <p>Layer 2 verdict: <strong>{{ l2_panel.recommendation }}</strong></p>
+    <p>Resampling test: {{ l2_panel.scheme_name }} with a full re-search of all {{ l2_panel.grid_size }} grid combinations on every replicate.</p>
+    <p>{{ l2_panel.scheme_explanation }}</p>
+    <p>Observed statistic (best in-sample total log return): {{ "%.4f" | format(l2_panel.observed_statistic) }}</p>
+    {% if l2_panel.is_degenerate %}
+    <div class="caveat-box"><strong>NOT_VALIDATABLE:</strong> the null is degenerate (no spread, or too many invalid replicates), so no p-value is reported.</div>
+    {% else %}
+    <p>p-value: {{ "%.4f" | format(l2_panel.p_value) }} (alpha = {{ l2_panel.alpha }}). Decision rule: {{ l2_panel.decision_rule }}.</p>
+    {% endif %}
+    <p>p_min (attainable floor): {{ "%.4f" | format(l2_panel.p_min) }}</p>
+    <p>n_valid / n_attempted: {{ l2_panel.n_valid }} / {{ l2_panel.n_attempted }}</p>
+    <p>Replicates run: {{ l2_panel.n_attempted }} of {{ l2_panel.n_planned }} planned
+    {% if l2_panel.sequential_stop_h is not none %}
+       (Besag-Clifford stopping at h = {{ l2_panel.sequential_stop_h }}: {{ "stop point reached" if l2_panel.sequential_stop_reached else "stop point not reached" }})
+    {% else %}
+       (fixed replicate budget, no sequential stopping)
+    {% endif %}
+    </p>
+    <p>Invalid replicates {{ l2_panel.n_invalid }}/{{ l2_panel.n_attempted }} ({{ "%.0f" | format(l2_panel.invalid_fraction * 100) }}%, limit {{ "%.0f" | format(l2_panel.max_invalid_fraction * 100) }}%).
+       Degenerate null: {{ l2_panel.degenerate_text }}.</p>
+    <p>Trade gate applied to every replicate column: at least {{ l2_panel.min_trades_threshold }} pooled trades.</p>
+    <div class="caveat-box">{{ l2_panel.compound_null_declaration }}</div>
+</section>
+{% endif %}
+
 <section class="panel-section">
     <h2>Layer 4: pooled portfolio verdict (the single formal OOS test)</h2>
     <p>Series: {{ verdict_panel.series_label }}</p>
@@ -127,6 +191,9 @@
     {% endif %}
     <p>p_min (attainable floor): {{ "%.4f" | format(verdict_panel.p_min) }}</p>
     <p>n_valid_replicates / n_attempted_replicates: {{ verdict_panel.n_valid_replicates }} / {{ verdict_panel.n_attempted_replicates }}</p>
+    <p>Resampling test: {{ scheme_name }}, {{ l4_null.scheme_note }}. Decision rule: {{ l4_null.decision_rule }}.</p>
+    <p>Invalid replicates {{ l4_null.n_invalid }}/{{ verdict_panel.n_attempted_replicates }} ({{ "%.0f" | format(l4_null.invalid_fraction * 100) }}%, limit {{ "%.0f" | format(l4_null.max_invalid_fraction * 100) }}%).
+       Degenerate null: {{ "yes" if l4_null.is_degenerate else "no" }}.</p>
     {% if verdict_panel.transition_bar_excluded %}
     <div class="caveat-box">
         <strong>Transition bar excluded from this verdict:</strong> {{ verdict_panel.transition_bar_exclusion_reason }}
@@ -142,12 +209,35 @@
     {% if descriptive_panel.bootstrap_ci_lower is not none and descriptive_panel.bootstrap_ci_upper is not none %}
     <p>Bootstrap range on the pooled OOS mean: [{{ "%.4f" | format(descriptive_panel.bootstrap_ci_lower) }}, {{ "%.4f" | format(descriptive_panel.bootstrap_ci_upper) }}]</p>
     {% else %}
-    <p>Bootstrap range: not computed for this run.</p>
+    <p>Bootstrap range: not computed for this run ({{ descriptive_panel.bootstrap_status | replace("_", " ") }}).</p>
     {% endif %}
     {% if descriptive_panel.transition_bar_excluded %}
     <div class="caveat-box">
         <strong>Transition bar excluded from this panel:</strong> {{ descriptive_panel.transition_bar_exclusion_reason }}
     </div>
+    {% endif %}
+    <h3>Per-window OOS attribution</h3>
+    <p>Each window re-selects its parameters on its own TRAIN span, then trades the following OOS span. Totals are log returns; the simple return is the display conversion exp(total) - 1.</p>
+    {% if window_rows %}
+    <table class="window-table">
+        <thead><tr><th>Window</th><th>Admitted</th><th>Selected parameters</th><th>Train objective (log)</th><th>OOS total (log)</th><th>OOS simple return</th><th>OOS bars</th><th>OOS trades</th></tr></thead>
+        <tbody>
+        {% for row in window_rows %}
+            <tr>
+                <td>{{ row.window }}</td>
+                <td>{{ "yes" if row.admitted else "no (no admissible parameter set on TRAIN)" }}</td>
+                <td>{{ row.params if row.params else "-" }}</td>
+                <td>{{ "%.4f" | format(row.train_objective) if row.train_objective is not none else "-" }}</td>
+                <td>{{ "%.4f" | format(row.oos_total_return) if row.oos_total_return is not none else "-" }}</td>
+                <td>{{ row.oos_simple_return | percentage if row.oos_simple_return is not none else "-" }}</td>
+                <td>{{ row.oos_n_bars if row.oos_n_bars is not none else "-" }}</td>
+                <td>{{ row.oos_n_trades if row.oos_n_trades is not none else "-" }}</td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p>No per-window records on this result.</p>
     {% endif %}
 </section>
 

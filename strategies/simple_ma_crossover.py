@@ -18,7 +18,7 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.join(script_dir, "..")
 sys.path.insert(0, project_root)
 
-from src.core.strategies import Strategy
+from src.core.strategies import ParameterCombinationError, Strategy
 from src.preprocessing import OHLCData
 
 
@@ -161,7 +161,7 @@ class SimpleMAStrategy(Strategy):
 
     def generate_signals_batch(
         self, data: Union[OHLCData, pd.DataFrame], param_combinations: List[Dict[str, Any]]
-    ) -> List[pd.Series]:
+    ) -> pd.DataFrame:
         """
         Vectorized batch signal generation for MA strategy.
 
@@ -170,7 +170,7 @@ class SimpleMAStrategy(Strategy):
             param_combinations: List of parameter combinations to test
 
         Returns:
-            List of signal series (one per parameter combination)
+            DataFrame with one column per parameter combination (base-class contract).
         """
         # Ensure we have OHLCData in price space
         ohlc_data = self._ensure_ohlc_data(data)
@@ -183,7 +183,7 @@ class SimpleMAStrategy(Strategy):
         close_prices = price_data["Close"]
 
         if len(param_combinations) == 0:
-            return []
+            return pd.DataFrame(index=close_prices.index)
 
         # Extract unique parameters for vectorized computation
         unique_fast_periods = set()
@@ -200,8 +200,9 @@ class SimpleMAStrategy(Strategy):
 
         print(f"📊 Pre-calculated {len(ma_cache)} moving averages for batch processing")
 
-        # Generate signals for each parameter combination
-        all_signals = []
+        # Generate signals for each parameter combination, keyed by the base
+        # class's column contract (strategy_{i}).
+        all_signals: Dict[str, pd.Series] = {}
 
         for i, params in enumerate(param_combinations):
             try:
@@ -210,10 +211,7 @@ class SimpleMAStrategy(Strategy):
                 min_holding = params.get("min_holding_period", 1)
 
                 if fast_period >= slow_period:
-                    # Invalid parameters - return empty signals
-                    signals = pd.Series(0, index=close_prices.index, dtype=int)
-                    all_signals.append(signals)
-                    continue
+                    raise ValueError(f"fast_period ({fast_period}) must be < slow_period ({slow_period})")
 
                 # Get cached moving averages
                 fast_ma = ma_cache[fast_period]
@@ -225,15 +223,12 @@ class SimpleMAStrategy(Strategy):
                     fast_ma, slow_ma, min_holding, close_prices.index, entry_only
                 )
 
-                all_signals.append(signals)
+                all_signals[f"strategy_{i}"] = signals
 
             except Exception as e:
-                print(f"Error processing MA parameter combination {i}: {e}")
-                # Return empty signals for failed combinations
-                empty_signals = pd.Series(0, index=close_prices.index, dtype=int)
-                all_signals.append(empty_signals)
+                raise ParameterCombinationError(i, params, e) from e
 
-        return all_signals
+        return pd.DataFrame(all_signals, index=close_prices.index)
 
     def _generate_signals_from_ma_cache(
         self, fast_ma: pd.Series, slow_ma: pd.Series, min_holding_period: int, index: pd.Index, entry_only: bool = False

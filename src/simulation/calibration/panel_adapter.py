@@ -36,12 +36,18 @@ class N6PanelOHLCAdapter:
         be built in the same space or "observed vs. null" compares different
         units.
         """
-        n_obs, n_assets = sample.values.shape
+        return self.build_from_log_returns(sample.values)
+
+    def build_from_log_returns(self, values: np.ndarray) -> MultiMarketOHLC:
+        """Same construction as `build` for a bare `(n_obs, n_assets)` log-return
+        matrix, so a non-null panel (a known-edge power design) is built by the
+        identical adapter without being labeled as a null-generator sample."""
+        n_obs, n_assets = values.shape
         dates = pd.date_range(self.start_date, periods=n_obs, freq="D")
 
         markets = []
         for j in range(n_assets):
-            log_close = np.cumsum(sample.values[:, j])
+            log_close = np.cumsum(values[:, j])
             log_open = np.empty_like(log_close)
             log_open[0] = 0.0
             log_open[1:] = log_close[:-1]

@@ -46,9 +46,10 @@ is, so a reader never mistakes a bar-drift number for a Sharpe-scale one.
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 from src.core.result_types.tester_results import PermutationResults
+from src.simulation.permutation_scheme import PermutationScheme
 
 
 @dataclass
@@ -97,3 +98,72 @@ class PermutationFidelityResults(PermutationResults):
     trend_per_return: float = float("nan")
     original_long_bars: int = 0
     original_short_bars: int = 0
+
+
+@dataclass(frozen=True)
+class PortfolioPermutationLayerResult:
+    """Panel Layer 2 (design §4, VDG1): the in-sample permutation test of the
+    panel Layer 1 grid SEARCH, not of one parameter set.
+
+    Every replicate is one `TIME_ALIGNED_JOINT` draw shared by every asset,
+    and the FULL grid Layer 1 searched is re-evaluated on it; the replicate's
+    statistic is the max over its admissible columns (log-space portfolio
+    ALL_BARS TOTAL_RETURN, the same objective Layer 1 maximized).
+    """
+
+    observed_statistic: float
+    """Panel Layer 1's `best_objective` (log return), read from its cached
+    result — never recomputed here."""
+    p_value: float
+    """NaN when `degenerate_null` (the layer is then NOT_VALIDATABLE)."""
+    p_min: float
+    """`1 / (n_valid + 1)`, the smallest p-value this null could produce."""
+    alpha: float
+    is_significant: bool
+    recommendation: str
+    """PASS / FAIL / NOT_VALIDATABLE — resolved by the orchestrator like any
+    other Layer 2 result."""
+    n_valid: int
+    n_invalid: int
+    """Replicates with no admissible grid column (the DG22 gate invalidated
+    every column): NaN in `null_statistics`, excluded from the p-value's
+    denominator, counted against the attempted total."""
+    invalid_fraction: float
+    degenerate_null: bool
+    """The shared Layer 2 degenerate-null guard fired (near-zero null spread,
+    or `invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION`)."""
+    null_statistics: Tuple[float, ...]
+    """One entry per ATTEMPTED replicate, in replicate order; NaN marks an
+    invalid replicate (never 0 or -inf)."""
+    selected_indices: Tuple[Optional[int], ...]
+    """Grid index of each replicate's winning column; None for an invalid
+    replicate."""
+    grid_size: int
+    min_trades_threshold: int
+    scheme: PermutationScheme
+    root_seed: int
+    """The root every replicate seed was derived from
+    (`derive_panel_l2_seed(root_seed, r)`), so the null is replayable."""
+    shared_index_digests: Tuple[str, ...]
+    """One sha1 per replicate of its single shared intrabar+gap index pair
+    (`PortfolioPermutationEvidence.shared_index_digest`, PP2): proof that
+    every asset in replicate r was permuted by ONE draw. Stored as plain
+    strings rather than the engine's evidence objects, so the result stays
+    independent of `monte_carlo_engine`'s class identity when pickled."""
+    n_assets: int
+    preserve_trend: bool
+    block_size: Optional[int]
+    """The shared block length when `preserve_trend` (one per run: every
+    replicate permutes the same observed movements), else None."""
+    n_permutations_attempted: int
+    """Replicates actually run: the Besag-Clifford stop point L when sequential
+    stopping fired, otherwise `n_permutations_planned`."""
+    n_permutations_planned: int
+    """`PermutationLayerConfig.n_permutations`, the replicate budget R."""
+    sequential_stop_h: Optional[int]
+    """The Besag-Clifford h, or None for the fixed-R loop (GP4)."""
+    sequential_stop_reached: bool
+    """True when the h-th valid exceedance occurred within R replicates, so
+    `p_value = h / n_valid`; False means p = (g+1)/(n_valid+1)."""
+    compound_null_declaration: str
+    """Plain-language statement of what a rejection means (VT3)."""

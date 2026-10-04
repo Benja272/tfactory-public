@@ -12,7 +12,7 @@ import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -28,6 +28,12 @@ from src.core.metrics import compute_lsm_metrics
 from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
+from src.scripts.panel_validation import (
+    MIN_PANEL_ASSETS,
+    DesignLeakageError,
+    require_disjoint_design_symbols,
+    run_panel_validation,
+)
 from src.visualization.generators.strategy_generator import StrategyReportGenerator
 from src.visualization.generators.summary_generator import SummaryGenerator
 from src.visualization.generators.validation_generator import ValidationReportGenerator
@@ -679,11 +685,42 @@ def add_custom_strategy(
     }
 
 
-def main():
-    """Main function for strategy validation analysis."""
+def parse_symbols(raw: str) -> List[str]:
+    """Parse `--symbols`: comma-separated, upper-cased, at least two distinct tickers."""
+    symbols = [part.strip().upper() for part in raw.split(",") if part.strip()]
+    if len(symbols) < MIN_PANEL_ASSETS:
+        raise argparse.ArgumentTypeError(f"--symbols needs at least {MIN_PANEL_ASSETS} comma-separated symbols")
+    if len(set(symbols)) != len(symbols):
+        raise argparse.ArgumentTypeError(f"--symbols contains duplicates: {symbols}")
+    return symbols
 
+
+def parse_design_symbols(raw: str) -> List[str]:
+    """Parse `--design-symbols`: comma-separated, upper-cased, at least one distinct ticker."""
+    symbols = [part.strip().upper() for part in raw.split(",") if part.strip()]
+    if not symbols:
+        raise argparse.ArgumentTypeError("--design-symbols needs at least one symbol")
+    if len(set(symbols)) != len(symbols):
+        raise argparse.ArgumentTypeError(f"--design-symbols contains duplicates: {symbols}")
+    return symbols
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Strategy Validation Analysis")
-    parser.add_argument("--symbol", default="AAPL", help="Market symbol to analyze")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--symbol", default="AAPL", help="Market symbol to analyze (single-asset validation)")
+    target.add_argument(
+        "--symbols",
+        type=parse_symbols,
+        help="Comma-separated universe (e.g. XOM,CVX,COP) for panel validation; "
+        "needs --strategy ma|breakout|meanrev, or custom with --custom-strategy",
+    )
+    parser.add_argument(
+        "--design-symbols",
+        type=parse_design_symbols,
+        help="Comma-separated symbols the strategy was designed on (e.g. XOM,COP,SLB,KMI); must be disjoint "
+        "from --symbols. Declared in the panel report and JSON; panel runs only",
+    )
     parser.add_argument(
         "--strategy", choices=["ma", "breakout", "meanrev", "custom", "all"], default="all", help="Strategy to validate"
     )
@@ -705,8 +742,90 @@ def main():
     parser.add_argument(
         "--no-cache", action="store_true", help="Disable persistent caching, recompute all layers from scratch"
     )
+    return parser
 
+
+def select_strategies(strategy: str, custom_strategy: Optional[str], custom_strategies: List[Dict[str, Any]]):
+    """Resolve the strategy configs a `--strategy` selection names."""
+    all_strategies = get_default_strategies()
+    if strategy == "all":
+        return all_strategies + custom_strategies
+    if strategy == "ma":
+        return [s for s in all_strategies if "MovingAverage" in s["name"]]
+    if strategy == "breakout":
+        return [s for s in all_strategies if "Breakout" in s["name"]]
+    if strategy == "meanrev":
+        return [s for s in all_strategies if "MeanReversion" in s["name"]]
+    if custom_strategy:
+        return [s for s in custom_strategies if s.get("folder", Path()).name == custom_strategy]
+    return custom_strategies
+
+
+def panel_output_dir(strategy: str, custom_strategy: Optional[str], symbols: List[str]) -> Path:
+    """Panel reports: `strategies/<name>/reports/panel/` for custom strategies, else `test_outputs/panel_<symbols>/`."""
+    if strategy == "custom":
+        return Path("strategies") / custom_strategy / "reports" / "panel"
+    return Path("test_outputs") / f"panel_{'_'.join(symbols).lower()}"
+
+
+def run_panel_cli(args: argparse.Namespace) -> int:
+    """Fetch every symbol, then run the panel pipeline for ONE strategy."""
+    if args.strategy == "all" or (args.strategy == "custom" and not args.custom_strategy):
+        print(
+            "❌ Panel validation runs one strategy: use --strategy ma|breakout|meanrev, or custom with --custom-strategy"
+        )
+        return 1
+    if args.strategy == "custom" and not (Path("strategies") / args.custom_strategy).is_dir():
+        print(f"❌ Custom strategy folder not found: {args.custom_strategy}")
+        return 1
+
+    if args.design_symbols is not None:
+        try:
+            require_disjoint_design_symbols(args.design_symbols, args.symbols)
+        except DesignLeakageError as error:
+            print(f"❌ {error}")
+            return 1
+
+    strategies = select_strategies(args.strategy, args.custom_strategy, load_custom_strategies())
+    if len(strategies) != 1:
+        print(f"❌ Expected exactly one strategy for the panel run, found {len(strategies)}")
+        return 1
+    strategy_config = strategies[0]
+    param_grid = resolve_param_grid(strategy_config)
+
+    end_date = date.today()
+    start_date = end_date - timedelta(days=args.days)
+    print(f"📊 Panel: {', '.join(args.symbols)} | {start_date} to {end_date}")
+    print("💾 Persistent cache is forced OFF for panel runs (the orchestrator refuses it with a universe)")
+    markets = [fetch_market_data(symbol, start_date, end_date)[0] for symbol in args.symbols]
+
+    output_dir = panel_output_dir(args.strategy, args.custom_strategy, args.symbols)
+    run = run_panel_validation(
+        markets=markets,
+        strategy_class=strategy_config["strategy_class"],
+        strategy_name=strategy_config["name"],
+        param_grid=param_grid,
+        output_dir=output_dir,
+        random_state=42,
+        design_symbols=args.design_symbols,
+    )
+    verdicts = {layer.layer: layer.verdict or layer.status for layer in run.summary.layers}
+    print(f"\n✅ Panel validation complete: {verdicts}")
+    print(f"📁 {run.html_path.absolute()}")
+    print(f"📁 {run.json_path.absolute()}")
+    return 0
+
+
+def main():
+    """Main function for strategy validation analysis."""
+
+    parser = build_arg_parser()
     args = parser.parse_args()
+
+    if args.design_symbols is not None and not args.symbols:
+        parser.error("--design-symbols requires --symbols (panel validation)")
+    if args.symbols:
+        return run_panel_cli(args)
 
     print("🚀 Professional Strategy Validation Analysis")
     print("=" * 70)
@@ -747,24 +866,10 @@ def main():
         validation_config.symbol, validation_config.start_date, validation_config.end_date
     )
 
-    all_strategies = get_default_strategies()
-
-    if args.strategy == "all":
-        strategies_to_test = all_strategies + custom_strategies
-    elif args.strategy == "ma":
-        strategies_to_test = [s for s in all_strategies if "MovingAverage" in s["name"]]
-    elif args.strategy == "breakout":
-        strategies_to_test = [s for s in all_strategies if "Breakout" in s["name"]]
-    elif args.strategy == "meanrev":
-        strategies_to_test = [s for s in all_strategies if "MeanReversion" in s["name"]]
-    elif args.strategy == "custom":
-        if args.custom_strategy:
-            strategies_to_test = [s for s in custom_strategies if s.get("folder", Path()).name == args.custom_strategy]
-            if not strategies_to_test:
-                print(f"❌ Custom strategy not found: {args.custom_strategy}")
-                return 1
-        else:
-            strategies_to_test = custom_strategies
+    strategies_to_test = select_strategies(args.strategy, args.custom_strategy, custom_strategies)
+    if args.strategy == "custom" and args.custom_strategy and not strategies_to_test:
+        print(f"❌ Custom strategy not found: {args.custom_strategy}")
+        return 1
 
     print(f"\n🎯 Validating {len(strategies_to_test)} strategies")
 

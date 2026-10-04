@@ -5,21 +5,42 @@ This layer performs parameter optimization on in-sample data (first 10% of datas
 Extracted from TesterCore.run_comprehensive_validation() lines 1882-1947.
 """
 
+import math
 import traceback
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
+from src.core.backtest import Backtester
+from src.core.metrics import (
+    deflated_sharpe_ratio,
+    kurtosis_raw,
+    minimum_backtest_length,
+    participation_ratio,
+    sharpe_ratio,
+    sharpe_variance_factor,
+    skewness,
+)
 from src.core.optimization import compute_adaptive_min_trades
-from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
+from src.core.panel_grid_evaluator import PanelGridEvaluation, PanelGridEvaluator, PanelParameterGrid
+from src.core.panel_kernel import PARITY_RELATIVE_TOLERANCE
+from src.core.portfolio_objective import PanelObjective
+from src.core.result_types.optimization_results import (
+    OptimizationLayerResult,
+    OptimizationResult,
+    PanelOptimizationLayerResult,
+    PanelSelectionDiagnostics,
+)
+from src.preprocessing import MetricType
 
 from ....logger_instance import validation_logger
 from ...cache.algo_registry import register_algo_token
-from ..base.config_classes import OptimizationLayerConfig
+from ..base.config_classes import OptimizationLayerConfig, PortfolioValidationConfig
 from ..base.execution_context import LayerExecutionContext
 from ..base.layer_base import BaseValidationLayer
 from ..base.optimizer_compat import resolve_optimizer_kwargs
+from .walk_forward_layer import PanelAdmissionRefusedError
 
 # 9.11: OptimizationLayerResult now carries min_trades_filter_applied. A
 # persistently cached grid-path result from before this fix would unpickle
@@ -56,6 +77,11 @@ class OptimizationLayer(BaseValidationLayer):
         Returns:
             OptimizationLayerResult with optimization results
         """
+        # Panel dispatch lock (design §1, §3): every layer's panel branch is
+        # entered ONLY when a universe is declared. Single-asset body below
+        # is byte-unchanged.
+        if context.universe is not None:
+            return self._execute_panel_layer(context)
 
         # Override config with any provided layer_params
         for key, value in layer_params.items():
@@ -266,3 +292,160 @@ class OptimizationLayer(BaseValidationLayer):
     def _estimate_computation_time(self) -> float:
         """Estimate computation time for caching metadata."""
         return 5.0  # Optimization typically takes ~5 seconds
+
+    def _execute_panel_layer(self, context: LayerExecutionContext) -> PanelOptimizationLayerResult:
+        """Panel Layer 1 (design §3): descriptive full-history grid search
+        over `context.get_insample_universe()`. No verdict -- the
+        orchestrator registers this layer in `DESCRIPTIVE_PANEL_LAYERS`
+        rather than routing it through the PASS/FAIL/NOT_VALIDATABLE
+        trinary. `L1 output is read only by L2 and reporting, never by L3,
+        L4 or L5` (design §3).
+        """
+        pconfig = context.portfolio_config
+        if pconfig is None:
+            raise RuntimeError("Panel Layer 1 requires context.portfolio_config with a declared param_grid.")
+
+        insample_universe = context.get_insample_universe()
+        grid = PanelParameterGrid.from_param_grid(context.strategy_class, pconfig.param_grid)
+        evaluator = PanelGridEvaluator(
+            strategy_class=context.strategy_class,
+            markets=insample_universe.markets,
+            backtester=Backtester(commission_type="percentage"),
+            weights=pconfig.weights,
+        )
+        evaluation = evaluator.evaluate(grid)
+
+        # Tie rule (design §3): `best_index()` is the one rule Layer 1 and
+        # every Layer 2 replicate share -- lowest grid index among the maxima,
+        # None when every combo is gated out.
+        best_index = evaluation.best_index()
+        if best_index is None:
+            raise PanelAdmissionRefusedError(
+                f"Panel Layer 1 refused admission: every one of {len(grid.combos)} grid "
+                f"combinations was gated out (< {evaluation.min_trades_threshold} pooled trades, DG22)."
+            )
+        best_params = grid.combos[best_index]
+        best_objective = float(evaluation.objective_values[best_index])
+        best_trade_count = int(evaluation.trade_counts[best_index])
+
+        self._cross_check_against_runtime_oracle(context, pconfig, best_params, best_objective, best_trade_count)
+
+        diagnostics = self._compute_panel_diagnostics(evaluation, best_index, pconfig)
+
+        return PanelOptimizationLayerResult(
+            best_params=best_params,
+            best_objective=best_objective,
+            grid=grid,
+            n_admissible=evaluation.n_admissible,
+            n_gated_out=evaluation.n_gated_out,
+            min_trades_threshold=evaluation.min_trades_threshold,
+            diagnostics=diagnostics,
+            best_trade_count=best_trade_count,
+            best_per_asset_trade_counts=evaluation.per_asset_trade_counts[:, best_index].copy(),
+        )
+
+    def _cross_check_against_runtime_oracle(
+        self,
+        context: LayerExecutionContext,
+        pconfig: PortfolioValidationConfig,
+        best_params: dict,
+        best_objective: float,
+        best_trade_count: int,
+    ) -> None:
+        """Re-evaluate the grid's selected θ through `PanelObjective` (the
+        runtime oracle, design §3) — the SAME θ must reproduce the SAME
+        total return and trade count. A mismatch means the batched grid path
+        and the live reference path have silently diverged and must raise,
+        never be reported as agreement.
+        """
+        oracle_result = PanelObjective(
+            strategy_class=context.strategy_class,
+            markets=context.get_insample_universe().markets,
+            backtester=Backtester(commission_type="percentage"),
+            min_trades_for_metric=0,
+            weights=pconfig.weights,
+        ).evaluate(best_params)
+
+        if oracle_result.total_n_trades != best_trade_count:
+            raise RuntimeError(
+                f"Panel Layer 1 runtime-oracle mismatch: grid trade count {best_trade_count} != "
+                f"PanelObjective trade count {oracle_result.total_n_trades} for params {best_params!r}."
+            )
+        oracle_return = oracle_result.portfolio_total_return
+        if not (math.isfinite(best_objective) and math.isfinite(oracle_return)):
+            raise RuntimeError(
+                f"Panel Layer 1 runtime-oracle mismatch: non-finite value (grid objective {best_objective!r}, "
+                f"PanelObjective total return {oracle_return!r}) for params {best_params!r}. The selected "
+                "column is admissible, so neither side may be NaN or infinite."
+            )
+        if abs(best_objective - oracle_return) > PARITY_RELATIVE_TOLERANCE * max(1.0, abs(oracle_return)):
+            raise RuntimeError(
+                f"Panel Layer 1 runtime-oracle mismatch: grid objective {best_objective!r} != "
+                f"PanelObjective total return {oracle_result.portfolio_total_return!r} for params {best_params!r}."
+            )
+
+    def _compute_panel_diagnostics(
+        self,
+        evaluation: PanelGridEvaluation,
+        best_index: int,
+        pconfig: PortfolioValidationConfig,
+    ) -> PanelSelectionDiagnostics:
+        """DSR/N_eff/MBL (design §3, VT-P1) — all three on the SAME basis:
+        per-bar, non-annualized, portfolio ALL_BARS returns. Reporting-only:
+        a `None` field means the diagnostic was not computable for this run,
+        never a fabricated value (mirrors optimization.py's L1 grid-search
+        pattern for the identical diagnostics).
+        """
+        basis = "per-bar, non-annualized, portfolio ALL_BARS (in-sample universe)"
+        bar_returns = evaluation.bar_returns
+        best_column = bar_returns[:, best_index]
+        t_obs = best_column.shape[0]
+
+        dsr = None
+        if t_obs >= 2 and evaluation.n_admissible > 1:
+            sr_hat = sharpe_ratio(best_column, annualize=False)
+            skew = skewness(best_column)
+            kurt = kurtosis_raw(best_column)
+            if sharpe_variance_factor(sr_hat, skew, kurt) > 0:
+                dsr = deflated_sharpe_ratio(
+                    sr_hat=sr_hat,
+                    skew=skew,
+                    kurtosis_raw_value=kurt,
+                    n_periods=t_obs,
+                    n_trials=evaluation.n_admissible,
+                )
+
+        mbl_years = None
+        if evaluation.n_admissible > 1:
+            mbl_years = minimum_backtest_length(n_trials=evaluation.n_admissible).min_btl_years
+
+        n_eff = None
+        admissible_mask = np.isfinite(evaluation.objective_values)
+        admissible_columns = bar_returns[:, admissible_mask]
+        active_columns = np.std(admissible_columns, axis=0, ddof=1) > 0
+        if int(active_columns.sum()) >= 2:
+            grid_correlation = np.corrcoef(admissible_columns[:, active_columns], rowvar=False)
+            n_eff = participation_ratio(grid_correlation)
+            # T-1 bound (optimization.py:636): by Cauchy-Schwarz, N_eff can
+            # never exceed T-1 for T bars fed into corrcoef -- an assert here
+            # would only ever catch a construction bug, never a real result.
+            assert n_eff.n_eff <= (t_obs - 1) + 1e-6, f"N_eff={n_eff.n_eff:.4f} exceeded the T-1={t_obs - 1} invariant"
+
+        # B2.11: dsr is Bailey/Lopez de Prado's Sharpe-based deflation --
+        # meaningful only when the actual selection criterion IS
+        # argmax-Sharpe. Panel L1 selects on `pconfig.objective` (v1: always
+        # TOTAL_RETURN), so disclose the mismatch whenever it is not Sharpe.
+        dsr_selection_caveat = None
+        if pconfig.objective != MetricType.SHARPE_RATIO:
+            dsr_selection_caveat = (
+                f"dsr describes a hypothetical argmax-Sharpe selection; the actual panel Layer 1 "
+                f"selection criterion is argmax-{pconfig.objective.value} (design §3)."
+            )
+
+        return PanelSelectionDiagnostics(
+            basis=basis,
+            dsr=dsr,
+            n_eff=n_eff,
+            mbl_years=mbl_years,
+            dsr_selection_caveat=dsr_selection_caveat,
+        )

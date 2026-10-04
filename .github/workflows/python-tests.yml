@@ -4,9 +4,15 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  schedule:
+    # Weekly calibration run, Mondays 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
 
 jobs:
+  # Every unit test except the slow studies. Runs on every pull request and push.
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
@@ -24,4 +30,28 @@ jobs:
 
       - name: Run pytest
         run: |
-          python3 -m pytest tests/unit/
+          python3 -m pytest tests/unit/ -m "not slow and not calibration_deep"
+
+  # The slow studies (calibration size and power). About 1h45m on a hosted runner, so they
+  # do not block pull requests: they run on pushes to main, weekly, and on demand.
+  calibration:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run slow studies
+        run: |
+          python3 -m pytest tests/unit/ -m "slow and not calibration_deep"

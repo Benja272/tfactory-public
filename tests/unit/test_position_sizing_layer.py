@@ -1,8 +1,19 @@
 """Layer 5 panel (portfolio) date-cohort resampling (PV6, RATIFIED B3+B2-floor)."""
 
 import numpy as np
-from fixtures.synthetic_scanner import SCANNER_STRATEGY_PARAMS, ThresholdContinuationScanner, build_known_edge_universe
+import pandas as pd
+import pytest
+from fixtures.panel_reoptimization import (
+    REOPT_GRID,
+    LateStarterStrategy,
+    n6_sample,
+    n6_universe,
+    panel_context,
+    reopt_wf_config,
+)
+from fixtures.synthetic_scanner import SCANNER_STRATEGY_GRID, ThresholdContinuationScanner, build_known_edge_universe
 
+from src.core.backtest import Backtester
 from src.core.validation.base.config_classes import (
     PortfolioValidationConfig,
     PositionSizingLayerConfig,
@@ -12,6 +23,7 @@ from src.core.validation.base.execution_context import LayerExecutionContext
 from src.core.validation.layers.position_sizing_layer import PortfolioPositionSizingResult, PositionSizingLayer
 from src.core.validation.layers.walk_forward_layer import WalkForwardLayer
 from src.preprocessing import MultiMarketOHLC
+from src.simulation.calibration.panel_optimizer_study import PanelMomentumCalibrationStrategy
 
 
 def _panel_context(n_assets=4, n_bars=400):
@@ -24,7 +36,7 @@ def _panel_context(n_assets=4, n_bars=400):
         memory_cache={},
         random_state=11,
         universe=universe,
-        portfolio_config=PortfolioValidationConfig(fixed_params=SCANNER_STRATEGY_PARAMS),
+        portfolio_config=PortfolioValidationConfig(param_grid=SCANNER_STRATEGY_GRID),
     )
     wf_config = WalkForwardLayerConfig(train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200)
     WalkForwardLayer()._execute_layer(context, wf_config)
@@ -259,3 +271,51 @@ class TestPanelConcurrencyPreserved:
         result = PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
         # The block size never exceeds the pooled stream's own length.
         assert result.cohort_width <= len(pooled)
+
+
+class TestLayer5ReadsPerWindowDecidedPositions:
+    """D.20/D.21 (PVP3): Layer 5's continuous calibration backtest runs on the
+    ordered concatenation of Layer 3's `_panel_oos_decided_positions` (θ̂_w
+    positions per window), a non-admitted window contributing a flat segment.
+    Its bootstrap stream stays Layer 3's pooled cache."""
+
+    @pytest.mark.parametrize(
+        "strategy_class, grid",
+        [(PanelMomentumCalibrationStrategy, REOPT_GRID), (LateStarterStrategy, {"period": [3, 4]})],
+    )
+    def test_backtest_positions_are_the_window_ordered_decided_positions(self, monkeypatch, strategy_class, grid):
+        context = panel_context(n6_universe(n6_sample(11)), strategy_class, grid)
+        WalkForwardLayer()._execute_layer(context, reopt_wf_config())
+        cache = context.memory_cache
+        windows = cache["_panel_windows"]
+        selections = cache["_panel_window_selections"]
+        decided = cache["_panel_oos_decided_positions"]
+
+        captured = []
+        original = Backtester.run_portfolio_backtest
+
+        def spy(self, panel_positions, markets, *args, **kwargs):
+            captured.append(panel_positions)
+            return original(self, panel_positions, markets, *args, **kwargs)
+
+        monkeypatch.setattr(Backtester, "run_portfolio_backtest", spy)
+        PositionSizingLayer()._execute_layer(context, PositionSizingLayerConfig())
+        assert len(captured) == 1
+
+        universe = context.universe
+        for symbol in universe.symbols:
+            segments = [
+                decided[w][symbol]
+                if selections[w].admitted
+                else pd.Series(0, index=universe.index[window.oos_start : window.oos_end], dtype=int)
+                for w, window in enumerate(windows)
+            ]
+            expected = pd.concat(segments)
+            actual = captured[0][symbol]
+            assert actual.index.equals(universe.index[windows[0].oos_start : windows[-1].oos_end])
+            np.testing.assert_array_equal(actual.to_numpy(), expected.to_numpy())
+
+        if strategy_class is LateStarterStrategy:
+            assert selections[0].admitted is False
+            first = captured[0][universe.symbols[0]].iloc[: windows[0].oos_size]
+            assert int(np.abs(first.to_numpy()).sum()) == 0

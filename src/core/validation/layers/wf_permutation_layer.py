@@ -98,6 +98,7 @@ from ..results.wf_permutation_results import (
     WindowNullResult,
     WindowRefusalReason,
 )
+from .walk_forward_layer import PanelWindowSelection, pooled_panel_oos_bar_returns
 
 PANEL_MIN_NULL_STATISTIC_STD = 1e-12
 """Panel analog of `MIN_NULL_STATISTIC_STD` (below): the pooled portfolio null
@@ -137,9 +138,10 @@ class PortfolioPooledVerdict:
     symbols: List[str]
     as_of_date: pd.Timestamp
     n_windows: int
-    shared_index_digests: List[Optional[str]]
-    """One digest per pooled window (PP4): proof that every asset in that
-    window shared the identical permutation draw."""
+    shared_index_digests: List[List[str]]
+    """One inner list per pooled window, holding one digest per attempted
+    replicate in seed order (PP4): each digest is proof that every asset in
+    that replicate shared the identical permutation draw."""
     refusal_reason: Optional[PooledRefusalReason] = None
     """Judgment Day round 1, Block 1: set exactly when `verdict` is
     NOT_VALIDATABLE, reusing the single-asset `PooledRefusalReason` enum so a
@@ -259,6 +261,35 @@ def derive_permutation_seed(random_state: int, period_idx: int, perm_idx: int) -
     return int(sequence.generate_state(1, dtype=np.uint32)[0])
 
 
+PANEL_L2_STREAM = 2**32 - 1
+"""Spawn-key stream reserved for panel Layer 2 replicates (design §4).
+
+Layer 4 keys its draws `(period_idx, perm_idx)` with `period_idx` a 0-based
+window index, so reserving the top uint32 value as panel Layer 2's first key
+element keeps the two layers' key spaces disjoint for any realistic window
+count."""
+
+
+def derive_panel_l2_seed(random_state: int, replicate_idx: int) -> int:
+    """Seed for one panel Layer 2 replicate — pure and stateless.
+
+    Same construction as `derive_permutation_seed` (a `spawn_key` passed to
+    the constructor, never `SeedSequence.spawn()`), on the `PANEL_L2_STREAM`
+    key so a Layer 2 replicate never reuses a Layer 4 `(window, replicate)`
+    draw. One seed yields ONE shared draw that every asset and every grid
+    column of the replicate is evaluated on.
+
+    Args:
+        random_state: The run's root seed.
+        replicate_idx: 0-based Layer 2 replicate index.
+
+    Returns:
+        A seed in `[0, 2**32)`.
+    """
+    sequence = np.random.SeedSequence(entropy=int(random_state), spawn_key=(PANEL_L2_STREAM, int(replicate_idx)))
+    return int(sequence.generate_state(1, dtype=np.uint32)[0])
+
+
 def pooled_descriptive_profit_factor(bar_returns: NDArray[np.float64]) -> float:
     """Gross gains over gross losses across the pooled BARS.
 
@@ -315,7 +346,7 @@ class WFPermutationLayer(BaseValidationLayer):
         windows: List[DateWindow] = memory_cache["_panel_windows"]
         symbols: List[str] = memory_cache["_panel_symbols"]
         weights: Optional[Dict[str, float]] = memory_cache["_panel_weights"]
-        fixed_params = memory_cache["_panel_fixed_params"]
+        selections: Dict[int, PanelWindowSelection] = memory_cache["_panel_window_selections"]
         scheme: PermutationScheme = memory_cache["_panel_scheme"]
         justification: Optional[str] = memory_cache["_panel_justification"]
         allow_long: bool = memory_cache["_panel_allow_long"]
@@ -330,22 +361,29 @@ class WFPermutationLayer(BaseValidationLayer):
             "_panel_transition_bar_exclusion_reason", TRANSITION_BAR_EXCLUSION_REASON
         )
 
-        observed_total = (
-            float(np.sum(np.concatenate([observed_cache[i] for i in sorted(observed_cache)])))
-            if observed_cache
-            else None
-        )
+        # Same pooling rule, same cache as Layer 3's `pooled_oos_total_return`
+        # (PVP5): the observed criterion is Layer 3's pooled statistic.
+        observed_total = float(np.sum(pooled_panel_oos_bar_returns(observed_cache))) if observed_cache else None
 
-        strategy = context.strategy_class(fixed_params)
         backtester = Backtester(commission_type="percentage")
         engine = MonteCarloEngine(use_gpu=False)
         root_seed = self._resolve_seed(context)
         n_attempted = config.n_permutations
 
         null_totals = np.zeros(n_attempted, dtype=np.float64)
-        shared_digests: List[Optional[str]] = []
+        shared_digests: List[List[str]] = []
 
+        n_pooled_windows = 0
         for period_idx, window in enumerate(windows):
+            selection = selections[period_idx]
+            if not selection.admitted:
+                # Symmetric with Layer 3: a window that scored nothing on the
+                # observed side contributes nothing to the null either.
+                continue
+            n_pooled_windows += 1
+            # θ̂_w is fixed before the replicate loop and never re-selected
+            # inside it: the test stays conditional on θ̂_w (VDG3).
+            strategy = context.strategy_class(selection.params)
             warmup = min(window.oos_start, warmup_bars_config)
             oos_universe = universe.slice_by_index(window.oos_start, window.oos_end)
             # Contract-A boundary-carry port (Slice 3b, task 3.33): mirrors
@@ -369,7 +407,7 @@ class WFPermutationLayer(BaseValidationLayer):
                 else None
             )
             window_null_totals = np.full(n_attempted, np.nan, dtype=np.float64)
-            window_digest: Optional[str] = None
+            window_digests: List[str] = []
             window_failed = 0
 
             for perm_idx in range(n_attempted):
@@ -381,9 +419,17 @@ class WFPermutationLayer(BaseValidationLayer):
                     seed=derive_permutation_seed(root_seed, period_idx, perm_idx),
                     independent_per_asset_justification=justification,
                 )
-                window_digest = batch.evidence.shared_index_digest
+                window_digests.append(batch.evidence.shared_index_digest)
                 replicate_log = batch.replicates[0]
-                replicate_markets = [m.to_price_space() if m.is_log_space else m for m in replicate_log.markets]
+                # The engine returns log-space replicates. Each is stitched onto
+                # the OBSERVED warm-up/prior bars below, so it must be in the
+                # observed market's space (as in the single-asset layer and
+                # panel Layer 2), or a log-space universe gets a level jump at
+                # the junction.
+                replicate_markets = [
+                    perm_m.to_price_space() if perm_m.is_log_space and not observed_m.is_log_space else perm_m
+                    for perm_m, observed_m in zip(replicate_log.markets, universe.markets)
+                ]
 
                 combined_markets = []
                 for warm_m, perm_m in zip(warm_markets, replicate_markets):
@@ -412,7 +458,11 @@ class WFPermutationLayer(BaseValidationLayer):
                     null_result = backtester.run_portfolio_backtest(
                         PanelPositions(symbols=symbols, positions_by_symbol=null_positions), scored_markets
                     )
-                except Exception as error:
+                except ValueError as error:
+                    # Only a domain refusal (ValueError: a replicate with no
+                    # common dates, a parameter-combination refusal, ...) is a
+                    # failed replicate. Programming defects (TypeError,
+                    # KeyError, ...) and `ReplicateAlignmentError` propagate.
                     # Block 1 (Judgment Day round 1): COUNTED, not silently
                     # swallowed -- the pooled attrition guard reads through
                     # `null_totals`' finiteness, but the per-window count is
@@ -436,7 +486,7 @@ class WFPermutationLayer(BaseValidationLayer):
             # replicate's pooled total non-finite, matching the single-asset
             # pooled contract.
             null_totals += window_null_totals
-            shared_digests.append(window_digest)
+            shared_digests.append(window_digests)
             if window_failed:
                 print(
                     f"   Window {period_idx + 1}: {window_failed}/{n_attempted} null replicates failed "
@@ -451,7 +501,7 @@ class WFPermutationLayer(BaseValidationLayer):
             universe,
             scheme,
             justification,
-            len(windows),
+            n_pooled_windows,
             shared_digests,
             panel_transition_bar_excluded,
             panel_transition_bar_exclusion_reason,
@@ -469,7 +519,7 @@ class WFPermutationLayer(BaseValidationLayer):
         scheme: PermutationScheme,
         justification: Optional[str],
         n_windows: int,
-        shared_digests: List[Optional[str]],
+        shared_digests: List[List[str]],
         transition_bar_excluded: bool = True,
         transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON,
     ) -> PortfolioPooledVerdict:

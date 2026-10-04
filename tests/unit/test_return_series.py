@@ -208,6 +208,7 @@ def _make_opt_result(best_metric_value: float, n_filtered_by_min_trades: int = 0
 def _make_permutation_context(insample_df: pd.DataFrame, best_n_trades: int = 40, best_performance: float = 1.2):
     """Minimal mocked LayerExecutionContext for PermutationLayer._execute_layer."""
     ctx = MagicMock()
+    ctx.universe = None  # single-asset path: a bare MagicMock attribute is truthy
     insample_ohlc = _make_ohlc(insample_df)
     ctx.get_insample_data.return_value = insample_ohlc
     ctx.data = insample_ohlc

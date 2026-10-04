@@ -77,6 +77,18 @@ class ResamplingPValue:
     alternative: Alternative
 
 
+def _at_least_as_extreme(stats: NDArray[np.float64], observed: float, alternative: Alternative) -> NDArray[np.bool_]:
+    """The ONE exceedance rule shared by both primitives: which ``stats`` are at
+    least as extreme as ``observed`` under ``alternative`` (ties count)."""
+    if alternative is Alternative.GREATER:
+        return stats >= observed
+    if alternative is Alternative.LESS:
+        return stats <= observed
+    if alternative is Alternative.TWO_SIDED:
+        return np.abs(stats) >= abs(observed)
+    raise ValueError(f"Unknown alternative: {alternative}")
+
+
 def resampling_p_value(
     observed: float,
     null_stats: NDArray[np.float64],
@@ -110,15 +122,7 @@ def resampling_p_value(
     valid_stats = null_array[finite_mask]
     n_valid = int(valid_stats.size)
     n_attempted_final = int(n_attempted) if n_attempted is not None else int(null_array.size)
-
-    if alternative is Alternative.GREATER:
-        n_better = int(np.sum(valid_stats >= observed))
-    elif alternative is Alternative.LESS:
-        n_better = int(np.sum(valid_stats <= observed))
-    elif alternative is Alternative.TWO_SIDED:
-        n_better = int(np.sum(np.abs(valid_stats) >= abs(observed)))
-    else:
-        raise ValueError(f"Unknown alternative: {alternative}")
+    n_better = int(np.sum(_at_least_as_extreme(valid_stats, observed, alternative)))
 
     p_value = (n_better + 1) / (n_valid + 1)
     p_min = 1.0 / (n_valid + 1)
@@ -130,4 +134,115 @@ def resampling_p_value(
         n_attempted=n_attempted_final,
         p_min=p_min,
         alternative=alternative,
+    )
+
+
+@dataclass(frozen=True)
+class SequentialResamplingPValue:
+    """Result of a Besag-Clifford sequential resampling p-value (GP4).
+
+    ``stop_reached`` is True when the h-th valid exceedance occurred within the
+    planned replicates; ``n_attempted`` is then the stop point L (replicates read
+    in seed order), otherwise every planned replicate. ``n_valid``, ``n_better``
+    and ``p_min`` count only the replicates the procedure used.
+    """
+
+    p_value: float
+    n_better: int
+    n_valid: int
+    n_attempted: int
+    p_min: float
+    alternative: Alternative
+    stop_h: int
+    stop_reached: bool
+
+
+def _valid_exceedances(observed: float, null_stats: NDArray[np.float64], alternative: Alternative) -> NDArray[np.bool_]:
+    """Finite replicates at least as extreme as ``observed``, in replicate order."""
+    null_array = np.asarray(null_stats, dtype=np.float64)
+    return np.isfinite(null_array) & _at_least_as_extreme(null_array, observed, alternative)
+
+
+def count_valid_exceedances(observed: float, null_stats: NDArray[np.float64], alternative: Alternative) -> int:
+    """How many finite replicates are at least as extreme as ``observed`` (the count
+    a sequential loop compares against its ``stop_h``)."""
+    return int(np.sum(_valid_exceedances(observed, null_stats, alternative)))
+
+
+def besag_clifford_stop_point(
+    observed: float,
+    null_stats: NDArray[np.float64],
+    alternative: Alternative,
+    stop_h: int,
+    n_planned: Optional[int] = None,
+) -> Optional[int]:
+    """The Besag-Clifford stop point: the number L of replicates attempted, in seed
+    order, when the ``stop_h``-th VALID exceedance occurs; ``None`` if ``null_stats``
+    holds fewer than ``stop_h`` exceedances. Non-finite entries are attempted
+    replicates that never exceed (DG2). When ``n_planned`` is given only the first
+    ``n_planned`` replicates are searched, so L never exceeds the plan.
+
+    Raises:
+        ValueError: if ``stop_h < 1``.
+    """
+    if stop_h < 1:
+        raise ValueError(f"stop_h must be >= 1; got {stop_h}.")
+    searched = null_stats if n_planned is None else np.asarray(null_stats)[:n_planned]
+    exceedance_positions = np.flatnonzero(_valid_exceedances(observed, searched, alternative))
+    if exceedance_positions.size < stop_h:
+        return None
+    return int(exceedance_positions[stop_h - 1]) + 1
+
+
+def besag_clifford_p_value(
+    observed: float,
+    null_stats: NDArray[np.float64],
+    alternative: Alternative,
+    stop_h: int,
+    n_planned: int,
+) -> SequentialResamplingPValue:
+    """Besag-Clifford (1991) sequential p-value, the sibling of ``resampling_p_value``.
+
+    Replicates are read in seed order. If the ``stop_h``-th valid exceedance occurs
+    at attempted replicate L <= ``n_planned``, ``p = stop_h / n_valid(L)`` over the
+    valid replicates among the first L (DG2: failures leave the denominator);
+    entries past L (a device chunk may compute them) are ignored, so the result does
+    not depend on how replicates were batched. Otherwise every planned replicate was
+    run and ``p = (g + 1) / (n_valid + 1)`` is exactly ``resampling_p_value``'s.
+    Valid because per-replicate seeds are stateless: the first L replicates are the
+    same draws whatever ``n_planned`` is.
+
+    Raises:
+        ValueError: if ``stop_h < 1``, or the rule did not stop and ``null_stats``
+            holds fewer than ``n_planned`` replicates.
+    """
+    null_array = np.asarray(null_stats, dtype=np.float64)
+    stop_point = besag_clifford_stop_point(observed, null_array, alternative, stop_h, n_planned)
+    if stop_point is None:
+        if null_array.size < n_planned:
+            raise ValueError(
+                f"The sequential rule did not stop, so all n_planned={n_planned} replicates must be "
+                f"attempted; got {null_array.size}."
+            )
+        fixed = resampling_p_value(observed, null_array[:n_planned], alternative, n_attempted=n_planned)
+        return SequentialResamplingPValue(
+            p_value=fixed.p_value,
+            n_better=fixed.n_better,
+            n_valid=fixed.n_valid,
+            n_attempted=fixed.n_attempted,
+            p_min=fixed.p_min,
+            alternative=alternative,
+            stop_h=stop_h,
+            stop_reached=False,
+        )
+    n_valid = int(np.sum(np.isfinite(null_array[:stop_point])))
+    return SequentialResamplingPValue(
+        p_value=stop_h / n_valid,
+        n_better=stop_h,
+        n_valid=n_valid,
+        n_attempted=stop_point,
+        p_min=1.0 / (n_valid + 1),
+        alternative=alternative,
+        stop_h=stop_h,
+        stop_reached=True,
     )

@@ -17,8 +17,16 @@ import pytest
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy, Strategy
+from src.core.strategies import (
+    BreakoutStrategy,
+    MeanReversionStrategy,
+    MovingAverageCrossStrategy,
+    ParameterCombinationError,
+    Strategy,
+)
 from src.preprocessing import create_ohlc_data
+from strategies.cvx_rsi_range.strategy.rsi_range_strategy import RSIRangeStrategy
+from strategies.simple_ma_crossover import SimpleMAStrategy
 
 
 class TestMovingAverageCrossStrategy:
@@ -314,6 +322,200 @@ class TestMeanReversionStrategy:
         assert signals.iloc[:19].sum() == 0  # First 19 should be 0 (need 20 periods for lookback)
 
 
+def _make_price_ohlc(n: int = 60) -> "pd.DataFrame":
+    """Small deterministic OHLC frame shared by the batch-error tests below."""
+    dates = pd.date_range("2024-01-01", periods=n, freq="D")
+    closes = 100.0 + np.cumsum(np.sin(np.linspace(0, 6 * np.pi, n)))
+    frame = pd.DataFrame(
+        {
+            "Open": closes * 0.999,
+            "High": closes * 1.002,
+            "Low": closes * 0.998,
+            "Close": closes,
+            "Volume": 1000,
+        },
+        index=dates,
+    )
+    return create_ohlc_data(frame, "TEST", "1d", log_space=False)
+
+
+class TestBatchFailurePropagation:
+    """PEC1: a param combo that crashes inside generate_signals_batch propagates
+    ParameterCombinationError — no all-zero column, no print-and-continue."""
+
+    def setup_method(self):
+        self.ohlc_data = _make_price_ohlc()
+
+    def test_default_batch_raises_on_crashing_combo(self):
+        """Strategy.generate_signals_batch (default fallback) re-raises instead
+        of swallowing a per-combo construction failure."""
+        combos = [
+            {"lookback_window": 20, "breakout_threshold": 0.1},
+            {"lookback_window": -5, "breakout_threshold": 0.1},  # crashes _validate_parameters
+        ]
+        strategy = BreakoutStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.index == 1
+        assert exc_info.value.params == combos[1]
+        assert exc_info.value.__cause__ is not None
+
+    def test_ma_cross_batch_raises_on_crashing_combo(self):
+        """MovingAverageCrossStrategy's vectorized override stops swallowing
+        an invalid fast/slow relationship."""
+        combos = [
+            {"fast_window": 5, "slow_window": 20},
+            {"fast_window": 20, "slow_window": 5},  # fast >= slow, invalid
+        ]
+        strategy = MovingAverageCrossStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.index == 1
+        assert exc_info.value.params == combos[1]
+
+    def test_simple_ma_batch_raises_on_crashing_combo(self):
+        """strategies/simple_ma_crossover.py's batch override stops returning
+        an empty all-zero column for an invalid fast/slow relationship.
+
+        SimpleMAStrategy has no ``generate_holding_signals`` implementation, so
+        the ABC forbids instantiating it directly (pre-existing, out of Slice A
+        scope). A minimal test-local subclass supplies the missing abstract
+        method without touching the production file, so the REAL
+        ``generate_signals_batch`` under test still runs unmodified.
+        """
+
+        class _TestableSimpleMA(SimpleMAStrategy):
+            def generate_holding_signals(self, data):
+                return pd.DataFrame({"position": [0]})
+
+        combos = [
+            {"fast_period": 10, "slow_period": 20},
+            {"fast_period": 20, "slow_period": 10},  # fast >= slow, invalid
+        ]
+        strategy = _TestableSimpleMA(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.index == 1
+        assert exc_info.value.params == combos[1]
+
+    def test_rsi_range_batch_raises_on_crashing_combo(self):
+        """rsi_range_strategy.py's batch override stops padding a crashing
+        combo (invalid rsi_period) with a NaN placeholder."""
+        combos = [
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3},
+            {"rsi_period": 0, "openness": 5, "frequency_lookback": 50, "min_frequency": 3},
+        ]
+        strategy = RSIRangeStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError):
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+    def test_rsi_range_batch_raises_on_invalid_openness_instead_of_default_substitution(self):
+        """Design Contradiction C4: an invalid openness must raise, never silently
+        fall back to the default (30, 70) threshold pair."""
+        combos = [
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3},
+            {"rsi_period": 14, "openness": 60, "frequency_lookback": 50, "min_frequency": 3},
+        ]
+        strategy = RSIRangeStrategy(combos[0])
+        with pytest.raises(ParameterCombinationError) as exc_info:
+            strategy.generate_signals_batch(self.ohlc_data, combos)
+
+        assert exc_info.value.params.get("openness") == 60
+
+
+class TestResolvePositionsBatch:
+    """B1.1/B1.2 (design §1-2, Contradiction C3): resolve_positions_batch's
+    column p must equal resolve_positions computed independently for
+    combos[p], for every built-in strategy, regardless of SIGNALS_ARE_EVENTS.
+    """
+
+    def setup_method(self):
+        self.ohlc_data = _make_price_ohlc(n=80)
+
+    def _assert_batch_matches_resolve_positions(self, strategy_class, combos):
+        base_strategy = strategy_class(combos[0])
+        batched = base_strategy.resolve_positions_batch(
+            self.ohlc_data, combos, allow_long=base_strategy.ALLOW_LONG, allow_short=base_strategy.ALLOW_SHORT
+        )
+
+        assert isinstance(batched, pd.DataFrame)
+        assert batched.shape == (len(self.ohlc_data.index), len(combos))
+
+        for i, params in enumerate(combos):
+            expected_strategy = strategy_class(params)
+            expected = expected_strategy.resolve_positions(
+                self.ohlc_data, allow_long=expected_strategy.ALLOW_LONG, allow_short=expected_strategy.ALLOW_SHORT
+            )
+            actual = batched.iloc[:, i]
+            pd.testing.assert_series_equal(
+                actual, expected, check_names=False, check_dtype=False, check_index_type=False
+            )
+
+    def test_moving_average_cross_batch_matches_resolve_positions(self):
+        combos = [{"fast_window": 3, "slow_window": 10}, {"fast_window": 5, "slow_window": 20}]
+        self._assert_batch_matches_resolve_positions(MovingAverageCrossStrategy, combos)
+
+    def test_breakout_batch_matches_resolve_positions(self):
+        combos = [
+            {"lookback_window": 10, "breakout_threshold": 0.5},
+            {"lookback_window": 20, "breakout_threshold": 1.0},
+        ]
+        self._assert_batch_matches_resolve_positions(BreakoutStrategy, combos)
+
+    def test_mean_reversion_batch_matches_resolve_positions(self):
+        """SIGNALS_ARE_EVENTS=False: resolve_positions_batch cannot route
+        through generate_signals_batch (Contradiction C3) — it must loop
+        generate_holding_signals per combo instead."""
+        combos = [
+            {"lookback_window": 10, "entry_threshold": 1.5, "exit_threshold": 0.5},
+            {"lookback_window": 20, "entry_threshold": 2.0, "exit_threshold": 0.5},
+        ]
+        self._assert_batch_matches_resolve_positions(MeanReversionStrategy, combos)
+
+    def test_rsi_range_batch_matches_resolve_positions(self):
+        combos = [
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 20, "min_frequency": 1},
+            {"rsi_period": 10, "openness": 0, "frequency_lookback": 20, "min_frequency": 1},
+        ]
+        self._assert_batch_matches_resolve_positions(RSIRangeStrategy, combos)
+
+    def test_simple_ma_batch_matches_resolve_positions(self):
+        """SimpleMAStrategy has no generate_holding_signals implementation, so
+        the ABC forbids instantiating it directly (pre-existing, out of this
+        slice's scope — see Slice A's identical workaround). A minimal
+        test-local subclass supplies the missing abstract method only so the
+        REAL resolve_positions_batch/resolve_positions under test still run
+        unmodified.
+        """
+
+        class _TestableSimpleMA(SimpleMAStrategy):
+            def generate_holding_signals(self, data):
+                raw = self.generate_signals(data)
+                if isinstance(raw, pd.DataFrame):
+                    raw = raw.iloc[:, 0]
+                return raw.to_frame("holding_signals")
+
+        combos = [
+            {"fast_period": 3, "slow_period": 10, "min_holding_period": 1},
+            {"fast_period": 5, "slow_period": 20, "min_holding_period": 1},
+        ]
+        self._assert_batch_matches_resolve_positions(_TestableSimpleMA, combos)
+
+
+class TestSignalsBatchContractAlgoToken:
+    """B1.14/PEC2: resolve_positions_batch's contract is registered so a
+    persistent-cache fingerprint invalidates when this algorithm changes."""
+
+    def test_signals_batch_contract_token_is_registered(self):
+        from src.core.cache.algo_registry import registered_tokens
+
+        tokens = {token.name: token.version for token in registered_tokens()}
+        assert tokens.get("signals_batch_contract") == "v1"
+
+
 class TestStrategyBaseClass:
     """Test Strategy base class functionality."""
 
@@ -351,3 +553,65 @@ class TestStrategyBaseClass:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestSignalsBatchReturnContract:
+    """Every `generate_signals_batch` override honors the base class's declared
+    DataFrame contract.
+
+    `MovingAverageCrossStrategy` annotated `List[pd.Series]` while returning a
+    DataFrame, and `SimpleMAStrategy` genuinely returned a list, so
+    `resolve_positions_batch` carried a normalization shim. The shim is gone and
+    the contract is asserted here instead: this test fails against the pre-fix
+    `SimpleMAStrategy`, whose batch method ended in `return all_signals` (a list).
+    """
+
+    @staticmethod
+    def _testable_simple_ma():
+        """`SimpleMAStrategy` is abstract (no `generate_holding_signals`), a
+        pre-existing defect flagged in slices A and B1 and out of scope here, so
+        the real `generate_signals_batch` is exercised through a minimal subclass."""
+
+        class _TestableSimpleMA(SimpleMAStrategy):
+            def generate_holding_signals(self, data):
+                raw = self.generate_signals(data)
+                if isinstance(raw, pd.DataFrame):
+                    raw = raw.iloc[:, 0]
+                return raw.to_frame("holding_signals")
+
+        return _TestableSimpleMA
+
+    @pytest.mark.parametrize(
+        "strategy_name, combos",
+        [
+            (
+                "moving_average_cross",
+                [{"fast_window": 5, "slow_window": 20}, {"fast_window": 8, "slow_window": 30}],
+            ),
+            (
+                "simple_ma",
+                [{"fast_period": 5, "slow_period": 20}, {"fast_period": 8, "slow_period": 30}],
+            ),
+        ],
+    )
+    def test_batch_returns_dataframe_with_one_column_per_combo(self, strategy_name, combos):
+        data = _make_price_ohlc()
+        strategy_class = (
+            MovingAverageCrossStrategy if strategy_name == "moving_average_cross" else self._testable_simple_ma()
+        )
+        strategy = strategy_class(combos[0])
+
+        out = strategy.generate_signals_batch(data, combos)
+
+        assert isinstance(out, pd.DataFrame), f"{strategy_class.__name__} must return a DataFrame"
+        assert out.shape[1] == len(combos)
+        assert list(out.index) == list(data.index)
+
+    def test_empty_grid_returns_empty_dataframe(self):
+        data = _make_price_ohlc()
+        strategy = self._testable_simple_ma()({"fast_period": 5, "slow_period": 20})
+
+        out = strategy.generate_signals_batch(data, [])
+
+        assert isinstance(out, pd.DataFrame)
+        assert out.shape[1] == 0

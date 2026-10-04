@@ -311,6 +311,130 @@ paridad DG5 completa para el panel (mover la base de permutación panel a `oos_s
 tamaño y los p-valores end-to-end) queda registrada como seguimiento pendiente
 (`openspec/changes/portfolio-scanner-validation/tasks.md`, sección "Slice 3b").
 
+## 7. Portafolio — capas 1 y 2 y selección por ventana (`portfolio-optimization-layers`)
+
+Antes de este cambio el camino de panel no tenía Capa 1 ni Capa 2: los parámetros llegaban fijos y el
+sesgo de selección de la grilla nunca se medía. Esta sección documenta el optimizador de grilla del
+panel, su re-búsqueda por permutación y la regla de selección por ventana. Las capas 3-5 de §6 siguen
+vigentes; aquí solo se describe lo que cambia o se agrega.
+
+### 7.1 Capa 1 del panel — optimizador de grilla con gate de trades agrupado (DG22)
+
+- Evalúa la grilla completa `P` sobre el panel `T×N` con un evaluador por lotes: una pasada por activo
+  (N llamadas al núcleo, nunca `P×N`), agregando entre activos con la fórmula transversal única
+  `log(1 + Σ_i w_i (exp(r_i) − 1))`. El valor de cada columna es IGUAL, bit a bit, al de
+  `PanelObjective.evaluate(θ)` (oráculo de igualdad exacta, también verificado en tiempo de ejecución).
+- **Gate de trades mínimos agrupado (DG22).** El número de trades de un θ es la SUMA de los trades por
+  activo, contra la misma fórmula de 10 trades/año de un solo activo. Un θ que no llega al umbral
+  se descarta (`-inf`); un θ que nunca opera es un ensayo legítimo, no un error. Solo un θ cuyo código
+  falla o es inválido lanza `ParameterCombinationError`; nunca entra como columna de ceros.
+- Empates: gana el índice más bajo de la grilla (una única regla, `best_index()`, compartida por
+  Capas 1, 2 y 3). Si ninguna columna es admisible, la capa se rehúsa (`PanelAdmissionRefusedError`).
+- Objetivo v1: solo `TOTAL_RETURN` (L1, L2 y L3 deben buscar bajo el mismo objetivo, DG17).
+- La Capa 1 del panel es DESCRIPTIVA: reporta el mejor θ y diagnósticos (DSR, N_eff, MBL sobre la
+  serie por barra no anualizada del portafolio, con la advertencia de selección cuando el objetivo no
+  es Sharpe), sin etiqueta de veredicto y sin actuar como gate.
+
+### 7.2 Capa 2 del panel — re-búsqueda de la grilla completa por réplica (equivalente DG17)
+
+- Cada réplica aplica UN solo sorteo conjunto alineado en el tiempo (`TIME_ALIGNED_JOINT`, §6.1)
+  compartido por todos los activos Y por todas las columnas de la grilla, y re-busca la grilla
+  COMPLETA `P`. Nunca se reduce la grilla del lado nulo. El estadístico de la réplica es el máximo
+  sobre las columnas admisibles; el p-valor es `resampling_p_value(L1.best_objective, nula, GREATER)`
+  sin modificar, regla de decisión `p < α`. Un esquema distinto de `TIME_ALIGNED_JOINT` se rechaza.
+- **Contabilidad de nula degenerada e inválidas.** Una réplica es inválida solo cuando NO queda ninguna
+  columna admisible bajo el gate agrupado (no cuando una columna aislada queda fuera: eso haría la nula
+  buscar distinto que la Capa 1 observada). Las inválidas salen del denominador (DG2) y cuentan para la
+  atrición; más de 50% de inválidas → `NOT_VALIDATABLE`. La guarda de nula degenerada
+  (`is_degenerate_null`) se comparte con el camino de un solo activo.
+- **Besag-Clifford opcional** (`PermutationLayerConfig.sequential_stop_h`, por defecto `None` =
+  `R` réplicas fijas, idéntico a antes; rechazado en el camino de un solo activo). Las réplicas corren en
+  orden de semilla y se detiene en el primer `L` con `h` excedencias válidas, reportando `p = h/L`; si
+  no, `p = (g+1)/(R+1)`. Es válido porque las semillas sin estado hacen que las primeras `L` réplicas no
+  dependan de `R`. Con un corte temprano la mitad de varianza cero de la guarda degenerada se omite
+  (el propio corte prueba que la nula no colapsó); la mitad de fracción inválida sigue aplicando.
+- Cambia los hashes: el token global `panel_l2_replicate_search` v1 provoca un único fallo de caché
+  también en configuraciones de un solo activo (ver tokens en `design.md` §9).
+
+### 7.3 Capa 3 — regla de θ̂_w por ventana, y Capas 4 y 5
+
+- **Regla.** Para cada ventana walk-forward `w`, θ̂_w se selecciona re-optimizando la grilla completa
+  usando SOLO las barras de entrenamiento de esa ventana, con el gate DG22 al umbral de ese tramo. Una
+  ventana sin θ admisible queda `admitted=False` y se excluye, de forma simétrica, del flujo pooled de
+  L3, de los totales observado/nulo de L4 y de L5; cero ventanas admitidas → `PanelAdmissionRefusedError`.
+- **Reutilización de cómputo.** Ventanas FIXED corren en frío. Ventanas INCREMENTAL reutilizan un
+  único cómputo de posiciones por activo (el prefijo), protegido por una auditoría causal contra un
+  cómputo en frío en el primer límite. La reutilización descansa en esa auditoría de un solo límite,
+  exactamente como lo especifica el diseño; una estrategia de usuario no se asume causal.
+- **Guarda de causalidad.** La extensión de 1 barra (la señal en `t` no puede cambiar al añadir la
+  barra `t+1`) se aplica en cada ventana, y la auditoría de prefijo también; una violación lanza
+  `PanelCausalityViolationError` y rechaza el run.
+- **L4 y L5 leen las selecciones por ventana y NUNCA la Capa 1.** L4 instancia la estrategia por
+  ventana desde `_panel_window_selections`; L5 simula sobre las posiciones decididas por ventana. Un
+  test de integración planta un resultado falso de Capa 1 y verifica que L3, L4 y L5 son idénticos
+  byte a byte con y sin él.
+
+### 7.4 Hallazgo de Slice D — la Capa 4 del panel no podía rechazar en universos en espacio log
+
+La Capa 4 del panel anterior a este cambio convertía cada réplica del motor a espacio de precios y la
+pegaba sobre barras observadas de calentamiento y previas que estaban en espacio log. En el empalme
+quedaba un salto de nivel de aproximadamente una unidad log: la nula quedaba muy por encima del
+estadístico observado y la capa **nunca podía rechazar** sobre universos en espacio log. Corregido en
+este cambio (`60724df`): solo se convierte cuando el mercado observado está en espacio de precios,
+igual que la Capa 4 de un solo activo y la Capa 2 del panel; un test con una cartera comprada y
+mantenida en ambos espacios lo fija. **Cualquier veredicto de Capa 4 del panel emitido antes de este
+cambio sobre un universo en espacio log es sospechoso y debe re-ejecutarse.** El camino de un solo activo
+no cambia (regresión byte a byte).
+
+### 7.5 Ejecución en GPU y paridad
+
+- Solo el NUEVO núcleo determinista del panel (L1/L2) se despacha a GPU, y solo si
+  `gpu_device_available()`. Los cuatro sitios previos que sortean aleatoriedad (walk-forward bootstrap,
+  dos réplicas de `wf_permutation`, `permutation_layer`) quedan fijos en CPU (`use_gpu=False`): su camino
+  GPU usa `cp.random`, cambiaría la nula en un host con GPU y rompería la regresión byte a byte. Todo
+  el sorteo aleatorio del panel es numpy en el host.
+- Toda acumulación es en **float64** (posiciones int8 en el dispositivo, convertidas al multiplicar; la
+  suma sobre `T` también en float64). L1 y L3 (selección por argmax) corren siempre en CPU.
+- **Re-puntuación en CPU de casi-empates.** Todo máximo de réplica en dispositivo a menos de `1e-12`
+  (relativo) del estadístico observado se vuelve a puntuar en CPU, de modo que el veredicto NO depende
+  del host: un host con GPU reporta exactamente el p-valor del host CPU.
+- **Paridad medida contra un contrato de 1e-12.** Núcleo a escala de diseño (26 activos × 1500 barras ×
+  100 combinaciones): desvío relativo máximo 1.9e-15; en tres corridas de Capa 2: ≤ 4.2e-17, con p-valores
+  idénticos. La garantía de la re-puntuación se apoya en esa cota medida; los tests de paridad se
+  saltan en hosts sin GPU. Ganancia de tiempo: el núcleo solo pasa de 0.330 s a 0.027 s, pero de punta a
+  punta no hay ganancia a esta escala (la generación de señales en pandas domina); Besag-Clifford sí
+  ahorra (≈ 9× en la fixture).
+
+### 7.6 Evidencia de calibración
+
+Todas con paneles N6 sin edge, intervalos Clopper-Pearson de nivel 0.001, `CALIBRATION_FAST` (200
+historias, B = 99, α = 0.05). Solo detecta una inflación de tamaño de alrededor de 2×: los intervalos no
+excluyen un sesgo conservador o liberal modesto.
+
+| Estudio | ρ | Rechazos | Tamaño | Clopper-Pearson |
+|---|---|---|---|---|
+| C.15 (interino), L1→L2, 5 activos × 60 barras, P = 36 | 0.0 | 11/200 | 0.0550 | (0.0163, 0.1285) |
+| C.15 | 0.5 | 9/200 | 0.0450 | (0.0113, 0.1144) |
+| C.15 | 0.9 | 8/200 | 0.0400 | (0.0090, 0.1072) |
+| D.30 (final), L1→L4 por ventana, 5 × 240 barras, 3 ventanas, P = 36: L2 | 0.0 | 10/200 | 0.0500 | (0.0137, 0.1215) |
+| D.30: L4 | 0.0 | 12/200 | 0.0600 | (0.0190, 0.1354) |
+| D.30: L2 | 0.5 | 3/200 | 0.0150 | (0.0008, 0.0678) |
+| D.30: L4 | 0.5 | 10/200 | 0.0500 | (0.0137, 0.1215) |
+| D.30: L2 | 0.9 | 5/200 | 0.0250 | (0.0032, 0.0844) |
+| D.30: L4 | 0.9 | 15/200 | 0.0750 | (0.0276, 0.1555) |
+
+- α = 0.05 está dentro de todos los intervalos. L2 a ρ = 0.5 y 0.9 queda por debajo del nominal
+  (0.015, 0.025): es el lado seguro, pero no se demostró tamaño nominal exacto.
+- 0 `NOT_VALIDATABLE`, mínimo `n_valid` 99/99 y las 3 ventanas admitidas en toda historia.
+- **Potencia (D.32, solo reportada, sin objetivo).** Panel de factor común con momentum AR(1)
+  (ρ = 0.5, φ = 0.3): L2 47/200 = 0.2350 (0.1453, 0.3451); L4 48/200 = 0.2400 (0.1494, 0.3506). Potencia
+  modesta por la debilidad del edge (φ = 0.3 sobre 240 barras).
+- **Besag-Clifford** (solo la primitiva, 20,000 ensayos nulos intercambiables, R = 99, h = 5): tasa de
+  rechazo 0.0494 a α = 0.05 (0.0097 / 0.0998 / 0.252 / 0.5003 a α = 0.01 / 0.1 / 0.25 / 0.5); 95% de los
+  ensayos se detienen antes, con L medio 19.5. No se ejerce en el estudio de calibración del panel.
+- Límite abierto: panel pequeño (5 activos, 3 ventanas); el comportamiento a mayor N o más ventanas no
+  está medido.
+
 ---
 
 ## Referencias

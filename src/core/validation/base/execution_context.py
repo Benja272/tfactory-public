@@ -96,3 +96,32 @@ class LayerExecutionContext:
 
         boundaries = self.data_boundaries
         return self.data.slice_by_index(boundaries["oos_start"], boundaries["oos_end"])
+
+    def get_insample_universe(self) -> MultiMarketOHLC:
+        """
+        Get the declared panel universe's in-sample slice (design §3, panel
+        Layer 1's dispatch lock).
+
+        Returns:
+            MultiMarketOHLC containing only the in-sample portion (oldest data)
+
+        Raises:
+            RuntimeError: If no panel universe is declared, or data boundaries
+                were never calculated.
+            ValueError: If the universe's calendar length disagrees with
+                `data_boundaries["total_rows"]` -- the boundaries are computed
+                on the representative single-asset `data` (orchestrator.py:190)
+                and assume an aligned calendar across the whole universe.
+        """
+        if self.universe is None:
+            raise RuntimeError("get_insample_universe() requires a declared panel universe (context.universe is None).")
+        if self.data_boundaries is None:
+            raise RuntimeError("Data boundaries not calculated. Initialize context properly.")
+
+        boundaries = self.data_boundaries
+        if len(self.universe.index) != boundaries["total_rows"]:
+            raise ValueError(
+                f"Universe length {len(self.universe.index)} does not match "
+                f"data_boundaries['total_rows']={boundaries['total_rows']}."
+            )
+        return self.universe.slice_by_index(boundaries["insample_start"], boundaries["insample_end"])

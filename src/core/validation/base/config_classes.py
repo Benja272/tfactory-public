@@ -5,9 +5,9 @@ This module provides dataclass configurations for each validation layer,
 extracted from the original WalkForwardConfig and PositionSizingConfig.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ....preprocessing import MetricType
 from ....simulation.permutation_scheme import PermutationScheme
@@ -47,6 +47,15 @@ class PermutationLayerConfig:
 
     # Caching
     enable_cache: bool = True
+
+    # Opt-in Besag-Clifford sequential stopping (panel Layer 2 only, GP4)
+    sequential_stop_h: Optional[int] = None
+    """None (default): all `n_permutations` replicates run and p = (g+1)/(R+1).
+    An int h >= 1: replicates run in seed order and stop at the first L with h
+    valid exceedances, reporting p = h / n_valid(L), where n_valid(L) counts the
+    valid replicates among the first L (invalid ones still count in n_attempted
+    but leave the denominator); every attempted replicate still re-searches
+    the FULL grid. Refused on the single-asset path."""
 
 
 @dataclass
@@ -172,19 +181,32 @@ class PortfolioValidationConfig:
     """Panel-wide configuration threaded through every layer's panel branch
     (design §1: `LayerExecutionContext.universe` + `portfolio_config`).
 
-    No portfolio grid-search optimizer exists yet (Slice 2 deviation note:
-    `PanelObjective` evaluates ONE parameter set, it does not search). `fixed_params`
-    is therefore the ONE global parameter set every walk-forward window is scored
-    under in v1 -- there is no in-window re-optimization on the panel path. PS1/PS2
-    still apply: this is never asset-keyed.
+    `param_grid` is the flat global grid searched by panel L1, every L2
+    replicate and every L3 TRAIN slice; PS1 applies (never asset-keyed, no
+    per-asset override). Layer 3 re-selects its parameters in each walk-forward
+    window from this same grid on the window's TRAIN span only; Layers 4 and 5
+    read those per-window selections and never Layer 1. A fixed parameter set
+    is a single-value grid. `objective` is the ONE metric used by every
+    argmax, because DG17 requires L2's null to search with the same procedure
+    as the observed run -- v1 accepts only `TOTAL_RETURN` over `ALL_BARS` and
+    raises on anything else (design §3, Open question 3).
     """
 
-    fixed_params: Dict[str, Any] = field(default_factory=dict)
+    param_grid: Dict[str, List[Any]]
+    objective: MetricType = MetricType.TOTAL_RETURN
     scheme: PermutationScheme = PermutationScheme.TIME_ALIGNED_JOINT
     independent_per_asset_justification: Optional[str] = None
     weights: Optional[Dict[str, float]] = None
     per_asset_lookback: Optional[Dict[str, int]] = None
     embargo_bars: int = 0
+
+    def __post_init__(self) -> None:
+        if self.objective != MetricType.TOTAL_RETURN:
+            raise ValueError(
+                "PortfolioValidationConfig.objective must be MetricType.TOTAL_RETURN over "
+                f"ALL_BARS in v1 (DG17: L1/L2/L3 must search under the same objective); "
+                f"got {self.objective!r}."
+            )
 
 
 @dataclass
