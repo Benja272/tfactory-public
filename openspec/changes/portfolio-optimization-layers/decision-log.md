@@ -245,3 +245,25 @@ Reviewed one by one with the maintainer after the autonomous run.
 | D-009 Judgment Day corrections without asking | validated under a pre-authorizing goal |
 | D-010 midline exit and 72-combo grid | validated; a time stop and the exit level as a parameter are future work |
 | D-011 held-out run recorded as an honest FAIL | validated, amended by D-012 (ten-look budget) |
+
+## D-013 — RSI computed locally; the undeclared vectorbt dependency is removed (2026-10-04)
+
+- **Chosen**: `RSIRangeStrategy` computes its RSI with a module-level `rolling_mean_rsi` that
+  reproduces `vbt.RSI.run(prices, window=period).rsi` exactly (vectorbt's defaults: simple
+  rolling mean of gains and losses through a running cumulative sum; first `window` bars NaN;
+  zero-loss window → 100; no gains and no losses → NaN). `import vectorbt` is gone. A guard
+  test compares every top-level import under `src/` and `strategies/` with `requirements.txt`.
+- **Why now**: CI (`pip install -r requirements.txt`, then `pytest tests/unit/`) failed at
+  collection on both PRs with `ModuleNotFoundError: vectorbt`. The package was installed in the
+  local venv only, so every local gate passed. The regression came from Slice A adding unit
+  tests that import the strategy; `main` was green before.
+- **Alternatives**: add `vectorbt` to `requirements.txt` (rejected: it pulls numba and pins that
+  can conflict with numpy 2.2 on Python 3.12, for one RSI call); a Wilder-smoothed RSI (rejected:
+  different values, which would make the recorded held-out verdict belong to another strategy).
+- **Evidence that the strategy is unchanged**: `np.array_equal(..., equal_nan=True)` against
+  vectorbt on lengths 50/500/2500, periods 8/10/12/14, random-walk, flat and monotone series
+  (max abs diff 0); sha256 of the int8 positions matrix over the full 72-combo grid identical
+  before and after on a synthetic series and on XOM, COP, SLB, KMI. Look 1 of the D-012 budget
+  therefore still describes this strategy; no new look was spent. Commits 74be6cd, 81eae80.
+- **Process lesson**: local gates run in a venv that has packages CI does not. The end-of-change
+  gate must include a CI run, or a collection run with undeclared packages blocked.
