@@ -217,3 +217,17 @@ Params are rsi_period/openness/lookback/min_frequency. Train objective and OOS r
 
 - `strategies/cvx_rsi_range/reports/panel/panel_validation_report.html`
 - `strategies/cvx_rsi_range/reports/panel/panel_summary.json`
+
+## Look budget on the held-out set (2026-10-04, decision D-012)
+
+The eight held-out symbols stay in use as the validation set for further iterations, under a
+budget of **10 design looks**. The run above is look 1 of 10. Every look is judged at
+**α = 0.05 / 10 = 0.005** on Layer 2 and on Layer 4. Design choices are made on the development
+set (XOM, COP, SLB, KMI) only; the held-out run returns a verdict and its per-window or per-asset
+detail must not motivate a design change. With 1000 replicates the smallest attainable p-value is
+about 0.001, so α = 0.005 is resolvable; a larger budget needs more replicates first. The look
+log lives in `openspec/changes/portfolio-optimization-layers/decision-log.md` (D-012).
+
+| Look | Date | Design | L2 p | L4 p | Verdict at α = 0.005 |
+|---|---|---|---|---|---|
+| 1 | 2026-10-02 | midline exit, 72-combo grid | 0.886 | 0.380 | FAIL |

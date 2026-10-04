@@ -198,3 +198,33 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   Roughly 89% of joint-permuted panels found a combo at least as good in-sample, and the
   pooled OOS statistic is negative. The goal's item (3) is met as written: a real verdict on
   L1, L2 and L3 with statistically sufficient trades.
+
+## D-012 — Amendment to D-011: the held-out set stays in use under a look budget (2026-10-04)
+
+- **Chosen** (maintainer decision): the eight held-out symbols (CVX, EOG, OXY, DVN, HAL, PSX,
+  VLO, WMB) remain the validation set for further RSI Range iterations, under a fixed budget of
+  **10 design looks** in total, the 2026-10-02 run being look 1 of 10. Each look is judged at
+  the Bonferroni-corrected level **α = 0.05 / 10 = 0.005** on every gating layer (Layer 2 and
+  Layer 4). Design decisions keep being made on the development set (XOM, COP, SLB, KMI) only;
+  the held-out run returns a verdict, and its per-window or per-asset detail must not motivate
+  a design change. This supersedes D-011's sentence that further work should move to a fresh
+  held-out set.
+- **Alternatives**: three looks at α = 0.0167 (rejected by the maintainer: the work is still
+  exploratory and needs more attempts); folding the eight into the development set and taking
+  a fresh held-out from another sector (kept as the fallback once the budget is spent);
+  unlimited looks at α = 0.05 (rejected: Layer 2 corrects for the search inside the grid, not
+  for the search across designs, so the reported level would be wrong).
+- **Why 10 and not more**: with 1000 replicates the smallest attainable p-value is 1/1001 ≈
+  0.001. At α = 0.005 a layer passes with at most 4 exceedances in 1000, which is still
+  resolvable; at 20 looks (α = 0.0025) it would pass with at most 1, too coarse to mean
+  anything. Raising the budget beyond 10 requires raising the replicate count first (at least
+  5000 for 20 looks). Bonferroni is conservative when the designs are correlated; that is the
+  accepted price of a simple, pre-declared rule.
+- **Look log** (append one row per held-out run, never edit a past row):
+
+  | Look | Date | Design | L2 p | L4 p | Verdict at α = 0.005 |
+  |---|---|---|---|---|---|
+  | 1 | 2026-10-02 | midline exit, 72-combo grid (D-010) | 0.886 | 0.380 | FAIL |
+
+- **Open item**: the panel CLI runs with the default α = 0.05; until an `--alpha` flag exists,
+  the report's own verdict line is read against 0.005 by hand and the look log is the record.
