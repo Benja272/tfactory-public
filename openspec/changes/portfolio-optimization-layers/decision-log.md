@@ -267,3 +267,28 @@ Reviewed one by one with the maintainer after the autonomous run.
   therefore still describes this strategy; no new look was spent. Commits 74be6cd, 81eae80.
 - **Process lesson**: local gates run in a venv that has packages CI does not. The end-of-change
   gate must include a CI run, or a collection run with undeclared packages blocked.
+
+## D-014 — CI split into a fast job and a calibration job; float digests pinned by value (2026-10-04)
+
+- **Chosen** (maintainer decision): `.github/workflows/python-tests.yml` runs two jobs. `test`
+  runs every unit test except those marked `slow` on each pull request and push (1970 tests,
+  about 5 minutes). `calibration` runs the `slow` studies (24 tests) on pushes to `main`,
+  weekly, and on demand, with a 240-minute timeout. The two selections partition the suite
+  (1970 + 24 = 1994). Separately, the two panel Layer 2 null pins and the single-asset pooled
+  OOS pin compare values with `atol=1e-12` instead of a sha256 of float bytes.
+- **Why**: the seven calibration studies added by this change took the hosted run from about
+  5 minutes to 1h47m (they use every core; the runner has four). And two sha256 pins computed on
+  the development machine failed on the runner with one consistent different digest. A clean
+  environment with the CI package set reproduces the local digest bit for bit, thread count and
+  CPU-feature masks do not change it, and a simulated 1-ulp difference moves 3 of 40 values by
+  at most 6.9e-18 with an identical p-value; the runner's hardware or libm path is the
+  remaining explanation. That is inferred, not proven: the runner's array was never captured.
+  The value pin is the test of it — a material difference would fail `assert_allclose` and
+  print its size.
+- **Alternatives**: keep every study blocking each pull request (rejected by the maintainer:
+  almost two hours per push); a narrower marker for only the new studies (rejected: two
+  policies for the same kind of test); keep the sha256 pins and regenerate them on the runner
+  (rejected: a digest of floats is not portable by construction).
+- **Accepted cost**: a pull request can merge with a broken calibration study and the failure
+  shows on `main` or in the weekly run. Integer and string digests (int8 positions, cache
+  fingerprints) stay as exact pins.
