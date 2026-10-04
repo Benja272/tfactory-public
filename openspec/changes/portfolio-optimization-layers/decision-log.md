@@ -228,3 +228,20 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
 
 - **Open item**: the panel CLI runs with the default α = 0.05; until an `--alpha` flag exists,
   the report's own verdict line is read against 0.005 by hand and the look log is the record.
+
+## Maintainer validation record (2026-10-02 to 2026-10-04)
+
+Reviewed one by one with the maintainer after the autonomous run.
+
+| Decision | Outcome |
+|---|---|
+| D-001 ledger resets, D-002 model routing | authorized by the goal text itself; not re-asked |
+| D-003 stacked PR for the scope additions | validated; the two PRs stay stacked (#36 first, then #37) |
+| D-004 universe and design/validation split | validated; a cross-sector universe stays an option for a later round |
+| D-005 invalid-replicate rule | validated; no per-asset gate, concentration is made visible instead |
+| D-006 panel Layer 4 stitching fix | validated; no further audit of the scanner change requested |
+| D-007 GPU re-score, int8 refusal, Besag-Clifford estimator | validated |
+| D-008 uniform warm-up | validated |
+| D-009 Judgment Day corrections without asking | validated under a pre-authorizing goal |
+| D-010 midline exit and 72-combo grid | validated; a time stop and the exit level as a parameter are future work |
+| D-011 held-out run recorded as an honest FAIL | validated, amended by D-012 (ten-look budget) |
