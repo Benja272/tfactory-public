@@ -14,7 +14,7 @@ were added alongside them -- so these captured values are valid as the
 pre-change baseline too.
 """
 
-import hashlib
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -88,7 +88,10 @@ class TestSingleAssetWalkForwardLayersRegression:
     `wf_permutation_layer.py` and `position_sizing_layer.py`; these values pin
     that none of it leaked into the single-asset bodies."""
 
-    POOLED_OOS_SHA256 = "369b14c6f305618457f7d88aeef5f4766e70acd86a1f3688239bd53b3dd64772"
+    # Pinned by value (tests/fixtures/single_asset_pooled_oos.npy), not by a hash of the float
+    # bytes: a 1-ulp libm difference across CPUs changes the hash without changing behaviour.
+    POOLED_OOS_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "single_asset_pooled_oos.npy"
+    POOLED_OOS_ATOL = 1e-12
     WINDOW_PARAMS = [(10, 20), (10, 30), (10, 30), (10, 30), (10, 30)]
     WINDOW_UNSIZED = [-0.24658280739397315, -2.615966519973004, 1.9505840377396324, -np.inf, -np.inf]
 
@@ -120,16 +123,18 @@ class TestSingleAssetWalkForwardLayersRegression:
 
         pooled = np.ascontiguousarray(layer_3.oos_bar_returns_pooled)
         assert pooled.shape == (400,)
-        assert hashlib.sha256(pooled.tobytes()).hexdigest() == self.POOLED_OOS_SHA256
+        np.testing.assert_allclose(pooled, np.load(self.POOLED_OOS_FIXTURE), rtol=0, atol=self.POOLED_OOS_ATOL)
 
         verdict = layer_4.pooled_analysis.verdict
         assert verdict.verdict is PooledVerdict.FAIL
-        assert verdict.observed_statistic == -0.010661367754736029
+        assert verdict.observed_statistic == pytest.approx(-0.010661367754736029, abs=1e-12)
         assert verdict.p_value == 0.36
         assert verdict.n_windows_pooled == 5
         assert verdict.n_valid_replicates == 49
 
         params = [(r["best_params"]["fast_window"], r["best_params"]["slow_window"]) for r in layer_5.oos_results]
         assert params == self.WINDOW_PARAMS
-        assert [r["unsized_performance"] for r in layer_5.oos_results] == self.WINDOW_UNSIZED
+        np.testing.assert_allclose(
+            [r["unsized_performance"] for r in layer_5.oos_results], self.WINDOW_UNSIZED, rtol=0, atol=1e-12
+        )
         assert layer_5.final_optimal_f == 1.0
