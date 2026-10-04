@@ -13,7 +13,6 @@ separate formula (`np.max` over the finite mask, lowest index via
 """
 
 import dataclasses
-import hashlib
 import pickle
 from typing import List, NamedTuple, Optional
 
@@ -408,6 +407,7 @@ def _evaluation_with(objective_values) -> PanelGridEvaluation:
         grid=grid,
         objective_values=values,
         trade_counts=np.zeros(values.size, dtype=np.int64),
+        per_asset_trade_counts=np.zeros((1, values.size), dtype=np.int64),
         bar_returns=np.zeros((2, values.size)),
         min_trades_threshold=2,
         n_admissible=int(np.isfinite(values).sum()),
@@ -652,9 +652,55 @@ class TestPanelLayer2AlgoToken:
 
 # Panel Layer 2 on `_trend_panel_context()` with 40 replicates, captured on the
 # pre-Slice-E build (HEAD 6a248a5, pristine `git archive`): the CPU dispatch
-# must reproduce it bit for bit, and every device the same p-value.
+# must reproduce its null to 1e-12, and every device the same p-value.
 PINNED_TREND_P_VALUE = 0.926829268292683
-PINNED_TREND_NULL_SHA256 = "5aa801b98631e6d386cafb8d1b1f605782e041d9efc8f2f0f136f0b2099c3e1c"
+# Compared by value, not by hash: a sha256 of float bytes changes with a 1-ulp difference in a
+# math-library build (exp/log SIMD dispatch differs across CPUs), which is not a behaviour change.
+PINNED_TREND_NULL = np.array(
+    [
+        -0.025065109983546753,
+        -0.04535653512314574,
+        0.013413762333777009,
+        -0.01594575414554563,
+        -0.05014528123736297,
+        -0.012601973972842481,
+        -0.011016703285255156,
+        -0.02832837807974036,
+        -0.010144948675597842,
+        -0.015286866538767683,
+        0.015301214261918028,
+        -0.03662875567174429,
+        -0.014656522591615383,
+        -0.039003563307488956,
+        -0.09226491207892995,
+        -0.002499230988883313,
+        -0.025504708303167704,
+        0.027773105169457087,
+        -0.06675639510796083,
+        -0.025454010168255867,
+        -0.06021829853583748,
+        -0.03552929224377014,
+        -0.09181625576509085,
+        0.015315548463542682,
+        0.007496014089825752,
+        -0.03818631540787192,
+        -0.05931897990866497,
+        -0.0059042630603378535,
+        -0.00946506284702546,
+        -0.032077847622262914,
+        -0.015872957964400643,
+        -0.03293320213571374,
+        -0.01134029301705941,
+        -0.012526419372142281,
+        -0.017101262699644817,
+        0.005527585980427218,
+        0.004098867326746291,
+        -0.016975952117636247,
+        0.02294762096234046,
+        0.020081482732877493,
+    ]
+)
+PINNED_TREND_NULL_ATOL = 1e-12
 PINNED_TREND_REPLICATES = 40
 
 requires_gpu = pytest.mark.skipif(not gpu_device_available(), reason="no usable CUDA device on this host")
@@ -677,8 +723,10 @@ class _ScoreRecorder:
         return self.score(grid, evaluators, positions, xp)
 
 
-def _null_sha256(result: PortfolioPermutationLayerResult) -> str:
-    return hashlib.sha256(np.array(result.null_statistics, dtype=np.float64).tobytes()).hexdigest()
+def _assert_null_matches_pin(result: PortfolioPermutationLayerResult) -> None:
+    null = np.array(result.null_statistics, dtype=np.float64)
+    np.testing.assert_array_equal(np.isnan(null), np.isnan(PINNED_TREND_NULL))
+    np.testing.assert_allclose(null, PINNED_TREND_NULL, rtol=0, atol=PINNED_TREND_NULL_ATOL, equal_nan=True)
 
 
 def _record_scoring(monkeypatch) -> _ScoreRecorder:
@@ -706,7 +754,7 @@ class TestPanelLayer2Dispatch:
         context = _trend_panel_context()
         _run_layer_1(context)
         result = _run_layer_2(context, n_permutations=PINNED_TREND_REPLICATES)
-        assert _null_sha256(result) == PINNED_TREND_NULL_SHA256
+        _assert_null_matches_pin(result)
         assert result.p_value == PINNED_TREND_P_VALUE
 
     @requires_gpu
@@ -938,7 +986,7 @@ class TestFixedReplicateDefaultIsUnchanged:
         assert result.sequential_stop_h is None
         assert result.sequential_stop_reached is False
         assert result.n_permutations_planned == result.n_permutations_attempted == PINNED_TREND_REPLICATES
-        assert _null_sha256(result) == PINNED_TREND_NULL_SHA256
+        _assert_null_matches_pin(result)
         fixed = resampling_p_value(
             float(layer_1.best_objective),
             np.asarray(result.null_statistics),

@@ -340,6 +340,8 @@ class OptimizationLayer(BaseValidationLayer):
             n_gated_out=evaluation.n_gated_out,
             min_trades_threshold=evaluation.min_trades_threshold,
             diagnostics=diagnostics,
+            best_trade_count=best_trade_count,
+            best_per_asset_trade_counts=evaluation.per_asset_trade_counts[:, best_index].copy(),
         )
 
     def _cross_check_against_runtime_oracle(

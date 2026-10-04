@@ -48,6 +48,8 @@ python cache/tools/cache_cleaner.py --full-clean
 # Custom strategy validation
 python src/scripts/strategy_validation_analysis.py --strategy custom --custom-strategy cvx_rsi_range --symbol CVX
 python src/scripts/strategy_validation_analysis.py --strategy all
+# Panel (multi-asset) validation: layers 1-5, HTML + panel_summary.json in strategies/<name>/reports/panel/
+python src/scripts/strategy_validation_analysis.py --symbols XOM,CVX,COP --strategy custom --custom-strategy cvx_rsi_range
 # Reports: strategies/[strategy_name]/reports/
 ```
 

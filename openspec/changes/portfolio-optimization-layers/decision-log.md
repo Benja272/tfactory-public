@@ -154,3 +154,141 @@ the end. Format: chosen option first, alternatives, reason. Each entry is mirror
   `selected_indices` may differ across devices within tolerance.
 - **Evidence**: nine fix commits, final gates 1878 fast / ruff clean / 8 integration; both judges
   clean on round 2. `JUDGMENT: APPROVED`.
+
+## D-010 — RSI Range panel redesign accepted: midline exit plus pruned grid (2026-10-01)
+
+- **Chosen**: a long closes on the first bar after entry where RSI ≥ 50 (fixed at the
+  oscillator midline, not a grid parameter; shorts mirror it when enabled); entry and the
+  range filter are unchanged, so the strategy stays mean-reverting. One shared state machine
+  serves the single, holding and batch paths (batch == single pinned bit for bit). The inert
+  `max_frequency` parameter is removed. Grid pruned to the trade-producing region:
+  rsi_period {8,10,12,14} × openness {1,3,5} × frequency_lookback {40,60} × min_frequency
+  {1,2,3} = 72 combos, chosen by trade frequency and sanity only.
+- **Alternatives**: a time stop (not needed to reach the target; left out to keep one exit
+  rule); exposing the exit level in the grid (rejected: it would add a tuned degree of freedom
+  with no range-strategy rationale); keeping the 320-combo grid (rejected: the midline exit
+  alone moved the pooled median only from 20 to 30 trades; the dead regions were the problem).
+- **Evidence (development set XOM, COP, SLB, KMI only; held-out never fetched; no return or
+  Sharpe figures looked at)**: per-asset median trades/year 0.4-0.5 → 3.75-4.6; pooled
+  against the unchanged threshold of 100 (full) and 60 (in-sample): median 20 → 169 (1.69×),
+  best 164 → 332 (3.32×), combos clearing 2× 0 → 28 of 72; in-sample median 93 (1.55×), best
+  193 (3.22×). Linear extrapolation to the held-out 8: median ≈ 338 (3.4×), best ≈ 664.
+  Full tables in `strategies/cvx_rsi_range/PANEL_REDESIGN.md`. Commits 7d06cbb, 0a0786f,
+  d6ab77b (rebased onto 29655f9 as part of the stacked branch).
+- **Caveat**: `strategy_config.json` still names CVX (a held-out symbol) as the single-symbol
+  default; panel runs pass `--symbols` explicitly, and no single-symbol run was made on it.
+
+## D-011 — Held-out panel run recorded as an honest FAIL with sufficient trades (2026-10-02)
+
+- **Chosen**: the final RSI Range verdict is the held-out run exactly as produced (CVX, EOG,
+  OXY, DVN, HAL, PSX, VLO, WMB; design symbols XOM, COP, SLB, KMI declared and checked disjoint):
+  L1 best combo 12/5/40/2 with 142 pooled trades against the in-sample threshold of 60 (2.37×),
+  70 of 72 combos admissible; L2 FAIL at p = 0.886 with 1000/1000 valid replicates and a
+  non-degenerate null; L3 29/29 windows admitted, 18 positive, pooled OOS −14.9% over 2318
+  bars; L4 FAIL at p = 0.380, 1000/1000 valid; L5 diagnostic computed (block length 3,
+  n_eff ≈ 773). No parameter, grid, gate or replicate count was touched after seeing the
+  numbers. The generated `panel_validation_report.html` and `panel_summary.json` (44 KB) are
+  committed as evidence, following the repository's practice of tracking `test_outputs/`
+  reports.
+- **Alternatives**: iterate the design on the held-out set (rejected: that would be the
+  forking-paths contamination D-004 exists to prevent; any further design work must return
+  to the development set and, ideally, a fresh held-out set); report only the markdown
+  summary without the generated files (rejected: the files are the evidence).
+- **Reading**: the redesign solved trade starvation; it did not produce a demonstrated edge.
+  Roughly 89% of joint-permuted panels found a combo at least as good in-sample, and the
+  pooled OOS statistic is negative. The goal's item (3) is met as written: a real verdict on
+  L1, L2 and L3 with statistically sufficient trades.
+
+## D-012 — Amendment to D-011: the held-out set stays in use under a look budget (2026-10-04)
+
+- **Chosen** (maintainer decision): the eight held-out symbols (CVX, EOG, OXY, DVN, HAL, PSX,
+  VLO, WMB) remain the validation set for further RSI Range iterations, under a fixed budget of
+  **10 design looks** in total, the 2026-10-02 run being look 1 of 10. Each look is judged at
+  the Bonferroni-corrected level **α = 0.05 / 10 = 0.005** on every gating layer (Layer 2 and
+  Layer 4). Design decisions keep being made on the development set (XOM, COP, SLB, KMI) only;
+  the held-out run returns a verdict, and its per-window or per-asset detail must not motivate
+  a design change. This supersedes D-011's sentence that further work should move to a fresh
+  held-out set.
+- **Alternatives**: three looks at α = 0.0167 (rejected by the maintainer: the work is still
+  exploratory and needs more attempts); folding the eight into the development set and taking
+  a fresh held-out from another sector (kept as the fallback once the budget is spent);
+  unlimited looks at α = 0.05 (rejected: Layer 2 corrects for the search inside the grid, not
+  for the search across designs, so the reported level would be wrong).
+- **Why 10 and not more**: with 1000 replicates the smallest attainable p-value is 1/1001 ≈
+  0.001. At α = 0.005 a layer passes with at most 4 exceedances in 1000, which is still
+  resolvable; at 20 looks (α = 0.0025) it would pass with at most 1, too coarse to mean
+  anything. Raising the budget beyond 10 requires raising the replicate count first (at least
+  5000 for 20 looks). Bonferroni is conservative when the designs are correlated; that is the
+  accepted price of a simple, pre-declared rule.
+- **Look log** (append one row per held-out run, never edit a past row):
+
+  | Look | Date | Design | L2 p | L4 p | Verdict at α = 0.005 |
+  |---|---|---|---|---|---|
+  | 1 | 2026-10-02 | midline exit, 72-combo grid (D-010) | 0.886 | 0.380 | FAIL |
+
+- **Open item**: the panel CLI runs with the default α = 0.05; until an `--alpha` flag exists,
+  the report's own verdict line is read against 0.005 by hand and the look log is the record.
+
+## Maintainer validation record (2026-10-02 to 2026-10-04)
+
+Reviewed one by one with the maintainer after the autonomous run.
+
+| Decision | Outcome |
+|---|---|
+| D-001 ledger resets, D-002 model routing | authorized by the goal text itself; not re-asked |
+| D-003 stacked PR for the scope additions | validated; the two PRs stay stacked (#36 first, then #37) |
+| D-004 universe and design/validation split | validated; a cross-sector universe stays an option for a later round |
+| D-005 invalid-replicate rule | validated; no per-asset gate, concentration is made visible instead |
+| D-006 panel Layer 4 stitching fix | validated; no further audit of the scanner change requested |
+| D-007 GPU re-score, int8 refusal, Besag-Clifford estimator | validated |
+| D-008 uniform warm-up | validated |
+| D-009 Judgment Day corrections without asking | validated under a pre-authorizing goal |
+| D-010 midline exit and 72-combo grid | validated; a time stop and the exit level as a parameter are future work |
+| D-011 held-out run recorded as an honest FAIL | validated, amended by D-012 (ten-look budget) |
+
+## D-013 — RSI computed locally; the undeclared vectorbt dependency is removed (2026-10-04)
+
+- **Chosen**: `RSIRangeStrategy` computes its RSI with a module-level `rolling_mean_rsi` that
+  reproduces `vbt.RSI.run(prices, window=period).rsi` exactly (vectorbt's defaults: simple
+  rolling mean of gains and losses through a running cumulative sum; first `window` bars NaN;
+  zero-loss window → 100; no gains and no losses → NaN). `import vectorbt` is gone. A guard
+  test compares every top-level import under `src/` and `strategies/` with `requirements.txt`.
+- **Why now**: CI (`pip install -r requirements.txt`, then `pytest tests/unit/`) failed at
+  collection on both PRs with `ModuleNotFoundError: vectorbt`. The package was installed in the
+  local venv only, so every local gate passed. The regression came from Slice A adding unit
+  tests that import the strategy; `main` was green before.
+- **Alternatives**: add `vectorbt` to `requirements.txt` (rejected: it pulls numba and pins that
+  can conflict with numpy 2.2 on Python 3.12, for one RSI call); a Wilder-smoothed RSI (rejected:
+  different values, which would make the recorded held-out verdict belong to another strategy).
+- **Evidence that the strategy is unchanged**: `np.array_equal(..., equal_nan=True)` against
+  vectorbt on lengths 50/500/2500, periods 8/10/12/14, random-walk, flat and monotone series
+  (max abs diff 0); sha256 of the int8 positions matrix over the full 72-combo grid identical
+  before and after on a synthetic series and on XOM, COP, SLB, KMI. Look 1 of the D-012 budget
+  therefore still describes this strategy; no new look was spent. Commits 74be6cd, 81eae80.
+- **Process lesson**: local gates run in a venv that has packages CI does not. The end-of-change
+  gate must include a CI run, or a collection run with undeclared packages blocked.
+
+## D-014 — CI split into a fast job and a calibration job; float digests pinned by value (2026-10-04)
+
+- **Chosen** (maintainer decision): `.github/workflows/python-tests.yml` runs two jobs. `test`
+  runs every unit test except those marked `slow` on each pull request and push (1970 tests,
+  about 5 minutes). `calibration` runs the `slow` studies (24 tests) on pushes to `main`,
+  weekly, and on demand, with a 240-minute timeout. The two selections partition the suite
+  (1970 + 24 = 1994). Separately, the two panel Layer 2 null pins and the single-asset pooled
+  OOS pin compare values with `atol=1e-12` instead of a sha256 of float bytes.
+- **Why**: the seven calibration studies added by this change took the hosted run from about
+  5 minutes to 1h47m (they use every core; the runner has four). And two sha256 pins computed on
+  the development machine failed on the runner with one consistent different digest. A clean
+  environment with the CI package set reproduces the local digest bit for bit, thread count and
+  CPU-feature masks do not change it, and a simulated 1-ulp difference moves 3 of 40 values by
+  at most 6.9e-18 with an identical p-value; the runner's hardware or libm path is the
+  remaining explanation. That is inferred, not proven: the runner's array was never captured.
+  The value pin is the test of it — a material difference would fail `assert_allclose` and
+  print its size.
+- **Alternatives**: keep every study blocking each pull request (rejected by the maintainer:
+  almost two hours per push); a narrower marker for only the new studies (rejected: two
+  policies for the same kind of test); keep the sha256 pins and regenerate them on the runner
+  (rejected: a digest of floats is not portable by construction).
+- **Accepted cost**: a pull request can merge with a broken calibration study and the failure
+  shows on `main` or in the weekly run. Integer and string digests (int8 positions, cache
+  fingerprints) stay as exact pins.

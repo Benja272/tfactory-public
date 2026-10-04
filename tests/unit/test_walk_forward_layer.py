@@ -413,3 +413,39 @@ class TestPanelBootstrapStatusIsExplicit:
     def test_disabled_bootstrap_reports_disabled(self):
         _, result = _run_l3(n6_sample(_SEED))
         assert result.bootstrap_status is BootstrapStatus.DISABLED
+
+
+class TestPerWindowOOSContribution:
+    """Visibility: each scored window's OOS log-return sum, bar count and trade count are
+    carried on the result, taken from the series Layer 3 already cached."""
+
+    def test_contributions_match_the_cached_window_streams(self):
+        context, result = _run_l3(n6_sample(_SEED), strategy_class=LateStarterStrategy, grid={"period": [3, 4]})
+        cache = context.memory_cache
+        stream = cache["_panel_oos_bar_returns_cache"]
+
+        assert [c.period_idx for c in result.window_oos] == sorted(stream) == [1, 2, 3]
+        for contribution in result.window_oos:
+            assert contribution.total_return == float(np.sum(stream[contribution.period_idx]))
+            assert contribution.n_bars == stream[contribution.period_idx].size
+            assert contribution.n_trades >= 0
+        assert sum(c.total_return for c in result.window_oos) == pytest.approx(result.pooled_oos_total_return)
+        assert result.pooled_oos_bar_count == sum(c.n_bars for c in result.window_oos)
+        assert result.pooled_oos_bar_count == pooled_panel_oos_bar_returns(stream).size
+
+    def test_some_window_records_trades_for_a_trading_strategy(self):
+        _, result = _run_l3(n6_sample(_SEED))
+        assert sum(c.n_trades for c in result.window_oos) > 0
+
+
+class TestWindowSelectionsOnTheResult:
+    """The per-window selections (admitted, params, train objective) ride on the result so a
+    report never has to read the layer's private cache."""
+
+    def test_selections_cover_every_planned_window_including_the_gated_one(self):
+        context, result = _run_l3(n6_sample(_SEED), strategy_class=LateStarterStrategy, grid={"period": [3, 4]})
+        cached = context.memory_cache["_panel_window_selections"]
+
+        assert result.window_selections == tuple(cached[i] for i in sorted(cached))
+        assert len(result.window_selections) == result.n_windows == 4
+        assert [s.admitted for s in result.window_selections] == [False, True, True, True]

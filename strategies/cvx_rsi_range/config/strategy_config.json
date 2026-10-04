@@ -1,20 +1,18 @@
 {
   "name": "CVX RSI Range",
-  "description": "RSI-based range trading strategy for CVX with frequency filtering to detect ranging market conditions",
+  "description": "RSI mean-reversion strategy that trades only inside a detected range: enters on an oversold RSI up-cross and exits when RSI reverts to its 50 midline",
   "color": "#e74c3c",
   "parameters": {
-    "rsi_period": 14,
-    "openness": 5,
-    "frequency_lookback": 50,
-    "min_frequency": 3,
-    "max_frequency": 8
+    "rsi_period": 10,
+    "openness": 3,
+    "frequency_lookback": 60,
+    "min_frequency": 2
   },
   "optimization_grid": {
-    "rsi_period": [10, 12, 14, 16, 20],
-    "openness": [2, 4, 7, 10],
-    "frequency_lookback": [30, 40, 50, 60],
-    "min_frequency": [2, 4],
-    "max_frequency": [6, 10]
+    "rsi_period": [8, 10, 12, 14],
+    "openness": [1, 3, 5],
+    "frequency_lookback": [40, 60],
+    "min_frequency": [1, 2, 3]
   },
   "validation_config": {
     "symbol": "CVX",

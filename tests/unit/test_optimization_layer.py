@@ -95,6 +95,15 @@ class TestPanelLayer1TieRuleAndAdmission:
         assert result.n_admissible == 2
         assert result.n_gated_out == 1
 
+    def test_selected_column_per_asset_trade_counts_sum_to_pooled_count(self):
+        context = _panel_context({"variant": ["never_trades", "tie_a"]}, n_assets=3)
+        result = OptimizationLayer()._execute_layer(context, OptimizationLayerConfig())
+
+        assert result.best_params == {"variant": "tie_a"}
+        assert result.best_per_asset_trade_counts.shape == (3,)
+        assert int(result.best_per_asset_trade_counts.sum()) == result.best_trade_count
+        assert (result.best_per_asset_trade_counts > 0).all()
+
     def test_all_gated_out_raises_admission_refused(self):
         context = _panel_context({"variant": ["never_trades"]})
         with pytest.raises(PanelAdmissionRefusedError):

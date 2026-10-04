@@ -405,8 +405,8 @@ class TestBatchFailurePropagation:
         """rsi_range_strategy.py's batch override stops padding a crashing
         combo (invalid rsi_period) with a NaN placeholder."""
         combos = [
-            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
-            {"rsi_period": 0, "openness": 5, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3},
+            {"rsi_period": 0, "openness": 5, "frequency_lookback": 50, "min_frequency": 3},
         ]
         strategy = RSIRangeStrategy(combos[0])
         with pytest.raises(ParameterCombinationError):
@@ -416,8 +416,8 @@ class TestBatchFailurePropagation:
         """Design Contradiction C4: an invalid openness must raise, never silently
         fall back to the default (30, 70) threshold pair."""
         combos = [
-            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
-            {"rsi_period": 14, "openness": 60, "frequency_lookback": 50, "min_frequency": 3, "max_frequency": 8},
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 50, "min_frequency": 3},
+            {"rsi_period": 14, "openness": 60, "frequency_lookback": 50, "min_frequency": 3},
         ]
         strategy = RSIRangeStrategy(combos[0])
         with pytest.raises(ParameterCombinationError) as exc_info:
@@ -477,8 +477,8 @@ class TestResolvePositionsBatch:
 
     def test_rsi_range_batch_matches_resolve_positions(self):
         combos = [
-            {"rsi_period": 14, "openness": 5, "frequency_lookback": 20, "min_frequency": 1, "max_frequency": 10},
-            {"rsi_period": 10, "openness": 0, "frequency_lookback": 20, "min_frequency": 1, "max_frequency": 10},
+            {"rsi_period": 14, "openness": 5, "frequency_lookback": 20, "min_frequency": 1},
+            {"rsi_period": 10, "openness": 0, "frequency_lookback": 20, "min_frequency": 1},
         ]
         self._assert_batch_matches_resolve_positions(RSIRangeStrategy, combos)
 
