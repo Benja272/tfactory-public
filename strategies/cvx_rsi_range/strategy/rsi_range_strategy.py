@@ -21,7 +21,6 @@ from typing import Any, Dict, List, Tuple, Union
 
 import numpy as np
 import pandas as pd
-import vectorbt as vbt
 
 # Add project root to path for imports
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -45,6 +44,41 @@ DEFAULT_PARAMETERS: Dict[str, Union[int, float]] = {
 
 def _is_int(value: object) -> bool:
     return isinstance(value, (int, np.integer)) and not isinstance(value, bool)
+
+
+def _rolling_mean(values: np.ndarray, window: int) -> np.ndarray:
+    """Trailing mean over ``window`` bars, NaN until the window holds ``window`` finite values.
+
+    Uses the running-cumsum arithmetic of the VectorBT indicator this replaces, so results
+    are bit-identical to it (a pandas ``rolling().mean()`` associates the sums differently).
+    """
+    missing = np.isnan(values)
+    missing_count = np.cumsum(missing)
+    running_sum = np.cumsum(np.where(missing, 0.0, values))
+    window_sum = running_sum.copy()
+    window_sum[window:] -= running_sum[:-window]
+    window_len = np.arange(1, len(values) + 1) - missing_count
+    window_len[window:] = window - (missing_count[window:] - missing_count[:-window])
+    mean = np.full(len(values), np.nan)
+    complete = window_len >= window
+    mean[complete] = window_sum[complete] / window_len[complete]
+    return mean
+
+
+def rolling_mean_rsi(prices: pd.Series, window: int) -> pd.Series:
+    """RSI from simple trailing means of gains and losses (not Wilder smoothing).
+
+    Same values as ``vectorbt.RSI.run(prices, window=window).rsi`` with its default
+    ``ewm=False``: the first ``window`` bars are NaN, a zero-loss window is 100, and a window
+    with neither gains nor losses is NaN.
+    """
+    delta = np.diff(prices.to_numpy(dtype=np.float64), prepend=np.nan)
+    gains = np.where(delta < 0, 0.0, delta)
+    losses = np.abs(np.where(delta > 0, 0.0, delta))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        relative_strength = _rolling_mean(gains, window) / _rolling_mean(losses, window)
+        rsi = 100 - 100 / (1 + relative_strength)
+    return pd.Series(rsi, index=prices.index, name=prices.name)
 
 
 def _next_index_where(mask: np.ndarray) -> np.ndarray:
@@ -165,8 +199,8 @@ class RSIRangeStrategy(Strategy):
             raise ValueError(f"min_frequency must be a non-negative integer, got {min_frequency!r}")
 
     def _calculate_rsi(self, prices: pd.Series, period: int) -> pd.Series:
-        """RSI indicator (VectorBT)."""
-        return vbt.RSI.run(prices, window=period).rsi
+        """Simple-mean RSI indicator."""
+        return rolling_mean_rsi(prices, period)
 
     def _event_matrix(self, close_prices: pd.Series, combos: List[Dict[str, Any]]) -> np.ndarray:
         """(T, P) int64 events for already-validated combos, sharing every intermediate

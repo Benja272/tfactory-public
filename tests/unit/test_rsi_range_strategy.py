@@ -10,6 +10,7 @@ Pins the redesigned rule:
 - the single, batch and holding paths share one state machine (bit-for-bit).
 """
 
+import hashlib
 import json
 from itertools import product
 from pathlib import Path
@@ -21,7 +22,7 @@ import pytest
 from src.core.signal_conversion import SignalCode, events_to_positions
 from src.core.strategies import ParameterCombinationError
 from src.preprocessing import create_ohlc_data
-from strategies.cvx_rsi_range.strategy.rsi_range_strategy import RSIRangeStrategy
+from strategies.cvx_rsi_range.strategy.rsi_range_strategy import RSIRangeStrategy, rolling_mean_rsi
 
 CONFIG_PATH = Path("strategies/cvx_rsi_range/config/strategy_config.json")
 MIDLINE = 50.0
@@ -245,3 +246,60 @@ class TestFrequencySanity:
         trades_per_year = ((values != previous) & (values != 0)).sum(axis=0) / 10.0
         assert np.median(trades_per_year) >= 2.5, np.median(trades_per_year)
         assert trades_per_year.max() <= 26.0, trades_per_year.max()
+
+
+# Positions digest of the declared 72-combo grid on _digest_series(), captured with the
+# vectorbt-backed RSI before it was replaced by rolling_mean_rsi. Pins the behaviour of the
+# strategy whose held-out verdict was recorded.
+PINNED_GRID_POSITIONS_SHA256 = "f14636aca5aa5efd8a293dc2ac447038b24c6473a08ecd8549129934c1f9faac"
+
+
+def _digest_series() -> pd.DataFrame:
+    rng = np.random.default_rng(20240101)
+    closes = 100 * np.exp(np.cumsum(rng.normal(0, 0.015, 1500)))
+    return pd.DataFrame(
+        {"Open": closes, "High": closes * 1.005, "Low": closes * 0.995, "Close": closes, "Volume": 1_000_000},
+        index=pd.date_range("2016-01-04", periods=1500, freq="B"),
+    )
+
+
+def _grid_positions(closes: pd.Series) -> np.ndarray:
+    frame = pd.DataFrame(
+        {"Open": closes, "High": closes * 1.005, "Low": closes * 0.995, "Close": closes, "Volume": 1_000_000}
+    )
+    combos = _declared_grid_combos()
+    events = RSIRangeStrategy(dict(combos[0])).generate_signals_batch(
+        create_ohlc_data(frame, "SYN", "1d", log_space=False), combos
+    )
+    return events_to_positions(events, allow_long=True, allow_short=False).to_numpy(dtype=np.int8)
+
+
+class TestLocalRSI:
+    def test_grid_positions_match_the_pinned_digest(self):
+        closes = _digest_series()["Close"]
+        positions = _grid_positions(closes)
+        assert hashlib.sha256(np.ascontiguousarray(positions).tobytes()).hexdigest() == PINNED_GRID_POSITIONS_SHA256
+
+    @pytest.mark.parametrize("length", [50, 500, 2500])
+    @pytest.mark.parametrize("period", [8, 10, 12, 14])
+    def test_local_rsi_matches_vectorbt(self, length, period):
+        vbt = pytest.importorskip("vectorbt")
+        index = pd.date_range("2010-01-01", periods=length, freq="B")
+        walk = _random_walk_closes(length, seed=length + period)
+        flat = walk.copy()
+        flat[length // 3 : length // 3 + 2 * period] = flat[length // 3]
+        monotone = np.linspace(100.0, 160.0, length)
+        down = np.linspace(160.0, 100.0, length)
+        for values in (walk, flat, monotone, down):
+            prices = pd.Series(values, index=index)
+            reference = vbt.RSI.run(prices, window=period).rsi
+            local = rolling_mean_rsi(prices, period)
+            assert local.index.equals(reference.index)
+            assert np.array_equal(local.to_numpy(), reference.to_numpy(), equal_nan=True)
+
+    def test_zero_loss_window_is_100_and_flat_window_is_nan(self):
+        prices = pd.Series(np.concatenate([np.full(5, 10.0), np.arange(10.0, 30.0)]))
+        rsi = rolling_mean_rsi(prices, 4)
+        assert rsi.iloc[:4].isna().all()
+        assert np.isnan(rsi.iloc[4])
+        assert rsi.iloc[-1] == 100.0
