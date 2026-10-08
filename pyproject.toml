@@ -29,6 +29,7 @@ ignore = ["E501"]
 "src/scripts/strategy_validation_analysis.py" = ["E402"]
 "strategies/cvx_rsi_range/strategy/rsi_range_strategy.py" = ["E402"]
 "strategies/simple_ma_crossover.py" = ["E402"]
+"strategies/trend_rsi_reversal/strategy/trend_rsi_reversal_strategy.py" = ["E402"]
 "test_simple_strategy.py" = ["E402"]
 "tests/integration/test_lsm_position_sizing_validation.py" = ["E402"]
 # F403/F405: intentional star-import re-export with explicit __all__ defined.
