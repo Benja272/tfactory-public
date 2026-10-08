@@ -6,7 +6,7 @@ Persistent caching is never used (the orchestrator refuses it with a universe).
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -36,6 +36,8 @@ PANEL_HTML_NAME = "panel_validation_report.html"
 PANEL_JSON_NAME = "panel_summary.json"
 MIN_PANEL_ASSETS = 2
 INSAMPLE_RATIO = 0.60
+DEFAULT_PANEL_ALPHA = 0.05
+"""Significance level of the gated panel layers (2 and 4) unless the caller sets one."""
 
 STATUS_DESCRIPTIVE = "DESCRIPTIVE"
 STATUS_DIAGNOSTIC = "DIAGNOSTIC"
@@ -74,6 +76,22 @@ class PanelLayerConfigs:
     permutation: PermutationLayerConfig = field(default_factory=PermutationLayerConfig)
     walk_forward: WalkForwardLayerConfig = field(default_factory=WalkForwardLayerConfig)
     wf_permutation: WFPermutationLayerConfig = field(default_factory=WFPermutationLayerConfig)
+
+    def with_alpha(self, alpha: float) -> "PanelLayerConfigs":
+        """A copy whose gated layers (2 and 4) decide at `alpha`; every other field is kept.
+
+        Layer 3 is descriptive and keeps its own config untouched.
+
+        Raises:
+            ValueError: `alpha` is not a finite level in (0, 1).
+        """
+        if not (math.isfinite(alpha) and 0.0 < alpha < 1.0):
+            raise ValueError(f"alpha must be in (0, 1), got {alpha!r}")
+        return replace(
+            self,
+            permutation=replace(self.permutation, alpha=alpha),
+            wf_permutation=replace(self.wf_permutation, alpha=alpha),
+        )
 
 
 @dataclass(frozen=True)
