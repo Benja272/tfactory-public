@@ -293,32 +293,49 @@ Reviewed one by one with the maintainer after the autonomous run.
   shows on `main` or in the weekly run. Integer and string digests (int8 positions, cache
   fingerprints) stay as exact pins.
 
-## D-015 — Phase-1 diagnosis of RSI Range on the development set (2026-10-08)
+## D-015 — Phase-1 diagnosis of RSI Range on the development set (2026-10-04)
 
 - **Chosen**: the held-out FAIL of look 1 (D-011, D-012) is read as a property of the entry
-  signal, not of the exit or the grid. The phase-1 diagnosis file was lost when `/tmp` was
-  cleaned (D-018); the figures below survive only as quoted in `fork_a/proposal.md` (development
-  set XOM, COP, SLB, KMI only, summed over the 72-combo grid):
-  1. Losses concentrate below the 200-bar SMA: +16.0 net log above it on 39.4% of entries
-     against -51.0 below. The split is unstable in time: 5 of 72 combos are net positive on the
-     first 60% of the window and 72 of 72 on the last 40%, Spearman correlation -0.45.
-  2. The lowest realized-volatility tercile was the worst, -30.1: a fixed oscillator threshold
-     gives a small excursion in quiet markets, and the fixed 0.40% round trip eats it.
-  3. Structure: simple-mean RSI >= 50 is exactly `Close_t >= Close_{t-n}`, so the oscillator
-     detrends by an n-bar difference and is not a range detector (D-017). The panel had already
-     shown that the missing edge is in the entry.
+  signal, not of the exit or the grid. The diagnosis report file was lost when `/tmp` was
+  cleaned (D-018). The figures below are the ones the diagnosis worker reported on 2026-10-04,
+  preserved in the session record (project notes observation 2216); part of them is restated in
+  `fork_a/proposal.md`. Development set XOM, COP, SLB, KMI only, 2512 bars, scored with
+  `PanelGridEvaluator` (trade counts and totals matched the kernel to 1e-12 on all 72 combos),
+  cost 0.002 per position change. Log returns, pooled over the four assets.
+  1. **The entry has no gross edge.** The raw RSI(10) up-cross of 29, without the filter
+     (about 358 events), shows an excess forward return of +0.29% at 5 bars (t 0.73) and +0.81%
+     at 20 bars (t 0.86), with t-statistics corrected for overlap and same-day correlation. The
+     median combo makes +0.02% gross per trade. Filtered entries of the median-count combo
+     keep falling for three bars (-0.74%, p 0.033).
+  2. **Costs exceed the edge.** 38 of 72 combos have a positive mean gross return per trade and
+     9 of 72 a positive net one. The default combo (10/3/60/2): 221 trades, 55.7% winners
+     against 58.8% needed to break even, gross +0.379, costs -0.882, net -0.503.
+  3. **It buys dips in downtrends, and the range filter lets them through.** Over the trades of
+     all 72 combos, entries below the 200-bar SMA sum to -51.0 (n 6903) and entries above it to
+     +16.0 (n 5140). 54% of the default combo's entries satisfy the range filter with oversold
+     crosses alone. The five worst default trades sum to -1.221, 2.4 times the net loss (KMI
+     2020-03-02 at -33.9%, XOM 2020-03-04 at -30.4%); none was ever in profit. The lowest
+     realized-volatility tercile is the worst, -30.1.
+  - Calendar instability: 5 of 72 combos are net positive on the first 60% of the window and 72
+    of 72 on the last 40%; Spearman correlation between the two periods across combos -0.45.
+  - No bug and no look-ahead: 720 truncation checks with 0 mismatches; every closed trade nets
+    `ln(C_exit / C_signal) - 0.004`; RSI is NaN only on the first `rsi_period` bars.
+  - Structure: simple-mean RSI >= 50 is exactly `Close_t >= Close_{t-n}`, so a trade still open
+    after n bars is losing by construction.
 - **Rejected future work** (listed as future work in D-010 and in the maintainer record):
-  - *Time stop.* A time stop only adds trades in persistent sell-offs, and the frequency target
-    was already met without it (`PANEL_REDESIGN.md`, "Known property"); the diagnosis places the
-    loss in the entry, so a different exit does not address it.
-  - *Exit level as a grid parameter.* Same diagnosis, plus the argument of D-010: an extra tuned
-    degree of freedom with no range-strategy rationale.
-- **Alternatives**: a trend guard `Close > SMA200` taken from the phase-1 split (rejected: a
-  forking-path result that is itself regime-dependent; the only defensible form is one fixed,
-  literature-based filter, pre-declared and not gridded, which fork B then tested, D-016).
-- **Reason / evidence**: `fork_a/proposal.md` section 2.2 and "Phase-1 fact consistent with the
-  cost bar". The rejection of the two future-work items rests on those figures and on D-010, not
-  on a dedicated experiment.
+  - *Time stop.* Default-combo trades held more than 10 bars (23% of trades) lose -3.21 gross
+    against a +0.38 gross total, and -2.26 of that is already lost by bar 5. A time stop records
+    the loss; it does not avoid it.
+  - *Exit level as a grid parameter.* Winners keep their gains (maximum run-up 3.16% on average
+    against 2.92% realized, median give-back 0); losers never work (maximum run-up 0.44%,
+    maximum drawdown -9.0%), so no exit level rescues them. Plus the argument of D-010: an extra
+    tuned degree of freedom with no range-strategy rationale.
+- **Alternatives**: a trend guard `Close > SMA200` taken from the phase-1 split (rejected as a
+  conclusion: a forking-path result that is itself regime-dependent; the only defensible form is
+  one fixed, literature-based filter, pre-declared and not gridded, which fork B then tested,
+  D-016).
+- **Reason / evidence**: the diagnosis as reported, with the limitation that its report file and
+  scripts no longer exist; the surviving restatement is `fork_a/proposal.md` section 2.2.
 
 ## D-016 — Fork A closed and fork B falsified on the development set; panel CLI `--alpha` (2026-10-08)
 
