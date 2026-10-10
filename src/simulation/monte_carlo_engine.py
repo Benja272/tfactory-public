@@ -43,13 +43,19 @@ def ensure_gap_permutation_token_registered() -> None:
     `preserve_trend=True` null generated with the old heuristic used a
     different, generally SMALLER block size for the same input, so it is not
     interchangeable with output produced under this change.
+
+    Bumped v2 -> v3: non-OHLC columns now travel with the bar under the
+    intrabar index instead of staying in calendar order. A cached null of a
+    strategy that reads such a column (Volume, a per-bar feature) was built
+    against bars detached from their volume and is not interchangeable with
+    one built after this change. OHLC output is unchanged.
     """
     try:
         from ..core.cache.algo_registry import register_algo_token
     except ImportError:
         from ..core.cache.algo_registry import register_algo_token  # retry: see module note
 
-    register_algo_token("gap_permutation", "v2")
+    register_algo_token("gap_permutation", "v3")
 
 
 # NOTE (import-cycle fix, 2026-08-25): the module-scope call to ensure_gap_permutation_token_registered()
@@ -542,6 +548,17 @@ class MonteCarloEngine:
         still see a valid single-price permutation null — the close-relative-
         to-open movement is drawn from its own legitimate permutation,
         unaffected by which gap happens to land on the same bar.
+
+        Every non-OHLC column (Volume, a precomputed per-bar feature, a flag)
+        is a property of the bar and travels with it under `intrabar_indices`,
+        the index that already moves High, Low and Close: a permutation null
+        is exact only if the whole bar record is permuted as one unit. The
+        datetime index stays in calendar order, and bars up to `start_index`
+        keep every column. Carrying a column keeps each bar's own value but
+        not the column's serial structure — a statistic of SEVERAL bars' values
+        (a ratio to a trailing mean) must be computed on the observed series
+        and carried as a column, never recomputed on the replicate
+        (`docs/STATISTICAL_FRAMEWORK.md` §1.2).
         """
         n_permutations = len(intrabar_indices)
         n_bars = len(ohlc_data)
@@ -555,7 +572,8 @@ class MonteCarloEngine:
         else:
             log_data = ohlc_data
 
-        original_bars = log_data.data[log_data._OHLC_COLS].values
+        observed_frame = log_data.data
+        original_bars = observed_frame[log_data._OHLC_COLS].values
 
         # Move to GPU if beneficial
         if use_gpu:
@@ -603,8 +621,13 @@ class MonteCarloEngine:
                 if use_gpu:
                     new_bars = cp.asnumpy(new_bars)
 
-                # Create new DataFrame with permuted data
-                new_data = log_data.data.copy()
+                # Each replicate row is the observed bar record its intrabar
+                # movements came from (always the host index array, so both
+                # devices carry the columns identically), with the four prices
+                # then overwritten by the reconstruction above.
+                source_rows = np.arange(n_bars)
+                source_rows[perm_index:] = perm_index + intrabar_indices[batch_start + i][: n_bars - perm_index]
+                new_data = observed_frame.take(source_rows).set_axis(observed_frame.index)
                 new_data[log_data._OHLC_COLS] = new_bars
 
                 # Create new OHLCData object (in log space)
