@@ -231,3 +231,22 @@ log lives in `openspec/changes/portfolio-optimization-layers/decision-log.md` (D
 | Look | Date | Design | L2 p | L4 p | Verdict at α = 0.005 |
 |---|---|---|---|---|---|
 | 1 | 2026-10-02 | midline exit, 72-combo grid | 0.886 | 0.380 | FAIL |
+
+## Further design work (2026-10-04 to 2026-10-10)
+
+Designs tried on the energy development sets (dev-A = XOM, COP, SLB, KMI; dev-8 adds OKE, LNG,
+FANG, TRGP), each judged by four pre-declared falsifiers (F1 gross return per trade above 0.004,
+F2 net positive on both parts of the window, F3 per-asset breadth, F4 dev Layer 2 p below 0.10):
+
+| Design | Dev set | Verdict |
+|---|---|---|
+| Sloped regression channel (fork A) | dev-A | closed: forward slope +30 bp per z (continuation) against -27 bp needed |
+| Trend-gated RSI reversal (fork B) | dev-A | falsified: 4 of 4 falsifiers fail, L2 p 0.4505 |
+| Pivot-channel bounce (T1) | dev-A | falsified: F1-F4 fail, L2 p 0.7013 |
+| Pivot-channel breakout (T2) | dev-8 | falsified: F3 (4/8) and F4 (L2 p 0.3427) fail |
+| Donchian breakout (T3) | dev-A | falsified: F1-F4 fail, L2 p 0.2098 |
+| Long-short Donchian and pivot channel (T4-D, T4-P) | dev-8 | closed: F1-F4 fail on exact short scoring |
+
+No further held-out look was spent on the energy set; the look log above is unchanged at look 1
+of 10. The decisions are recorded in
+`openspec/changes/portfolio-optimization-layers/decision-log.md`, D-015 to D-023.
