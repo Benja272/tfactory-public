@@ -28,7 +28,7 @@ metadata:
 - Preparing, deciding or recording a held-out look
 - Checking whether the validation itself is too strict or wrong
 
-This skill decides WHAT to test, in what order, and how to read it. Siblings:
+This skill decides what to test, in what order, and how to read it. Siblings:
 [tfactory-strategy](../tfactory-strategy/SKILL.md) (how to code the class) and
 [tfactory-validation](../tfactory-validation/SKILL.md) (how to run the layers).
 
@@ -37,11 +37,13 @@ This skill decides WHAT to test, in what order, and how to read it. Siblings:
 ## Principles
 
 1. **One idea at a time.** Iterate on the same idea until its stopping rule fires. A new family is a new S0, never a reaction to a failure.
-2. **A reason before a test.** Every rule, filter and parameter has an economic or microstructure reason written before it is measured.
+2. **A reason before a test.** Prefer a hypothesis with an economic or microstructure reason over a pattern found by scanning. Every rule, filter and parameter has its reason written before it is measured.
 3. **Development for design, held-out for verdict.** Held-out symbols are never fetched, plotted or scored during design.
 4. **Measure once.** One outcome run per pre-registration. Whatever comes to mind afterwards is a lead for the next one.
-5. **Beat the benchmark or it is exposure.** A profit that does not beat the same-universe benchmark on the same bars is market exposure, not skill.
-6. **A negative result is "not detected at this power".** State the power next to it.
+5. **Beat the benchmark or it is exposure.** A profit that does not beat exposure-matched buy-and-hold of the same universe on the same bars is market exposure, not skill.
+6. **Power before data.** The detectable edge is computed before every measurement (S4). A fail is reported as "not detected at X% detectable edge", never as "no edge".
+7. **No per-trade mean alone.** Quote the observed value minus the mean of the same rule on shuffled bars; the rule's geometry earns part of the raw mean on any series.
+8. **Standing rules (the maintainer's).** Never relax `MIN_TRADES_PER_YEAR = 10` or the pooled panel gate; never shrink the grid searched inside the null replicates; never tune a parameter per asset.
 
 ---
 
@@ -52,79 +54,88 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 
 ### S0 Frame
 - **Purpose**: decide whether the idea deserves a test, and fix where it will be judged.
-- **Produce**: the idea in the owner's own words; the economic or microstructure reason; who is on the other side and why a large player has not already removed it; the universe, with a development / held-out split made by a rule written before any price is loaded (at least 6-8 development names); the benchmark; price series and vendor, window, cost model; the stopping rule for the idea (see S8).
-- **Universe**: prefer capacity-constrained or neglected universes over the most-watched large caps and majors, and state the cost of going there (spreads, thin data, survivorship and delisting bias).
-- **Exit**: the owner confirms the wording; split rule, benchmark and stopping rule are in the research log.
-- **Forbidden**: loading a price before the split rule is written; choosing a universe because an earlier result looked good there.
+- **Produce**: the idea in the owner's own words; the economic or microstructure reason; who is on the other side and why a large player has not already removed it; the universe; the benchmark (equal-weight and exposure-matched buy-and-hold of the same universe); window and cost model.
+- **Fix up front**: the price series (adjusted or raw, the vendor, and a check of what the fetch path really returns); the development / held-out split by a deterministic rule written before any price is loaded (for a new universe, for example parity of sha256 of the ticker, computed on the raw list before exclusions); the look budget and alpha, validated by the maintainer; survivorship exposure (how many constituents leave the list per year, and which tail of this rule that censors).
+- **Stopping rule**, written here and before any number: what closes the idea and what closes the whole family; what "predictive but not profitable" means (significant, but below the round-trip cost) and that it does not go forward.
+- **Universe**: prefer capacity-constrained or neglected universes over the most-watched large caps and majors, and state the cost of going there (spreads, thin data, survivorship and delisting bias). Its size is set by S4, with an enlargement rule stated now.
+- **Exit**: the owner confirms the wording; price series, split rule, benchmark, look budget and stopping rule are in the research log.
+- **Forbidden**: loading a price before the split rule is written; choosing a universe because an earlier result looked good there; a provisional look budget or alpha; a campaign with no stopping rule.
 
 ### S1 Detector fidelity
 - **Purpose**: prove the code detects what the owner means, using only what is known at the signal bar. No return is computed.
 - **Produce**: the detector; a truncation test (recompute on data cut at each signal bar: zero mismatches, and a deliberately leaky control must be caught); a seeded random snapshot gallery with the pattern drawn as known at the signal bar and any later extension dashed; the share of bars where the filter is on, for real and for shuffled data.
-- **Exit**: the owner says "this is what I meant"; zero truncation mismatches. A filter that is on for almost all bars, real and shuffled alike, detects nothing: redesign or drop it.
-- **Forbidden**: any return, P&L or win rate; hand-picked examples; lines drawn with later bars.
+- **Feature definitions**: every feature that counts events (touches, tests, pivots) is causal and non-overlapping: events confirmed strictly before the signal bar, with a minimum separation so one event is not counted twice. Run the truncation test on each feature, and count how many signals qualify only through the current event or through a double count.
+- **Exit**: the owner says "this is what I meant"; zero truncation mismatches on the detector and on every feature. A filter that is on for almost all bars, real and shuffled alike, detects nothing: redesign or drop it.
+- **Forbidden**: any return, P&L or win rate; hand-picked examples; lines drawn with later bars; choosing between feature definitions after an outcome exists.
 
 ### S2 Predictive content
 - **Purpose**: test whether the pattern state says anything about the future, stripped of any trading rule.
-- **Produce**: forward returns at pre-stated horizons conditional on the pattern state, against matched baselines (same asset, same period, pattern absent); the same statistic on shuffled returns, to separate mechanical artefacts from real structure. Measure outside the window the pattern was fitted on. This is outcome-bearing: register it.
+- **Produce**: forward returns at pre-stated horizons conditional on the pattern state, against matched baselines (same asset, same period, pattern absent); the same statistic on shuffled returns, to separate mechanical artefacts from real structure, quoted as observed minus the shuffled mean. Measure outside the window the pattern was fitted on. This is outcome-bearing: register it.
 - **Exit**: content with the sign the reason predicts, distinguishable from both baselines. No content means the idea stops here or returns to S1 with a new reason: a trading rule cannot create content that is not there.
 - **Forbidden**: in-window statistics (a fit manufactures reversion inside its own window); scanning horizons until one works.
 
 ### S3 Trading rule and grid
 - **Purpose**: turn the content into entry, exit and a small trainable grid without seeing an outcome.
-- **Produce**: the exact entry, exit and position rule; a small grid where every parameter and value has a reason; fixed constants named as fixed; pooled trade COUNTS per combo against the panel gate, on the full window and on the in-sample prefix; the frozen grid.
+- **Produce**: the exact entry, exit and position rule; a small grid where every parameter and value has a reason; fixed constants named as fixed; pooled trade counts per combo against the panel gate, on the full window and on the in-sample prefix; the frozen grid.
+- **Clustering** (outcome-free, feeds S4): the share of entries that share their entry day with another name, the overlap between holding windows across names, and the mean pairwise correlation of bar returns, raw and after subtracting the equal-weight universe return.
 - **Exit**: the grid clears the pooled gate with the margin stated in advance and is frozen on counts only; batch positions equal single-run positions; the truncation test passes on final positions.
-- **Forbidden**: returns, equity curves or exit reasons with P&L; relaxing `MIN_TRADES_PER_YEAR` or the gate; widening the grid later.
+- **Forbidden**: returns, equity curves or exit reasons with P&L; relaxing `MIN_TRADES_PER_YEAR` or the gate; a different rule or grid per asset; widening the grid later; reading a cleared gate as sufficient power.
 
 ### S4 Power
-- **Purpose**: know what a pass and a fail can mean before seeing either.
-- **Produce**: the smallest effect detectable at the decision alphas for this universe and sample (analytic); when possible a planted-edge positive control through the real pipeline; the size of any new null on a known-null panel.
-- **Exit**: the detectable effect is recorded next to the effect the reason predicts.
-- **Forbidden**: relaxing the gate or alpha. If under-powered, enlarge the development universe by a pre-stated rule or record the low power explicitly.
+- **Purpose**: know what a pass and a fail can mean before seeing either. Run it for every iteration, not only the last one.
+- **Produce**: the detectable edge per trade at each decision alpha: `(z_alpha + z_beta) * sd_per_trade / sqrt(n_effective)`, with `n_effective = n / DEFF` and `DEFF = 1 + rho * overlap` from the S3 clustering numbers (Layer 2 behaves like this z-test on the in-sample trades; see Calibration Facts). Next to it, the edge the reason predicts, net of the shuffled-bar baseline.
+- **Size the universe from this formula**, never from the trade gate. When trades cluster, more correlated names stop helping: register a market-hedged statistic (trade log return minus the equal-weight universe log return over the same bars) with joint time-aligned shuffles (one date permutation applied to every name), which keeps the cross-sectional dependence in the null.
+- **Controls**: before trusting a verdict in a new setting (universe, bar frequency, rule class), know what the validator does there on a rule known to have worked and on a placebo: a planted edge through the real pipeline, a documented historical rule, a negative control; and the size of any new null on a known-null panel.
+- **Exit**: the detectable edge is recorded next to the predicted edge. If the predicted edge is not detectable, the choice is written down before S5: enlarge by the pre-stated rule, switch to a direct hedged test, or run at low power with the reading "not detected at X%".
+- **Forbidden**: relaxing the gate or alpha; assuming independent trades without the clustering numbers; a per-trade sd taken from another universe without labelling it an assumption.
 
 ### S5 Pre-registration
 - **Purpose**: fix everything that could bend after the numbers.
-- **Produce**: a research-log entry from [assets/PREREG_TEMPLATE.md](assets/PREREG_TEMPLATE.md): hypothesis, reason, exact rule, frozen grid, null, falsifiers, how each number is computed, reading rule, and what would count as a deviation.
+- **Produce**: a research-log entry from [assets/PREREG_TEMPLATE.md](assets/PREREG_TEMPLATE.md): hypothesis, reason, exact rule, frozen grid, clustering and power, null, the shuffled-bar baseline of every quoted mean, falsifiers, how each number is computed, the decision and family stopping rule, the run plan (progress and resume), and what would count as a deviation.
 - **Exit**: written and dated before any outcome exists.
 - **Forbidden**: any change afterwards. A needed change is a dated amendment written before the affected number is computed.
 
 ### S6 Measure once
 - **Purpose**: obtain the outcome exactly as registered.
-- **Produce**: a scratch `Strategy` subclass under `.work/<topic>/`, run through the real panel pipeline without touching the repo; each falsifier judged by the letter; the benchmark on the same bars (drift); the p-value of a correctly sized null next to any letter-of-the-law pass; register rows.
-- **Exit**: every falsifier is PASS or FAIL with its number, recorded whatever it is.
-- **Forbidden**: a second run with a variation; dropping an asset, period or combo after the numbers.
+- **Produce**: a scratch `Strategy` subclass under `.work/<topic>/`, run through the real panel pipeline without touching the repo (or the registered direct test); each falsifier judged by the letter; every per-trade mean as observed minus the shuffled-bar mean; the excess over exposure-matched buy-and-hold of the same universe; the p-value of a correctly sized null next to any letter-of-the-law pass; register rows.
+- **Long runs**: write a RESUME note first (command, seeds, what is on disk, how to continue); write each replicate's result or a progress counter to disk as it completes, so a suspend or reboot loses nothing and the state is visible.
+- **Exit**: every falsifier is PASS or FAIL with its number, recorded whatever it is; a FAIL carries its detectable edge.
+- **Forbidden**: a second run with a variation; dropping a name, period or combo, or changing a parameter, after the numbers.
 
 ### S7 Forensics
-- **Purpose**: learn from the individual trades, whatever the outcome.
-- **Produce** (see [assets/FORENSICS_CHECKLIST.md](assets/FORENSICS_CHECKLIST.md)): a trade ledger with MAE/MFE and context features; the failure taxonomy (immediate break / went right then came back / slow bleed / stopped then reached the target anyway); entry-timing counterfactuals as diagnostics; winners versus losers with n and a multiple-comparison caveat; seeded random entry snapshots with indicators for the owner.
-- **Exit**: at most three leads, each with a reason, ranked.
-- **Forbidden**: calling a lead a finding. A lead is a hypothesis for the next pre-registration.
+- **Purpose**: learn from the individual trades, whatever the outcome. A failed rule gets its autopsy before any new family is opened.
+- **Produce** (see [assets/FORENSICS_CHECKLIST.md](assets/FORENSICS_CHECKLIST.md)): a trade ledger with MAE/MFE and context features; the failure taxonomy (immediate break / went right then came back / slow bleed / stopped then reached the target anyway); entry-timing counterfactuals as diagnostics; the same rule on shuffled bars as the reference for every statistic; intervals from a bootstrap over calendar quarters; feature comparisons with n and a Bonferroni threshold across all of them; seeded random entry snapshots with indicators, shown to the maintainer.
+- **Exit**: at most three leads, each with a reason, ranked, each quoted net of the shuffled-bar baseline and built on a causal feature definition (S1).
+- **Forbidden**: calling a lead a finding. A post-hoc lead is a hypothesis for a fresh pre-registered test, on data the forensics did not see where possible.
 
 ### S8 Iterate
-- **Purpose**: improve the SAME idea.
-- **Produce**: one lead taken back to S3 (or S1 if fidelity failed) and a new registered iteration with its number.
-- **Exit**: all falsifiers pass (go to S9), or the stopping rule written at S0 fires (go to S10). Example rule: no content at S2, or N registered iterations without a falsifier pass.
-- **Forbidden**: unregistered iterations; switching family after a failure. Development p-values lose meaning as iterations accumulate; that is the price of iterating and the reason the held-out exists.
+- **Purpose**: improve the same idea.
+- **Produce**: one lead taken back to S3 (or S1 if fidelity failed), a new S4, and a new registered iteration with its number.
+- **Exit**: all falsifiers pass (go to S9), or the stopping rule written at S0 fires (go to S10). Example rule: no content at S2, or N registered iterations without a falsifier pass; when it fires for the last registered variant, the family is closed on that data: no further variant, cut or filter.
+- **Forbidden**: unregistered iterations; switching family after a failure; moving to another universe after an outcome to rescue an idea (a lead may be registered on fresh data before any outcome exists there). Development p-values lose meaning as iterations accumulate; that is the price of iterating and the reason the held-out exists.
 
 ### S9 Held-out look
 - **Purpose**: one verdict on untouched data.
-- **Produce**: a decision entry written before any held-out bar is loaded (frozen grid, look number out of the counted budget, alpha, the development value of every gating layer, reading limits); one run with the design symbols declared; a look-log row.
+- **Produce**: a decision entry written before any held-out bar is loaded (frozen grid, look number out of the counted budget, alpha, the development value of every gating layer, the detectable edge of the held-out panel at that alpha, reading limits); one run with the design symbols declared; a look-log row.
 - **Exit**: PASS or FAIL at the budget's alpha on every gating layer, exact p-values reported.
-- **Forbidden**: a look before all falsifiers pass; re-cutting the budget or alpha after seeing development numbers; opening per-asset or per-window held-out results to motivate a change; changing anything after the numbers.
+- **Forbidden**: a look before all falsifiers pass; a look while a layer that gates the verdict misses its development threshold (every gating layer has a development falsifier; two looks were spent with development Layer 4 at 0.16 and 0.11, and both failed); a look on a budget the maintainer has not validated; re-cutting the budget or alpha after seeing development numbers; opening per-asset or per-window held-out results to motivate a change; changing anything after the numbers.
 
 ### S10 Record
 - **Purpose**: make the result durable and reviewable.
-- **Produce**: a decision-log entry with the alternative rejected; the evidence committed; the research-log register row.
+- **Produce**: a decision-log entry with the alternative rejected; the evidence committed; the research-log register row; next to any verdict, the excess over exposure-matched buy-and-hold and the validator's known blind spots that apply (Calibration Facts).
 - **Exit**: another person can trace every reported number to committed evidence.
-- **Forbidden**: recording only passes; writing "does not work" without the power.
+- **Forbidden**: recording only passes; writing "does not work" or "no edge" instead of "not detected at X% detectable edge".
 
 ---
 
 ## Auditing the Mechanism
 
-Ask "are we too strict, or wrong?" with measurements, not opinion.
+Decide whether the validation is too strict, or wrong, with measurements, not opinion.
 
-- **Positive control**: plant an edge of known size and confirm the pipeline detects it at the expected rate.
+- **Positive control**: plant an edge of known size and confirm the pipeline detects it at the expected rate; run a documented rule on the window where it is known to have worked, then score the frozen pick once on the years after.
+- **Negative control**: a placebo matched to each positive control (shifted window, delayed positions) must not be validated.
 - **Size check**: on panels that satisfy the null by construction, the rejection rate at the nominal alpha must fall inside its binomial interval.
+- **Reading**: name the binding constraint of every control that fails (gate, a layer's null, cost), and whether it is a maintainer choice or a defect.
 
 | Mechanical check | Question |
 |---|---|
@@ -143,6 +154,30 @@ Ask "are we too strict, or wrong?" with measurements, not opinion.
 
 ---
 
+## Calibration Facts
+
+Measured on the panel validator in 2026-10 (daily bars, cost 0.40% per round trip). Re-measure in a new setting; use these to sanity-check a power estimate.
+
+| Fact | Value |
+|---|---|
+| Layer 2 detectable gross edge per trade, 80% power, planted edge through the pipeline | 4 names, about 85-100 in-sample trades: 1.57% / 2.27% / 2.51% at alpha 0.10 / 0.01 / 0.005. 8 names, about 160-190 trades: 1.28% / 2.00% / 2.16%. Lower bounds: the planting is the favourable case |
+| Same, ideal z-test on trade returns | 65-91 in-sample trades, sd 6.3-6.8% per trade: 1.5-1.65% at alpha 0.10. Layer 2 loses almost nothing against it; the limit is `n` and the sd |
+| Power for a 0.5% edge (already above the cost) | 0.28-0.34 at alpha 0.10, 0.02-0.04 at alpha 0.005 |
+| Size of Layer 2 | Nominal on 4 names; mildly above nominal on 8 names (0.11-0.135 at nominal 0.10 for random entries), where returns are serially dependent and the permutation null is not |
+| The gate and power | A panel just above the pooled in-sample gate (65 trades against 60) detects only about 1.65% per trade at alpha 0.10 |
+| Clustering, 226 small caps | 58-61% of entries share their entry day; mean pairwise correlation of daily returns 0.33; design effect 3.3-6.9, and 1.05-1.12 after the equal-weight hedge (which keeps about 67% of a name's variance) |
+| Shuffled baseline | A forensics lead of +0.64% per trade was +0.17% over the same rule on shuffled bars (+0.47%) |
+| Non-causal feature | A "3+ touches at the entry" cut: 46% of entries mature only through the current visit, 25% counting one test twice |
+| Survivorship | S&P SmallCap 600: about 12% of constituents leave per year by count; today's list censors the left tail of a long-only rule |
+
+Blind spots to state next to any verdict:
+
+- **Slow rules**: low-turnover timing rules are refused by the pooled trade gate (`NOT_VALIDATABLE`) or fail Layer 4 (post-hoc description: its within-window null kept 96% of a 200-day rule's return).
+- **No benchmark or net-profit condition**: a rule was validated at alpha 0.005 with a net return below exposure-matched buy-and-hold. Always report that excess.
+- **Cost-invariant p-value**: for a fixed-schedule rule every replicate pays the same cost, so the p-value says nothing about profitability after costs.
+
+---
+
 ## Anti-patterns
 
 | Symptom | Why it misleads | Do instead |
@@ -155,6 +190,12 @@ Ask "are we too strict, or wrong?" with measurements, not opinion.
 | Raw unadjusted prices | Dividends and splits become fake negative bars and move falsifiers | Fix and verify the price series at S0 |
 | Letter-of-the-law pass from an anti-conservative null | The null rejects too often, so the pass is not evidence | Size-check the null; require the correctly sized test to agree |
 | A 4-name development panel | Starves the trade gate and yields passes that do not replicate | At least 6-8 development names, added by a pre-stated rule |
+| Sizing the universe from the trade gate | The gate admits panels that detect only edges of 1.3-1.6% per trade | Size from the S4 formula with `n_effective` |
+| Counting clustered trades as independent | Shared entry days make `n_effective` a fraction of `n`; adding correlated names adds little | Measure clustering at S3; hedged statistic with joint shuffles |
+| A per-trade mean quoted alone | The rule's geometry earns part of it on shuffled bars too | Observed minus the shuffled-bar mean |
+| A feature cut that counts the current event | The cut selects on what the entry itself reveals, and double counts | Causal, separated definitions with a truncation test (S1) |
+| A look on a provisional budget, or with a gating layer failing on development | The look is spent where a pass was already unlikely | Budget validated at S0; every gating layer has a development falsifier (S9) |
+| "No edge" after a low-power fail | The test could not see an edge of tradeable size | "Not detected at X% detectable edge" |
 
 ---
 
@@ -164,6 +205,8 @@ Ask "are we too strict, or wrong?" with measurements, not opinion.
 - One research log per topic at `.work/<topic>/RESEARCH_LOG.md`: standing rules, pre-registrations, decisions, append-only test register (date, track, what was measured, outcome-bearing yes/no, result).
 - Every delegated worker receives the hard-rules block in [assets/WORKER_BRIEF_TEMPLATE.md](assets/WORKER_BRIEF_TEMPLATE.md): development symbols only, no tracked-file edits, no state-changing git, pre-register before outcomes, artifacts in English.
 - Report what was run versus what was inferred.
+- Long runs report progress and are resumable: per-replicate results or a counter on disk (a bare `pool.map` prints nothing until the end; use `imap_unordered` and append each result), and a `RESUME.md` written before the run starts.
+- A wait loop must not `pgrep -f` a pattern that appears in its own command line; wait on the PID or on an output file.
 - Owner-facing pages are written in the owner's language, with every term defined on first use.
 
 ---
@@ -201,4 +244,4 @@ python src/scripts/strategy_validation_analysis.py --symbols {HELD_OUT} --design
 - **Panel entry points**: `src/scripts/panel_validation.py` (`run_panel_validation`, `PanelLayerConfigs`), `src/scripts/strategy_validation_analysis.py` (`--symbols`, `--design-symbols`)
 - **Gate**: `MIN_TRADES_PER_YEAR` and `compute_portfolio_min_trades` in `src/core/optimization.py`; scoring kernel in `src/core/panel_kernel.py`
 - **Binding decisions**: `openspec/changes/portfolio-optimization-layers/decision-log.md` (D-004 split, D-010 grid by counts, D-011 honest fail, D-012 look budget and alpha)
-- **Lived example**: the research log (local, not tracked)
+- **Lived example**: the research log (local, not tracked); calibration evidence in `validation_audit/`, `historical_controls/`, `forensics_t1/` and `mature_channels/` next to it

@@ -7,7 +7,7 @@ falsifiers into the research log; keep this file next to the scripts under `.wor
 
 - Computed so far (outcome-free only): {geometry, counts, timing; files and logs}
 - Outcomes already known and why (earlier iterations, shared columns): {none | list with numbers}
-- Iteration number on this idea, and the stopping rule written at S0: {n of N; rule}
+- Iteration number on this idea, and the stopping rule written at S0: {n of N; rule for the idea; rule for the family}
 
 ## 1. Hypothesis and reason
 
@@ -24,7 +24,9 @@ falsifiers into the research log; keep this file next to the scripts under `.wor
 | Held-out symbols (never loaded here) | {list} |
 | Split rule, and when it was fixed | {rule; date} |
 | Bars, window, in-sample prefix | {timeframe; first and last date; prefix length} |
-| Price series and vendor | {adjusted or raw; vendor; how it was verified} |
+| Price series and vendor | {adjusted or raw; vendor; how the fetch path was verified to return it} |
+| Survivorship exposure | {share of the list that leaves per year; which tail of this rule it censors; what the null does and does not protect} |
+| Look budget and alpha | {looks left of N; alpha; validated by the maintainer on {date}} |
 | Loader | {script or function; same path the panel CLI uses} |
 | Cost and fill convention | {cost per position change; fill bar and price} |
 | Benchmark | {same universe, same bars, same cost} |
@@ -32,6 +34,7 @@ falsifiers into the research log; keep this file next to the scripts under `.wor
 ## 3. Rule
 
 - Detector: {exact definition; fixed constants named as fixed}
+- Feature definitions: {each event-counting feature: confirmed strictly before which bar; minimum separation between counted events; truncation mismatches}
 - Entry: {...}
 - Exit: {...}
 - Position: {long-only or long-short; one position at a time; signal on the exit bar}
@@ -51,18 +54,37 @@ Pooled trade counts against the gate (source: `MIN_TRADES_PER_YEAR`, `compute_po
 
 - Dropped on counts: {combos and why}
 - Checks: batch == single positions {mismatches}; truncation test {cuts, comparisons, mismatches}; leaky control caught {yes/no}
+- Entries on shuffled bars: {mean +- sd over B shuffles; real / shuffled ratio}
+
+Clustering (outcome-free; bar returns and entry dates only):
+
+| Quantity | Value |
+|---|---|
+| Entries sharing their entry day with another name | {share} |
+| Overlap between holding windows across names (`overlap`) | {trades on other names overlapping a trade, weighted by the overlap} |
+| Mean pairwise correlation of bar returns (`rho`), raw / after subtracting the equal-weight universe return | {raw; hedged} |
+| Design effect `DEFF = 1 + rho * overlap`, raw / hedged | {raw; hedged} |
 
 ## 5. Power
 
-- Smallest detectable effect at the decision alphas: {value, method}
-- Effect size the reason predicts: {value, source}
-- Planted-edge positive control through the real pipeline: {detection rate | not run, why}
-- If under-powered: {universe enlarged by which pre-stated rule | low power recorded}
+Detectable edge per trade = `(z_alpha + z_beta) * sd_per_trade / sqrt(n / DEFF)`, one-sided, 80% power (`z_beta` = 0.84).
+
+| Statistic | n | sd per trade (measured or assumed, source) | DEFF | n_effective | Detectable at each decision alpha | Power if the true edge equals the cost |
+|---|---|---|---|---|---|---|
+| {raw or hedged} | {...} | {...} | {...} | {...} | {...} | {...} |
+
+- Edge the reason predicts, net of the shuffled-bar baseline: {value, source}
+- Controls in this setting: {planted edge through the real pipeline: detection rate | documented rule and placebo: verdicts | not run, why}
+- If the predicted edge is not detectable: {universe enlarged by which pre-stated rule | direct hedged test instead of the full pipeline | run at low power}
+- What a FAIL will mean, written now: {"not detected at X% detectable edge"}
 
 ## 6. Null
 
 - Null hypothesis and the permutation or resampling scheme: {...}
+- Joint or per-name: {one date permutation applied to every name when names are correlated | per-name, why that is enough}
+- Grid searched inside each replicate: {the full frozen grid of section 4}
 - What the null preserves and what it destroys: {...}
+- What the real series has and the null lacks (volatility clustering, serial dependence), and the reading limit that follows: {...}
 - Replicates and seed: {B; seed}
 - Size on a known-null panel: {rejection rate at nominal alpha | existing calibration reference}
 
@@ -76,7 +98,8 @@ Pooled trade counts against the gate (source: `MIN_TRADES_PER_YEAR`, `compute_po
 | F3 | {e.g. net positive on at least k of N assets} | {...} | {...} |
 | F4 | {e.g. development panel permutation p-value} | {...} | {...} |
 
-Every layer that gates the held-out verdict has a development value reported here, gate or not.
+- Every layer that gates the held-out verdict has a development falsifier with its threshold in this table.
+- Baseline of every per-trade mean: {observed minus the mean of the same rule on B shuffled panels | market-hedged: trade log return minus the equal-weight universe log return over the same bars}. No mean is quoted alone.
 
 ## 8. How each number is computed
 
@@ -84,19 +107,29 @@ One line per falsifier and diagnostic: the repo function, the bars, the combo, t
 
 ## 9. Diagnostics (description only, never gates)
 
-{benchmark comparison, time in market, concentration in the best trades, by-year, leg split, static tilt}
+{excess over exposure-matched buy-and-hold of the same universe, time in market, concentration in the best trades, by-year, leg split, static tilt}
 
-## 10. Reading rule
+## 10. Decision and stopping rule
 
-- PASS means: {all falsifiers pass AND the correctly sized null agrees AND the benchmark is beaten}
+- PASS means: {all falsifiers pass, the correctly sized null agrees, and the benchmark is beaten}
+- "Predictive but not profitable" means: {significant at the decision alpha with a mean at or below the round-trip cost}; it is recorded as such and does not go forward.
 - A letter-of-the-law pass that is not accepted as evidence when: {conditions}
 - What a PASS allows: {a held-out look decision, by whom}
-- What a FAIL means, with the power from section 5: {...}
+- What a FAIL means, with the detectable edge from section 5: {...}
+- What closes the idea, and what closes the family: {e.g. if no hypothesis passes, the family is closed on this data: no further variant, cut or filter}
+- No second run, no dropping of names or periods, no parameter change after the numbers.
 
-## 11. Deviations
+## 11. Run plan
 
-- Counts as a deviation: {any change to rule, grid, data, cost, null, falsifier, reading rule}
-- Handling: dated amendment below, written BEFORE the affected number is computed; otherwise the run is void.
+- Command, processes and expected duration: {...}
+- Progress and partial results on disk: {file appended per replicate, or counter; how to read it while the run is alive}
+- RESUME note, written before the run starts: {path; command, seeds, what is on disk, how to continue}
+- Why a resumed run equals an uninterrupted one: {seeds derived statelessly per replicate; completed replicates are skipped, not redrawn}
+
+## 12. Deviations
+
+- Counts as a deviation: {any change to rule, feature definition, grid, data, cost, statistic, benchmark, null, seeds, falsifier, decision rule; a second outcome run}
+- Handling: dated amendment below, written before the affected number is computed; otherwise the run is void.
 
 ---
 

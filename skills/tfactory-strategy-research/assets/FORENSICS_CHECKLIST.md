@@ -1,7 +1,8 @@
 # Forensics checklist (S7)
 
-Run after every S6 measurement, pass or fail. Development trades only. Fix the parameters marked
-"pre-state" before building the ledger. Output is at most three ranked leads, never a finding.
+Run after every S6 measurement, pass or fail, and before any new family is opened. Development
+trades only. Fix the parameters marked "pre-state" before building the ledger. Output is at most
+three ranked leads, never a finding.
 
 ## 1. Trade ledger (one row per trade; CSV plus Parquet under `.work/<topic>/forensics/`)
 
@@ -19,6 +20,8 @@ percent only in `*_pct` display columns (`exp(x) - 1`).
 | Taxonomy | failure class (section 2) |
 
 - [ ] Every "at entry" column uses only bars up to the entry bar
+- [ ] Every event-counting feature (touches, tests, pivots) counts only events confirmed strictly before the signal bar, with a minimum separation so one event is not counted twice
+- [ ] Truncation test on each feature column: recompute on data cut at the signal bar, zero mismatches, leaky control caught
 - [ ] Hindsight columns are prefixed or documented as hindsight and never used as filters
 - [ ] Ledger totals reconcile with the S6 numbers (trade count, summed net log return)
 
@@ -42,14 +45,26 @@ Pre-state: `IMMEDIATE` (bars), `AFTER_STOP` (bars), the MFE threshold for "went 
 - [ ] Entry at the bar of MAE (best case, hindsight): upper bound on what timing could add
 - [ ] Random entry inside the same pattern state: what the state alone earns
 
-## 4. Winners versus losers
+## 4. Shuffled-bar reference and intervals
+
+Pre-state: the number of shuffles `B` and the seed.
+
+- [ ] Re-run the same rule on `B` whole-bar shuffles of every name (one date permutation for all names when they are correlated)
+- [ ] Report each headline statistic as real, shuffled mean +- sd, and the percentile of the real value: trade count, mean gross, win rate, hit rate of the target, share of immediate stops
+- [ ] Quote every per-trade mean and rate as observed minus the shuffled mean; a raw value is never quoted alone
+- [ ] Intervals: percentile intervals from a bootstrap over the calendar quarters of the entry date, all assets jointly; not an i.i.d. standard error
+- [ ] State how many statistics were compared with the shuffles and how many extreme percentiles chance alone would give
+
+## 5. Winners versus losers and feature cuts
 
 - [ ] Compare each context feature between winners and losers: medians, n per group, effect size
-- [ ] State the number of features compared and that no multiple-comparison correction makes these confirmatory
+- [ ] Keep a running count of every comparison made on this ledger, earlier sessions included; Bonferroni threshold = 0.05 / that count; report which differences survive it
+- [ ] For each feature cut, report the effect on shuffled bars for the same cut next to the real one, with n
+- [ ] For each feature cut, report the share of entries that qualify only through the current event or through a double count; if it is not zero, the definition is not causal: fix it at S1 before the cut becomes a lead
 - [ ] Discard differences driven by fewer trades than the pre-stated minimum per group
 - [ ] Check that a difference holds on at least two sub-periods and on most assets before listing it as a lead
 
-## 5. Snapshots for the owner
+## 6. Snapshots for the owner
 
 | Item | Spec |
 |---|---|
@@ -60,7 +75,9 @@ Pre-state: `IMMEDIATE` (bars), `AFTER_STOP` (bars), the MFE threshold for "went 
 | Panels | Price with the pattern; the indicators the rule or the leads use; volume |
 | Caption | Asset, dates, combo, gross and net log return (and percent), failure class |
 
-## 6. Leads (the only output that feeds S8)
+- [ ] The gallery is shown to the maintainer before a lead is ranked or a new family is proposed
+
+## 7. Leads (the only output that feeds S8)
 
 At most three, ranked. Each lead:
 
@@ -68,9 +85,9 @@ At most three, ranked. Each lead:
 |---|---|
 | Statement | What to change, in one sentence |
 | Reason | The economic or microstructure reason, independent of this sample |
-| Evidence | Ledger numbers with n, and which section produced them |
-| Risk | How this could be an artefact of looking at these trades |
-| Next step | The stage it returns to (S3, or S1 if fidelity failed) and the falsifier that would refute it |
+| Evidence | Ledger numbers with n, net of the shuffled-bar baseline, and which section produced them |
+| Risk | How this could be an artefact of looking at these trades; how many comparisons preceded it |
+| Next step | The stage it returns to (S3, or S1 if fidelity failed), the falsifier that would refute it, the edge the confirming test can detect (S4), and the data it runs on (not the trades that produced the lead, where possible) |
 
 - [ ] No lead is implemented or measured before its own pre-registration
 - [ ] Leads not taken are listed as untested notes in the research log
