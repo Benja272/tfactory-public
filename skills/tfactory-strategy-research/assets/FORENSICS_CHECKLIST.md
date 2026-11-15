@@ -77,7 +77,20 @@ Pre-state: the number of shuffles `B` and the seed.
 
 - [ ] The gallery is shown to the maintainer before a lead is ranked or a new family is proposed
 
-## 7. Leads (the only output that feeds S8)
+## 7. Entry versus exit split (required before a rule is closed)
+
+Pre-state: horizons, the baseline draw count, the seed, and the list of counterfactual exits.
+
+- [ ] Exit-free entry test on the trades as taken: hedged forward return at each horizon minus names drawn at random on the same entry date; MFE/MAE ratio against the same baseline
+- [ ] By exit type: count, mean hedged return, bars held, share of the total gain or loss
+- [ ] After a stop: hedged return over the next 5, 10, 20 bars and the share that reach the target level anyway, against the same-day baseline
+- [ ] After a target: hedged return over the next 5, 10, 20 bars (money left on the table)
+- [ ] Capture: winners' realised return over MFE; losers that reached at least half the distance to the target before losing, and their share of the loss
+- [ ] Counterfactual exits on the same entries, from the pre-stated list only (fixed holding periods, stop only, target only, wider stops, trailing stop): mean hedged gross, interval, net at the standard cost, against the baseline run through the same exit
+- [ ] Classification with its numbers: no entry information / entry information wasted by the exits / undetermined at this power (state the detectable difference)
+- [ ] Count these comparisons into the running Bonferroni count of section 5
+
+## 8. Leads (the only output that feeds S8)
 
 At most three, ranked. Each lead:
 

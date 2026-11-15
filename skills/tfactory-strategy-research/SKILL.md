@@ -43,7 +43,8 @@ This skill decides what to test, in what order, and how to read it. Siblings:
 5. **Beat the benchmark or it is exposure.** A profit that does not beat exposure-matched buy-and-hold of the same universe on the same bars is market exposure, not skill.
 6. **Power before data.** The detectable edge is computed before every measurement (S4). A fail is reported as "not detected at X% detectable edge", never as "no edge".
 7. **No per-trade mean alone.** Quote the observed value minus the mean of the same rule on shuffled bars; the rule's geometry earns part of the raw mean on any series.
-8. **Standing rules (the maintainer's).** Never relax `MIN_TRADES_PER_YEAR = 10` or the pooled panel gate; never shrink the grid searched inside the null replicates; never tune a parameter per asset.
+8. **Entry before exit.** The entry is tested without exits (S2) before any exit is chosen, and a failed rule is not closed until its result is split into what the entry carries and what the exits do (S7). Exits cannot create information the entry lacks; they can only keep or waste it.
+9. **Standing rules (the maintainer's).** Never relax `MIN_TRADES_PER_YEAR = 10` or the pooled panel gate; never shrink the grid searched inside the null replicates; never tune a parameter per asset.
 
 ---
 
@@ -68,11 +69,11 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 - **Exit**: the owner says "this is what I meant"; zero truncation mismatches on the detector and on every feature. A filter that is on for almost all bars, real and shuffled alike, detects nothing: redesign or drop it.
 - **Forbidden**: any return, P&L or win rate; hand-picked examples; lines drawn with later bars; choosing between feature definitions after an outcome exists.
 
-### S2 Predictive content
-- **Purpose**: test whether the pattern state says anything about the future, stripped of any trading rule.
-- **Produce**: forward returns at pre-stated horizons conditional on the pattern state, against matched baselines (same asset, same period, pattern absent); the same statistic on shuffled returns, to separate mechanical artefacts from real structure, quoted as observed minus the shuffled mean. Measure outside the window the pattern was fitted on. This is outcome-bearing: register it.
-- **Exit**: content with the sign the reason predicts, distinguishable from both baselines. No content means the idea stops here or returns to S1 with a new reason: a trading rule cannot create content that is not there.
-- **Forbidden**: in-window statistics (a fit manufactures reversion inside its own window); scanning horizons until one works.
+### S2 Predictive content (the entry test)
+- **Purpose**: test whether the pattern state, and the exact entry the rule will use, say anything about the future, stripped of any exit.
+- **Produce**: forward returns at pre-stated horizons conditional on the pattern state, against matched baselines (same asset, same period, pattern absent); the same statistic on shuffled returns, to separate mechanical artefacts from real structure, quoted as observed minus the shuffled mean. Then the same on the exact entry signal (same bar, same price): hedged forward return at the pre-stated horizons (for example 1, 5, 10, 20 bars) and MFE/MAE in ATR over each horizon, against names of the same universe drawn at random on the same entry date and against the shuffled bars. Measure outside the window the pattern was fitted on. This is outcome-bearing: register it.
+- **Exit**: content with the sign the reason predicts, distinguishable from both baselines, at the entry the rule will use. No content means the idea stops here or returns to S1 with a new reason: a trading rule cannot create content that is not there. An iteration that changes the entry (S8) repeats this test on the new entry before any exit is touched.
+- **Forbidden**: in-window statistics (a fit manufactures reversion inside its own window); scanning horizons until one works; choosing or tuning an exit before the entry has passed this test.
 
 ### S3 Trading rule and grid
 - **Purpose**: turn the content into entry, exit and a small trainable grid without seeing an outcome.
@@ -105,13 +106,15 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 ### S7 Forensics
 - **Purpose**: learn from the individual trades, whatever the outcome. A failed rule gets its autopsy before any new family is opened.
 - **Produce** (see [assets/FORENSICS_CHECKLIST.md](assets/FORENSICS_CHECKLIST.md)): a trade ledger with MAE/MFE and context features; the failure taxonomy (immediate break / went right then came back / slow bleed / stopped then reached the target anyway); entry-timing counterfactuals as diagnostics; the same rule on shuffled bars as the reference for every statistic; intervals from a bootstrap over calendar quarters; feature comparisons with n and a Bonferroni threshold across all of them; seeded random entry snapshots with indicators, shown to the maintainer.
+- **Entry versus exit split**: before any verdict closes a rule, split its result: the exit-free entry test of S2 on the trades as taken, the decomposition by exit type, what happens after stops and after targets, and a short list of counterfactual exits fixed before computing them. Classify the rule as "no entry information", "entry information wasted by the exits" or "undetermined at this power", with the detectable difference.
+- **Chart review with the maintainer**: the snapshot gallery is reviewed with the maintainer; each critique becomes at most one variant with its reason, entry filters before exit changes, and every variant counts toward the comparisons made on this data.
 - **Exit**: at most three leads, each with a reason, ranked, each quoted net of the shuffled-bar baseline and built on a causal feature definition (S1).
 - **Forbidden**: calling a lead a finding. A post-hoc lead is a hypothesis for a fresh pre-registered test, on data the forensics did not see where possible.
 
 ### S8 Iterate
 - **Purpose**: improve the same idea.
 - **Produce**: one lead taken back to S3 (or S1 if fidelity failed), a new S4, and a new registered iteration with its number.
-- **Exit**: all falsifiers pass (go to S9), or the stopping rule written at S0 fires (go to S10). Example rule: no content at S2, or N registered iterations without a falsifier pass; when it fires for the last registered variant, the family is closed on that data: no further variant, cut or filter.
+- **Exit**: all falsifiers pass (go to S9), or the stopping rule written at S0 fires (go to S10). Example rule: no content at S2, or N registered iterations without a falsifier pass; when it fires for the last registered variant, the family is closed on that data: no further variant, cut or filter. A family is closed only when its last variant has both the S2 entry test and the S7 entry versus exit split.
 - **Forbidden**: unregistered iterations; switching family after a failure; moving to another universe after an outcome to rescue an idea (a lead may be registered on fresh data before any outcome exists there). Development p-values lose meaning as iterations accumulate; that is the price of iterating and the reason the held-out exists.
 
 ### S9 Held-out look
