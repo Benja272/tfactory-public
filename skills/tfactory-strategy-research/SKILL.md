@@ -3,13 +3,13 @@ name: tfactory-strategy-research
 description: >
   Research loop that turns a trading idea into a validated or honestly rejected strategy:
   framing, detector fidelity, predictive content, pre-registration, one measurement,
-  trade forensics, iteration on the same idea, held-out look, and auditing the validation itself.
+  trade forensics, iteration on the same idea, the closing gate, held-out look, and auditing the validation itself.
   Trigger: When turning a trading idea into a strategy, iterating on a strategy hypothesis,
-  diagnosing why a strategy fails, or preparing a held-out look.
+  diagnosing why a strategy fails, deciding whether to close or retire an idea, or preparing a held-out look.
 license: MIT
 metadata:
   author: tfactory
-  version: "1.0"
+  version: "1.1"
   scope:
     - root
     - strategies
@@ -17,6 +17,7 @@ metadata:
     - "Turning a trading idea into a strategy"
     - "Iterating on a strategy hypothesis"
     - "Diagnosing why a strategy fails validation"
+    - "Deciding whether to close or retire a strategy idea"
     - "Preparing a held-out look"
 ---
 
@@ -36,15 +37,16 @@ This skill decides what to test, in what order, and how to read it. Siblings:
 
 ## Principles
 
-1. **One idea at a time.** Iterate on the same idea until its stopping rule fires. A new family is a new S0, never a reaction to a failure.
+1. **One idea at a time.** Iterate on the same idea until its stopping rule fires. A new family is a new S0, never a reaction to a failure. No new track is opened while the active idea still has variant budget and its verdict is not "dead" (see Closing an Idea).
 2. **A reason before a test.** Prefer a hypothesis with an economic or microstructure reason over a pattern found by scanning. Every rule, filter and parameter has its reason written before it is measured.
-3. **Development for design, held-out for verdict.** Held-out symbols are never fetched, plotted or scored during design.
-4. **Measure once.** One outcome run per pre-registration. Whatever comes to mind afterwards is a lead for the next one.
+3. **Development explores, held-out confirms.** Held-out symbols are never fetched, plotted or scored during design. The development half exists to iterate: confirmatory strictness (one shot, close on fail) belongs to the held-out look, not to development.
+4. **Measure once per variant; ceremony scales with the stakes.** One outcome run per registered variant. Whatever comes to mind afterwards is a lead for the next variant. A development variant needs a short register entry; the full pre-registration is for the first measurement of an idea, the last development run before a held-out look, and the look itself.
 5. **Beat the benchmark or it is exposure.** A profit that does not beat exposure-matched buy-and-hold of the same universe on the same bars is market exposure, not skill.
 6. **Power before data.** The detectable edge is computed before every measurement (S4). A fail is reported as "not detected at X% detectable edge", never as "no edge".
 7. **No per-trade mean alone.** Quote the observed value minus the mean of the same rule on shuffled bars; the rule's geometry earns part of the raw mean on any series.
 8. **Entry before exit.** The entry is tested without exits (S2) before any exit is chosen, and a failed rule is not closed until its result is split into what the entry carries and what the exits do (S7). Exits cannot create information the entry lacks; they can only keep or waste it.
-9. **Standing rules (the maintainer's).** Never relax `MIN_TRADES_PER_YEAR = 10` or the pooled panel gate; never shrink the grid searched inside the null replicates; never tune a parameter per asset.
+9. **A fail is a diagnosis, not a verdict.** An idea closes only when it is "dead" by the closing gate: no entry information, with an interval that excludes a tradeable edge, after its variant budget is spent. "Underpowered" and "fixable" results are iterated, not closed.
+10. **Standing rules (the maintainer's).** Never relax `MIN_TRADES_PER_YEAR = 10` or the pooled panel gate; never shrink the grid searched inside the null replicates; never tune a parameter per asset.
 
 ---
 
@@ -57,7 +59,7 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 - **Purpose**: decide whether the idea deserves a test, and fix where it will be judged.
 - **Produce**: the idea in the owner's own words; the economic or microstructure reason; who is on the other side and why a large player has not already removed it; the universe; the benchmark (equal-weight and exposure-matched buy-and-hold of the same universe); window and cost model.
 - **Fix up front**: the price series (adjusted or raw, the vendor, and a check of what the fetch path really returns); the development / held-out split by a deterministic rule written before any price is loaded (for a new universe, for example parity of sha256 of the ticker, computed on the raw list before exclusions); the look budget and alpha, validated by the maintainer; survivorship exposure (how many constituents leave the list per year, and which tail of this rule that censors).
-- **Stopping rule**, written here and before any number: what closes the idea and what closes the whole family; what "predictive but not profitable" means (significant, but below the round-trip cost) and that it does not go forward.
+- **Stopping rule**, written here and before any number: the variant budget for the idea on development (default 5-8 registered variants), the three-way verdict of the closing gate, and what closes the whole family; what "predictive but not profitable" means (significant, but below the round-trip cost), which is a "fixable" verdict (cheaper execution, lower-cost venue) and not a closure by itself.
 - **Universe**: prefer capacity-constrained or neglected universes over the most-watched large caps and majors, and state the cost of going there (spreads, thin data, survivorship and delisting bias). Its size is set by S4, with an enlargement rule stated now.
 - **Exit**: the owner confirms the wording; price series, split rule, benchmark, look budget and stopping rule are in the research log.
 - **Forbidden**: loading a price before the split rule is written; choosing a universe because an earlier result looked good there; a provisional look budget or alpha; a campaign with no stopping rule.
@@ -93,6 +95,7 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 ### S5 Pre-registration
 - **Purpose**: fix everything that could bend after the numbers.
 - **Produce**: a research-log entry from [assets/PREREG_TEMPLATE.md](assets/PREREG_TEMPLATE.md): hypothesis, reason, exact rule, frozen grid, clustering and power, null, the shuffled-bar baseline of every quoted mean, falsifiers, how each number is computed, the decision and family stopping rule, the run plan (progress and resume), and what would count as a deviation.
+- **Variants (S8)**: a development variant does not need a new full entry. It needs a five-line register entry written before its run: variant number of N, the S7 diagnosis it answers, the one change, the metric and threshold, and the running comparison count. Everything else inherits from the idea's full pre-registration.
 - **Exit**: written and dated before any outcome exists.
 - **Forbidden**: any change afterwards. A needed change is a dated amendment written before the affected number is computed.
 
@@ -106,7 +109,7 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 ### S7 Forensics
 - **Purpose**: learn from the individual trades, whatever the outcome. A failed rule gets its autopsy before any new family is opened.
 - **Produce** (see [assets/FORENSICS_CHECKLIST.md](assets/FORENSICS_CHECKLIST.md)): a trade ledger with MAE/MFE and context features; the failure taxonomy (immediate break / went right then came back / slow bleed / stopped then reached the target anyway); entry-timing counterfactuals as diagnostics; the same rule on shuffled bars as the reference for every statistic; intervals from a bootstrap over calendar quarters; feature comparisons with n and a Bonferroni threshold across all of them; seeded random entry snapshots with indicators, shown to the maintainer.
-- **Entry versus exit split**: before any verdict closes a rule, split its result: the exit-free entry test of S2 on the trades as taken, the decomposition by exit type, what happens after stops and after targets, and a short list of counterfactual exits fixed before computing them. Classify the rule as "no entry information", "entry information wasted by the exits" or "undetermined at this power", with the detectable difference.
+- **Entry versus exit split**: before any verdict closes a rule, split its result: the exit-free entry test of S2 on the trades as taken, the decomposition by exit type, what happens after stops and after targets, and a short list of counterfactual exits fixed before computing them. Classify the rule as "no entry information", "entry information wasted by the exits" or "undetermined at this power", with the detectable difference. This classification feeds the three-way verdict of the closing gate. The autopsy is a precondition for closing, never a post-mortem done after the idea was closed.
 - **Chart review with the maintainer**: the snapshot gallery is reviewed with the maintainer; each critique becomes at most one variant with its reason, entry filters before exit changes, and every variant counts toward the comparisons made on this data.
 - **Exit**: at most three leads, each with a reason, ranked, each quoted net of the shuffled-bar baseline and built on a causal feature definition (S1).
 - **Forbidden**: calling a lead a finding. A post-hoc lead is a hypothesis for a fresh pre-registered test, on data the forensics did not see where possible.
@@ -114,7 +117,7 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 ### S8 Iterate
 - **Purpose**: improve the same idea.
 - **Produce**: one lead taken back to S3 (or S1 if fidelity failed), a new S4, and a new registered iteration with its number.
-- **Exit**: all falsifiers pass (go to S9), or the stopping rule written at S0 fires (go to S10). Example rule: no content at S2, or N registered iterations without a falsifier pass; when it fires for the last registered variant, the family is closed on that data: no further variant, cut or filter. A family is closed only when its last variant has both the S2 entry test and the S7 entry versus exit split.
+- **Exit**: all falsifiers pass (go to S9), or the closing gate returns "dead" (go to S10). Each variant is one diagnosis turned into one change; read each development p-value against alpha divided by the number of variants run so far, and state that count. A family is closed only when its last variant has both the S2 entry test and the S7 entry versus exit split, and the gate says "dead".
 - **Forbidden**: unregistered iterations; switching family after a failure; moving to another universe after an outcome to rescue an idea (a lead may be registered on fresh data before any outcome exists there). Development p-values lose meaning as iterations accumulate; that is the price of iterating and the reason the held-out exists.
 
 ### S9 Held-out look
@@ -128,6 +131,37 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 - **Produce**: a decision-log entry with the alternative rejected; the evidence committed; the research-log register row; next to any verdict, the excess over exposure-matched buy-and-hold and the validator's known blind spots that apply (Calibration Facts).
 - **Exit**: another person can trace every reported number to committed evidence.
 - **Forbidden**: recording only passes; writing "does not work" or "no edge" instead of "not detected at X% detectable edge".
+
+---
+
+## Closing an Idea
+
+The gate that decides whether a failed development result closes an idea. Run it before writing "closed" anywhere, including when the maintainer proposes to close.
+
+| Verdict | Criteria | Action |
+|---|---|---|
+| **Dead** | S2/S7 show no entry information (exit-free entry test indistinguishable from the baseline) and the interval excludes the smallest edge that would pay the cost; or the variant budget is spent with no variant improving the diagnosed failure | Close (S10). Record the detectable edge and the untested leads |
+| **Underpowered** | The interval still contains a tradeable edge; power at the observed effect below 50% | Do not close. Raise `n_effective` (more names by the pre-stated rule, shorter holds, hedged statistic) or lower the variance, then re-measure |
+| **Fixable** | The entry carries information, but the result is killed by exits, a few tail events, costs or execution | Do not close. Test the remedy that matches the failure before anything else (table below) |
+
+| Failure mode | Remedy to test before closing |
+|---|---|
+| A few tail events dominate (squeezes, gaps, delistings) while the median trade wins | Bounded loss: hard stop, isolated margin, position cap, option-like hedge; report median and trimmed mean next to the mean |
+| Edge positive but below taker cost | Maker execution, lower-cost venue or fee tier, fewer and larger trades; ask the maintainer for his real costs |
+| Entry right, exits give it back | Exit decomposition and the pre-stated counterfactual exits (FORENSICS_CHECKLIST section 7) |
+| Edge decays by year | Split by regime and by crowding proxy before calling it arbitraged; a decayed edge with a structural reason may live in a less crowded venue or universe |
+
+Rules:
+
+- The variant budget is spent before the gate may return "dead" on a result that is not a clear "no entry information".
+- The autopsy (S7) runs before the gate, and lists every candidate variant it implies; a closure with untested candidates must say why each one was not worth a variant.
+- When the maintainer proposes closing, show in one short block: the verdict with its numbers, the remaining variant budget, and the untested remedy that matches the failure. Then follow his decision and record it as his.
+- Closing on development never spends or forfeits the held-out data: write the successor that would use it.
+
+Ideas closed too early by these rules leave a record in the research log.
+
+| Track | What happened | Correct verdict |
+|---|---|---|
 
 ---
 
@@ -199,6 +233,12 @@ Blind spots to state next to any verdict:
 | A feature cut that counts the current event | The cut selects on what the entry itself reveals, and double counts | Causal, separated definitions with a truncation test (S1) |
 | A look on a provisional budget, or with a gating layer failing on development | The look is spent where a pass was already unlikely | Budget validated at S0; every gating layer has a development falsifier (S9) |
 | "No edge" after a low-power fail | The test could not see an edge of tradeable size | "Not detected at X% detectable edge" |
+| A development stopping rule that closes after one fail | Treats the exploration half as the confirmation; one specification is tested, not the idea | Variant budget and the three-way closing gate |
+| Autopsy run after the idea was closed | The diagnosis can no longer change the decision | S7 and the closing gate before any "closed" |
+| Closing a positive-median idea because of its mean | A few tail events are a risk-management problem, not missing information | Test bounded loss and report median and trimmed mean |
+| "Predictive but below cost" read as dead | Cost depends on execution, venue and the owner's fee tier | Test maker execution or the owner's real cost first |
+| Full pre-registration, power study and blind test for every exploratory variant | Setup cost per track eats the budget for iterating | Five-line variant entry; full ceremony for the first run, the last development run and the held-out look |
+| Opening a new track while the active one has budget left | Many shallow tests, none deep enough to find what is wrong | One active idea; spend its variant budget first |
 
 ---
 

@@ -14,6 +14,7 @@ When performing these actions, ALWAYS invoke the corresponding skill FIRST:
 | Creating charts, HTML reports, or Jinja2 templates | `tfactory-visualization` |
 | Creating or modifying a trading strategy class | `tfactory-strategy` |
 | Critiquing changes before merge | `pr-reviewer` |
+| Deciding whether to close or retire a strategy idea | `tfactory-strategy-research` |
 | Diagnosing why a strategy fails validation | `tfactory-strategy-research` |
 | Iterating on a strategy hypothesis | `tfactory-strategy-research` |
 | Local code review of a diff | `pr-reviewer` |

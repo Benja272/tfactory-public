@@ -88,6 +88,8 @@ Pre-state: horizons, the baseline draw count, the seed, and the list of counterf
 - [ ] Capture: winners' realised return over MFE; losers that reached at least half the distance to the target before losing, and their share of the loss
 - [ ] Counterfactual exits on the same entries, from the pre-stated list only (fixed holding periods, stop only, target only, wider stops, trailing stop): mean hedged gross, interval, net at the standard cost, against the baseline run through the same exit
 - [ ] Classification with its numbers: no entry information / entry information wasted by the exits / undetermined at this power (state the detectable difference)
+- [ ] Tail check: median and trimmed mean per trade next to the mean, and the share of the total loss from the worst 5% of trades; a positive median with a negative mean points to a bounded-loss variant
+- [ ] Map the classification to the closing-gate verdict (dead / underpowered / fixable) and name the matching remedy
 - [ ] Count these comparisons into the running Bonferroni count of section 5
 
 ## 8. Leads (the only output that feeds S8)

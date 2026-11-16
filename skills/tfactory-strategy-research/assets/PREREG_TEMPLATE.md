@@ -7,7 +7,7 @@ falsifiers into the research log; keep this file next to the scripts under `.wor
 
 - Computed so far (outcome-free only): {geometry, counts, timing; files and logs}
 - Outcomes already known and why (earlier iterations, shared columns): {none | list with numbers}
-- Iteration number on this idea, and the stopping rule written at S0: {n of N; rule for the idea; rule for the family}
+- Iteration number on this idea, and the stopping rule written at S0: {variant n of budget N; closing-gate verdict criteria (dead / underpowered / fixable); rule for the family}
 
 ## 1. Hypothesis and reason
 
@@ -116,7 +116,7 @@ One line per falsifier and diagnostic: the repo function, the bars, the combo, t
 - A letter-of-the-law pass that is not accepted as evidence when: {conditions}
 - What a PASS allows: {a held-out look decision, by whom}
 - What a FAIL means, with the detectable edge from section 5: {...}
-- What closes the idea, and what closes the family: {e.g. if no hypothesis passes, the family is closed on this data: no further variant, cut or filter}
+- What closes the idea, and what closes the family: {only a "dead" verdict from the closing gate in SKILL.md (no entry information with an interval excluding a tradeable edge, or the variant budget spent); an underpowered or fixable result goes to the next variant}
 - No second run, no dropping of names or periods, no parameter change after the numbers.
 
 ## 11. Run plan
