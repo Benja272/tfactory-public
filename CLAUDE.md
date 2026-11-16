@@ -12,6 +12,7 @@ When performing these actions, ALWAYS invoke the corresponding skill FIRST:
 |--------|-------|
 | Working with returns, equity curves, metrics | `tfactory-log-returns` |
 | Creating or modifying a strategy class | `tfactory-strategy` |
+| Turning a trading idea into a strategy, iterating on a hypothesis, diagnosing a failing strategy, preparing a held-out look | `tfactory-strategy-research` |
 | Running or configuring validation layers | `tfactory-validation` |
 | Creating charts, HTML reports, Jinja2 templates | `tfactory-visualization` |
 | Writing unit or integration tests | `tfactory-testing` |
