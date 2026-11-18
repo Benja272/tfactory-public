@@ -60,17 +60,15 @@ done
 # Track if changes are needed (for --check mode)
 CHANGES_NEEDED=0
 
-# Map scope to AGENTS.md path
+# Map scope to AGENTS.md path: "root" is the repository root, any other scope is a
+# directory relative to it (e.g. "strategies" -> strategies/AGENTS.md)
 get_agents_path() {
     local scope="$1"
-    case "$scope" in
-        root)       echo "$REPO_ROOT/AGENTS.md" ;;
-        ui)         echo "$REPO_ROOT/ui/AGENTS.md" ;;
-        api)        echo "$REPO_ROOT/api/AGENTS.md" ;;
-        sdk)        echo "$REPO_ROOT/prowler/AGENTS.md" ;;
-        mcp_server) echo "$REPO_ROOT/mcp_server/AGENTS.md" ;;
-        *)          echo "" ;;
-    esac
+    if [ "$scope" = "root" ]; then
+        echo "$REPO_ROOT/AGENTS.md"
+    else
+        echo "$REPO_ROOT/$scope/AGENTS.md"
+    fi
 }
 
 # Extract YAML frontmatter field using awk
@@ -145,15 +143,14 @@ extract_metadata() {
             #   - "Action B"
             out = ""
             while (getline) {
-                # Stop when leaving metadata block
-                if (!in_frontmatter) break
-                if (!in_metadata) break
+                # Stop at the end of the frontmatter or of the metadata block
+                if ($0 ~ /^---$/) break
                 if ($0 ~ /^[a-z]/ && $0 !~ /^[[:space:]]/) break
 
-                # On multi-line list, only accept "- item" lines. Anything else ends the list.
+                # On multi-line list, only accept indented "- item" lines. Anything else ends the list.
                 line = $0
-                if (line ~ /^[[:space:]]*-[[:space:]]*/) {
-                    sub(/^[[:space:]]*-[[:space:]]*/, "", line)
+                if (line ~ /^[[:space:]]+-[[:space:]]+/) {
+                    sub(/^[[:space:]]+-[[:space:]]+/, "", line)
                     line = trim(line)
                     gsub(/^["'\'']|["'\'']$/, "", line)
                     if (line != "") {
@@ -196,8 +193,8 @@ while IFS= read -r skill_file; do
     # Skip if no scope or auto_invoke defined
     [ -z "$scope_raw" ] || [ -z "$auto_invoke" ] && continue
 
-    # Parse scope (can be comma-separated or space-separated)
-    IFS=', ' read -ra scopes <<< "$scope_raw"
+    # Parse scope (YAML list -> pipe-delimited, or comma/space-separated scalar)
+    IFS=', |' read -ra scopes <<< "$scope_raw"
 
     for scope in "${scopes[@]}"; do
         scope=$(echo "$scope" | tr -d '[:space:]')
@@ -310,24 +307,10 @@ When performing these actions, ALWAYS invoke the corresponding skill FIRST:
             mv "$agents_path.tmp" "$agents_path"
             echo -e "${GREEN}  ✓ Updated Auto-invoke section${NC}"
         else
-            # Insert after Skills Reference blockquote
-            awk '
-                /^>.*SKILL\.md\)$/ && !inserted {
-                    print
-                    getline
-                    if (/^$/) {
-                        print ""
-                        while ((getline line < "'"$section_file"'") > 0) print line
-                        close("'"$section_file"'")
-                        print ""
-                        inserted = 1
-                        next
-                    }
-                }
-                { print }
-            ' "$agents_path" > "$agents_path.tmp"
-            mv "$agents_path.tmp" "$agents_path"
-            echo -e "${GREEN}  ✓ Inserted Auto-invoke section${NC}"
+            # No section yet: append it at the end of the file
+            printf "\n" >> "$agents_path"
+            cat "$section_file" >> "$agents_path"
+            echo -e "${GREEN}  ✓ Appended Auto-invoke section${NC}"
         fi
 
         rm -f "$section_file"

@@ -120,6 +120,7 @@ When performing these actions, ALWAYS invoke the corresponding skill FIRST:
 | Action | Skill |
 |--------|-------|
 | Creating or modifying a trading strategy class | `tfactory-strategy` |
+| Deciding whether to close or retire a strategy idea | `tfactory-strategy-research` |
 | Diagnosing why a strategy fails validation | `tfactory-strategy-research` |
 | Iterating on a strategy hypothesis | `tfactory-strategy-research` |
 | Preparing a held-out look | `tfactory-strategy-research` |
