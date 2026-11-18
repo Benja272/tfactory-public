@@ -29,8 +29,10 @@ from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
 from src.scripts.panel_validation import (
+    DEFAULT_PANEL_ALPHA,
     MIN_PANEL_ASSETS,
     DesignLeakageError,
+    PanelLayerConfigs,
     require_disjoint_design_symbols,
     run_panel_validation,
 )
@@ -705,6 +707,17 @@ def parse_design_symbols(raw: str) -> List[str]:
     return symbols
 
 
+def parse_alpha(raw: str) -> float:
+    """Parse `--alpha`: a finite significance level in the open interval (0, 1)."""
+    try:
+        alpha = float(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"--alpha must be a number, got {raw!r}") from error
+    if not (np.isfinite(alpha) and 0.0 < alpha < 1.0):
+        raise argparse.ArgumentTypeError(f"--alpha must be in (0, 1), got {raw!r}")
+    return alpha
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Strategy Validation Analysis")
     target = parser.add_mutually_exclusive_group()
@@ -720,6 +733,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=parse_design_symbols,
         help="Comma-separated symbols the strategy was designed on (e.g. XOM,COP,SLB,KMI); must be disjoint "
         "from --symbols. Declared in the panel report and JSON; panel runs only",
+    )
+    parser.add_argument(
+        "--alpha",
+        type=parse_alpha,
+        help=f"Significance level of the panel Layer 2 and Layer 4 verdicts (default {DEFAULT_PANEL_ALPHA}); "
+        "recorded in panel_summary.json. Panel runs only",
     )
     parser.add_argument(
         "--strategy", choices=["ma", "breakout", "meanrev", "custom", "all"], default="all", help="Strategy to validate"
@@ -792,10 +811,11 @@ def run_panel_cli(args: argparse.Namespace) -> int:
         return 1
     strategy_config = strategies[0]
     param_grid = resolve_param_grid(strategy_config)
+    alpha = DEFAULT_PANEL_ALPHA if args.alpha is None else args.alpha
 
     end_date = date.today()
     start_date = end_date - timedelta(days=args.days)
-    print(f"📊 Panel: {', '.join(args.symbols)} | {start_date} to {end_date}")
+    print(f"📊 Panel: {', '.join(args.symbols)} | {start_date} to {end_date} | alpha {alpha} (Layers 2 and 4)")
     print("💾 Persistent cache is forced OFF for panel runs (the orchestrator refuses it with a universe)")
     markets = [fetch_market_data(symbol, start_date, end_date)[0] for symbol in args.symbols]
 
@@ -807,6 +827,7 @@ def run_panel_cli(args: argparse.Namespace) -> int:
         param_grid=param_grid,
         output_dir=output_dir,
         random_state=42,
+        layer_configs=PanelLayerConfigs().with_alpha(alpha),
         design_symbols=args.design_symbols,
     )
     verdicts = {layer.layer: layer.verdict or layer.status for layer in run.summary.layers}
@@ -824,6 +845,8 @@ def main():
 
     if args.design_symbols is not None and not args.symbols:
         parser.error("--design-symbols requires --symbols (panel validation)")
+    if args.alpha is not None and not args.symbols:
+        parser.error("--alpha requires --symbols (panel validation)")
     if args.symbols:
         return run_panel_cli(args)
 

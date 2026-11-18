@@ -21,11 +21,13 @@ from src.scripts.panel_validation import (
 
 DESIGN_SYMBOLS = ["XOM", "COP"]
 GRID = {"zscore_lookback": [20], "zscore_threshold": [2.5, 3.0], "holding_period": [3, 5]}
+# A non-default level, so the run proves `with_alpha` reaches both gated layers and the JSON.
+PANEL_ALPHA = 0.2
 LAYER_CONFIGS = PanelLayerConfigs(
-    permutation=PermutationLayerConfig(n_permutations=25, alpha=0.05),
+    permutation=PermutationLayerConfig(n_permutations=25),
     walk_forward=WalkForwardLayerConfig(train_size=150, step_size=80, min_oos_size=60, warmup_bars=30, n_bootstrap=200),
-    wf_permutation=WFPermutationLayerConfig(n_permutations=25, alpha=0.05),
-)
+    wf_permutation=WFPermutationLayerConfig(n_permutations=25),
+).with_alpha(PANEL_ALPHA)
 
 
 @pytest.fixture(scope="module")
@@ -168,6 +170,29 @@ class TestStatisticalValidityFields:
     def test_json_round_trip_keeps_the_new_fields(self, run):
         _, _, result = run
         assert PanelValidationSummary.from_json(result.json_path) == result.summary
+
+
+class TestSignificanceLevel:
+    def test_alpha_is_recorded_for_both_gated_layers_in_the_json(self, run):
+        _, _, result = run
+        raw = json.loads(result.json_path.read_text())
+        assert raw["l2"]["alpha"] == raw["l4"]["alpha"] == PANEL_ALPHA
+        assert result.summary.l2.alpha == result.results.l2.alpha == PANEL_ALPHA
+        assert result.summary.l4.alpha == result.results.l4.verdict.alpha == PANEL_ALPHA
+
+    def test_verdicts_follow_the_requested_alpha(self, run):
+        _, _, result = run
+        l2, l4 = result.summary.l2, result.summary.l4
+        if l2.p_value is not None and not l2.degenerate_null:
+            assert (result.results.l2.recommendation == "PASS") == (l2.p_value < PANEL_ALPHA)
+        if l4.verdict in ("PASS", "FAIL"):
+            assert (l4.verdict == "PASS") == (l4.p_value <= PANEL_ALPHA)
+
+    def test_html_verdict_lines_state_the_requested_alpha(self, run):
+        _, _, result = run
+        html = html_lib.unescape(result.html_path.read_text(encoding="utf-8"))
+        assert f"(alpha = {PANEL_ALPHA})" in html
+        assert "(alpha 0.05)" not in html and "(alpha = 0.05)" not in html
 
 
 class TestPanelHtmlStatesValidity:

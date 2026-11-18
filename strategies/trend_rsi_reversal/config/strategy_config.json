@@ -1,0 +1,27 @@
+{
+  "name": "Trend RSI Reversal",
+  "description": "Long-only RSI pullback strategy: buys an oversold RSI up-cross while Close is above its 200-bar SMA and exits when RSI reaches its 50 midline",
+  "color": "#2e86c1",
+  "parameters": {
+    "rsi_period": 3,
+    "oversold_level": 15
+  },
+  "optimization_grid": {
+    "rsi_period": [2, 3, 4, 5],
+    "oversold_level": [10, 15, 20, 25]
+  },
+  "validation_config": {
+    "symbol": "XOM",
+    "days_history": 3650,
+    "permutation_tests": 200,
+    "bootstrap_samples": 500,
+    "position_sizing_tests": 50
+  },
+  "strategy_info": {
+    "asset_class": "equity",
+    "market_condition": "trending",
+    "time_horizon": "short",
+    "risk_level": "medium",
+    "indicator_type": "momentum_oscillator"
+  }
+}
