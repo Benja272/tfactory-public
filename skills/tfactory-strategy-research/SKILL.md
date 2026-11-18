@@ -9,7 +9,7 @@ description: >
 license: MIT
 metadata:
   author: tfactory
-  version: "1.1"
+  version: "1.2"
   scope:
     - root
     - strategies
@@ -37,7 +37,7 @@ This skill decides what to test, in what order, and how to read it. Siblings:
 
 ## Principles
 
-1. **One idea at a time.** Iterate on the same idea until its stopping rule fires. A new family is a new S0, never a reaction to a failure. No new track is opened while the active idea still has variant budget and its verdict is not "dead" (see Closing an Idea).
+1. **One variant at a time per idea; distinct ideas may run in parallel.** Iterate on the same idea until its stopping rule fires; its variants run in sequence, because each one comes from the forensics of the previous one. A distinct idea (a different edge source, not a variant of the active one) may be researched at the same time, in its own session and track folder. A new family is a new S0, never a reaction to a failure: a track with variant budget left and a verdict other than "dead" (see Closing an Idea) is not abandoned for a new one.
 2. **A reason before a test.** Prefer a hypothesis with an economic or microstructure reason over a pattern found by scanning. Every rule, filter and parameter has its reason written before it is measured.
 3. **Development explores, held-out confirms.** Held-out symbols are never fetched, plotted or scored during design. The development half exists to iterate: confirmatory strictness (one shot, close on fail) belongs to the held-out look, not to development.
 4. **Measure once per variant; ceremony scales with the stakes.** One outcome run per registered variant. Whatever comes to mind afterwards is a lead for the next variant. A development variant needs a short register entry; the full pre-registration is for the first measurement of an idea, the last development run before a held-out look, and the look itself.
@@ -238,7 +238,8 @@ Blind spots to state next to any verdict:
 | Closing a positive-median idea because of its mean | A few tail events are a risk-management problem, not missing information | Test bounded loss and report median and trimmed mean |
 | "Predictive but below cost" read as dead | Cost depends on execution, venue and the owner's fee tier | Test maker execution or the owner's real cost first |
 | Full pre-registration, power study and blind test for every exploratory variant | Setup cost per track eats the budget for iterating | Five-line variant entry; full ceremony for the first run, the last development run and the held-out look |
-| Opening a new track while the active one has budget left | Many shallow tests, none deep enough to find what is wrong | One active idea; spend its variant budget first |
+| Abandoning a track with budget left for a new one | Many shallow tests, none deep enough to find what is wrong | Spend the idea's variant budget first; a distinct idea may run in parallel in its own session, never as a replacement |
+| Running several variants of the same idea at once | Variants stop being diagnosis-driven, and the multiple-testing count loses its order | One variant per idea at a time, each from the previous one's forensics |
 
 ---
 
