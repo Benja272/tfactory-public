@@ -151,6 +151,39 @@ class MyStrategy(Strategy):
 
 ---
 
+## Volume and Other Non-OHLC Columns
+
+The permutation nulls (Layers 2 and 4, single asset and panel) move the whole bar
+record: every non-OHLC column of the frame travels with its bar, under the same
+index that moves High, Low and Close. Each bar keeps its own value; the column's
+serial structure does not survive, exactly as for prices.
+
+- Reading a column **per bar** (the bar's own `Volume`, a flag, a precomputed
+  feature) is valid.
+- Do NOT compute a statistic of **several bars'** values of such a column inside
+  the strategy (`Volume / Volume.rolling(20).mean()`): on a permuted frame the
+  trailing window mixes unrelated volume regimes and the rule fires at a different
+  rate than on the observed series. Nothing detects this at run time.
+- Compute that feature ONCE on the observed frame, before building `OHLCData` /
+  `ValidationOrchestrator`, and read it as a column:
+
+```python
+frame["rel_volume"] = frame["Volume"] / frame["Volume"].rolling(20).mean().shift(1)
+ohlc = create_ohlc_data(frame, symbol, "1d", log_space=False)   # extra columns are kept end to end
+
+# inside the strategy
+rel_volume = self._ensure_ohlc_data(data).data["rel_volume"]
+```
+
+The feature must be causal (trailing values only, no full-sample normalisation):
+the walk-forward causality guards cannot see a lookahead baked into a precomputed
+column. Calendar features (weekday, expiry
+day) come from the frame's datetime index, which stays in calendar order; do not
+store them as columns, or they will travel with the bar.
+See `docs/STATISTICAL_FRAMEWORK.md` §1.2.
+
+---
+
 ## Batch Vectorization Pattern
 
 Override `generate_signals_batch()` for optimized multi-parameter testing.

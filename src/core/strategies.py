@@ -86,6 +86,17 @@ class Strategy(ABC):
       own return. The guard for THIS class of bug is
       ``tests/unit/test_execution_contract.py``, which asserts the contract
       end-to-end through the public ``run_backtest`` API (EC6).
+
+    Non-OHLC columns (Volume, per-bar features):
+      The permutation nulls move the whole bar record, so every non-OHLC
+      column of the frame travels with its bar. A strategy may read such a
+      column per bar. It MUST NOT compute a statistic of several bars'
+      values of it (e.g. volume over its trailing mean) on the frame it is
+      handed: on a permuted frame that window mixes unrelated regimes and
+      the rule fires at a different rate than on the observed series, and
+      nothing detects it at run time. Compute the feature once on the
+      observed frame before it enters the pipeline and read it as a column
+      (``docs/STATISTICAL_FRAMEWORK.md`` §1.2).
     """
 
     ALLOW_LONG: bool = True

@@ -93,6 +93,41 @@ magnitud (no mecanismo) concluida antes de este fix debe re-evaluarse. Las estra
 las motivó a entrar. `tests/calibration/baselines/{B0,B1}.json` (`compare_baselines`) documenta el
 costo aislado y atribuible de esta corrección, medido sobre las Capas 2-4.
 
+### 1.2 The permuted unit is the whole bar record: non-OHLC columns (2026-10-10)
+
+A bar permutation is exact only if the data law is invariant under the permutation applied. A bar's
+volume is jointly distributed with that bar's range and close move, so the unit that may be permuted
+is the whole bar record, not its four prices.
+
+- **What the engine does.** `MonteCarloEngine._apply_permutation_batch` builds every replicate bar
+  for every path (single-asset Layers 2 and 4, panel Layers 2 and 4 under `TIME_ALIGNED_JOINT` and
+  `INDEPENDENT_PER_ASSET`, CPU and GPU). High, Low and Close travel as offsets to the bar's Open
+  under the intrabar index; the gap comes from a second, independent index (DG10). Every non-OHLC
+  column of the frame (`Volume`, a precomputed feature, a flag) now travels under the **intrabar**
+  index too, so a replicate row is one observed bar's record with a new Open. The datetime index
+  stays in calendar order and bars up to the permutation start keep every column. Under
+  `TIME_ALIGNED_JOINT` the one shared index moves every asset's columns, so cross-asset volume
+  co-movement on a date is kept. OHLC values are bit-identical to before.
+- **What it replaced.** The columns used to stay in calendar order, detached from their bars. For a
+  rule combining a price condition with a volume condition the conjunction was then rarer in a
+  replicate than in the observed series, the null was too narrow and the test over-rejected:
+  41/200 rejections at α = 0.05 on no-edge synthetic histories with coupled volume
+  (Clopper-Pearson 0.001: 0.121-0.312), against 10/200 (0.014-0.122) once the columns travel
+  (`tests/unit/test_permutation_volume_size.py`). No strategy in the repository read a non-OHLC
+  column, so no recorded verdict changes. Cache token `gap_permutation` v2 → v3.
+- **What a strategy must do.** Carrying a column keeps each bar's own value, not the column's serial
+  structure (assumption 1 above). A statistic of several bars' values, such as volume over its
+  trailing 20-bar mean, must be computed once on the observed frame before it enters the pipeline
+  and read as a column; recomputed inside the strategy it mixes unrelated volume regimes on a
+  replicate and fires at a different rate (on the development set: 65 entries against 42 observed,
+  and 43 when the precomputed ratio travels). The precomputed column keeps its marginal distribution
+  exactly. The framework cannot detect a strategy that recomputes it. `preserve_trend` (block
+  permutation) keeps the persistence only inside a block. A precomputed column must itself be
+  causal (trailing values only, no full-sample normalisation): the causality guards of Layer 3
+  compare signals across data slices and cannot see a lookahead already baked into a column.
+- **Calendar features** (weekday, expiry day) belong to the date, not the bar: derive them from the
+  frame's index inside the strategy. Stored as a column they would travel with the bar.
+
 ---
 
 ## 2. Las capas del pipeline
@@ -237,7 +272,8 @@ columna dibuja su propio índice.
 `src/simulation/permutation_scheme.py`) implementa exactamente eso: UN solo par de arrays de índice
 (`intrabar_indices`, `gap_indices`) por réplica, aplicado idéntico a los N activos. Preserva la
 covarianza cruzada real del null — activos que se movían juntos en lo observado se siguen moviendo
-juntos en cada réplica —, que es lo que exige la nula compuesta correcta.
+juntos en cada réplica —, que es lo que exige la nula compuesta correcta. The same shared intrabar
+index also moves every asset's non-OHLC columns (§1.2).
 
 `PermutationScheme.INDEPENDENT_PER_ASSET` sigue existiendo, pero **solo detrás de un opt-in explícito**
 con `independent_per_asset_justification` no vacío, copiado verbatim al resultado y al reporte junto a
