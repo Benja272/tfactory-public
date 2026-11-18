@@ -29,7 +29,7 @@ Each skill that should appear in Auto-invoke sections needs these fields in `met
 metadata:
   author: prowler-cloud
   version: "1.0"
-  scope: [ui]                                    # Which AGENTS.md: ui, api, sdk, root
+  scope: [root]                                  # root, or a directory holding an AGENTS.md
 
   # Option A: single action
   auto_invoke: "Creating/modifying components"
@@ -45,12 +45,18 @@ metadata:
 | Scope | Updates |
 |-------|---------|
 | `root` | `AGENTS.md` (repo root) |
-| `ui` | `ui/AGENTS.md` |
-| `api` | `api/AGENTS.md` |
-| `sdk` | `prowler/AGENTS.md` |
-| `mcp_server` | `mcp_server/AGENTS.md` |
+| any other value, e.g. `strategies`, `tests` | `<scope>/AGENTS.md` (directory relative to the repo root) |
 
-Skills can have multiple scopes: `scope: [ui, api]`
+A scope whose `AGENTS.md` does not exist is skipped with a warning. A file without an
+`### Auto-invoke Skills` section gets one appended at the end.
+
+Skills can have multiple scopes, as a YAML list:
+
+```yaml
+scope:
+  - root
+  - strategies
+```
 
 ---
 
