@@ -75,6 +75,13 @@ class TestThreeSeriesFromOneHistory:
         assert len(series.values) == 2
         assert len(series.index) == 2
 
+    def test_backtest_series_are_fully_valid(self):
+        for kind in (ReturnSeriesKind.ALL_BARS, ReturnSeriesKind.IN_MARKET_BARS, ReturnSeriesKind.PER_TRADE):
+            series = ReturnSeriesProducer.from_backtest(self.backtester, 0, kind)
+            assert series.valid.dtype == bool
+            assert len(series.valid) == len(series.values)
+            assert series.valid.all()
+
     def test_all_bars_delegates_to_net_bar_returns_not_recomputed(self):
         all_bars = ReturnSeriesProducer.from_backtest(self.backtester, 0, ReturnSeriesKind.ALL_BARS)
         np.testing.assert_array_equal(all_bars.values, self.backtester.net_bar_returns(0))

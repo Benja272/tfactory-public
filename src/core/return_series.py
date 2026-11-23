@@ -4,8 +4,11 @@
 (exposure time, flat bars excluded) and ``PER_TRADE`` (decision time, one
 summed log return per closed trade) are the ONLY three return-series
 conventions in the codebase. Untyped or ad-hoc series construction MUST NOT
-be introduced (RS1, RS2) — every consumer obtains a series from
-``ReturnSeriesProducer.from_backtest``.
+be introduced (RS1, RS2) — every consumer obtains a series from the single
+producer: ``ReturnSeriesProducer.from_backtest`` (bar backtests, every row valid)
+or ``ReturnSeriesProducer.from_carry_ledger`` (carry pair ledgers: one
+``log1p(net / capital)`` conversion, invalid window-days carried as NaN under the
+required ``valid`` mask).
 
 Default assignment by test family (RS4): equity curve, drawdown and
 time-under-water consume ``ALL_BARS``; mean tests, autocorrelation,
