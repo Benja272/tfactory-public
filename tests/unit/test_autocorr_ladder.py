@@ -35,6 +35,7 @@ def _series(values: np.ndarray) -> ReturnSeries:
         values=values,
         index=np.arange(len(values)),
         time_in_market=1.0,
+        valid=np.ones(len(values), dtype=bool),
     )
 
 
@@ -64,6 +65,7 @@ class TestAutocorrLadderTier1CleanSeries:
             values=rng.normal(0.0, 0.01, size=100),
             index=np.arange(100),
             time_in_market=0.5,
+            valid=np.ones(100, dtype=bool),
         )
         with pytest.raises(ValueError, match="IN_MARKET_BARS"):
             AutocorrelationGate.evaluate(all_bars)

@@ -42,6 +42,7 @@ def _series(values: np.ndarray) -> ReturnSeries:
         values=np.asarray(values, dtype=np.float64),
         index=pd.RangeIndex(len(values)),
         time_in_market=1.0,
+        valid=np.ones(len(values), dtype=bool),
     )
 
 

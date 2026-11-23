@@ -20,6 +20,9 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from src.carry.errors import CarryCapitalError, CarryRuinError, UnsupportedSeriesKindError
+from src.carry.ledger import CarryLedgerResult
+
 from .backtest import Backtester
 from .cache.algo_registry import register_algo_token
 
@@ -44,12 +47,17 @@ class ReturnSeries:
     fraction of ``ALL_BARS`` with a non-zero position, regardless of which
     ``kind`` was requested, so a caller can label a scale-sensitive metric
     (e.g. "in-market Sharpe") without re-deriving it (RS5).
+
+    ``valid`` marks rows that carry a real return. Rows where it is False hold
+    NaN, so a consumer unaware of the mask fails loudly instead of counting a
+    zero. Backtest series are fully valid.
     """
 
     kind: ReturnSeriesKind
     values: NDArray[np.float64]
     index: pd.Index
     time_in_market: float
+    valid: NDArray[np.bool_]
 
 
 class ReturnSeriesProducer:
@@ -88,6 +96,7 @@ class ReturnSeriesProducer:
                 values=all_bar_returns,
                 index=aligned_index,
                 time_in_market=time_in_market,
+                valid=np.ones(len(all_bar_returns), dtype=bool),
             )
         if kind is ReturnSeriesKind.IN_MARKET_BARS:
             return ReturnSeries(
@@ -95,6 +104,7 @@ class ReturnSeriesProducer:
                 values=all_bar_returns[in_market_mask],
                 index=aligned_index[in_market_mask],
                 time_in_market=time_in_market,
+                valid=np.ones(int(in_market_mask.sum()), dtype=bool),
             )
         if kind is ReturnSeriesKind.PER_TRADE:
             detailed = backtester.extract_trades([strategy_idx])[strategy_idx]
@@ -114,5 +124,32 @@ class ReturnSeriesProducer:
                 values=detailed.trade_returns,
                 index=trade_exit_dates,
                 time_in_market=time_in_market,
+                valid=np.ones(len(detailed.trade_returns), dtype=bool),
             )
         raise ValueError(f"Unknown ReturnSeriesKind: {kind}")
+
+    @staticmethod
+    def from_carry_ledger(
+        ledger: CarryLedgerResult, capital_per_unit_notional: float, kind: ReturnSeriesKind
+    ) -> ReturnSeries:
+        """Bridge a carry ledger to a series: ``ln(1 + net / c)`` applied once, with an explicit ``valid`` mask.
+
+        Invalid rows hold NaN with ``valid=False``. A valid row with ``net / c <= -1`` raises ``CarryRuinError``.
+        ``PER_TRADE`` needs an episode definition and is unsupported in this slice.
+        """
+        capital = capital_per_unit_notional
+        if not (np.isfinite(capital) and capital > 0):
+            raise CarryCapitalError(f"capital per unit notional must be finite and positive, got {capital}")
+        if kind is ReturnSeriesKind.PER_TRADE:
+            raise UnsupportedSeriesKindError("PER_TRADE is not supported for carry ledgers in this slice")
+        if np.any(ledger.net[ledger.valid] <= -capital):
+            raise CarryRuinError(f"a daily net return is at or below -{capital} (ruin)")
+        values = np.where(ledger.valid, np.log1p(np.where(ledger.valid, ledger.net, 0.0) / capital), np.nan)
+        mask = np.ones(len(values), dtype=bool) if kind is ReturnSeriesKind.ALL_BARS else ledger.in_market
+        return ReturnSeries(
+            kind=kind,
+            values=values[mask],
+            index=ledger.days[mask],
+            time_in_market=float(np.mean(ledger.held)),
+            valid=ledger.valid[mask],
+        )
