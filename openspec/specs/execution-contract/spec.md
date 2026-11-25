@@ -22,7 +22,7 @@ bar `t+1` onward. Strategies MUST NOT shift their own signals to achieve causali
 
 The execution shift MUST live in exactly one place in the engine (the matrix core /
 positions-to-returns path). No strategy, optimizer, or validation layer may apply its own
-shift, and the engine MUST NOT apply the shift twice.
+shift, and the engine MUST NOT apply the shift twice. The carry pair ledger MUST apply no shift: window-day D is held on data through D-1 (settlements at or before D 00:00), and a truncation test is the guard of that contract.
 (Registry: item 10 decision 1; Phase: P1.)
 
 #### Scenario: Shift is applied once
@@ -37,6 +37,18 @@ shift, and the engine MUST NOT apply the shift twice.
 - GIVEN any strategy in `strategies/` or `src/core/strategies.py`
 - WHEN its signal generation is inspected
 - THEN it contains no execution shift of its own
+
+#### Scenario: Carry ledger truncation
+
+- GIVEN inputs cut at D 00:00
+- WHEN aggregates and ledger rows through D-1 are recomputed
+- THEN they equal those from the uncut inputs
+
+#### Scenario: Leaky control is caught
+
+- GIVEN a control that reads data at or after D 00:00 to decide day D
+- WHEN the truncation test runs
+- THEN the test fails
 
 ### Requirement: Contract-level guard test
 
