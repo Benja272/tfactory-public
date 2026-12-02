@@ -1,4 +1,4 @@
-"""data912 live quote snapshots: payload validation and the append-only daily JSONL store (no network)."""
+"""data912 live quote snapshots: endpoint URLs, payload validation and the append-only daily JSONL store (no network)."""
 
 import json
 from datetime import datetime, timedelta, timezone
@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from src.ar_bonds.errors import QuotePayloadError
-from src.ar_bonds.live_quotes import append_snapshot, parse_payload
+from src.data912.errors import QuotePayloadError, UnknownEndpointError
+from src.data912.live import ENDPOINTS, append_snapshot, endpoint_url, fetch_snapshot, parse_payload
 
 ART = timezone(timedelta(hours=-3))
 TAKEN = datetime(2026, 12, 2, 11, 0, 1, tzinfo=ART)
@@ -27,6 +27,33 @@ EMPTY_BOOK = {**ROW, "symbol": "AL41C", "q_bid": None, "px_bid": None, "px_ask":
 
 def _text(rows) -> str:
     return json.dumps(rows)
+
+
+class RecordingFetch:
+    def __init__(self, body: bytes):
+        self.body = body
+        self.urls = []
+
+    def __call__(self, url: str) -> bytes:
+        self.urls.append(url)
+        return self.body
+
+
+class TestEndpointUrl:
+    def test_six_boards_share_one_url_pattern(self):
+        assert ENDPOINTS == ("arg_bonds", "arg_notes", "arg_corp", "arg_stocks", "arg_cedears", "arg_options")
+        assert [endpoint_url(e) for e in ENDPOINTS] == [f"https://data912.com/live/{e}" for e in ENDPOINTS]
+
+    @pytest.mark.parametrize("endpoint", ["usa_stocks", "", "arg_bonds/../x", "ARG_BONDS"])
+    def test_unknown_endpoint_raises(self, endpoint):
+        with pytest.raises(UnknownEndpointError):
+            endpoint_url(endpoint)
+
+    def test_fetch_snapshot_requests_the_endpoint_url_and_stamps_a_local_offset(self):
+        fetch = RecordingFetch(_text([ROW]).encode())
+        snap = fetch_snapshot("arg_cedears", fetch)
+        assert fetch.urls == ["https://data912.com/live/arg_cedears"]
+        assert snap.taken_at.tzinfo is not None and snap.quotes[0].symbol == "AL30D"
 
 
 class TestParsePayload:

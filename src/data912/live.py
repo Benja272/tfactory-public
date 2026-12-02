@@ -1,23 +1,24 @@
-"""data912 live quotes (top of book, last price, volume) for Argentine bonds, recorded as append-only snapshots.
+"""data912 live quotes (top of book, last price, volume) of one ``/live/{endpoint}`` board, recorded as append-only
+snapshots.
 
-A snapshot is validated against ``LiveQuote`` and stored verbatim, so a field the vendor adds is kept. Each snapshot is
-one JSONL line ``{"ts": <ISO time with offset>, "rows": [...]}`` in ``<out_dir>/<local date>.jsonl``, the format the
-2026-11 recorder wrote. Recorded quotes cannot be fetched again: the store is append-only.
+Every board shares the ``LiveQuote`` schema. A snapshot is validated against it and stored verbatim, so a field the
+vendor adds is kept. Each snapshot is one JSONL line ``{"ts": <ISO time with offset>, "rows": [...]}`` in
+``<out_dir>/<local date>.jsonl``, the format the 2026-11 bond recorder wrote. Recorded quotes cannot be fetched again:
+the store is append-only.
 """
 
 import json
 import math
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple
 
-from src.ar_bonds.errors import QuotePayloadError
+from src.data912.client import Fetch, fetch_bytes
+from src.data912.errors import QuotePayloadError, UnknownEndpointError
 
-URL = "https://data912.com/live/arg_bonds"
-USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) quote-recorder/1.0"  # the default Python agent gets HTTP 403
-TIMEOUT_S = 30
+ENDPOINTS = ("arg_bonds", "arg_notes", "arg_corp", "arg_stocks", "arg_cedears", "arg_options")
+URL_TEMPLATE = "https://data912.com/live/{endpoint}"
 BOOK_FIELDS = ("q_bid", "px_bid", "px_ask", "q_ask")  # null when that side of the book is empty
 TRADE_FIELDS = ("v", "q_op", "c", "pct_change")
 
@@ -40,6 +41,12 @@ class QuoteSnapshot:
     taken_at: datetime
     quotes: Tuple[LiveQuote, ...]
     payload: str
+
+
+def endpoint_url(endpoint: str) -> str:
+    if endpoint not in ENDPOINTS:
+        raise UnknownEndpointError(f"unknown data912 live endpoint {endpoint!r}; known: {ENDPOINTS}")
+    return URL_TEMPLATE.format(endpoint=endpoint)
 
 
 def _number(row: object, field: str, nullable: bool) -> Optional[float]:
@@ -73,10 +80,8 @@ def parse_payload(text: str, taken_at: datetime) -> QuoteSnapshot:
     return QuoteSnapshot(taken_at, tuple(_quote(r) for r in rows), text)
 
 
-def fetch_snapshot(url: str = URL, timeout_s: int = TIMEOUT_S) -> QuoteSnapshot:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout_s) as response:
-        text = response.read().decode("utf-8")
+def fetch_snapshot(endpoint: str, fetch: Fetch = fetch_bytes) -> QuoteSnapshot:
+    text = fetch(endpoint_url(endpoint)).decode("utf-8")
     return parse_payload(text, datetime.now().astimezone())
 
 
