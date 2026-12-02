@@ -47,3 +47,7 @@ class RemainingFlowError(ArBondsError):
 
 class YieldNotBracketedError(ArBondsError):
     """No yield in the search bracket reprices the cash flows to the given price."""
+
+
+class QuotePayloadError(ArBondsError):
+    """A live quote payload is not a non-empty list of rows with the expected fields and types."""
