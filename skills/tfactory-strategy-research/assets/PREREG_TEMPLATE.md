@@ -1,7 +1,7 @@
 # PREREG_{TRACK}: {idea in one line} (iteration {n}, written {YYYY-MM-DD}, before any outcome was computed)
 
 Fill every section. Write "none" instead of deleting a section. Copy the header line and the
-falsifiers into the research log; keep this file next to the scripts under `.work/<topic>/`.
+falsifiers into the research log; keep this file next to the scripts under `research/<topic>/`.
 
 ## 0. State of knowledge when this was written
 
@@ -38,7 +38,7 @@ falsifiers into the research log; keep this file next to the scripts under `.wor
 - Entry: {...}
 - Exit: {...}
 - Position: {long-only or long-short; one position at a time; signal on the exit bar}
-- Code: {`.work/<topic>/<file>.py:<Class>`}
+- Code: {`research/<topic>/<file>.py:<Class>`}
 
 ## 4. Frozen grid (counts only)
 

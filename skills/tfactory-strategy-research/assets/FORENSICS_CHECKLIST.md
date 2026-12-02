@@ -4,7 +4,7 @@ Run after every S6 measurement, pass or fail, and before any new family is opene
 trades only. Fix the parameters marked "pre-state" before building the ledger. Output is at most
 three ranked leads, never a finding.
 
-## 1. Trade ledger (one row per trade; CSV plus Parquet under `.work/<topic>/forensics/`)
+## 1. Trade ledger (one row per trade; CSV plus Parquet under `research/<topic>/forensics/`)
 
 Accounting must match the panel kernel: same fill bar, same cost, log returns. Convert to
 percent only in `*_pct` display columns (`exp(x) - 1`).

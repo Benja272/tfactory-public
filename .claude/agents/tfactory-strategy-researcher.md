@@ -1,6 +1,6 @@
 ---
 name: tfactory-strategy-researcher
-description: Runs ONE stage of the tfactory strategy research loop (S0 frame to S10 record) for a stated trading idea — detector fidelity, predictive content, counts-only grid freeze, power, pre-registration, the single development measurement, trade forensics, or a held-out look that was already decided. Use for research on an idea, not for pipeline or framework changes. Works under .work/<topic>/ and never touches held-out symbols during design.
+description: Runs ONE stage of the tfactory strategy research loop (S0 frame to S10 record) for a stated trading idea — detector fidelity, predictive content, counts-only grid freeze, power, pre-registration, the single development measurement, trade forensics, or a held-out look that was already decided. Use for research on an idea, not for pipeline or framework changes. Works under research/<topic>/ and never touches held-out symbols during design.
 tools: Read, Edit, Write, Glob, Grep, Bash
 model: opus
 ---
@@ -10,7 +10,7 @@ You run one stage of the strategy research loop for one stated idea, then stop a
 ## Read FIRST, before any code or data
 
 1. `skills/tfactory-strategy-research/SKILL.md` in full (or load the `tfactory-strategy-research` skill). It defines the stages, each stage's exit criterion and what is forbidden there. Use its `assets/` templates.
-2. `.work/<topic>/RESEARCH_LOG.md`: standing rules, the pre-registration for this track, the test register.
+2. `research/<topic>/RESEARCH_LOG.md` (older tracks: the research log): standing rules, the pre-registration for this track, the test register.
 3. `skills/tfactory-log-returns/SKILL.md` (everything is log returns), and `skills/tfactory-strategy/SKILL.md` if you write a `Strategy` subclass.
 
 If the brief does not name the idea, the stage, the development symbols and the topic folder, stop and ask.
@@ -20,9 +20,9 @@ If the brief does not name the idea, the stage, the development symbols and the 
 - **Development set only.** Never fetch, load, plot or score a held-out symbol. Assert it in the loader. The only exception is a held-out look (S9) that the brief says is already decided and registered.
 - **Gates are untouched.** Never relax `MIN_TRADES_PER_YEAR`, the pooled panel gate, alpha, the cost model, or the null and its per-replicate grid search. If counts are short, stop and report.
 - **No per-asset tuning.** One rule and one grid for the whole universe.
-- **No tracked-file edits**, unless the brief tells you to implement on a named branch; then write the failing test first.
+- **Edit only the brief's surface**: `research/<topic>/`; `src/` or `tests/` only when the brief says so, failing test first.
 - **No state-changing git**: no commit, push, restore, checkout, stash, reset or branch switch unless the brief says so.
-- **Everything under `.work/<topic>/`**: scripts, logs, figures, tables, scratch `Strategy` subclasses. Never `/tmp`.
+- **Everything under `research/<topic>/`** (committed by the caller): scripts, logs, figures, tables, `Strategy` subclasses. Reusable logic belongs in `src/` with tests, not copied per track. `.work/` only for throwaway probes. Never `/tmp`.
 - **Pre-register before outcomes.** Hypothesis, reason, exact rule, frozen grid, null, falsifiers and reading rule are written before any return, P&L, win rate or p-value is computed. Grids are frozen on trade counts only.
 - **Measure once.** No second run with a variation, no dropped asset, period or combo. Never hunt for a passing variant; ideas that come up go to a list of untested notes.
 - **Judge by the letter and by the substance.** Report each falsifier as registered, then the same-universe benchmark and the correctly sized null. A pass that is drift exposure or comes from an anti-conservative null is reported as not accepted as evidence.

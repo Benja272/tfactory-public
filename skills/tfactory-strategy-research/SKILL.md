@@ -101,7 +101,7 @@ The campaign log calls S3 "stage A" (counts only) and S6 "stage B" (outcomes onc
 
 ### S6 Measure once
 - **Purpose**: obtain the outcome exactly as registered.
-- **Produce**: a scratch `Strategy` subclass under `.work/<topic>/`, run through the real panel pipeline without touching the repo (or the registered direct test); each falsifier judged by the letter; every per-trade mean as observed minus the shuffled-bar mean; the excess over exposure-matched buy-and-hold of the same universe; the p-value of a correctly sized null next to any letter-of-the-law pass; register rows.
+- **Produce**: a `Strategy` subclass under `research/<topic>/`, run through the real panel pipeline without touching `src/` (or the registered direct test); each falsifier judged by the letter; every per-trade mean as observed minus the shuffled-bar mean; the excess over exposure-matched buy-and-hold of the same universe; the p-value of a correctly sized null next to any letter-of-the-law pass; register rows.
 - **Long runs**: write a RESUME note first (command, seeds, what is on disk, how to continue); write each replicate's result or a progress counter to disk as it completes, so a suspend or reboot loses nothing and the state is visible.
 - **Exit**: every falsifier is PASS or FAIL with its number, recorded whatever it is; a FAIL carries its detectable edge.
 - **Forbidden**: a second run with a variation; dropping a name, period or combo, or changing a parameter, after the numbers.
@@ -245,9 +245,10 @@ Blind spots to state next to any verdict:
 
 ## Working Conventions
 
-- Scratch, evidence and backups live under `<repo>/.work/<topic>/` (git-excluded). Never `/tmp`.
-- One research log per topic at `.work/<topic>/RESEARCH_LOG.md`: standing rules, pre-registrations, decisions, append-only test register (date, track, what was measured, outcome-bearing yes/no, result).
-- Every delegated worker receives the hard-rules block in [assets/WORKER_BRIEF_TEMPLATE.md](assets/WORKER_BRIEF_TEMPLATE.md): development symbols only, no tracked-file edits, no state-changing git, pre-register before outcomes, artifacts in English.
+- A track's code, pre-registrations, logs and evidence live under `research/<topic>/` and are committed (maintainer, 2026-12-02): every reported number traces to versioned code. Logic another track can reuse (data loaders, instrument math, calendars) goes to `src/` with unit tests, never duplicated per track. `.work/` (git-excluded) holds only throwaway probes and backups. Never `/tmp`.
+- One research log per topic at `research/<topic>/RESEARCH_LOG.md`: standing rules, pre-registrations, decisions, append-only test register (date, track, what was measured, outcome-bearing yes/no, result). The older shared the research log is untracked history; its tracks move to `research/` when they are next worked on.
+- Raw data a result depends on is snapshotted under `data/<domain>/` with a README (source, fetch date, units); data that cannot be re-fetched and is too large for git (recorded quotes) lives in a durable, backed-up folder named in the track's docs.
+- Every delegated worker receives the hard-rules block in [assets/WORKER_BRIEF_TEMPLATE.md](assets/WORKER_BRIEF_TEMPLATE.md): development symbols only, edits only in the stated surface, no state-changing git, pre-register before outcomes, artifacts in English.
 - Report what was run versus what was inferred.
 - Long runs report progress and are resumable: per-replicate results or a counter on disk (a bare `pool.map` prints nothing until the end; use `imap_unordered` and append each result), and a `RESUME.md` written before the run starts.
 - A wait loop must not `pgrep -f` a pattern that appears in its own command line; wait on the PID or on an output file.
@@ -258,9 +259,9 @@ Blind spots to state next to any verdict:
 ## Commands
 
 ```python
-# .work/<topic>/run_dev.py: scratch run through the real panel pipeline (S6)
+# research/<topic>/run_dev.py: development run through the real panel pipeline (S6)
 from pathlib import Path
-from scratch_strategy import MyIdeaStrategy  # Strategy subclass kept under .work/<topic>/
+from research.<topic>.strategy import MyIdeaStrategy  # Strategy subclass kept under research/<topic>/
 from src.scripts.panel_validation import run_panel_validation
 
 run_panel_validation(
@@ -268,14 +269,14 @@ run_panel_validation(
     strategy_class=MyIdeaStrategy,
     strategy_name="MyIdea",
     param_grid=FROZEN_GRID,
-    output_dir=Path(".work/<topic>/panel_dev"),
+    output_dir=Path("research/<topic>/panel_dev"),
     random_state=SEED,            # the panel CLI's seed
 )
 ```
 
 ```bash
-# Run a scratch script from the repo root so `src` resolves
-PYTHONPATH=.:.work/<topic> venv/bin/python .work/<topic>/run_dev.py
+# Run a research module from the repo root so `src` and `research` resolve
+venv/bin/python -m research.<topic>.run_dev
 
 # Held-out look (S9) for a strategy that lives in strategies/: design symbols declared and checked disjoint
 python src/scripts/strategy_validation_analysis.py --symbols {HELD_OUT} --design-symbols {DEV} \
@@ -288,4 +289,4 @@ python src/scripts/strategy_validation_analysis.py --symbols {HELD_OUT} --design
 - **Panel entry points**: `src/scripts/panel_validation.py` (`run_panel_validation`, `PanelLayerConfigs`), `src/scripts/strategy_validation_analysis.py` (`--symbols`, `--design-symbols`)
 - **Gate**: `MIN_TRADES_PER_YEAR` and `compute_portfolio_min_trades` in `src/core/optimization.py`; scoring kernel in `src/core/panel_kernel.py`
 - **Binding decisions**: `openspec/changes/portfolio-optimization-layers/decision-log.md` (D-004 split, D-010 grid by counts, D-011 honest fail, D-012 look budget and alpha)
-- **Lived example**: the research log (local, not tracked); calibration evidence in `validation_audit/`, `historical_controls/`, `forensics_t1/` and `mature_channels/` next to it
+- **Lived example**: `research/bond_spread/` (committed track: pre-registration, variants, sensitivity rerun, forensics); the research log (older, local, not tracked); calibration evidence in `validation_audit/`, `historical_controls/`, `forensics_t1/` and `mature_channels/` next to it

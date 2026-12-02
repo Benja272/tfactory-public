@@ -12,7 +12,7 @@ Paste this block into every delegated brief. Fill the braces; do not delete a ru
 ## Read first
 
 - `skills/tfactory-strategy-research/SKILL.md` (the loop and what is forbidden at this stage)
-- `.work/{topic}/RESEARCH_LOG.md` (standing rules, pre-registration, register)
+- `research/{topic}/RESEARCH_LOG.md` (standing rules, pre-registration, register)
 - {pre-registration file, harness, prior logs}
 
 ## Hard rules (binding)
@@ -20,11 +20,11 @@ Paste this block into every delegated brief. Fill the braces; do not delete a ru
 1. **Development symbols only**: {list}. Never fetch, load, plot or score a held-out symbol: {list}. Assert it in the loader.
 2. **Gates are untouched**: `MIN_TRADES_PER_YEAR`, the pooled panel gate, alpha, the cost model, the null and the full grid searched inside every null replicate. If counts are short, stop and report.
 3. **No per-asset tuning**: one rule and one grid for the whole universe.
-4. **No tracked-file edits**: work only under `.work/{topic}/`. Exception, only if stated here: implement on branch `{branch}` with a failing test first.
+4. **Edit surface**: only `research/{topic}/`. Changes to `src/` or `tests/` only if stated here, test first; throwaway probes in `.work/{topic}/`.
 5. **No state-changing git**: no commit, push, restore, checkout, stash, reset or branch switch unless this brief says so.
 6. **Pre-register before outcomes**: write the hypothesis, exact rule, frozen grid, null, falsifiers and reading rule to `{file}` before any return, P&L, win rate or p-value is computed. Stage A looks at trade counts only.
 7. **Measure once**: no second run with a variation, no dropped asset, period or combo. Never hunt for a passing variant. Ideas go to a list of untested notes.
-8. **Durable outputs**: scripts, logs, figures and tables under `.work/{topic}/`. Never `/tmp`.
+8. **Durable outputs**: scripts, logs, figures and tables under `research/{topic}/` (committed by the caller). Never `/tmp`.
    A run longer than a few minutes writes a RESUME note first and appends each replicate's result (or a progress counter) to disk. A wait loop never uses `pgrep -f` with a pattern that appears in its own command line.
 9. **Reproducible**: fixed seeds recorded; every number traceable to a script and a log.
 10. **Artifacts in English**, neutral register. Owner-facing pages in {owner language}, terms defined on first use.
