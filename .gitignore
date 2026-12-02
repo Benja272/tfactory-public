@@ -215,3 +215,6 @@ strategies/*/temp/
 # test_outputs/** and the test keeps writing to this path, so it must stay
 # untracked rather than regenerated-and-committed.
 test_outputs/comprehensive_reports/
+# Research evidence (logs, ledgers) is committed with its code.
+!research/**/logs/*.log
+!research/**/*.parquet
