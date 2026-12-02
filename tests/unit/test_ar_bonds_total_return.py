@@ -18,7 +18,8 @@ PAIR_30 = TWIN_PAIRS[1]
 
 def _prices(ticker, close, volume=None, dates=DATES, end=END) -> DirtyPriceSeries:
     vol = np.ones(len(dates)) if volume is None else np.asarray(volume, float)
-    return DirtyPriceSeries(ticker, dates, np.asarray(close, float), vol, end)
+    px = np.asarray(close, float)
+    return DirtyPriceSeries(ticker, dates, px, px, px, px, vol, end)
 
 
 def _flows(ex_days, amounts, series=SeriesCode.S30) -> FlowTable:

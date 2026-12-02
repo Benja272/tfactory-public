@@ -1,7 +1,7 @@
 """data912 daily snapshot adapter (``data/ar_bonds/{ticker}{line}.json``, see ``data/ar_bonds/README.md``).
 
 Each file is the vendor's ``/historical/bonds/{ticker}`` answer: a list of rows ``date, o, h, l, c, v, dr, sa``,
-or an object ``{"Error": ...}`` when the vendor has no data for that ticker and line. Only ``c`` and ``v`` are used.
+or an object ``{"Error": ...}`` when the vendor has no data for that ticker and line. ``dr`` and ``sa`` are not used.
 """
 
 import json
@@ -16,7 +16,7 @@ from src.ar_bonds.errors import SnapshotFormatError
 from src.ar_bonds.prices import DirtyPriceSeries
 
 SNAPSHOT_DIR = Path(__file__).resolve().parents[2] / "data" / "ar_bonds"
-REQUIRED_FIELDS = ("date", "c", "v")
+REQUIRED_FIELDS = ("date", "o", "h", "l", "c", "v")
 
 
 class QuoteLine(Enum):
@@ -47,6 +47,9 @@ class Data912Snapshot:
         return DirtyPriceSeries(
             ticker,
             pd.DatetimeIndex(frame.index),
+            frame["o"].to_numpy(np.float64),
+            frame["h"].to_numpy(np.float64),
+            frame["l"].to_numpy(np.float64),
             frame["c"].to_numpy(np.float64),
             frame["v"].to_numpy(np.float64),
             admitted_until,

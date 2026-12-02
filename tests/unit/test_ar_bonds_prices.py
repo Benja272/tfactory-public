@@ -17,10 +17,14 @@ DAYS = pd.DatetimeIndex(["2025-10-29", "2025-10-30", "2025-10-31", "2025-11-03"]
 
 def _series(dates, admitted_until=T("2025-11-03"), close=None, volume=None) -> DirtyPriceSeries:
     n = len(dates)
+    px = np.linspace(60.0, 61.0, n) if close is None else np.asarray(close, float)
     return DirtyPriceSeries(
         ticker="AL30",
         dates=pd.DatetimeIndex(dates),
-        close=np.linspace(60.0, 61.0, n) if close is None else np.asarray(close, float),
+        open=px,
+        high=px,
+        low=px,
+        close=px,
         volume=np.ones(n) if volume is None else np.asarray(volume, float),
         admitted_until=admitted_until,
     )
@@ -83,6 +87,10 @@ class TestData912Snapshot:
         s = Data912Snapshot(SNAPSHOT_DIR, QuoteLine.MEP).load("AL30", DEV_END)
         assert s.ticker == "AL30" and s.dates[0] == T("2021-09-23")
         np.testing.assert_allclose([s.close[0], s.volume[0]], [37.64, 76658064.0], atol=0)
+
+    def test_loads_open_high_low(self):
+        s = Data912Snapshot(SNAPSHOT_DIR, QuoteLine.MEP).load("AL30", DEV_END)
+        np.testing.assert_allclose([s.open[0], s.high[0], s.low[0]], [37.5, 37.65, 37.5], atol=0)
 
     def test_cable_line_with_data_loads(self):
         s = Data912Snapshot(SNAPSHOT_DIR, QuoteLine.CABLE).load("GD30", DEV_END)
