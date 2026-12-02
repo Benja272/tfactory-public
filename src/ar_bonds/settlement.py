@@ -52,6 +52,14 @@ class SettlementRegime:
         return lags[-1]
 
 
+# BYMA contado normal: T+2 until CNV RG 1000 (2024-05-08) took effect at BYMA on 2024-05-27, T+1 since. Verified
+# against the snapshot: the dirty price drops on the ex-date this regime gives (tests/unit/test_ar_bonds_exdate_data.py).
+BYMA_T1_START = pd.Timestamp("2024-05-27")
+BYMA_CONTADO_NORMAL = SettlementRegime(
+    (SettlementLag(pd.Timestamp("2000-01-01"), 2), SettlementLag(BYMA_T1_START, 1)),
+)
+
+
 def check_calendar(calendar: pd.DatetimeIndex) -> None:
     if not isinstance(calendar, pd.DatetimeIndex) or calendar.tz is not None or len(calendar) == 0:
         raise CalendarError("a market calendar must be a non-empty tz-naive DatetimeIndex")
