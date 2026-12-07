@@ -163,6 +163,19 @@ Ideas closed too early by these rules leave a record in the research log.
 | Track | What happened | Correct verdict |
 |---|---|---|
 
+## Viability Gate (before any forward or live)
+
+Maintainer's rule (2026-12-07), binding: no forward test, live stage or further variant work on a strategy whose operating configuration cannot beat holding SPY. A significant edge that fails this gate is closed; the "Underpowered" and "Fixable" verdicts above do not override it.
+
+- **Operating configuration, not an ideal one and not the planned test size**: the exact way the strategy would be run at scale, written down before the numbers: size within capacity (the notional at which the book cost per fill still leaves the edge), the collateral layout that will actually be used (margin mode, venues pre-funded, idle capital and reserve counted as capital) and the leverage that will actually be run, net of every cost: fees, book cost, funding, collateral transfers and idle capital. No idealizations: no leverage fitted on the scored path, no free or instant rebalancing, no cost the operation cannot avoid left out. The forward and any live stage test this same configuration.
+- **Passive exposure is not edge** (maintainer, 2026-12-07): "no es un edge real si compramos un activo que subió con el tiempo y lo mantenemos en cartera; es una inversión, no trading". The hurdle is judged on the strategy's ACTIVE return: its operating-configuration net return minus the buy-and-hold of the passive exposure it carries, on the same capital and calendar. Name the carrier before the numbers: the asset held while flat for an overlay or rotation (for example the Global in a Bonar/Global rotation); exposure-matched buy-and-hold of the same universe for a directional rule (average exposure times the universe buy-and-hold); none (cash) for a market-neutral or carry book. Whether to hold the carrier is an investment (IPS) decision, never a strategy result; total-return figures are reported next to the active ones, never gating.
+- **Hurdle, both required**, on the active series of the operating configuration (development, net):
+  1. annualized active return (annualized ROC of the strategy minus annualized ROC of its carrier) >= **10%**;
+  2. annualized Sharpe of the daily active return (strategy minus carrier, the information ratio) >= the annualized Sharpe of SPY buy-and-hold over the same calendar window, at the same frequency and with the same method.
+- The development point estimate on the operating configuration is a ceiling (development is optimistic). If the ceiling fails, close (S10). If it passes, the forward or held-out look must confirm it on the same configuration. A live stage sized below it measures execution only and is never evidence for the hurdle.
+- Lived example: BS variant 2 (2026-12-07, `research/bond_spread/VIABILITY_V2.md`) cleared the total-return version (44.5%/yr, Sharpe 1.09 vs SPY 0.77) only because holding the Globales alone made 37.6%/yr in the 2022-2025 rally; the rotation's active return was +6.9 pp/yr, below 10%: FAIL.
+- Record the ceiling, the carrier, the operating configuration and the SPY comparison in the research log before scheduling any forward or live stage. Lines already in forward run this gate on their development result; a fail closes the line and stops its forward jobs.
+
 ---
 
 ## Auditing the Mechanism
