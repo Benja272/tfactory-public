@@ -150,4 +150,4 @@ part of this public mirror; it contains the library, its tests and its documenta
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Two agent skills are third-party components under Apache-2.0; see [NOTICE](NOTICE).

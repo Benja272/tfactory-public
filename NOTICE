@@ -1,0 +1,16 @@
+tfactory
+Copyright (c) 2026 Benjamin Martinez Picech
+Licensed under the MIT License (see LICENSE).
+
+Third-party components
+----------------------
+
+skills/skill-sync/
+  Adapted from the skill-sync skill of Prowler (https://github.com/prowler-cloud/prowler),
+  by prowler-cloud. Licensed under the Apache License, Version 2.0.
+
+skills/skill-creator/
+  Adapted from the skill-creator skill by Gentleman Programming.
+  Licensed under the Apache License, Version 2.0.
+
+A copy of the Apache License, Version 2.0 is in skills/LICENSE-APACHE-2.0.txt.
