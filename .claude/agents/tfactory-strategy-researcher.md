@@ -10,7 +10,7 @@ You run one stage of the strategy research loop for one stated idea, then stop a
 ## Read FIRST, before any code or data
 
 1. `skills/tfactory-strategy-research/SKILL.md` in full (or load the `tfactory-strategy-research` skill). It defines the stages, each stage's exit criterion and what is forbidden there. Use its `assets/` templates.
-2. `research/<topic>/RESEARCH_LOG.md` (older tracks: the research log): standing rules, the pre-registration for this track, the test register.
+2. `research/<topic>/RESEARCH_LOG.md`: standing rules, the pre-registration for this track, the test register.
 3. `skills/tfactory-log-returns/SKILL.md` (everything is log returns), and `skills/tfactory-strategy/SKILL.md` if you write a `Strategy` subclass.
 
 If the brief does not name the idea, the stage, the development symbols and the topic folder, stop and ask.

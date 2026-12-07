@@ -147,7 +147,7 @@ The gate that decides whether a failed development result closes an idea. Run it
 | Failure mode | Remedy to test before closing |
 |---|---|
 | A few tail events dominate (squeezes, gaps, delistings) while the median trade wins | Bounded loss: hard stop, isolated margin, position cap, option-like hedge; report median and trimmed mean next to the mean |
-| Edge positive but below taker cost | Maker execution, lower-cost venue or fee tier, fewer and larger trades; ask the maintainer for his real costs |
+| Edge positive but below taker cost | Maker execution, lower-cost venue or fee tier, fewer and larger trades; ask the maintainer for their real costs |
 | Entry right, exits give it back | Exit decomposition and the pre-stated counterfactual exits (FORENSICS_CHECKLIST section 7) |
 | Edge decays by year | Split by regime and by crowding proxy before calling it arbitraged; a decayed edge with a structural reason may live in a less crowded venue or universe |
 
@@ -155,25 +155,29 @@ Rules:
 
 - The variant budget is spent before the gate may return "dead" on a result that is not a clear "no entry information".
 - The autopsy (S7) runs before the gate, and lists every candidate variant it implies; a closure with untested candidates must say why each one was not worth a variant.
-- When the maintainer proposes closing, show in one short block: the verdict with its numbers, the remaining variant budget, and the untested remedy that matches the failure. Then follow his decision and record it as his.
+- When the maintainer proposes closing, show in one short block: the verdict with its numbers, the remaining variant budget, and the untested remedy that matches the failure. Then follow their decision and record it as theirs.
 - Closing on development never spends or forfeits the held-out data: write the successor that would use it.
 
-Ideas closed too early by these rules leave a record in the research log.
+Typical premature closures these rules prevent:
 
-| Track | What happened | Correct verdict |
+| Pattern | Signature | Correct verdict |
 |---|---|---|
+| Stopped on power | Positive in both halves, p above alpha, power well below 80%; closed by a development stopping rule | Underpowered |
+| Killed by tails | Median trade and hit rate strong, mean dragged down by a few squeezes; bounded-loss successor never measured | Fixable (tails) |
+| Below taker cost | A real but small effect below taker cost; maker execution never tested | Fixable (execution) |
+| Rotation | Several tracks opened and closed in days; effort spent on per-track setup instead of iteration | Rotation; principle 1 |
 
 ## Viability Gate (before any forward or live)
 
-Maintainer's rule (2026-12-07), binding: no forward test, live stage or further variant work on a strategy whose operating configuration cannot beat holding SPY. A significant edge that fails this gate is closed; the "Underpowered" and "Fixable" verdicts above do not override it.
+Binding rule: no forward test, live stage or further variant work on a strategy whose operating configuration cannot beat holding SPY. A significant edge that fails this gate is closed; the "Underpowered" and "Fixable" verdicts above do not override it.
 
 - **Operating configuration, not an ideal one and not the planned test size**: the exact way the strategy would be run at scale, written down before the numbers: size within capacity (the notional at which the book cost per fill still leaves the edge), the collateral layout that will actually be used (margin mode, venues pre-funded, idle capital and reserve counted as capital) and the leverage that will actually be run, net of every cost: fees, book cost, funding, collateral transfers and idle capital. No idealizations: no leverage fitted on the scored path, no free or instant rebalancing, no cost the operation cannot avoid left out. The forward and any live stage test this same configuration.
-- **Passive exposure is not edge** (maintainer, 2026-12-07): "no es un edge real si compramos un activo que subió con el tiempo y lo mantenemos en cartera; es una inversión, no trading". The hurdle is judged on the strategy's ACTIVE return: its operating-configuration net return minus the buy-and-hold of the passive exposure it carries, on the same capital and calendar. Name the carrier before the numbers: the asset held while flat for an overlay or rotation (for example the Global in a Bonar/Global rotation); exposure-matched buy-and-hold of the same universe for a directional rule (average exposure times the universe buy-and-hold); none (cash) for a market-neutral or carry book. Whether to hold the carrier is an investment (IPS) decision, never a strategy result; total-return figures are reported next to the active ones, never gating.
+- **Passive exposure is not edge**: buying an asset that rose over time and holding it is an investment, not trading. The hurdle is judged on the strategy's ACTIVE return: its operating-configuration net return minus the buy-and-hold of the passive exposure it carries, on the same capital and calendar. Name the carrier before the numbers: the asset held while flat for an overlay or rotation (for example the bond held between switches in a bond-pair rotation); exposure-matched buy-and-hold of the same universe for a directional rule (average exposure times the universe buy-and-hold); none (cash) for a market-neutral or carry book. Whether to hold the carrier is an investment (IPS) decision, never a strategy result; total-return figures are reported next to the active ones, never gating.
 - **Hurdle, both required**, on the active series of the operating configuration (development, net):
   1. annualized geometric active return, (1 + ROC_strategy) / (1 + ROC_carrier) - 1 with both ROCs annualized, >= **10%** (a plain difference of the two ROCs would credit the carrier's own compounding to the strategy);
   2. annualized Sharpe of the daily active return (strategy minus carrier, the information ratio) >= the annualized Sharpe of SPY buy-and-hold over the same calendar window, at the same frequency and with the same method.
 - The development point estimate on the operating configuration is a ceiling (development is optimistic). If the ceiling fails, close (S10). If it passes, the forward or held-out look must confirm it on the same configuration. A live stage sized below it measures execution only and is never evidence for the hurdle.
-- Lived example: BS variant 2 (2026-12-07, `research/bond_spread/VIABILITY_V2.md`) cleared the total-return version (44.5%/yr, Sharpe 1.09 vs SPY 0.77) only because holding the Globales alone made 37.6%/yr in the 2022-2025 rally; the rotation's geometric active return was 5.0%/yr, below 10%: FAIL.
+- Typical trap: a rotation clears the total-return version of the hurdle only because the carrier itself rallied over the window; its geometric active return, the number that decides, stays below 10%.
 - Record the ceiling, the carrier, the operating configuration and the SPY comparison in the research log before scheduling any forward or live stage. Lines already in forward run this gate on their development result; a fail closes the line and stops its forward jobs.
 
 ---
@@ -258,8 +262,8 @@ Blind spots to state next to any verdict:
 
 ## Working Conventions
 
-- A track's code, pre-registrations, logs and evidence live under `research/<topic>/` and are committed (maintainer, 2026-12-02): every reported number traces to versioned code. Logic another track can reuse (data loaders, instrument math, calendars) goes to `src/` with unit tests, never duplicated per track. `.work/` (git-excluded) holds only throwaway probes and backups. Never `/tmp`.
-- One research log per topic at `research/<topic>/RESEARCH_LOG.md`: standing rules, pre-registrations, decisions, append-only test register (date, track, what was measured, outcome-bearing yes/no, result). The older shared the research log is untracked history; its tracks move to `research/` when they are next worked on.
+- A track's code, pre-registrations, logs and evidence live under `research/<topic>/` and are committed: every reported number traces to versioned code. Logic another track can reuse (data loaders, instrument math, calendars) goes to `src/` with unit tests, never duplicated per track. `.work/` (git-excluded) holds only throwaway probes and backups. Never `/tmp`.
+- One research log per topic at `research/<topic>/RESEARCH_LOG.md`: standing rules, pre-registrations, decisions, append-only test register (date, track, what was measured, outcome-bearing yes/no, result).
 - Raw data a result depends on is snapshotted under `data/<domain>/` with a README (source, fetch date, units); data that cannot be re-fetched and is too large for git (recorded quotes) lives in a durable, backed-up folder named in the track's docs.
 - Every delegated worker receives the hard-rules block in [assets/WORKER_BRIEF_TEMPLATE.md](assets/WORKER_BRIEF_TEMPLATE.md): development symbols only, edits only in the stated surface, no state-changing git, pre-register before outcomes, artifacts in English.
 - Report what was run versus what was inferred.
@@ -302,4 +306,3 @@ python src/scripts/strategy_validation_analysis.py --symbols {HELD_OUT} --design
 - **Panel entry points**: `src/scripts/panel_validation.py` (`run_panel_validation`, `PanelLayerConfigs`), `src/scripts/strategy_validation_analysis.py` (`--symbols`, `--design-symbols`)
 - **Gate**: `MIN_TRADES_PER_YEAR` and `compute_portfolio_min_trades` in `src/core/optimization.py`; scoring kernel in `src/core/panel_kernel.py`
 - **Binding decisions**: `openspec/changes/portfolio-optimization-layers/decision-log.md` (D-004 split, D-010 grid by counts, D-011 honest fail, D-012 look budget and alpha)
-- **Lived example**: `research/bond_spread/` (committed track: pre-registration, variants, sensitivity rerun, forensics); the research log (older, local, not tracked); calibration evidence in `validation_audit/`, `historical_controls/`, `forensics_t1/` and `mature_channels/` next to it
