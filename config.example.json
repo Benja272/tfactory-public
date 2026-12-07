@@ -1,0 +1,21 @@
+{
+    "api_keys": {
+        "alpha_vantage": "",
+        "tiingo": ""
+    },
+    "data_sources": {
+        "equities_priority": [
+            "alphavantage",
+            "tiingo",
+            "yahoo"
+        ],
+        "crypto_priority": [
+            "ccxt",
+            "yahoo"
+        ],
+        "discrepancy_threshold": 0.001,
+        "cache_ttl_hours": 24,
+        "cache_dir": "cache",
+        "min_sources_required": 2
+    }
+}
