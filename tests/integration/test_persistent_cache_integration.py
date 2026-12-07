@@ -13,9 +13,10 @@ import os
 import shutil
 import sys
 import tempfile
-from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
 # Add src to path for imports
@@ -41,33 +42,37 @@ class TestPersistentCacheIntegration:
 
     @pytest.fixture
     def sample_data(self):
-        """Create sample OHLC data for testing."""
-        import pandas as pd
+        """Seeded random-walk OHLC on a business-day index, so a 5/10 MA cross trades often enough.
 
-        # Create more data points to support walk-forward testing
-        dates = [datetime.now() - timedelta(days=i) for i in range(200, 0, -1)]
-
+        A straight-line price never crosses its own moving averages (no trades, so the
+        permutation layer has nothing to test), and a ``Date`` column instead of an index
+        leaves the data on an integer index read as 1970 timestamps.
+        """
+        rng = np.random.default_rng(7)
+        n = 600  # long enough for the minimum-trades gate on every permuted replicate
+        close = 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.015, n)))
+        open_ = close * np.exp(rng.normal(0.0, 0.003, n))
         data = pd.DataFrame(
             {
-                "Date": dates,
-                "Open": [100 + i * 0.1 for i in range(200)],
-                "High": [101 + i * 0.1 for i in range(200)],
-                "Low": [99 + i * 0.1 for i in range(200)],
-                "Close": [100.5 + i * 0.1 for i in range(200)],
-                "Volume": [1000000] * 200,
-            }
+                "Open": open_,
+                "High": np.maximum(open_, close) * 1.004,
+                "Low": np.minimum(open_, close) * 0.996,
+                "Close": close,
+                "Volume": [1_000_000] * n,
+            },
+            index=pd.bdate_range("2023-01-02", periods=n),
         )
-
         return OHLCData(data, symbol="TEST", timeframe="1d", is_log_space=False)
 
     @pytest.fixture
     def cache_config(self, temp_cache_dir):
         """Create WalkForwardConfig with caching enabled."""
         return WalkForwardConfig(
-            train_size=80,  # Larger train size for 200 data points
+            train_size=80,
             step_size=20,  # Larger step size
             min_oos_size=30,  # Smaller OOS size requirement
             n_permutations=50,  # Small for fast testing
+            insample_ratio=0.5,  # 300 bars: every permuted replicate clears the minimum-trades gate
             enable_persistent_cache=True,
             cache_dir=temp_cache_dir,
         )
@@ -316,7 +321,12 @@ class TestPersistentCacheIntegration:
         """Test that disabling cache works correctly."""
         # Create config with caching disabled
         no_cache_config = WalkForwardConfig(
-            train_size=50, step_size=10, n_permutations=50, enable_persistent_cache=False, cache_dir=temp_cache_dir
+            train_size=50,
+            step_size=10,
+            n_permutations=50,
+            insample_ratio=0.5,
+            enable_persistent_cache=False,
+            cache_dir=temp_cache_dir,
         )
 
         # Define strategy parameters

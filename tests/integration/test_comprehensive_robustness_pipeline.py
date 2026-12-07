@@ -134,6 +134,7 @@ class TestComprehensiveRobustnessPipeline:
             train_size=200,  # Longer training for stability
             step_size=60,  # Moderate OOS periods for more trades per period
             window_type=WindowType.INCREMENTAL,
+            insample_ratio=0.3,  # 150 bars: the default 10% in-sample is too short for the minimum-trades gate
         )
 
         sizing_cfg = PositionSizingConfig(
@@ -255,7 +256,7 @@ class TestComprehensiveRobustnessPipeline:
         """Test Tester class bar permutation functionality."""
 
         # Generate realistic market data with oscillations and pullbacks
-        n_periods = 350
+        n_periods = 700
         np.random.seed(789)  # Fixed seed for reproducibility
 
         # Create realistic market movements with proper pullbacks
@@ -312,6 +313,7 @@ class TestComprehensiveRobustnessPipeline:
                 train_size=200,  # Longer training for more trades
                 step_size=75,  # Larger OOS periods
                 window_type=WindowType.INCREMENTAL,
+                insample_ratio=0.25,  # 175 bars: clears the minimum-trades gate on permuted replicates
             ),
             sizing_config=PositionSizingConfig(
                 min_trades_for_sizing=8,  # Lower threshold
