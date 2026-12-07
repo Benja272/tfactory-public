@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import scipy.stats as stats
 
-from .gpu_backend import ArrayLike, cp, gpu_device_available
+from src.simulation.gpu_backend import ArrayLike, cp, gpu_device_available
 
 # Cap on the working set of one chunk's (chunk, n_obs, n_columns) float64 gather.
 # The chunk size is derived from this budget, so the TRANSIENT gather stays bounded

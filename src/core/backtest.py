@@ -17,20 +17,20 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from ..preprocessing import MultiMarketOHLC, OHLCData
-from .cache.algo_registry import register_algo_token
-from .panel_kernel import net_bar_returns, trade_counts
+from src.core.cache.algo_registry import register_algo_token
+from src.core.panel_kernel import net_bar_returns, trade_counts
 
 # Removed align_signals_and_prices import - no longer needed
-from .result_types.backtest_results import (
+from src.core.result_types.backtest_results import (
     BacktestResult,
     DetailedTradeAnalysis,
     PanelPositions,
     PortfolioBacktestResult,
     Trade,
 )
-from .result_types.matrix_backtest_cache import MatrixBacktestCache
-from .signal_conversion import events_to_positions
+from src.core.result_types.matrix_backtest_cache import MatrixBacktestCache
+from src.core.signal_conversion import events_to_positions
+from src.preprocessing import MultiMarketOHLC, OHLCData
 
 # Note: vectorbt import will be added when the package is installed
 # import vectorbt as vbt

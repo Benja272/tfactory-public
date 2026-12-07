@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 import numpy as np
 import plotly.graph_objects as go
 
-from .base_phase_generator import BasePhaseGenerator
+from src.visualization.generators.phase_generators.base_phase_generator import BasePhaseGenerator
 
 if TYPE_CHECKING:
     from src.core.result_types.tester_results import PermutationResults

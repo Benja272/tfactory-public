@@ -14,11 +14,9 @@ from typing import Any, Dict, List, Optional, Type
 import numpy as np
 import pandas as pd
 
-from ..logger_instance import validation_logger
-from ..preprocessing import MetricType, OHLCData
-from .backtest import Backtester
-from .cache.algo_registry import register_algo_token
-from .metrics import (
+from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
+from src.core.metrics import (
     calculate_performance_metrics,
     deflated_sharpe_ratio,
     kurtosis_raw,
@@ -28,9 +26,11 @@ from .metrics import (
     sharpe_variance_factor,
     skewness,
 )
-from .position_sizing import vince_drawdown_risk  # Phase 1 integration
-from .result_types.optimization_results import OptimizationResult, OptimizationTimings
-from .strategies import Strategy
+from src.core.position_sizing import vince_drawdown_risk  # Phase 1 integration
+from src.core.result_types.optimization_results import OptimizationResult, OptimizationTimings
+from src.core.strategies import Strategy
+from src.logger_instance import validation_logger
+from src.preprocessing import MetricType, OHLCData
 
 # P10 (D9/D5, EC4): OptimizationResult now carries deflated_sharpe/min_btl/
 # participation_ratio for the SAME inputs — a cached result computed before this

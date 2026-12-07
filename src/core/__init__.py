@@ -45,9 +45,9 @@ Next: Phase 7.2 (Statistical Validation), Phase 7.3 (Seasonality Analysis)
 """
 
 # Core Infrastructure
-from .. import preprocessing
-from .data_fetcher import DataFetcher
-from ..preprocessing import (
+from src import preprocessing
+from src.core.data_fetcher import DataFetcher
+from src.preprocessing import (
     OHLCData,
     MultiMarketOHLC,
     create_ohlc_data,
@@ -57,12 +57,12 @@ from ..preprocessing import (
     validate_data_quality,
     fill_missing_data,
 )
-from .backtest import Backtester
-from .strategies import Strategy, MovingAverageCrossStrategy, MeanReversionStrategy, BreakoutStrategy
-from .optimization import StrategyOptimizer
+from src.core.backtest import Backtester
+from src.core.strategies import Strategy, MovingAverageCrossStrategy, MeanReversionStrategy, BreakoutStrategy
+from src.core.optimization import StrategyOptimizer
 
 # Performance Metrics
-from .metrics import (
+from src.core.metrics import (
     compute_hpr,
     geometric_mean,
     compute_ghpr,
@@ -79,7 +79,7 @@ from .metrics import (
 )
 
 # Position Sizing
-from .position_sizing import (
+from src.core.position_sizing import (
     find_optimal_f,
     create_empirical_distribution,
     generate_scenario_combinations,
@@ -93,7 +93,7 @@ from .position_sizing import (
 )
 
 # Testing and Validation Framework
-from .tester import (
+from src.core.tester import (
     TesterCore,
     WalkForwardConfig,
     PositionSizingConfig,
@@ -112,8 +112,8 @@ from .tester import (
 )
 
 # Module imports for easy access
-from . import data_fetcher, strategies, optimization
-from . import position_sizing, metrics, backtest, tester
+from src.core import data_fetcher, strategies, optimization
+from src.core import position_sizing, metrics, backtest, tester
 
 __version__ = "0.3.1"
 __author__ = "Trading Factory"

@@ -22,7 +22,7 @@ import yfinance as yf
 from tiingo import TiingoClient
 
 # Import OHLCData from src.preprocessing
-from ..preprocessing import OHLCData, create_ohlc_data
+from src.preprocessing import OHLCData, create_ohlc_data
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)

@@ -22,21 +22,14 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from ..logger_instance import validation_logger
-from ..preprocessing import MetricType, OHLCData
-from ..simulation import MonteCarloEngine
-from ..simulation.autocorr_detection import ensure_autocorr_tokens_registered
-from ..simulation.monte_carlo_engine import ensure_gap_permutation_token_registered
-from ..simulation.resampling import Alternative, resampling_p_value
-
 # Import from existing modules
-from .backtest import Backtester
-from .cache import StrategyCache, generate_strategy_fingerprint
-from .metrics import calculate_performance_metrics, compute_hpr
-from .optimization import StrategyOptimizer
-from .position_sizing import find_optimal_f
-from .result_types.optimization_results import OptimizationLayerResult, OptimizationResult
-from .result_types.tester_results import (
+from src.core.backtest import Backtester
+from src.core.cache import StrategyCache, generate_strategy_fingerprint
+from src.core.metrics import calculate_performance_metrics, compute_hpr
+from src.core.optimization import StrategyOptimizer
+from src.core.position_sizing import find_optimal_f
+from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
+from src.core.result_types.tester_results import (
     AggregateAnalysis,
     ComprehensiveResults,
     MonkeyTestResults,
@@ -51,8 +44,14 @@ from .result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
-from .return_series import ReturnSeriesKind
-from .validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
+from src.core.return_series import ReturnSeriesKind
+from src.core.validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
+from src.logger_instance import validation_logger
+from src.preprocessing import MetricType, OHLCData
+from src.simulation import MonteCarloEngine
+from src.simulation.autocorr_detection import ensure_autocorr_tokens_registered
+from src.simulation.monte_carlo_engine import ensure_gap_permutation_token_registered
+from src.simulation.resampling import Alternative, resampling_p_value
 
 # P3 D3 cache-token registration reinforcement (Judgment Day P3 round 2,
 # Judge B CRITICAL; manifest extension granted — src/core/tester.py unowned
@@ -305,7 +304,7 @@ def multipletests(pvals, alpha=0.05, method="fdr_bh", is_sorted=False, returnsor
         alpha_bonf: Bonferroni correction (compatibility)
     """
     # Import here to avoid circular dependency
-    from ..simulation import BenjaminiHochbergFDR
+    from src.simulation import BenjaminiHochbergFDR
 
     pvals = np.array(pvals)
     m = len(pvals)
@@ -375,8 +374,8 @@ def monkey_test(
         Dictionary with percentile rank, p-value, and enhanced distribution stats
     """
     # Import here to avoid circular dependency
-    from ..simulation import BootstrapEngine
-    from ..simulation.statistical_tests import StatisticalTests
+    from src.simulation import BootstrapEngine
+    from src.simulation.statistical_tests import StatisticalTests
 
     if random_state is not None:
         np.random.seed(random_state)

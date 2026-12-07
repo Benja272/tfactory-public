@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
-from ....preprocessing import MetricType
-from ....simulation.permutation_scheme import PermutationScheme
-from ..results.monkey_test_results import PlacementAlgorithm
+from src.core.validation.results.monkey_test_results import PlacementAlgorithm
+from src.preprocessing import MetricType
+from src.simulation.permutation_scheme import PermutationScheme
 
 
 class WindowType(Enum):

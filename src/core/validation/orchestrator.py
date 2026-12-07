@@ -8,14 +8,12 @@ Enables dependency-aware execution of individual validation layers with custom p
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from ...logger_instance import validation_logger
-from ...preprocessing import MultiMarketOHLC, OHLCData
-from ..backtest import Backtester
-from ..cache import StrategyCache, generate_strategy_fingerprint
-from ..optimization import StrategyOptimizer
-from ..result_types.optimization_results import PanelOptimizationLayerResult
-from ..result_types.tester_results import DESCRIPTIVE_LAYER_STATUS, ComprehensiveResults
-from .base.config_classes import (
+from src.core.backtest import Backtester
+from src.core.cache import StrategyCache, generate_strategy_fingerprint
+from src.core.optimization import StrategyOptimizer
+from src.core.result_types.optimization_results import PanelOptimizationLayerResult
+from src.core.result_types.tester_results import DESCRIPTIVE_LAYER_STATUS, ComprehensiveResults
+from src.core.validation.base.config_classes import (
     MonkeyTestLayerConfig,
     OptimizationLayerConfig,
     PermutationLayerConfig,
@@ -24,8 +22,8 @@ from .base.config_classes import (
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
 )
-from .base.execution_context import LayerExecutionContext
-from .layers import (
+from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.layers import (
     MonkeyTestLayer,
     OptimizationLayer,
     PermutationLayer,
@@ -33,8 +31,10 @@ from .layers import (
     WalkForwardLayer,
     WFPermutationLayer,
 )
-from .layers.position_sizing_layer import PortfolioPositionSizingResult
-from .layers.wf_permutation_layer import PortfolioPooledResult
+from src.core.validation.layers.position_sizing_layer import PortfolioPositionSizingResult
+from src.core.validation.layers.wf_permutation_layer import PortfolioPooledResult
+from src.logger_instance import validation_logger
+from src.preprocessing import MultiMarketOHLC, OHLCData
 
 GATE_COMPOSITION_SUMMARY = "4 formal gates + 1 descriptive consistency panel"
 """What the pipeline actually decides with (4b.4/`VT7`).
@@ -649,7 +649,7 @@ class ValidationOrchestrator:
         )
         if progressive_generator:
             # Deferred import: breaks the core -> visualization -> core import cycle
-            from ...visualization.generators.progressive_generator import LayerState
+            from src.visualization.generators.progressive_generator import LayerState
 
             for skipped_layer in skipped_layers:
                 progressive_generator.update_layer_state(
@@ -693,10 +693,7 @@ class ValidationOrchestrator:
         if progressive_reporting:
             # Deferred import: breaks the core -> visualization -> core import
             # cycle at module-import time (same pattern as the layers).
-            from ...visualization.generators.progressive_generator import (
-                LayerState,
-                ProgressiveValidationGenerator,
-            )
+            from src.visualization.generators.progressive_generator import LayerState, ProgressiveValidationGenerator
 
             progressive_generator = ProgressiveValidationGenerator()
 
@@ -861,10 +858,7 @@ class ValidationOrchestrator:
         if progressive_reporting:
             # Deferred import: breaks the core -> visualization -> core import
             # cycle at module-import time (same pattern as the layers).
-            from ...visualization.generators.progressive_generator import (
-                LayerState,
-                ProgressiveValidationGenerator,
-            )
+            from src.visualization.generators.progressive_generator import LayerState, ProgressiveValidationGenerator
 
             progressive_generator = ProgressiveValidationGenerator()
 

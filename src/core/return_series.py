@@ -25,9 +25,8 @@ from numpy.typing import NDArray
 
 from src.carry.errors import CarryCapitalError, CarryRuinError, UnsupportedSeriesKindError
 from src.carry.ledger import CarryLedgerResult
-
-from .backtest import Backtester
-from .cache.algo_registry import register_algo_token
+from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
 
 # D3: registers this primitive's cache token.
 register_algo_token("return_series", "v1")

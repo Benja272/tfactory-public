@@ -12,10 +12,9 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from src.preprocessing import OHLCData
-
 # Import RegimeAnalysisResult for direct integration
-from .regime_detection import RegimeAnalysisResult
+from src.analysis.regime_detection import RegimeAnalysisResult
+from src.preprocessing import OHLCData
 
 
 @dataclass

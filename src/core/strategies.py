@@ -14,10 +14,10 @@ from typing import Any, Dict, List, Optional, Union
 
 import pandas as pd
 
-from ..preprocessing import MultiMarketOHLC, OHLCData
-from .cache.algo_registry import register_algo_token
-from .result_types.backtest_results import PanelPositions
-from .signal_conversion import SignalCode, events_to_positions
+from src.core.cache.algo_registry import register_algo_token
+from src.core.result_types.backtest_results import PanelPositions
+from src.core.signal_conversion import SignalCode, events_to_positions
+from src.preprocessing import MultiMarketOHLC, OHLCData
 
 # B1.14/PEC2: registers resolve_positions_batch's contract (column p ==
 # resolve_positions for combos[p]) so a persistent-cache fingerprint
@@ -167,7 +167,7 @@ class Strategy(ABC):
             return data.to_price_space()  # Ensure we're in price space
         elif isinstance(data, pd.DataFrame):
             # Legacy DataFrame support - create OHLCData in price space
-            from ..preprocessing import create_ohlc_data
+            from src.preprocessing import create_ohlc_data
 
             return create_ohlc_data(
                 dataframe=data,

@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
-    from ..backtest import Backtester
+    from src.core.backtest import Backtester
 
 # Type aliases for return format clarity (zero runtime cost)
 LogReturn = NewType("LogReturn", float)

@@ -13,16 +13,18 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from ....logger_instance import validation_logger
-from ....preprocessing import MultiMarketOHLC
-from ....simulation.autocorr_detection import AutocorrelationDetector
-from ...backtest import Backtester
-from ...cache.algo_registry import register_algo_token
-from ...metrics import calculate_performance_metrics, compute_hpr, max_drawdown
-from ...portfolio_return_series import PortfolioReturnSeriesProducer
-from ...position_sizing import MAX_DD_QUANTILE_LEVEL, find_optimal_f, quantile_order_statistic_ci, vince_drawdown_risk
-from ...result_types.backtest_results import PanelPositions
-from ...result_types.tester_results import (
+from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
+from src.core.metrics import calculate_performance_metrics, compute_hpr, max_drawdown
+from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
+from src.core.position_sizing import (
+    MAX_DD_QUANTILE_LEVEL,
+    find_optimal_f,
+    quantile_order_statistic_ci,
+    vince_drawdown_risk,
+)
+from src.core.result_types.backtest_results import PanelPositions
+from src.core.result_types.tester_results import (
     OptimalFStatistics,
     PathRiskDiagnostic,
     PerformanceStatistics,
@@ -33,12 +35,15 @@ from ...result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
-from ...return_series import ReturnSeriesKind, ReturnSeriesProducer
-from ..base.config_classes import PositionSizingLayerConfig
-from ..base.execution_context import LayerExecutionContext
-from ..base.layer_base import BaseValidationLayer
-from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON
-from .walk_forward_layer import pooled_panel_oos_bar_returns
+from src.core.return_series import ReturnSeriesKind, ReturnSeriesProducer
+from src.core.validation.base.config_classes import PositionSizingLayerConfig
+from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.layer_base import BaseValidationLayer
+from src.core.validation.layers.walk_forward_layer import pooled_panel_oos_bar_returns
+from src.core.validation.panel_windows import TRANSITION_BAR_EXCLUSION_REASON
+from src.logger_instance import validation_logger
+from src.preprocessing import MultiMarketOHLC
+from src.simulation.autocorr_detection import AutocorrelationDetector
 
 # 11.17: the path-risk diagnostic now carries P6's car_ci_lower/upper and
 # max_dd_ci_lower/upper CI fields (previously discarded), so a persistently
@@ -745,7 +750,7 @@ class PositionSizingLayer(BaseValidationLayer):
         try:
             # Deferred import: breaks the core -> visualization -> core import
             # cycle at module-import time (same pattern as the other layers).
-            from ....visualization.generators.phase_generators.position_sizing_report_generator import (
+            from src.visualization.generators.phase_generators.position_sizing_report_generator import (
                 PositionSizingReportGenerator,
             )
 

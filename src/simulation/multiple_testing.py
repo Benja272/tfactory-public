@@ -12,10 +12,10 @@ from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 
-from .advanced_optimization import OptimizationConfig, ParallelBootstrapEngine, auto_optimize_config
-from .bootstrap_engine import BootstrapEngine
-from .hypothesis_families import BootstrapNullGenerator, HypothesisFamilies, SharedIndexNullPanel
-from .romano_wolf import MultipleTestingController, MultipleTestingResult
+from src.simulation.advanced_optimization import OptimizationConfig, ParallelBootstrapEngine, auto_optimize_config
+from src.simulation.bootstrap_engine import BootstrapEngine
+from src.simulation.hypothesis_families import BootstrapNullGenerator, HypothesisFamilies, SharedIndexNullPanel
+from src.simulation.romano_wolf import MultipleTestingController, MultipleTestingResult
 
 
 @dataclass

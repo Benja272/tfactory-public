@@ -23,7 +23,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
-from .base_phase_generator import BasePhaseGenerator
+from src.visualization.generators.phase_generators.base_phase_generator import BasePhaseGenerator
 
 if TYPE_CHECKING:
     from src.core.validation.results.monkey_test_results import MonkeyPlacementResults

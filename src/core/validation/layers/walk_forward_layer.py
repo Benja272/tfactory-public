@@ -17,16 +17,13 @@ import pandas as pd
 from numpy.typing import NDArray
 from scipy import stats
 
-from ....logger_instance import validation_logger
-from ....preprocessing import MultiMarketOHLC
-from ....simulation.bootstrap_engine import BootstrapEngine
-from ...backtest import Backtester
-from ...cache.algo_registry import register_algo_token
-from ...metrics import calculate_performance_metrics
-from ...panel_grid_evaluator import PanelGridEvaluation, PanelGridEvaluator, PanelParameterGrid
-from ...portfolio_return_series import PortfolioReturnSeriesProducer
-from ...result_types.backtest_results import PanelPositions
-from ...result_types.tester_results import (
+from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
+from src.core.metrics import calculate_performance_metrics
+from src.core.panel_grid_evaluator import PanelGridEvaluation, PanelGridEvaluator, PanelParameterGrid
+from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
+from src.core.result_types.backtest_results import PanelPositions
+from src.core.result_types.tester_results import (
     BootstrapConsistencyResult,
     OOSPeriodResult,
     RegimeBreakdownResult,
@@ -36,19 +33,22 @@ from ...result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
-from ...return_series import ReturnSeriesKind
-from ..base.config_classes import WalkForwardLayerConfig, WindowType
-from ..base.execution_context import LayerExecutionContext
-from ..base.layer_base import BaseValidationLayer
-from ..panel_windows import (
+from src.core.return_series import ReturnSeriesKind
+from src.core.validation.base.config_classes import WalkForwardLayerConfig, WindowType
+from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.layer_base import BaseValidationLayer
+from src.core.validation.panel_windows import (
     BOUNDARY_CARRY_PORTED_REASON,
     TRANSITION_BAR_EXCLUSION_REASON,
     DateWindow,
     PanelOOSWindowArtifact,
     PanelWindowPlanner,
 )
-from ..results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
-from ..results.wf_permutation_results import OOSWindowArtifact
+from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
+from src.core.validation.results.wf_permutation_results import OOSWindowArtifact
+from src.logger_instance import validation_logger
+from src.preprocessing import MultiMarketOHLC
+from src.simulation.bootstrap_engine import BootstrapEngine
 
 # PEC2 (design §9): panel Layer 3 re-selects θ̂_w per window on TRAIN, and
 # Layers 4/5 read those per-window selections -- a panel cache entry computed
@@ -1338,7 +1338,7 @@ class WalkForwardLayer(BaseValidationLayer):
             Path to generated report or None if failed
         """
         try:
-            from ....visualization.generators.phase_generators.walk_forward_report_generator import (
+            from src.visualization.generators.phase_generators.walk_forward_report_generator import (
                 WalkForwardReportGenerator,
             )
 

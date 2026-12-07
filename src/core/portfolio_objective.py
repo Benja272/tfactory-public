@@ -16,12 +16,12 @@ from typing import Any, Dict, List, Optional, Type
 
 import numpy as np
 
-from ..preprocessing import MultiMarketOHLC, OHLCData
-from .backtest import Backtester
-from .cache.algo_registry import register_algo_token
-from .portfolio_return_series import PortfolioReturnSeriesProducer
-from .return_series import ReturnSeriesKind
-from .strategies import Strategy
+from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
+from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
+from src.core.return_series import ReturnSeriesKind
+from src.core.strategies import Strategy
+from src.preprocessing import MultiMarketOHLC, OHLCData
 
 register_algo_token("portfolio_objective", "v1")
 

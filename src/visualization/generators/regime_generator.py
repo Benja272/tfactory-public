@@ -12,8 +12,7 @@ import pandas as pd
 
 from src.analysis.regime_detection import RegimeAnalysisResult
 from src.visualization.charts.regime_charts import RegimeCharts
-
-from .base_generator import BaseGenerator
+from src.visualization.generators.base_generator import BaseGenerator
 
 
 class RegimeAnalysisGenerator(BaseGenerator):

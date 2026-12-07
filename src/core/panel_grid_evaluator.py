@@ -23,14 +23,14 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from ..preprocessing import MultiMarketOHLC, OHLCData
-from .backtest import Backtester, align_positions_and_returns
-from .cache.algo_registry import register_algo_token
-from .optimization import compute_portfolio_min_trades
-from .panel_kernel import net_bar_returns, reduce_total_return, to_host, trade_counts
-from .portfolio_objective import reject_per_asset_scope
-from .portfolio_return_series import aggregate_cross_sectional
-from .strategies import ParameterCombinationError, Strategy
+from src.core.backtest import Backtester, align_positions_and_returns
+from src.core.cache.algo_registry import register_algo_token
+from src.core.optimization import compute_portfolio_min_trades
+from src.core.panel_kernel import net_bar_returns, reduce_total_return, to_host, trade_counts
+from src.core.portfolio_objective import reject_per_asset_scope
+from src.core.portfolio_return_series import aggregate_cross_sectional
+from src.core.strategies import ParameterCombinationError, Strategy
+from src.preprocessing import MultiMarketOHLC, OHLCData
 
 register_algo_token("panel_grid_evaluator", "v1")
 

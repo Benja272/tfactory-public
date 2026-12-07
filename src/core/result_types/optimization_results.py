@@ -12,8 +12,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from .backtest_results import BacktestResult
-from .metrics_results import DeflatedSharpeResult, MinBtlResult, ParticipationRatioResult
+from src.core.result_types.backtest_results import BacktestResult
+from src.core.result_types.metrics_results import DeflatedSharpeResult, MinBtlResult, ParticipationRatioResult
 
 if TYPE_CHECKING:
     # Deferred to break the cache/validation import cycle: `panel_grid_evaluator.py`
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     # for `OptimizationResult`/`OptimizationTimings` -- a runtime import of
     # `PanelParameterGrid` here would close that loop (same pattern as
     # `fingerprint.py`'s `TYPE_CHECKING` use for config class types).
-    from ..panel_grid_evaluator import PanelParameterGrid
+    from src.core.panel_grid_evaluator import PanelParameterGrid
 
 
 @dataclass

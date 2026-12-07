@@ -74,14 +74,14 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from .hypothesis_families import (
+from src.simulation.hypothesis_families import (
     NULL_METHODS,
     default_block_size,
     draw_shared_row_index,
     null_panel_chunk_size,
     replicate_rng,
 )
-from .resampling import Alternative, resampling_p_value
+from src.simulation.resampling import Alternative, resampling_p_value
 
 WHITE_REALITY_CHECK = "white_reality_check"
 WHITE_RC_STUDENTIZED = "white_rc_studentized"

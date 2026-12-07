@@ -5,7 +5,7 @@ Creates a single validation logger instance that can be imported and used
 throughout all modules in the trading factory system.
 """
 
-from .validation_logger import ValidationLogger, ValidationLoggerConfig
+from src.validation_logger import ValidationLogger, ValidationLoggerConfig
 
 # Create the global logger configuration
 logger_config = ValidationLoggerConfig()  # Default NORMAL level

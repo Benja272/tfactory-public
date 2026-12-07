@@ -11,16 +11,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from ..return_series import ReturnSeriesKind
-from .optimization_results import OptimizationLayerResult
+from src.core.result_types.optimization_results import OptimizationLayerResult
+from src.core.return_series import ReturnSeriesKind
 
 if TYPE_CHECKING:
     # `src.core.validation.results` imports THIS module (PooledPermutationResult),
     # so a runtime import here would close the cycle. Same TYPE_CHECKING +
     # string-annotation treatment `cache/fingerprint.py` already uses for the
     # config classes; dataclasses never resolve their annotations at runtime.
-    from ..validation.results.walk_forward_results import ConsistencyPanel
-    from ..validation.results.wf_permutation_results import PooledOOSVerdict, WindowNullResult
+    from src.core.validation.results.walk_forward_results import ConsistencyPanel
+    from src.core.validation.results.wf_permutation_results import PooledOOSVerdict, WindowNullResult
 
 # =============================================================================
 # VALIDATION VISUALIZATION DATA OBJECTS

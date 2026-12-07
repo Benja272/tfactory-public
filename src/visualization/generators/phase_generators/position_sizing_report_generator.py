@@ -15,8 +15,7 @@ import numpy as np
 import pandas as pd
 
 from src.visualization.core.chart_factory import ChartFactory
-
-from .base_phase_generator import BasePhaseGenerator
+from src.visualization.generators.phase_generators.base_phase_generator import BasePhaseGenerator
 
 if TYPE_CHECKING:
     from src.core.result_types.tester_results import PositionSizingResults

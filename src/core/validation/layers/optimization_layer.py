@@ -13,6 +13,7 @@ from typing import Optional
 import numpy as np
 
 from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
 from src.core.metrics import (
     deflated_sharpe_ratio,
     kurtosis_raw,
@@ -32,15 +33,13 @@ from src.core.result_types.optimization_results import (
     PanelOptimizationLayerResult,
     PanelSelectionDiagnostics,
 )
+from src.core.validation.base.config_classes import OptimizationLayerConfig, PortfolioValidationConfig
+from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.layer_base import BaseValidationLayer
+from src.core.validation.base.optimizer_compat import resolve_optimizer_kwargs
+from src.core.validation.layers.walk_forward_layer import PanelAdmissionRefusedError
+from src.logger_instance import validation_logger
 from src.preprocessing import MetricType
-
-from ....logger_instance import validation_logger
-from ...cache.algo_registry import register_algo_token
-from ..base.config_classes import OptimizationLayerConfig, PortfolioValidationConfig
-from ..base.execution_context import LayerExecutionContext
-from ..base.layer_base import BaseValidationLayer
-from ..base.optimizer_compat import resolve_optimizer_kwargs
-from .walk_forward_layer import PanelAdmissionRefusedError
 
 # 9.11: OptimizationLayerResult now carries min_trades_filter_applied. A
 # persistently cached grid-path result from before this fix would unpickle
@@ -244,7 +243,7 @@ class OptimizationLayer(BaseValidationLayer):
             # Create report generator
             # Deferred import: breaks the core -> visualization -> core import
             # cycle at module-import time (same pattern as the other layers).
-            from ....visualization.generators.phase_generators.optimization_report_generator import (
+            from src.visualization.generators.phase_generators.optimization_report_generator import (
                 OptimizationReportGenerator,
             )
 

@@ -11,16 +11,16 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from ..logger_instance import validation_logger
-from ..preprocessing import MultiMarketOHLC, OHLCData
-from .autocorr_detection import AutocorrelationDetector, AutocorrLadderDecision, AutocorrTier
+from src.logger_instance import validation_logger
+from src.preprocessing import MultiMarketOHLC, OHLCData
+from src.simulation.autocorr_detection import AutocorrelationDetector, AutocorrLadderDecision, AutocorrTier
 
 # Import simulation module components
-from .bootstrap_engine import BootstrapResult
-from .confidence_intervals import ConfidenceIntervals
-from .gpu_backend import cp, gpu_device_available
-from .permutation_scheme import PermutationScheme
-from .statistical_tests import StatisticalTests
+from src.simulation.bootstrap_engine import BootstrapResult
+from src.simulation.confidence_intervals import ConfidenceIntervals
+from src.simulation.gpu_backend import cp, gpu_device_available
+from src.simulation.permutation_scheme import PermutationScheme
+from src.simulation.statistical_tests import StatisticalTests
 
 # D3 cache-token registration (Judgment Day P3 round 1+2, Judge B CRITICAL).
 # See the matching note in `autocorr_detection.py` for the full,
@@ -51,9 +51,9 @@ def ensure_gap_permutation_token_registered() -> None:
     one built after this change. OHLC output is unchanged.
     """
     try:
-        from ..core.cache.algo_registry import register_algo_token
+        from src.core.cache.algo_registry import register_algo_token
     except ImportError:
-        from ..core.cache.algo_registry import register_algo_token  # retry: see module note
+        from src.core.cache.algo_registry import register_algo_token  # retry: see module note
 
     register_algo_token("gap_permutation", "v3")
 
@@ -72,9 +72,9 @@ def ensure_portfolio_permutation_token_registered() -> None:
     `ensure_gap_permutation_token_registered`.
     """
     try:
-        from ..core.cache.algo_registry import register_algo_token
+        from src.core.cache.algo_registry import register_algo_token
     except ImportError:
-        from ..core.cache.algo_registry import register_algo_token  # retry: see module note
+        from src.core.cache.algo_registry import register_algo_token  # retry: see module note
 
     register_algo_token("portfolio_permutation_joint", "v1")
 

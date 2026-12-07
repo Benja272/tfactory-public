@@ -13,7 +13,7 @@ from typing import Callable, Dict, Optional
 
 import numpy as np
 
-from .gpu_backend import CUPY_AVAILABLE, cp, gpu_device_available
+from src.simulation.gpu_backend import CUPY_AVAILABLE, cp, gpu_device_available
 
 
 @dataclass

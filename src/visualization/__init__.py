@@ -13,15 +13,15 @@ The module is organized into:
 """
 
 # Core chart creation
-from .charts.metrics_charts import MetricsCharts
-from .charts.regime_charts import RegimeCharts
-from .core.chart_factory import ChartFactory, ChartType
+from src.visualization.charts.metrics_charts import MetricsCharts
+from src.visualization.charts.regime_charts import RegimeCharts
+from src.visualization.core.chart_factory import ChartFactory, ChartType
 
 # Static export utilities (PNG/PDF only)
-from .core.export_utils import export_to_pdf, export_to_png
+from src.visualization.core.export_utils import export_to_pdf, export_to_png
 
 # Template-based HTML generators
-from .generators import BaseGenerator, StrategyReportGenerator
+from src.visualization.generators import BaseGenerator, StrategyReportGenerator
 
 __all__ = [
     # Chart creation

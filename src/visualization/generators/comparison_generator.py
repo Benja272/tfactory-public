@@ -14,12 +14,12 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from ...core.backtest import Backtester
-from ...core.data_fetcher import DataFetcher
-from ...core.result_types.backtest_results import BacktestResult
-from ...core.result_types.position_sizing_results import VinceDrawdownRiskResult
-from ...preprocessing import OHLCData
-from .base_generator import BaseGenerator
+from src.core.backtest import Backtester
+from src.core.data_fetcher import DataFetcher
+from src.core.result_types.backtest_results import BacktestResult
+from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
+from src.preprocessing import OHLCData
+from src.visualization.generators.base_generator import BaseGenerator
 
 
 class StrategyComparisonConfig:
@@ -569,7 +569,7 @@ class ComparisonReportGenerator(BaseGenerator):
     ):
         """Generate individual strategy report with cross-references and consistent colors."""
         # Use the existing StrategyReportGenerator with price space data
-        from .strategy_generator import StrategyReportGenerator
+        from src.visualization.generators.strategy_generator import StrategyReportGenerator
 
         # Create a custom generator that uses consistent colors
         generator = StrategyReportGenerator()

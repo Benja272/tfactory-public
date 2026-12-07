@@ -23,13 +23,13 @@ import numpy as np
 from skopt import Optimizer
 from skopt.space import Categorical, Integer, Real
 
-from ..logger_instance import validation_logger
-from ..preprocessing import MetricType, OHLCData
-from .backtest import Backtester
-from .metrics import calculate_performance_metrics
-from .optimization import BaseOptimizer
-from .result_types.optimization_results import OptimizationResult, OptimizationTimings
-from .strategies import Strategy
+from src.core.backtest import Backtester
+from src.core.metrics import calculate_performance_metrics
+from src.core.optimization import BaseOptimizer
+from src.core.result_types.optimization_results import OptimizationResult, OptimizationTimings
+from src.core.strategies import Strategy
+from src.logger_instance import validation_logger
+from src.preprocessing import MetricType, OHLCData
 
 
 class ExplorationMethod(Enum):

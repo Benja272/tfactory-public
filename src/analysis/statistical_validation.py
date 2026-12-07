@@ -12,6 +12,8 @@ from typing import Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
+# Import RegimeAnalysisResult for direct integration
+from src.analysis.regime_detection import RegimeAnalysisResult
 from src.core.cache.algo_registry import register_algo_token
 
 # Import OHLCData from src.preprocessing
@@ -19,9 +21,6 @@ from src.preprocessing import OHLCData
 
 # Use Phase 6 simulation module components instead of reimplementing
 from src.simulation import BootstrapEngine, MultipleTestingController
-
-# Import RegimeAnalysisResult for direct integration
-from .regime_detection import RegimeAnalysisResult
 
 # P8 token: bumped whenever the closed-form sojourn null's algorithm changes
 # in a way that would change a cached statistic computed from it (D3, EC4).

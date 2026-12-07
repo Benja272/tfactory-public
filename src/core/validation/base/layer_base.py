@@ -8,7 +8,7 @@ common interface and behavior for all validation layers.
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
-from .execution_context import LayerExecutionContext
+from src.core.validation.base.execution_context import LayerExecutionContext
 
 
 class BaseValidationLayer(ABC):

@@ -9,11 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from src.core.cache import StrategyCache, StrategyFingerprint
 from src.core.optimization import BaseOptimizer
-
-from ....preprocessing import MultiMarketOHLC, OHLCData
-from ...cache import StrategyCache, StrategyFingerprint
-from .config_classes import PortfolioValidationConfig, WalkForwardLayerConfig
+from src.core.validation.base.config_classes import PortfolioValidationConfig, WalkForwardLayerConfig
+from src.preprocessing import MultiMarketOHLC, OHLCData
 
 
 @dataclass

@@ -6,7 +6,7 @@ owns outright, so a layer redesign can extend its own result object without
 touching a shared module every other phase also depends on.
 """
 
-from .monkey_test_results import (
+from src.core.validation.results.monkey_test_results import (
     ExposureSegment,
     LayoutInvariants,
     MonkeyPlacementResults,
@@ -15,9 +15,9 @@ from .monkey_test_results import (
     ScoringProvenance,
     SegmentDecomposition,
 )
-from .permutation_results import PermutationFidelityResults
-from .walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
-from .wf_permutation_results import (
+from src.core.validation.results.permutation_results import PermutationFidelityResults
+from src.core.validation.results.walk_forward_results import L3_PANEL_STATUS, ConsistencyPanel
+from src.core.validation.results.wf_permutation_results import (
     COMPOSITE_NULL_DECLARATION,
     NARROW_NULL_SCOPE,
     POOLED_STATISTIC,

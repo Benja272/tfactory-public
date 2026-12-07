@@ -26,10 +26,8 @@ from typing import Any, Dict
 
 import pandas as pd
 
-from src.preprocessing import OHLCData
-
 # Cross-timeframe analysis
-from .cross_timeframe import (
+from src.analysis.cross_timeframe import (
     AlignmentResult,
     CrossTimeframeAnalyzer,
     LeadLagResult,
@@ -39,10 +37,10 @@ from .cross_timeframe import (
 )
 
 # Feature engineering
-from .features import FeatureConfig, FeatureEngineer
+from src.analysis.features import FeatureConfig, FeatureEngineer
 
 # Walk-forward macro regime detection (macro feature matrix input)
-from .macro_regime import (
+from src.analysis.macro_regime import (
     DEFAULT_FEATURES,
     DEFAULT_START,
     EXPECTED_MATRIX_COLUMNS,
@@ -64,16 +62,21 @@ from .macro_regime import (
 )
 
 # Transition analysis
-from .persistence_analysis import TransitionAnalysisResult, TransitionAnalyzer
+from src.analysis.persistence_analysis import TransitionAnalysisResult, TransitionAnalyzer
 
 # Core regime detection
-from .regime_detection import RegimeAnalysisResult, RegimeConfig, RegimeDetector
+from src.analysis.regime_detection import RegimeAnalysisResult, RegimeConfig, RegimeDetector
 
 # Seasonality analysis
-from .seasonality_analysis import SeasonalityAnalyzer, SeasonalityTestResult, SeasonalPattern, SeasonalQuantiles
+from src.analysis.seasonality_analysis import (
+    SeasonalityAnalyzer,
+    SeasonalityTestResult,
+    SeasonalPattern,
+    SeasonalQuantiles,
+)
 
 # Statistical validation
-from .statistical_validation import (
+from src.analysis.statistical_validation import (
     ConfidenceIntervals,
     GatingStatistic,
     PersistenceTestResult,
@@ -87,6 +90,7 @@ from .statistical_validation import (
     clamp_p_ii,
     select_gating_value,
 )
+from src.preprocessing import OHLCData
 
 
 # Convenience functions for integrated workflows

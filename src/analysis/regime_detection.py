@@ -14,9 +14,8 @@ import pandas as pd
 from hmmlearn import hmm
 from sklearn.preprocessing import StandardScaler
 
+from src.analysis.features import FeatureConfig, FeatureEngineer
 from src.preprocessing import OHLCData
-
-from .features import FeatureConfig, FeatureEngineer
 
 
 @dataclass

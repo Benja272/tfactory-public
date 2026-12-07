@@ -17,7 +17,7 @@ from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tsa.stattools import acf
 
 if TYPE_CHECKING:
-    from ..core.return_series import ReturnSeries
+    from src.core.return_series import ReturnSeries
 
 # NOTE: `..core.return_series` (RS6 check in `AutocorrelationGate.evaluate`)
 # is imported LAZILY where used — unrelated to the token discussion below.
@@ -53,9 +53,9 @@ def ensure_autocorr_tokens_registered() -> None:
     deterministic, not speculative.
     """
     try:
-        from ..core.cache.algo_registry import register_algo_token
+        from src.core.cache.algo_registry import register_algo_token
     except ImportError:
-        from ..core.cache.algo_registry import register_algo_token  # retry: see module note
+        from src.core.cache.algo_registry import register_algo_token  # retry: see module note
 
     # v2 (P4b, task 4b.6b): the ladder's decision rule changed from the MINIMUM
     # Ljung-Box p-value across 10 cumulative lags to ONE test at a prespecified
@@ -886,7 +886,7 @@ class AutocorrelationGate:
     @staticmethod
     def evaluate(series: "ReturnSeries", significance_level: float = 0.05) -> AutocorrLadderDecision:
         """Run the pre-flight ladder on `series` (RS6: MUST be IN_MARKET_BARS)."""
-        from ..core.return_series import ReturnSeriesKind  # lazy: see module docstring note
+        from src.core.return_series import ReturnSeriesKind  # lazy: see module docstring note
 
         try:
             ensure_autocorr_tokens_registered()

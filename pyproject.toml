@@ -1,11 +1,14 @@
 [tool.ruff]
 target-version = "py312"
+# The repo root is the import root: modules are imported as `src.<package>`.
+src = ["."]
+namespace-packages = ["src"]
 line-length = 120
 exclude = [
     ".git",
     "__pycache__",
     "venv",
-    "cache",
+    "/cache",
     "test_cache",
     "build",
     "dist",
@@ -16,10 +19,14 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
+select = ["E", "F", "W", "I", "TID252"]
 # E501: line-too-long — ruff format handles wrapping where possible;
 # remaining long math/string literals are intentional in this scientific codebase.
 ignore = ["E501"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+# Project rule: absolute imports only.
+ban-relative-imports = "all"
 
 # E402: Module level import not at top of file.
 # These are script/strategy files that require sys.path manipulation before imports.
@@ -31,6 +38,9 @@ ignore = ["E501"]
 "strategies/simple_ma_crossover.py" = ["E402"]
 "strategies/trend_rsi_reversal/strategy/trend_rsi_reversal_strategy.py" = ["E402"]
 "test_simple_strategy.py" = ["E402"]
+"cache/tools/*.py" = ["E402"]
+# The P3 cache-token registration must import after every submodule has loaded (import cycle).
+"src/simulation/__init__.py" = ["E402"]
 "tests/integration/test_lsm_position_sizing_validation.py" = ["E402"]
 # F403/F405: intentional star-import re-export with explicit __all__ defined.
 "src/core/validation/__init__.py" = ["F403", "F405"]

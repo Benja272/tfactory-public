@@ -18,19 +18,19 @@ from scipy.stats import binom, norm
 # Direct imports - assume libraries are available
 from sklearn.cluster import KMeans
 
-# Single source of truth for cupy availability/device detection (gpu_backend.py).
-# `cp` is None on hosts without cupy installed; every GPU branch below is gated
-# through `gpu_device_available()`, never a bare `import cupy`.
-from src.simulation.gpu_backend import cp, gpu_device_available
-
 # Import result objects for type safety
-from .cache.algo_registry import register_algo_token
-from .result_types.position_sizing_results import (
+from src.core.cache.algo_registry import register_algo_token
+from src.core.result_types.position_sizing_results import (
     EmpiricalDistributionResult,
     OptimalFResult,
     ScenarioCombination,
     VinceDrawdownRiskResult,
 )
+
+# Single source of truth for cupy availability/device detection (gpu_backend.py).
+# `cp` is None on hosts without cupy installed; every GPU branch below is gated
+# through `gpu_device_available()`, never a bare `import cupy`.
+from src.simulation.gpu_backend import cp, gpu_device_available
 
 # D3/EC4 (P6, 6.8/F7): with-replacement sampling + p99 quantile + per-target
 # n_sims sizing + exact order-statistic CI fields changed this algorithm's cached

@@ -25,7 +25,7 @@ Phase 6.3: Advanced Simulation Methods
 
 from typing import Dict, List
 
-from .advanced_optimization import (
+from src.simulation.advanced_optimization import (
     GPUAcceleration,
     MemoryEfficientCache,
     OptimizationConfig,
@@ -34,23 +34,23 @@ from .advanced_optimization import (
     auto_optimize_config,
     estimate_computational_complexity,
 )
-from .autocorr_detection import AutocorrelationDetector
-from .block_bootstrap_aggregator import BlockBootstrapAggregateResult, BlockBootstrapAggregator
+from src.simulation.autocorr_detection import AutocorrelationDetector
+from src.simulation.block_bootstrap_aggregator import BlockBootstrapAggregateResult, BlockBootstrapAggregator
 
 # Phase 6.1: Bootstrap Engine and Core Testing
-from .bootstrap_engine import BootstrapEngine, BootstrapResult
-from .hypothesis_families import BootstrapNullGenerator, HypothesisFamily
+from src.simulation.bootstrap_engine import BootstrapEngine, BootstrapResult
+from src.simulation.hypothesis_families import BootstrapNullGenerator, HypothesisFamily
 
 # Phase 6.1.5: Monte Carlo Engine for Trading-Specific Permutation Testing
-from .monte_carlo_engine import MonteCarloEngine, MonteCarloResult
-from .multiple_testing import StrategyValidationResult, StrategyValidator
+from src.simulation.monte_carlo_engine import MonteCarloEngine, MonteCarloResult
+from src.simulation.multiple_testing import StrategyValidationResult, StrategyValidator
 
 # P7b: White's Reality Check / Hansen's SPA — its OWN construction, never blended
 # with the Eq-5 panel (see the module docstring).
-from .reality_check import RealityCheckResult, reality_check_p_value
+from src.simulation.reality_check import RealityCheckResult, reality_check_p_value
 
 # Phase 6.2: Romano-Wolf FWER and Multiple Testing
-from .romano_wolf import (
+from src.simulation.romano_wolf import (
     BenjaminiHochbergFDR,
     FDRResult,
     MultipleTestingController,
@@ -62,7 +62,7 @@ from .romano_wolf import (
 )
 
 # Phase 6.3: Advanced Simulation Methods
-from .westfall_young import (
+from src.simulation.westfall_young import (
     AdaptiveFDRProcedure,
     AdaptiveFDRResult,
     BayesianMultipleTesting,
@@ -161,30 +161,18 @@ def create_default_validator(alpha: float = 0.05, method: str = "auto", **kwargs
 # src.simulation (the cycle that poisoned sys.modules when a test imported
 # src.simulation.* first). Any import path into this package registers the P3 tokens
 # before a fingerprint can be computed, preserving the D3 stale-hit guarantee.
-from .autocorr_detection import (  # noqa: E402  (must run after every submodule has loaded)
-    ensure_autocorr_tokens_registered as _ensure_autocorr_tokens,
-)
-from .hypothesis_families import (  # noqa: E402  (must run after every submodule has loaded)
+from src.simulation.autocorr_detection import ensure_autocorr_tokens_registered as _ensure_autocorr_tokens
+from src.simulation.hypothesis_families import (
     ensure_shared_index_null_token_registered as _ensure_shared_index_null_token,
 )
-from .monte_carlo_engine import (  # noqa: E402  (must run after every submodule has loaded)
-    ensure_gap_permutation_token_registered as _ensure_gap_token,
-)
-from .monte_carlo_engine import (  # noqa: E402  (must run after every submodule has loaded)
+from src.simulation.monte_carlo_engine import ensure_gap_permutation_token_registered as _ensure_gap_token
+from src.simulation.monte_carlo_engine import (
     ensure_portfolio_permutation_token_registered as _ensure_portfolio_permutation_token,
 )
-from .reality_check import (  # noqa: E402  (must run after every submodule has loaded)
-    ensure_reality_check_token_registered as _ensure_reality_check_token,
-)
-from .resampling import (  # noqa: E402  (must run after every submodule has loaded)
-    ensure_resampling_pvalue_token_registered as _ensure_resampling_pvalue_token,
-)
-from .romano_wolf import (  # noqa: E402  (must run after every submodule has loaded)
-    ensure_rw_studentized_token_registered as _ensure_rw_studentized_token,
-)
-from .westfall_young import (  # noqa: E402  (must run after every submodule has loaded)
-    ensure_wy_maxt_token_registered as _ensure_wy_maxt_token,
-)
+from src.simulation.reality_check import ensure_reality_check_token_registered as _ensure_reality_check_token
+from src.simulation.resampling import ensure_resampling_pvalue_token_registered as _ensure_resampling_pvalue_token
+from src.simulation.romano_wolf import ensure_rw_studentized_token_registered as _ensure_rw_studentized_token
+from src.simulation.westfall_young import ensure_wy_maxt_token_registered as _ensure_wy_maxt_token
 
 _ensure_resampling_pvalue_token()
 _ensure_autocorr_tokens()

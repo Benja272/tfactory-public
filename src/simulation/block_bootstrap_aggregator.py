@@ -36,9 +36,9 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from .autocorr_detection import AutocorrelationDetector
-from .bootstrap_engine import BootstrapEngine
-from .confidence_intervals import ConfidenceIntervals
+from src.simulation.autocorr_detection import AutocorrelationDetector
+from src.simulation.bootstrap_engine import BootstrapEngine
+from src.simulation.confidence_intervals import ConfidenceIntervals
 
 
 @dataclass

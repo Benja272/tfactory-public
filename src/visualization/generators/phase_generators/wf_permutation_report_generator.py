@@ -23,8 +23,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 import plotly.graph_objects as go
 
 from src.visualization.core.chart_factory import ChartFactory
-
-from .base_phase_generator import BasePhaseGenerator
+from src.visualization.generators.phase_generators.base_phase_generator import BasePhaseGenerator
 
 if TYPE_CHECKING:
     from src.core.result_types.tester_results import WalkForwardPermutationResults

@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
-from ..return_series import ReturnSeriesKind
+from src.core.return_series import ReturnSeriesKind
 
 
 @dataclass

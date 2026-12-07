@@ -7,11 +7,11 @@ Enables dependency-aware execution of individual validation layers with custom p
 
 # Core orchestrator
 # Base infrastructure
-from .base import *
+from src.core.validation.base import *
 
 # Layer implementations
-from .layers import *
-from .orchestrator import ValidationOrchestrator
+from src.core.validation.layers import *
+from src.core.validation.orchestrator import ValidationOrchestrator
 
 # Backward compatibility alias (will be deprecated later)
 TesterCore = ValidationOrchestrator

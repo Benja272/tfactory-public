@@ -40,9 +40,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from scipy import stats
 
-from .hypothesis_families import SharedIndexNullPanel
-from .resampling import Alternative, resampling_p_value
-from .romano_wolf import (
+from src.simulation.hypothesis_families import SharedIndexNullPanel
+from src.simulation.resampling import Alternative, resampling_p_value
+from src.simulation.romano_wolf import (
     _degenerate_hypotheses,
     _oriented,
     _rejection_count_budget,

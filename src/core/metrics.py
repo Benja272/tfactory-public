@@ -12,17 +12,16 @@ import pandas as pd
 from numpy.typing import ArrayLike
 from scipy.stats import norm
 
-from ..preprocessing import MetricType
-
 # Import result objects for type safety
-from .result_types.metrics_results import (
+from src.core.result_types.metrics_results import (
     DeflatedSharpeResult,
     LSMMetricsResult,
     MinBtlResult,
     ParticipationRatioResult,
     PortfolioLSMMetricsResult,
 )
-from .result_types.position_sizing_results import ScenarioCombination
+from src.core.result_types.position_sizing_results import ScenarioCombination
+from src.preprocessing import MetricType
 
 # Note: position_sizing imports moved inside functions to avoid circular imports
 
@@ -226,7 +225,7 @@ def max_drawdown(
     # Calculate returns from equity curve
 
     # Use vince_drawdown_risk to get permutation-based drawdown distribution
-    from .position_sizing import vince_drawdown_risk
+    from src.core.position_sizing import vince_drawdown_risk
 
     [vince_result] = vince_drawdown_risk(
         log_returns_array=[log_returns_array],
@@ -791,7 +790,7 @@ def compute_portfolio_lsm_metrics(
     4. Compute portfolio-level risk metrics using aggregate equity curve with permutations
     """
     # Import here to avoid circular imports
-    from .position_sizing import (
+    from src.core.position_sizing import (
         create_empirical_distribution,
         generate_scenario_combinations,
         simulate_aggregate_equity,
@@ -1024,7 +1023,7 @@ def calculate_romad_car_from_returns(
         Vince RRR (CAGR/CAR ratio); -inf if it cannot be computed (fewer than 2
         trades, no horizon supplied, or a NaN rrr)
     """
-    from .position_sizing import vince_drawdown_risk
+    from src.core.position_sizing import vince_drawdown_risk
 
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
     if len(returns_array) < 2:
@@ -1149,7 +1148,7 @@ def calculate_max_drawdown_from_returns(
             return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
 
     # Monte Carlo permutation-based calculation
-    from .position_sizing import vince_drawdown_risk
+    from src.core.position_sizing import vince_drawdown_risk
 
     is_log = return_type == "log"
 

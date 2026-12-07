@@ -14,9 +14,9 @@ from typing import Dict, List, Sequence
 
 import pandas as pd
 
-from ...preprocessing import MultiMarketOHLC
-from .base.config_classes import WalkForwardLayerConfig, WindowType
-from .results.wf_permutation_results import OOSWindowArtifact
+from src.core.validation.base.config_classes import WalkForwardLayerConfig, WindowType
+from src.core.validation.results.wf_permutation_results import OOSWindowArtifact
+from src.preprocessing import MultiMarketOHLC
 
 TRANSITION_BAR_EXCLUSION_REASON = (
     "Contract A's D1 execution shift forces bar 0 of any array reaching the backtest engine to "

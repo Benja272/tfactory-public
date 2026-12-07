@@ -35,8 +35,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import scipy.stats as stats
 
-from .hypothesis_families import SharedIndexNullPanel
-from .resampling import Alternative, resampling_p_value
+from src.simulation.hypothesis_families import SharedIndexNullPanel
+from src.simulation.resampling import Alternative, resampling_p_value
 
 # The three alternatives. 'two-sided' compares magnitudes; the two one-sided
 # variants use the SIGNED extremum, which is what makes a large negative

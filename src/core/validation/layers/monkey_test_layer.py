@@ -94,18 +94,15 @@ import pandas as pd
 from numpy.typing import NDArray
 from scipy import stats
 
-from ....preprocessing import MetricType
-from ....simulation.calibration.granularity import measure_granularity
-from ....simulation.resampling import Alternative, resampling_p_value
-from ...backtest import Backtester
-from ...cache.algo_registry import register_algo_token
-from ...metrics import calculate_performance_metrics
-from ...result_types.tester_results import RandomDistributionStats
-from ...return_series import ReturnSeriesKind, ReturnSeriesProducer
-from ..base.config_classes import MonkeyTestLayerConfig
-from ..base.execution_context import LayerExecutionContext
-from ..base.layer_base import BaseValidationLayer
-from ..results.monkey_test_results import (
+from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
+from src.core.metrics import calculate_performance_metrics
+from src.core.result_types.tester_results import RandomDistributionStats
+from src.core.return_series import ReturnSeriesKind, ReturnSeriesProducer
+from src.core.validation.base.config_classes import MonkeyTestLayerConfig
+from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.layer_base import BaseValidationLayer
+from src.core.validation.results.monkey_test_results import (
     ExposureSegment,
     MonkeyPlacementResults,
     PlacementAlgorithm,
@@ -113,6 +110,9 @@ from ..results.monkey_test_results import (
     ScoringProvenance,
     SegmentDecomposition,
 )
+from src.preprocessing import MetricType
+from src.simulation.calibration.granularity import measure_granularity
+from src.simulation.resampling import Alternative, resampling_p_value
 
 # D3: P5's cache token. Any persistently-cached monkey statistic invalidates
 # when the placement null changes, because the token folds into config_hash.
@@ -797,7 +797,7 @@ class MonkeyTestLayer(BaseValidationLayer):
             return None
 
         try:
-            from ....visualization.generators.phase_generators.monkey_test_report_generator import (
+            from src.visualization.generators.phase_generators.monkey_test_report_generator import (
                 MonkeyTestReportGenerator,
             )
 

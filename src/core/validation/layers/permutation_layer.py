@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 
 from src.core.backtest import Backtester
+from src.core.cache.algo_registry import register_algo_token
+from src.core.optimization import compute_adaptive_min_trades
 from src.core.panel_grid_evaluator import (
     PanelGridEvaluation,
     PanelGridEvaluator,
@@ -26,30 +28,19 @@ from src.core.panel_kernel import (
     replicate_chunk_size,
     select_array_module,
 )
-from src.core.result_types.optimization_results import PanelOptimizationLayerResult
+from src.core.result_types.optimization_results import OptimizationResult, PanelOptimizationLayerResult
+from src.core.return_series import ReturnSeriesKind
+from src.core.validation.base.config_classes import PermutationLayerConfig
+from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.layer_base import BaseValidationLayer
+from src.core.validation.base.optimizer_compat import resolve_optimizer_kwargs
 from src.core.validation.layers.wf_permutation_layer import WFPermutationLayer, derive_panel_l2_seed
-from src.core.validation.results.permutation_results import PortfolioPermutationLayerResult
-from src.preprocessing import MultiMarketOHLC
+from src.core.validation.results.permutation_results import PermutationFidelityResults, PortfolioPermutationLayerResult
+from src.logger_instance import validation_logger
+from src.preprocessing import MetricType, MultiMarketOHLC, OHLCData
+from src.simulation import MonteCarloEngine
 from src.simulation.permutation_scheme import PermutationScheme
-
-from ....logger_instance import validation_logger
-from ....preprocessing import MetricType, OHLCData
-from ....simulation import MonteCarloEngine
-from ....simulation.resampling import (
-    Alternative,
-    besag_clifford_p_value,
-    count_valid_exceedances,
-    resampling_p_value,
-)
-from ...cache.algo_registry import register_algo_token
-from ...optimization import compute_adaptive_min_trades
-from ...result_types.optimization_results import OptimizationResult
-from ...return_series import ReturnSeriesKind
-from ..base.config_classes import PermutationLayerConfig
-from ..base.execution_context import LayerExecutionContext
-from ..base.layer_base import BaseValidationLayer
-from ..base.optimizer_compat import resolve_optimizer_kwargs
-from ..results.permutation_results import PermutationFidelityResults
+from src.simulation.resampling import Alternative, besag_clifford_p_value, count_valid_exceedances, resampling_p_value
 
 # Maximum fraction of permutation iterations allowed to be invalidated by the
 # min-trades gate (fully filtered, no valid metric value) before the null
@@ -908,7 +899,7 @@ class PermutationLayer(BaseValidationLayer):
             return None
 
         try:
-            from ....visualization.generators.phase_generators.permutation_report_generator import (
+            from src.visualization.generators.phase_generators.permutation_report_generator import (
                 PermutationReportGenerator,
             )
 

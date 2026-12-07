@@ -63,17 +63,11 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from ....preprocessing import MetricType, MultiMarketOHLC, OHLCData
-from ....simulation import MonteCarloEngine
-from ....simulation.autocorr_detection import AutocorrelationGate, AutocorrLadderDecision, AutocorrTier
-from ....simulation.calibration.granularity import measure_granularity
-from ....simulation.permutation_scheme import PermutationScheme
-from ....simulation.resampling import Alternative, resampling_p_value
-from ...backtest import Backtester
-from ...metrics import calculate_performance_metrics
-from ...portfolio_return_series import PortfolioReturnSeriesProducer
-from ...result_types.backtest_results import PanelPositions
-from ...result_types.tester_results import (
+from src.core.backtest import Backtester
+from src.core.metrics import calculate_performance_metrics
+from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
+from src.core.result_types.backtest_results import PanelPositions
+from src.core.result_types.tester_results import (
     OOSPeriodResult,
     PermutationInterpretation,
     WalkForwardPermutationResults,
@@ -81,12 +75,13 @@ from ...result_types.tester_results import (
     WalkForwardStatisticalTests,
     WalkForwardSummaryStats,
 )
-from ...return_series import ReturnSeriesKind, ReturnSeriesProducer
-from ..base.config_classes import WalkForwardLayerConfig, WFPermutationLayerConfig
-from ..base.execution_context import LayerExecutionContext
-from ..base.layer_base import BaseValidationLayer
-from ..panel_windows import TRANSITION_BAR_EXCLUSION_REASON, DateWindow
-from ..results.wf_permutation_results import (
+from src.core.return_series import ReturnSeriesKind, ReturnSeriesProducer
+from src.core.validation.base.config_classes import WalkForwardLayerConfig, WFPermutationLayerConfig
+from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.layer_base import BaseValidationLayer
+from src.core.validation.layers.walk_forward_layer import PanelWindowSelection, pooled_panel_oos_bar_returns
+from src.core.validation.panel_windows import TRANSITION_BAR_EXCLUSION_REASON, DateWindow
+from src.core.validation.results.wf_permutation_results import (
     COMPOSITE_NULL_DECLARATION,
     NARROW_NULL_SCOPE,
     POOLED_STATISTIC,
@@ -98,7 +93,12 @@ from ..results.wf_permutation_results import (
     WindowNullResult,
     WindowRefusalReason,
 )
-from .walk_forward_layer import PanelWindowSelection, pooled_panel_oos_bar_returns
+from src.preprocessing import MetricType, MultiMarketOHLC, OHLCData
+from src.simulation import MonteCarloEngine
+from src.simulation.autocorr_detection import AutocorrelationGate, AutocorrLadderDecision, AutocorrTier
+from src.simulation.calibration.granularity import measure_granularity
+from src.simulation.permutation_scheme import PermutationScheme
+from src.simulation.resampling import Alternative, resampling_p_value
 
 PANEL_MIN_NULL_STATISTIC_STD = 1e-12
 """Panel analog of `MIN_NULL_STATISTIC_STD` (below): the pooled portfolio null
@@ -1536,7 +1536,7 @@ class WFPermutationLayer(BaseValidationLayer):
             Path to generated report or None if failed
         """
         try:
-            from ....visualization.generators.phase_generators.wf_permutation_report_generator import (
+            from src.visualization.generators.phase_generators.wf_permutation_report_generator import (
                 WFPermutationReportGenerator,
             )
 
