@@ -1,97 +1,95 @@
-# Marco estadístico de tfactory
+# tfactory statistical framework
 
-Referencia única de **qué testea cada capa**: hipótesis nula (H0), alternativa (H1), estadístico,
-cómo se construye la distribución nula, qué asunciones hace y qué viola el código hoy. Complementa
-[`NOTION_GAP_AUDIT.md`](./NOTION_GAP_AUDIT.md) y [`OPEN_QUESTIONS.md`](./OPEN_QUESTIONS.md).
+Single reference for **what each layer tests**: null hypothesis (H0), alternative (H1), statistic,
+how the null distribution is built, which assumptions it makes and what the code violates today.
 
-> **El enemigo:** data-snooping / overfitting. Si probás muchas cosas, alguna se ve genial por azar.
-> Todo este marco existe para responder, con control de error, **"¿edge real o suerte?"** desde
-> ángulos complementarios.
+> **The enemy:** data-snooping / overfitting. If you try many things, something will look great by
+> chance. This whole framework exists to answer, with error control, **"real edge or luck?"** from
+> complementary angles.
 
 ---
 
-## 0. Dos preguntas ortogonales (leé esto primero)
+## 0. Two orthogonal questions (read this first)
 
-Hay **dos** preguntas distintas, y un buen diseño las trata como **módulos separados que se componen**,
-no como una sola cosa:
+There are **two** distinct questions, and a good design treats them as **separate modules that
+compose**, not as a single thing:
 
-| | Pregunta | Familia / unidad | Herramienta correcta |
+| | Question | Family / unit | Right tool |
 |---|---|---|---|
-| **Eje A — comparativa entre estrategias** | "De mis M candidatas (seleccionadas de muchas), ¿cuáles tienen edge real?" | las **M candidatas**, 1 p-value de edge cada una | corrección de **tests múltiples** (FWER / FDR) |
-| **Eje B — consistencia temporal** | "Para UNA estrategia, ¿su edge es estable en el tiempo o lo trae un período con suerte?" | los **K períodos** OOS de esa estrategia | **agregación / estabilidad** (bootstrap de la media, sign test, varianza entre períodos) |
+| **Axis A — comparison across strategies** | "Of my M candidates (selected from many), which ones have a real edge?" | the **M candidates**, 1 edge p-value each | **multiple-testing** correction (FWER / FDR) |
+| **Axis B — temporal consistency** | "For ONE strategy, is its edge stable over time, or does one lucky period carry it?" | the **K OOS periods** of that strategy | **aggregation / stability** (bootstrap of the mean, sign test, variance across periods) |
 
-**Por qué no es la misma operación:** el Eje A corrige una familia de hipótesis (idealmente)
-independientes — una por estrategia. El Eje B agrega resultados **correlacionados** (los K períodos de
-una misma estrategia comparten datos vía warm-up y dependencia serial). Aplicar una corrección de tests
-múltiples (FDR) "a través de los K períodos" es un **error de categoría**: trata períodos como si fueran
-estrategias independientes, y responde "en cuántos períodos sueltos fue significativa", que no es lo
-mismo que "es consistente".
+**Why it is not the same operation:** Axis A corrects a family of (ideally) independent hypotheses —
+one per strategy. Axis B aggregates **correlated** results (the K periods of a single strategy share
+data through warm-up and serial dependence). Applying a multiple-testing correction (FDR) "across the
+K periods" is a **category error**: it treats periods as if they were independent strategies, and
+answers "in how many individual periods it was significant", which is not the same as "it is
+consistent".
 
-**La composición correcta es jerárquica, en dos etapas (y es totalmente modular):**
+**The correct composition is hierarchical, in two stages (and fully modular):**
 
 ```
-Etapa 1 (Eje B, por estrategia):  K períodos OOS ──agregación robusta──▶ 1 p-value de edge por estrategia
-Etapa 2 (Eje A, entre estrategias): M p-values ──corrección múltiple (FWER/FDR)──▶ cuáles sobreviven
+Stage 1 (Axis B, per strategy):    K OOS periods ──robust aggregation──▶ 1 edge p-value per strategy
+Stage 2 (Axis A, across strategies): M p-values ──multiple correction (FWER/FDR)──▶ which ones survive
 ```
 
-Cada etapa es un módulo reutilizable: la Etapa 1 colapsa la dimensión temporal con un test que tolera
-dependencia (block-bootstrap / sign test); la Etapa 2 corrige la multiplicidad entre candidatas con un
-procedimiento que tolera correlación (Romano-Wolf / Westfall-Young / Benjamini-Hochberg). **Sí es lo
-suficientemente general:** la misma maquinaria sirve para 1 estrategia × K períodos, M estrategias × 1
-período, o M × K. Lo que falta hoy NO es generalidad de los algoritmos (existen y están desacoplados en
-`src/simulation/`) sino el **cableado de orquestación** que arme las dos etapas y exponga el eje
-"candidata" (hoy el pipeline corrige períodos de una sola estrategia).
+Each stage is a reusable module: Stage 1 collapses the temporal dimension with a test that tolerates
+dependence (block-bootstrap / sign test); Stage 2 corrects multiplicity across candidates with a
+procedure that tolerates correlation (Romano-Wolf / Westfall-Young / Benjamini-Hochberg). **It is
+general enough:** the same machinery serves 1 strategy × K periods, M strategies × 1 period, or
+M × K. What is missing today is NOT the generality of the algorithms (they exist and are decoupled in
+`src/simulation/`) but the **orchestration wiring** that assembles the two stages and exposes the
+"candidate" axis (today the pipeline corrects periods of a single strategy).
 
 ---
 
-## 1. Fundamento — el test de permutación (un solo test)
+## 1. Foundation — the permutation test (a single test)
 
-Casi todas las capas se apoyan en esto.
+Almost every layer rests on this.
 
-- **Idea:** construir la distribución nula **empíricamente**, destruyendo la estructura que la
-  estrategia dice explotar, y ver si lo observado es extremo contra ese azar.
-- **H0:** la estrategia no tiene edge; su performance es indistinguible de la que produce el azar tras
-  romper la estructura relevante.
-- **H1:** la performance observada excede esa nula.
-- **Estadístico T:** la métrica (Sharpe, ROMAD, retorno total).
-- **Nula:** permutar (barras o trades) B veces, recomputar T → `{T*_1,…,T*_B}`.
-  `p = (#{T*_b ≥ T_obs} + 1) / (B + 1)` (corrección Phipson-Smyth: el +1 evita p=0 y mantiene validez).
-- **Asunciones:**
-  1. **Intercambiabilidad bajo H0:** la serie permutada es estadísticamente equivalente a la real *si
-     H0 es cierta*. Si existe estructura serial que la estrategia no usa pero que mueve la métrica, la
-     permutación de barras la rompe y **sesga** el p-value (por eso existe `preserve_trend` con
-     permutación por bloques).
-  2. **Mismo cómputo** de T en real y permutado (misma optimización, mismos costos).
-  3. **Resolución:** `p ≥ 1/(B+1)`; con B=1000 no podés detectar p<~0.001.
+- **Idea:** build the null distribution **empirically**, by destroying the structure the strategy
+  claims to exploit, and check whether the observed value is extreme against that chance.
+- **H0:** the strategy has no edge; its performance is indistinguishable from what chance produces
+  after breaking the relevant structure.
+- **H1:** the observed performance exceeds that null.
+- **Statistic T:** the metric (Sharpe, ROMAD, total return).
+- **Null:** permute (bars or trades) B times, recompute T → `{T*_1,…,T*_B}`.
+  `p = (#{T*_b ≥ T_obs} + 1) / (B + 1)` (Phipson-Smyth correction: the +1 avoids p=0 and keeps validity).
+- **Assumptions:**
+  1. **Exchangeability under H0:** the permuted series is statistically equivalent to the real one *if
+     H0 is true*. If there is serial structure that the strategy does not use but that moves the
+     metric, bar permutation breaks it and **biases** the p-value (this is why `preserve_trend`
+     exists, with block permutation).
+  2. **Same computation** of T on real and permuted data (same optimization, same costs).
+  3. **Resolution:** `p ≥ 1/(B+1)`; with B=1000 you cannot detect p<~0.001.
 
-**Permutar BARRAS vs TRADES — nulas distintas:**
-- Barras → rompe la estructura temporal del mercado. H0: "el edge depende de patrones temporales reales".
-- Trades → mantiene el set de retornos, baraja el **orden**. H0: "la performance es independiente de la
-  secuencia realizada" → testea *path-dependency*.
+**Permuting BARS vs TRADES — different nulls:**
+- Bars → breaks the market's temporal structure. H0: "the edge depends on real temporal patterns".
+- Trades → keeps the set of returns, shuffles the **order**. H0: "performance is independent of the
+  realized sequence" → tests *path-dependency*.
 
-### 1.1 Contrato de ejecución (Contract A) — precondición de TODO lo anterior (P1, 2026-08-18)
+### 1.1 Execution contract (Contract A) — precondition of EVERYTHING above (P1, 2026-08-18)
 
-Todo el marco de arriba asume implícitamente que "lo observado" (`T_obs`) se computó con una regla
-de ejecución CAUSAL: una señal decidida con información hasta la barra `t` recién se ejecuta —y
-paga costos— desde `t+1`. Hasta este fix el motor (`Backtester._matrix_backtest_core`) multiplicaba
-la posición decidida en la barra `t` por el retorno de esa MISMA barra `t` — es decir, acreditaba el
-retorno de la barra que motivó la señal (lookahead de 1 barra, registro ítem 10). Esto no es un
-problema de una capa: como TODAS las capas construyen su nula recomputando `T` sobre datos
-permutados/reoptimizados con el mismo motor, la distorsión se propagaba de manera transversal e
-INVISIBLE en el propio test de permutación (real y nula compartían el mismo sesgo, así que el
-p-value no lo detectaba — de ahí que el guard sea un test de CONTRATO, no de calibración).
+The whole framework above implicitly assumes that "what was observed" (`T_obs`) was computed with a
+CAUSAL execution rule: a signal decided with information up to bar `t` is only executed —and only
+pays costs— from `t+1`. Until this fix the engine (`Backtester._matrix_backtest_core`) multiplied the
+position decided at bar `t` by the return of that SAME bar `t` — that is, it credited the return of
+the bar that motivated the signal (1-bar lookahead, register item 10). This is not a problem of one
+layer: since ALL layers build their null by recomputing `T` on permuted/re-optimized data with the same
+engine, the distortion propagated across the board and was INVISIBLE to the permutation test itself
+(real and null shared the same bias, so the p-value did not detect it — hence the guard is a CONTRACT
+test, not a calibration test).
 
-**Fix aplicado (D1):** el shift se aplica UNA sola vez, en el motor
-(`_matrix_backtest_core`, después de `events_to_positions` y antes del cómputo de costos),
-cubriendo ambos modos de `signals_are_events`. Guard: `tests/unit/test_execution_contract.py`
-(EC3) — assert sobre el CONTRATO observable (`total_return` vía la API pública), no sobre el
-mecanismo interno.
+**Fix applied (D1):** the shift is applied exactly ONCE, in the engine
+(`_matrix_backtest_core`, after `events_to_positions` and before the cost computation), covering both
+modes of `signals_are_events`. Guard: `tests/unit/test_execution_contract.py` (EC3) — asserts the
+observable CONTRACT (`total_return` through the public API), not the internal mechanism.
 
-**Consecuencia práctica — ruptura de reproducibilidad (ver R4 en `FACTORY_RISKS.md`):** cualquier
-magnitud (no mecanismo) concluida antes de este fix debe re-evaluarse. Las estrategias momentum
-—que por diseño entran en la barra de ruptura— pierden más: antes cobraban parte del movimiento que
-las motivó a entrar. `tests/calibration/baselines/{B0,B1}.json` (`compare_baselines`) documenta el
-costo aislado y atribuible de esta corrección, medido sobre las Capas 2-4.
+**Practical consequence — reproducibility break (see R4 in `FACTORY_RISKS.md`):** any magnitude (not
+mechanism) concluded before this fix must be re-evaluated. Momentum strategies —which by design enter
+on the breakout bar— lose the most: before, they collected part of the move that motivated them to
+enter. `tests/calibration/baselines/{B0,B1}.json` (`compare_baselines`) documents the isolated and
+attributable cost of this correction, measured on Layers 2-4.
 
 ### 1.2 The permuted unit is the whole bar record: non-OHLC columns (2026-10-10)
 
@@ -130,351 +128,355 @@ is the whole bar record, not its four prices.
 
 ---
 
-## 2. Las capas del pipeline
+## 2. The pipeline layers
 
-| Capa | Tipo | H0 | H1 | Estadístico / construcción de la nula | Asunciones clave | Estado en el código |
+| Layer | Type | H0 | H1 | Statistic / null construction | Key assumptions | Status in the code |
 |---|---|---|---|---|---|---|
-| **1. Optimización (IS)** | Selección, no test | — | — | Optimiza params en in-sample y elige el mejor por métrica. Filtro `compute_adaptive_min_trades` (`optimization.py:34`). | Suficientes trades por set; la métrica es estimable | ✅ Default métrica: clase=Sharpe, TesterCore=ROMAD (ver [OQ B1](./OPEN_QUESTIONS.md#b1)) |
-| **2. Permutación in-sample (MCPT de entrenamiento)** | Test de permutación | El pico de optimización IS es alcanzable sobre datos con estructura temporal destruida (= el optimizador "encontró" ruido) | El pico IS real supera lo que el optimizador saca de ruido | Permuta barras IS (opcional por bloques con `preserve_trend`), **re-optimiza** en cada permutación, arma la nula del mejor metric IS. `p=(#≥+1)/(n+1)` | Intercambiabilidad de barras bajo H0; misma optimización en cada permutación | ✅ Correcto (método Masters/neurotrader). `permutation_layer.py` |
-| **3. Walk-forward** | Agregación temporal (Eje B) | Media de performance OOS ≤ 0 a través de los períodos | Media OOS > 0 | Ventanas (expanding/rolling), re-optimiza por ventana, evalúa OOS. `ttest_1samp(valid_performances, 0)` (`walk_forward_layer.py:268`) + `levene` de estabilidad | **Normalidad** de las medias por período (✗ con colas pesadas, n chico); **independencia** entre períodos (✗ warm-up solapa) | ⚠️ t-test paramétrico frágil → ver [OQ B8](./OPEN_QUESTIONS.md#b8) |
-| **4. Permutación walk-forward (OOS)** | Test de permutación + corrección | Con params **fijos**, la performance OOS es indistinguible de esos params sobre barras OOS permutadas | La OOS real supera la nula permutada | Por ventana OOS: permuta barras OOS, aplica best params (sin re-optimizar), arma nula por período; combina los p-values por período con **FDR-BH** (`wf_permutation_layer.py:338`) | Intercambiabilidad OOS; **la corrección se hace sobre PERÍODOS, no estrategias** (mismatch, ver §3) | ⚠️ Solo FDR-BH; RW/WY caen a FDR (`:55-60`) |
-| **5. Position sizing** | Estimación, no test | — | — | Walk-forward anclado (inicio fijo), acumula trades, `optimal_f` de Vince; drawdown/ruina por simulación Monte-Carlo (permuta trades) | Distribución empírica de trades representativa; f normalizado por mayor pérdida | 🔴 Bug C1: max_dd CPU inflado (`position_sizing.py:421`) |
-| **6. Monkey test** | Test no paramétrico | La estrategia no supera a timing de señales aleatorio sobre los mismos precios | La estrategia está en la cola superior de los monos | N estrategias random (LHS), corren sobre los datos; `percentile_rank` + `p=(#mejores+1)/(N+1)` | La nula random representa "sin selectividad" de señal | ⚠️ Corre sobre dataset completo (no OOS) + señal sesgada 60% hold → ver [OQ B5](./OPEN_QUESTIONS.md#b5) |
+| **1. Optimization (IS)** | Selection, not a test | — | — | Optimizes params in-sample and picks the best by metric. `compute_adaptive_min_trades` filter (`optimization.py:34`). | Enough trades per set; the metric is estimable | ✅ Default metric: class=Sharpe, TesterCore=ROMAD |
+| **2. In-sample permutation (training MCPT)** | Permutation test | The IS optimization peak is reachable on data with destroyed temporal structure (= the optimizer "found" noise) | The real IS peak exceeds what the optimizer extracts from noise | Permutes IS bars (optionally by blocks with `preserve_trend`), **re-optimizes** on each permutation, builds the null of the best IS metric. `p=(#≥+1)/(n+1)` | Bar exchangeability under H0; same optimization on every permutation | ✅ Correct (Masters/neurotrader method). `permutation_layer.py` |
+| **3. Walk-forward** | Temporal aggregation (Axis B) | Mean OOS performance ≤ 0 across periods | Mean OOS > 0 | Windows (expanding/rolling), re-optimizes per window, evaluates OOS. `ttest_1samp(valid_performances, 0)` (`walk_forward_layer.py:268`) + `levene` stability test | **Normality** of the per-period means (✗ with heavy tails, small n); **independence** across periods (✗ warm-up overlaps) | ⚠️ Fragile parametric t-test |
+| **4. Walk-forward permutation (OOS)** | Permutation test + correction | With **fixed** params, OOS performance is indistinguishable from those params on permuted OOS bars | The real OOS exceeds the permuted null | Per OOS window: permutes OOS bars, applies best params (no re-optimization), builds a null per period; combines the per-period p-values with **FDR-BH** (`wf_permutation_layer.py:338`) | OOS exchangeability; **the correction is applied over PERIODS, not strategies** (mismatch, see §3) | ⚠️ FDR-BH only; RW/WY fall back to FDR (`:55-60`) |
+| **5. Position sizing** | Estimation, not a test | — | — | Anchored walk-forward (fixed start), accumulates trades, Vince's `optimal_f`; drawdown/ruin by Monte-Carlo simulation (permutes trades) | Representative empirical trade distribution; f normalized by largest loss | 🔴 Bug C1: CPU max_dd inflated (`position_sizing.py:421`) |
+| **6. Monkey test** | Nonparametric test | The strategy does not beat random signal timing on the same prices | The strategy is in the upper tail of the monkeys | N random strategies (LHS), run on the data; `percentile_rank` + `p=(#better+1)/(N+1)` | The random null represents "no signal selectivity" | ⚠️ Runs on the full dataset (not OOS) + signal biased to 60% hold |
 
 ---
 
-## 3. Tests múltiples — FWER vs FDR (el corazón de B2)
+## 3. Multiple testing — FWER vs FDR (the heart of B2)
 
-**Problema.** Con M candidatas a α=0.05, bajo la nula global esperás **α·M falsos positivos**. Y como
-elegís la mejor, muestreás la cola del ruido a propósito. Necesitás controlar un error a nivel **familia**.
-Nula de la familia: `H0_completa = ∩ H0_i` ("ninguna de las M sirve").
+**Problem.** With M candidates at α=0.05, under the global null you expect **α·M false positives**.
+And since you pick the best one, you deliberately sample the tail of the noise. You need to control an
+error at the **family** level. Family null: `H0_full = ∩ H0_i` ("none of the M is any good").
 
 ### 3.1 FWER — Family-Wise Error Rate
-- **Definición:** `FWER = P(rechazar ≥1 H0_i verdadera) ≤ α`. "Ni un solo falso positivo en toda la
-  familia". Vara estricta.
-- **Bonferroni** (cada una a α/M): válido siempre, pero **ignora la dependencia** → muy conservador con
-  estrategias correlacionadas.
+- **Definition:** `FWER = P(reject ≥1 true H0_i) ≤ α`. "Not a single false positive in the whole
+  family". Strict bar.
+- **Bonferroni** (each at α/M): always valid, but it **ignores dependence** → very conservative with
+  correlated strategies.
 - **Romano-Wolf (step-down)** — `src/simulation/romano_wolf.py`:
-  1. Ordená por estadístico descendente.
-  2. Crítico de la #1 = quantile `(1−α)` de la distribución del **MÁXIMO** estadístico sobre las M, bajo
-     la nula **conjunta** (por remuestreo). Rechazás si tu máximo lo supera.
-  3. Sacá la rechazada, recalculá el máximo **sobre las que quedan**, nuevo crítico (menor), seguí. Step
-     down hasta no rechazar.
-  - **Por qué funciona:** la distribución del *máximo* contabiliza el "mejor de M"; el remuestreo captura
-    la correlación → mucho menos conservador que Bonferroni manteniendo FWER.
-  - **Asunción:** *subset pivotality* — la nula conjunta de cualquier subconjunto no depende de la
-    verdad/falsedad de las otras. Vale en general para estadísticos de retornos.
-- **Westfall-Young (maxT)** — `westfall_young.py`: misma idea construyendo la nula conjunta por
-  **remuestreo de los datos** y recomputando el máximo estadístico.
+  1. Sort by descending statistic.
+  2. Critical value of #1 = `(1−α)` quantile of the distribution of the **MAXIMUM** statistic over the M,
+     under the **joint** null (by resampling). You reject if your maximum exceeds it.
+  3. Remove the rejected one, recompute the maximum **over the remaining ones**, new (lower) critical
+     value, continue. Step down until no rejection.
+  - **Why it works:** the distribution of the *maximum* accounts for the "best of M"; resampling
+    captures the correlation → much less conservative than Bonferroni while keeping FWER.
+  - **Assumption:** *subset pivotality* — the joint null of any subset does not depend on the
+    truth/falsity of the others. Holds in general for return statistics.
+- **Westfall-Young (maxT)** — `westfall_young.py`: same idea, building the joint null by
+  **resampling the data** and recomputing the maximum statistic.
 
 ### 3.2 FDR — False Discovery Rate (Benjamini-Hochberg)
-- **Definición:** `FDR = E[V/R]` (V=falsos rechazos, R=total rechazos). Controla la **proporción**
-  esperada de falsos entre los declarados significativos.
-- **Procedimiento:** ordená `p_(1)≤…≤p_(M)`; el mayor `k` con `p_(k) ≤ (k/M)·α`; rechazá hasta `k`.
-- **Asunción:** independencia o **PRDS** (dependencia positiva). Para dependencia arbitraria,
-  Benjamini-Yekutieli (paga un factor `log M`). Estrategias positivamente correlacionadas → BH razonable.
-- **Cuándo:** mucha más potencia que FWER con M grande; bancás una fracción de falsos → armar portfolio.
+- **Definition:** `FDR = E[V/R]` (V=false rejections, R=total rejections). Controls the expected
+  **proportion** of false ones among those declared significant.
+- **Procedure:** sort `p_(1)≤…≤p_(M)`; take the largest `k` with `p_(k) ≤ (k/M)·α`; reject up to `k`.
+- **Assumption:** independence or **PRDS** (positive dependence). For arbitrary dependence,
+  Benjamini-Yekutieli (pays a factor `log M`). Positively correlated strategies → BH is reasonable.
+- **When:** much more power than FWER with large M; you tolerate a fraction of false ones → building a
+  portfolio.
 
-### 3.3 Regla de decisión
-- **FWER** = gate final antes de shipear UNA estrategia (un falso positivo = plata real).
-- **FDR** = screening de muchas candidatas.
+### 3.3 Decision rule
+- **FWER** = final gate before shipping ONE strategy (a false positive = real money).
+- **FDR** = screening of many candidates.
 
-### 3.4 Familias de hipótesis disponibles (ya formalizadas en código, sin cablear)
-`src/simulation/hypothesis_families.py` define H0/H1 explícitas:
+### 3.4 Available hypothesis families (already formalized in code, not wired)
+`src/simulation/hypothesis_families.py` defines explicit H0/H1:
 - `returns_vs_zero` — `H0_i: μ_i = 0` vs `H_i: μ_i ≠ 0`.
 - `pairwise_comparisons` — `H0_ij: μ_i = μ_j`.
 - `best_vs_rest` — `H0_i: μ_best ≤ μ_i` vs `H_i: μ_best > μ_i`.
-- `significance_levels` — familia multi-umbral.
-Corrección vía `RomanoWolf` / `WestfallYoung` / `BenjaminiHochberg`. **Todo esto vive en
-`StrategyValidator` (`multiple_testing.py`), NO cableado al orchestrator.**
+- `significance_levels` — multi-threshold family.
+Correction via `RomanoWolf` / `WestfallYoung` / `BenjaminiHochberg`. **All of this lives in
+`StrategyValidator` (`multiple_testing.py`), NOT wired to the orchestrator.**
 
-### 3.5 Lo que el código viola hoy
-- 🔴 El pipeline corrige **por período**, no por estrategia → responde la pregunta del Eje B con la
-  herramienta del Eje A. Es el mismatch central de [OQ B2](./OPEN_QUESTIONS.md#b2).
-- 🔴 `RomanoWolfProcedure._estimate_power` (`romano_wolf.py:211-221`) mide la tasa de rechazo **bajo la
-  nula** (= tamaño/Type-I), no la potencia (que se mide contra la **alternativa**).
-- 🔴 `WestfallYoungProcedure` usa una **cópula gaussiana sobre p-values** en vez de remuestrear datos →
-  FWER no garantizado.
-- 🟠 RW necesita la matriz nula conjunta `(B×M)` que el pipeline **nunca arma** → por eso cae a FDR.
-- ⚠️ No se fuerza monotonicidad de los valores críticos en RW (Romano-Wolf 2005, Remark 3.1).
-
----
-
-## 4. Diseño objetivo (modular, dos etapas)
-
-```
-                 ┌─────────────────────── por estrategia ───────────────────────┐
-  K períodos OOS │  agregación robusta (block-bootstrap / sign test de la media) │ ─▶ 1 p-value edge
-                 └──────────────────────────────────────────────────────────────┘
-                                            ×M estrategias
-                 ┌──────────────────── entre estrategias ───────────────────────┐
-  M p-values     │  corrección múltiple dependence-aware (RW/WY para FWER;       │ ─▶ sobrevivientes
-                 │  BH/BY para FDR), sobre la familia returns_vs_zero/best_vs_rest│
-                 └──────────────────────────────────────────────────────────────┘
-```
-
-- **Etapa 1 (Eje B):** colapsa el tiempo con un test que **tolera dependencia serial** (las performances
-  por período NO son independientes — warm-up + autocorrelación). Block-bootstrap o sign test, no t-test.
-- **Etapa 2 (Eje A):** corrige la multiplicidad entre candidatas con un procedimiento **dependence-aware**
-  (las variantes de una idea están correlacionadas) — RW/WY (FWER) o BH/BY (FDR).
-- **Generalidad:** la misma maquinaria cubre 1×K, M×1 y M×K. Las piezas (`hypothesis_families`,
-  `romano_wolf`, `westfall_young`, `multiple_testing`, `bootstrap_engine`) ya están **desacopladas**; lo
-  que falta es el orquestador que arme las dos etapas y exponga el eje "candidata".
+### 3.5 What the code violates today
+- 🔴 The pipeline corrects **per period**, not per strategy → it answers the Axis B question with the
+  Axis A tool. This is the central mismatch of this framework.
+- 🔴 `RomanoWolfProcedure._estimate_power` (`romano_wolf.py:211-221`) measures the rejection rate
+  **under the null** (= size/Type-I), not power (which is measured against the **alternative**).
+- 🔴 `WestfallYoungProcedure` uses a **Gaussian copula over p-values** instead of resampling data →
+  FWER not guaranteed.
+- 🟠 RW needs the joint null matrix `(B×M)`, which the pipeline **never builds** → that is why it
+  falls back to FDR.
+- ⚠️ Monotonicity of the critical values is not enforced in RW (Romano-Wolf 2005, Remark 3.1).
 
 ---
 
-## 5. Cheat-sheet de asunciones y trampas
+## 4. Target design (modular, two stages)
 
-### 5.0 Niveles MEDIDOS por gate (P11, reemplaza los niveles asumidos)
+```
+                 ┌─────────────────────── per strategy ─────────────────────────┐
+  K OOS periods  │  robust aggregation (block-bootstrap / sign test of the mean) │ ─▶ 1 edge p-value
+                 └──────────────────────────────────────────────────────────────┘
+                                            ×M strategies
+                 ┌──────────────────── across strategies ───────────────────────┐
+  M p-values     │  dependence-aware multiple correction (RW/WY for FWER;        │ ─▶ survivors
+                 │  BH/BY for FDR), over the returns_vs_zero/best_vs_rest family │
+                 └──────────────────────────────────────────────────────────────┘
+```
 
-Cada fila es un nivel empírico medido en `tests/calibration/` bajo los generadores
-de nulo N1-N6 (ver §5 más abajo para su alcance), nunca un nivel asumido. `B0` es
-el motor pre-fix (antes de P1/Contract A); `B1` es el motor post-fix con
-configuración por lo demás idéntica; "post-fix" en la columna Nivel medido es el
-estado final tras la fase que corrigió el gate.
+- **Stage 1 (Axis B):** collapses time with a test that **tolerates serial dependence** (per-period
+  performances are NOT independent — warm-up + autocorrelation). Block-bootstrap or sign test, not a
+  t-test.
+- **Stage 2 (Axis A):** corrects multiplicity across candidates with a **dependence-aware** procedure
+  (variants of one idea are correlated) — RW/WY (FWER) or BH/BY (FDR).
+- **Generality:** the same machinery covers 1×K, M×1 and M×K. The pieces (`hypothesis_families`,
+  `romano_wolf`, `westfall_young`, `multiple_testing`, `bootstrap_engine`) are already **decoupled**;
+  what is missing is the orchestrator that assembles the two stages and exposes the "candidate" axis.
 
-| Gate | B0 (pre-fix) | Nivel medido post-fix | Veredicto |
+---
+
+## 5. Cheat-sheet of assumptions and traps
+
+### 5.0 MEASURED levels per gate (P11, replaces the assumed levels)
+
+Each row is an empirical level measured in `tests/calibration/` under the null generators N1-N6 (see
+§5 below for their scope), never an assumed level. `B0` is the pre-fix engine (before P1/Contract A);
+`B1` is the post-fix engine with otherwise identical configuration; "post-fix" in the Measured level
+column is the final state after the phase that fixed the gate.
+
+| Gate | B0 (pre-fix) | Measured level post-fix | Verdict |
 |---|---|---|---|
-| Capa 1 (optimización) | Sin gate PASS/FAIL formal | Sin gate formal — `deflated_sharpe`/`min_btl`/`participation_ratio` son solo reporte (D9/D5), nunca gatean | N/A |
-| Capa 2 (permutación in-sample) | 0.0333 (5/150), CP[0.999] contiene α | 0.0500 (10/200, P9 con búsqueda espejada), CP contiene α | Verdict.PASS — nivel exacto en α (SC11: se movió HACIA α) |
-| Capa 3 (walk-forward, panel descriptivo) | 0.19 (19/100) — **MAL CALIBRADO** (~3.8× nominal) como t-test PASS/FAIL | Sin nivel: P4b eliminó el t-test de consistencia; `ConsistencyPanel` no emite PASS/FAIL (DG7) | N/A — descriptivo por diseño |
-| Capa 4 (OOS agrupado, pooled verdict) | 0.19 (19/100) — **MAL CALIBRADO** (~3.8× nominal) como regla compuesta `significance_rate>0.5 AND mean_p<α` | 0.0450, CP[0.999]=(0.0113,0.1144) (P4b, resolución FAST B=99/n_sim=200, marcado `calibration_deep` por costo de ejecución (310s > presupuesto de 60s); la corrida DEEP separada B=999/n_sim=1420 confirmó ambas aserciones cualitativamente, sin tamaño/CP propios) vs B1 0.11 CP=(0.0332,0.2469) | Verdict.PASS — dentro del CP que contiene α |
-| Capa 5 (position sizing) | Sin nivel nominal — umbral de factibilidad, no test de hipótesis nula | n-vs-4n estable (P6: `max_dd`, `car`, `ruin_risk` no divergen entre n y 4n simulaciones) | N/A — estabilidad confirmada, no hay α que comparar |
-| Monkey test (diagnóstico opcional) | No existía la null actual (re-placement de segmentos, D4) | TOTAL_RETURN 0.0600 (12/200); ROMAD por defecto 0.0500 (10/200) (P5, N1) | Verdict.PASS en ambos criterios — nunca gatea el veredicto de despliegue |
-| Familia de tests múltiples (Romano-Wolf/Westfall-Young) | Sin estudio de calibración previo | FWER 0.0450 / 0.0500 / 0.0700 en ρ ∈ {0, 0.5, 0.9}; power maxT supera Bonferroni en ρ ≥ 0.5 (P7a, N6) | FWER controlado (cota superior); power recuperado |
+| Layer 1 (optimization) | No formal PASS/FAIL gate | No formal gate — `deflated_sharpe`/`min_btl`/`participation_ratio` are report-only (D9/D5), they never gate | N/A |
+| Layer 2 (in-sample permutation) | 0.0333 (5/150), CP[0.999] contains α | 0.0500 (10/200, P9 with mirrored search), CP contains α | Verdict.PASS — exact level at α (SC11: it moved TOWARD α) |
+| Layer 3 (walk-forward, descriptive panel) | 0.19 (19/100) — **MISCALIBRATED** (~3.8× nominal) as a PASS/FAIL t-test | No level: P4b removed the consistency t-test; `ConsistencyPanel` does not emit PASS/FAIL (DG7) | N/A — descriptive by design |
+| Layer 4 (pooled OOS, pooled verdict) | 0.19 (19/100) — **MISCALIBRATED** (~3.8× nominal) as the composite rule `significance_rate>0.5 AND mean_p<α` | 0.0450, CP[0.999]=(0.0113,0.1144) (P4b, FAST resolution B=99/n_sim=200, marked `calibration_deep` due to execution cost (310s > the 60s budget); the separate DEEP run B=999/n_sim=1420 confirmed both assertions qualitatively, without its own size/CP) vs B1 0.11 CP=(0.0332,0.2469) | Verdict.PASS — inside the CP that contains α |
+| Layer 5 (position sizing) | No nominal level — feasibility threshold, not a null-hypothesis test | n-vs-4n stable (P6: `max_dd`, `car`, `ruin_risk` do not diverge between n and 4n simulations) | N/A — stability confirmed, there is no α to compare against |
+| Monkey test (optional diagnostic) | The current null did not exist (segment re-placement, D4) | TOTAL_RETURN 0.0600 (12/200); ROMAD by default 0.0500 (10/200) (P5, N1) | Verdict.PASS on both criteria — never gates the deployment verdict |
+| Multiple-testing family (Romano-Wolf/Westfall-Young) | No prior calibration study | FWER 0.0450 / 0.0500 / 0.0700 at ρ ∈ {0, 0.5, 0.9}; maxT power exceeds Bonferroni at ρ ≥ 0.5 (P7a, N6) | FWER controlled (upper bound); power recovered |
 
-| Asunción | Dónde aplica | Si se viola |
+| Assumption | Where it applies | If violated |
 |---|---|---|
-| Intercambiabilidad bajo H0 | tests de permutación (Capas 2, 4, monkey) | p-value sesgado si hay estructura serial no usada por la estrategia |
-| Independencia entre períodos | Capa 3 (t-test), corrección por período | anti-conservador (sobreestima significancia) — ver [OQ B7](./OPEN_QUESTIONS.md#b7) |
-| Normalidad de medias OOS | Capa 3 t-test | inválido con n chico + colas pesadas → usar bootstrap/sign |
-| Independencia / PRDS de p-values | FDR-BH | usar Benjamini-Yekutieli si dependencia arbitraria |
-| Subset pivotality | Romano-Wolf | FWER no garantizado |
-| Distribución empírica representativa | Vince sizing (Capa 5) | tail risk mal estimado; además bug C1 |
+| Exchangeability under H0 | permutation tests (Layers 2, 4, monkey) | biased p-value if there is serial structure not used by the strategy |
+| Independence across periods | Layer 3 (t-test), per-period correction | anti-conservative (overestimates significance) |
+| Normality of OOS means | Layer 3 t-test | invalid with small n + heavy tails → use bootstrap/sign |
+| Independence / PRDS of p-values | FDR-BH | use Benjamini-Yekutieli if dependence is arbitrary |
+| Subset pivotality | Romano-Wolf | FWER not guaranteed |
+| Representative empirical distribution | Vince sizing (Layer 5) | tail risk poorly estimated; also bug C1 |
 
 ---
 
-## 6. Portafolio (scanner multi-activo) — nula agregada, `TIME_ALIGNED_JOINT`
 
-`portfolio-scanner-validation` generaliza §§1-5 de una serie a un panel `T×N` (N activos, calendario
-alineado). Esta sección documenta la nula agregada y **supera formalmente an earlier note**.
+## 6. Portfolio (multi-asset scanner) — aggregate null, `TIME_ALIGNED_JOINT`
 
-### 6.1 El grupo correcto es la permutación por fila, no independiente por activo
+`portfolio-scanner-validation` generalizes §§1-5 from one series to a `T×N` panel (N assets, aligned
+calendar). This section documents the aggregate null and **formally supersedes an earlier working
+assumption** (that permuting each asset independently remained valid for a multi-asset scanner).
 
-an earlier note sostenía que permutar cada activo de forma independiente seguía siendo válido para un
-scanner multi-activo. an earlier note lo probó **falso** y el ítem 9 de la auditoría lo cerró: un test de
-permutación es exacto solo si la ley de los datos es invariante bajo el grupo aplicado. Para un panel
-`T×N` con dependencia cruzada real (equities correlacionadas), esa invariancia solo vale si se permuta
-la **fila completa** (el mismo índice temporal aplicado a las N columnas a la vez) — nunca si cada
-columna dibuja su propio índice.
+### 6.1 The right group is row-wise permutation, not independent per asset
 
-`PermutationScheme.TIME_ALIGNED_JOINT` (default para todo estadístico agregado,
-`src/simulation/permutation_scheme.py`) implementa exactamente eso: UN solo par de arrays de índice
-(`intrabar_indices`, `gap_indices`) por réplica, aplicado idéntico a los N activos. Preserva la
-covarianza cruzada real del null — activos que se movían juntos en lo observado se siguen moviendo
-juntos en cada réplica —, que es lo que exige la nula compuesta correcta. The same shared intrabar
-index also moves every asset's non-OHLC columns (§1.2).
+The earlier assumption held that permuting each asset independently was still valid for a multi-asset
+scanner. It was later shown to be **false**, and item 9 of the audit closed it: a permutation test is
+exact only if the data law is invariant under the applied group. For a `T×N` panel with real
+cross-sectional dependence (correlated equities), that invariance holds only if the **entire row** is
+permuted (the same time index applied to the N columns at once) — never if each column draws its own
+index.
 
-`PermutationScheme.INDEPENDENT_PER_ASSET` sigue existiendo, pero **solo detrás de un opt-in explícito**
-con `independent_per_asset_justification` no vacío, copiado verbatim al resultado y al reporte junto a
-la advertencia "válido solo bajo independencia entre activos" (`docs/../src/visualization/generators/
-portfolio_validation_generator.py`). Los triggers de un scanner se agrupan en el tiempo vía factores
-comunes (sector, mercado); permutar cada activo por separado des-agrupa esa estructura en una fantasía
-diversificada → subestima la varianza agregada y las caídas sincronizadas → sesgo **anti-conservador**
-para estadísticos escala-dependientes (retorno total, drawdown). Sharpe es de primer orden robusto a la
-decorrelación, por eso la decisión NO se valida empíricamente sobre Sharpe (validaría el esquema
-incorrecto) sino por teoría, con drawdown/retorno total como estadísticos de falla.
+`PermutationScheme.TIME_ALIGNED_JOINT` (default for every aggregate statistic,
+`src/simulation/permutation_scheme.py`) implements exactly that: ONE single pair of index arrays
+(`intrabar_indices`, `gap_indices`) per replicate, applied identically to the N assets. It preserves
+the real cross-covariance of the null — assets that moved together in the observed data keep moving
+together in every replicate —, which is what the correct composite null requires. The same shared
+intrabar index also moves every asset's non-OHLC columns (§1.2).
 
-### 6.2 SC12 — evidencia medida (Slice 1, `tests/unit/test_panel_calibration_size.py`)
+`PermutationScheme.INDEPENDENT_PER_ASSET` still exists, but **only behind an explicit opt-in** with a
+non-empty `independent_per_asset_justification`, copied verbatim into the result and the report next to
+the warning "valid only under independence across assets"
+(`src/visualization/generators/portfolio_validation_generator.py`). A scanner's triggers cluster in
+time through common factors (sector, market); permuting each asset separately un-clusters that
+structure into a diversified fantasy → it underestimates aggregate variance and synchronized drawdowns
+→ **anti-conservative** bias for scale-dependent statistics (total return, drawdown). Sharpe is
+first-order robust to decorrelation, which is why the decision is NOT validated empirically on Sharpe
+(it would validate the wrong scheme) but by theory, with drawdown/total return as the failure
+statistics.
 
-- **`TIME_ALIGNED_JOINT` — tamaño.** A `rho=0.5, N=5` (`calibration_fast`), el tamaño empírico del
-  veredicto pooled L4 contiene α nominal en el intervalo Clopper-Pearson. Gate bloqueante: ningún
-  esquema corre sobre una estrategia real sin esta medición.
-- **`INDEPENDENT_PER_ASSET` — falla en drawdown.** A `rho=0.9`, la tasa de rechazo del drawdown
-  agregado cae FUERA del intervalo Clopper-Pearson, del lado alto — anti-conservador, como predice la
-  teoría de §6.1.
-- **`INDEPENDENT_PER_ASSET` — falla en retorno total agregado (hallazgo LOW-side, corregido tras
-  Judgment Day round 1 de Slice 1).** Una primera versión de este estudio descartó el retorno total
-  pooled como estadístico de falla razonando que "el retorno total por activo es invariante bajo
-  cualquier permutación de barras" — cierto para el buy-and-hold POR ACTIVO (telescopa a
-  `Close[-1]-Close[0]`, exacto), pero **falso** para el agregado `ALL_BARS` no lineal
-  (`log1p(mean_i(expm1(r_i,t)))` sumado sobre barras), que es un estadístico distinto y sí es
-  genuinamente no invariante en general (Jensen/arrastre de volatilidad). Medido sobre el
-  `N6PanelOHLCAdapter` (construcción de gap cero): la falla anti-conservadora aparece del lado **BAJO**
-  (200/200 réplicas rechazadas), no del lado alto asumido originalmente — reportado tal como se midió,
-  no forzado a la dirección esperada. Caveat de esta medición puntual: la construcción de gap cero del
-  adaptador hace que el mismo estadístico pooled sea degenerado bajo `TIME_ALIGNED_JOINT` (no se agregó
-  ahí), aunque no bajo `INDEPENDENT_PER_ASSET`, donde sí se manifiesta la falla.
-- **DG21 (estadístico de retorno de estrategia, panel real, Slice 3).** Medido por separado sobre un
-  panel de 4 activos / 250 barras con 30 réplicas `TIME_ALIGNED_JOINT`: `std` del null pooled ≈ 0.0222,
-  ~10 órdenes de magnitud por encima del piso de roundoff (1e-12) — claramente NO degenerado
-  (`tests/unit/test_wf_permutation_layer.py::TestDG21StatisticCalibration`). El veredicto pooled L4
-  corre sobre un estadístico con información real, a diferencia del caso especial de gap-cero de §6.2
-  arriba.
+### 6.2 SC12 — measured evidence (Slice 1, `tests/unit/test_panel_calibration_size.py`)
 
-### 6.3 Barra de transición — el carry portado al panel (Slice 3b, tarea 3.33), alcance verificado
+- **`TIME_ALIGNED_JOINT` — size.** At `rho=0.5, N=5` (`calibration_fast`), the empirical size of the
+  pooled L4 verdict contains nominal α in the Clopper-Pearson interval. Blocking gate: no scheme runs
+  on a real strategy without this measurement.
+- **`INDEPENDENT_PER_ASSET` — fails on drawdown.** At `rho=0.9`, the rejection rate of the aggregate
+  drawdown falls OUTSIDE the Clopper-Pearson interval, on the high side — anti-conservative, as the
+  theory of §6.1 predicts.
+- **`INDEPENDENT_PER_ASSET` — fails on aggregate total return (LOW-side finding, corrected after
+  adversarial review round 1 of Slice 1).** A first version of this study discarded pooled total return
+  as a failure statistic, reasoning that "per-asset total return is invariant under any bar
+  permutation" — true for PER-ASSET buy-and-hold (it telescopes to `Close[-1]-Close[0]`, exact), but
+  **false** for the non-linear `ALL_BARS` aggregate (`log1p(mean_i(expm1(r_i,t)))` summed over bars),
+  which is a different statistic and is genuinely non-invariant in general (Jensen / volatility drag).
+  Measured on the `N6PanelOHLCAdapter` (zero-gap construction): the anti-conservative failure appears
+  on the **LOW** side (200/200 replicates rejected), not on the high side originally assumed — reported
+  as measured, not forced into the expected direction. Caveat of this particular measurement: the
+  adapter's zero-gap construction makes the same pooled statistic degenerate under
+  `TIME_ALIGNED_JOINT` (it was not added there), though not under `INDEPENDENT_PER_ASSET`, where the
+  failure does manifest.
+- **DG21 (strategy-return statistic, real panel, Slice 3).** Measured separately on a panel of 4 assets
+  / 250 bars with 30 `TIME_ALIGNED_JOINT` replicates: `std` of the pooled null ≈ 0.0222, ~10 orders of
+  magnitude above the roundoff floor (1e-12) — clearly NOT degenerate
+  (`tests/unit/test_wf_permutation_layer.py::TestDG21StatisticCalibration`). The pooled L4 verdict
+  runs on a statistic with real information, unlike the zero-gap special case of §6.2 above.
 
-`walk_forward_layer.py`'s Contract A (D1) fuerza la barra 0 de cualquier array que llegue al motor de
-backtest a ser plana (todavía no hay posición decidida) — en el panel, eso convertía la barra propia
-`oos_start` de CADA ventana en un cero determinístico, un artefacto del motor, no una observación real.
-Slice 3a **contuvo** el problema descartando esa barra líder de toda serie observada y nula antes de
-llegar a cualquier stream pooled o resampleado. Slice 3b **portó el mecanismo completo**: la posición
-decidida en la última barra de entrenamiento/warm-up de cada ventana (`oos_start - 1`) ahora se lleva
-("carry") hacia la barra propia `oos_start`, que anota un retorno REAL en lugar del cero forzado por
-D1. `transition_bar_excluded=False` en un run donde el carry aplica a toda ventana; no se descarta
-ninguna barra de los streams observado, nulo ni pooled.
+### 6.3 Transition bar — the carry ported to the panel (Slice 3b, task 3.33), verified scope
 
-Alcance verificado empíricamente (6 semillas, `generate_portfolio_permutation_batch`): la barra 0 de
-CADA réplica nula se mantiene como un ancla real fija, idéntica a la barra `oos_start` observada — solo
-la barra 1 en adelante varía por semilla. El bucle nulo del panel permuta
-`universe.slice_by_index(window.oos_start, window.oos_end)` y anota
-`concat(prior_bars reales, réplica permutada)`. Por lo tanto el retorno de la barra de transición
-carreada, `log(close[oos_start]/close[oos_start-1])`, es REAL tanto del lado observado como en CADA
-réplica nula, y la posición carreada proviene de barras de warm-up reales, no permutadas. Esa
-contribución es una CONSTANTE ADITIVA IDÉNTICA sobre el total observado y sobre cada total nulo: no
-puede alterar el p-valor pooled basado en rango (esto explica por qué los p-valores end-to-end
-re-medidos se mantuvieron en 0.0385 (PASS, known-edge) / 0.6154 (FAIL, known-no-edge) frente a la era de
-contención, con `n_permutations=25` — la grilla alcanzable es k/26). La validez y el tamaño del test no
-se ven afectados por el port.
+`walk_forward_layer.py`'s Contract A (D1) forces bar 0 of any array reaching the backtest engine to be
+flat (no position has been decided yet) — in the panel, that turned the own `oos_start` bar of EVERY
+window into a deterministic zero, an engine artifact, not a real observation. Slice 3a **contained**
+the problem by discarding that leading bar from every observed and null series before it reached any
+pooled or resampled stream. Slice 3b **ported the full mechanism**: the position decided at the last
+training/warm-up bar of each window (`oos_start - 1`) is now carried ("carry") into the own
+`oos_start` bar, which records a REAL return instead of the zero forced by D1.
+`transition_bar_excluded=False` in a run where the carry applies to every window; no bar is discarded
+from the observed, null or pooled streams.
 
-Lo que el port SÍ entrega: las estadísticas descriptivas de la Capa 3 y el stream pooled de la Capa 5
-ahora incluyen el retorno real de transición en lugar de descartarlo — deja de perderse un bar de
-evidencia real por ventana en esas dos capas. Lo que el port NO entrega todavía: paridad DG5 de activo
-único, donde la base de permutación se sitúa en `oos_start - 1` y la barra de transición misma SÍ se
-permuta y se anota. En el panel, la base de permutación sigue en `oos_start`, así que la barra
-carreada nunca es parte del muestreo nulo — es un dato compartido, no una observación resampleada. La
-paridad DG5 completa para el panel (mover la base de permutación panel a `oos_start - 1`, re-medir
-tamaño y los p-valores end-to-end) queda registrada como seguimiento pendiente
-(`openspec/changes/portfolio-scanner-validation/tasks.md`, sección "Slice 3b").
+Scope verified empirically (6 seeds, `generate_portfolio_permutation_batch`): bar 0 of EVERY null
+replicate stays as a fixed real anchor, identical to the observed `oos_start` bar — only bar 1 onward
+varies by seed. The panel null loop permutes
+`universe.slice_by_index(window.oos_start, window.oos_end)` and records
+`concat(real prior_bars, permuted replicate)`. Therefore the return of the carried transition bar,
+`log(close[oos_start]/close[oos_start-1])`, is REAL both on the observed side and in EVERY null
+replicate, and the carried position comes from real warm-up bars, not permuted ones. That contribution
+is an IDENTICAL ADDITIVE CONSTANT on the observed total and on every null total: it cannot alter the
+rank-based pooled p-value (this explains why the re-measured end-to-end p-values stayed at 0.0385
+(PASS, known-edge) / 0.6154 (FAIL, known-no-edge) relative to the containment era, with
+`n_permutations=25` — the attainable grid is k/26). The validity and size of the test are unaffected
+by the port.
 
-## 7. Portafolio — capas 1 y 2 y selección por ventana (`portfolio-optimization-layers`)
+What the port DOES deliver: the descriptive statistics of Layer 3 and the pooled stream of Layer 5
+now include the real transition return instead of discarding it — one bar of real evidence per window
+is no longer lost in those two layers. What the port does NOT yet deliver: single-asset DG5 parity,
+where the permutation base sits at `oos_start - 1` and the transition bar itself IS permuted and
+recorded. In the panel, the permutation base remains at `oos_start`, so the carried bar is never part
+of the null sampling — it is shared data, not a resampled observation. Full DG5 parity for the panel
+(moving the panel permutation base to `oos_start - 1`, re-measuring size and the end-to-end p-values)
+is recorded as a pending follow-up
+(`openspec/changes/archive/2026-09-20-portfolio-scanner-validation/tasks.md`, section "Slice 3b").
 
-Antes de este cambio el camino de panel no tenía Capa 1 ni Capa 2: los parámetros llegaban fijos y el
-sesgo de selección de la grilla nunca se medía. Esta sección documenta el optimizador de grilla del
-panel, su re-búsqueda por permutación y la regla de selección por ventana. Las capas 3-5 de §6 siguen
-vigentes; aquí solo se describe lo que cambia o se agrega.
+## 7. Portfolio — layers 1 and 2 and per-window selection (`portfolio-optimization-layers`)
 
-### 7.1 Capa 1 del panel — optimizador de grilla con gate de trades agrupado (DG22)
+Before this change the panel path had no Layer 1 or Layer 2: parameters arrived fixed and the
+selection bias of the grid was never measured. This section documents the panel's grid optimizer, its
+permutation re-search and the per-window selection rule. Layers 3-5 of §6 remain in force; only what
+changes or is added is described here.
 
-- Evalúa la grilla completa `P` sobre el panel `T×N` con un evaluador por lotes: una pasada por activo
-  (N llamadas al núcleo, nunca `P×N`), agregando entre activos con la fórmula transversal única
-  `log(1 + Σ_i w_i (exp(r_i) − 1))`. El valor de cada columna es IGUAL, bit a bit, al de
-  `PanelObjective.evaluate(θ)` (oráculo de igualdad exacta, también verificado en tiempo de ejecución).
-- **Gate de trades mínimos agrupado (DG22).** El número de trades de un θ es la SUMA de los trades por
-  activo, contra la misma fórmula de 10 trades/año de un solo activo. Un θ que no llega al umbral
-  se descarta (`-inf`); un θ que nunca opera es un ensayo legítimo, no un error. Solo un θ cuyo código
-  falla o es inválido lanza `ParameterCombinationError`; nunca entra como columna de ceros.
-- Empates: gana el índice más bajo de la grilla (una única regla, `best_index()`, compartida por
-  Capas 1, 2 y 3). Si ninguna columna es admisible, la capa se rehúsa (`PanelAdmissionRefusedError`).
-- Objetivo v1: solo `TOTAL_RETURN` (L1, L2 y L3 deben buscar bajo el mismo objetivo, DG17).
-- La Capa 1 del panel es DESCRIPTIVA: reporta el mejor θ y diagnósticos (DSR, N_eff, MBL sobre la
-  serie por barra no anualizada del portafolio, con la advertencia de selección cuando el objetivo no
-  es Sharpe), sin etiqueta de veredicto y sin actuar como gate.
+### 7.1 Panel Layer 1 — grid optimizer with pooled trade gate (DG22)
 
-### 7.2 Capa 2 del panel — re-búsqueda de la grilla completa por réplica (equivalente DG17)
+- Evaluates the full grid `P` on the `T×N` panel with a batch evaluator: one pass per asset (N calls
+  to the core, never `P×N`), aggregating across assets with the single cross-sectional formula
+  `log(1 + Σ_i w_i (exp(r_i) − 1))`. The value of each column is EQUAL, bit for bit, to that of
+  `PanelObjective.evaluate(θ)` (exact-equality oracle, also verified at runtime).
+- **Pooled minimum-trades gate (DG22).** The number of trades of a θ is the SUM of the per-asset
+  trades, against the same single-asset 10 trades/year formula. A θ that does not reach the threshold
+  is discarded (`-inf`); a θ that never trades is a legitimate trial, not an error. Only a θ whose code
+  fails or is invalid raises `ParameterCombinationError`; it never enters as a column of zeros.
+- Ties: the lowest grid index wins (a single rule, `best_index()`, shared by Layers 1, 2 and 3). If no
+  column is admissible, the layer refuses (`PanelAdmissionRefusedError`).
+- v1 objective: only `TOTAL_RETURN` (L1, L2 and L3 must search under the same objective, DG17).
+- Panel Layer 1 is DESCRIPTIVE: it reports the best θ and diagnostics (DSR, N_eff, MBL over the
+  portfolio's non-annualized per-bar series, with the selection warning when the objective is not
+  Sharpe), with no verdict label and without acting as a gate.
 
-- Cada réplica aplica UN solo sorteo conjunto alineado en el tiempo (`TIME_ALIGNED_JOINT`, §6.1)
-  compartido por todos los activos Y por todas las columnas de la grilla, y re-busca la grilla
-  COMPLETA `P`. Nunca se reduce la grilla del lado nulo. El estadístico de la réplica es el máximo
-  sobre las columnas admisibles; el p-valor es `resampling_p_value(L1.best_objective, nula, GREATER)`
-  sin modificar, regla de decisión `p < α`. Un esquema distinto de `TIME_ALIGNED_JOINT` se rechaza.
-- **Contabilidad de nula degenerada e inválidas.** Una réplica es inválida solo cuando NO queda ninguna
-  columna admisible bajo el gate agrupado (no cuando una columna aislada queda fuera: eso haría la nula
-  buscar distinto que la Capa 1 observada). Las inválidas salen del denominador (DG2) y cuentan para la
-  atrición; más de 50% de inválidas → `NOT_VALIDATABLE`. La guarda de nula degenerada
-  (`is_degenerate_null`) se comparte con el camino de un solo activo.
-- **Besag-Clifford opcional** (`PermutationLayerConfig.sequential_stop_h`, por defecto `None` =
-  `R` réplicas fijas, idéntico a antes; rechazado en el camino de un solo activo). Las réplicas corren en
-  orden de semilla y se detiene en el primer `L` con `h` excedencias válidas, reportando `p = h/L`; si
-  no, `p = (g+1)/(R+1)`. Es válido porque las semillas sin estado hacen que las primeras `L` réplicas no
-  dependan de `R`. Con un corte temprano la mitad de varianza cero de la guarda degenerada se omite
-  (el propio corte prueba que la nula no colapsó); la mitad de fracción inválida sigue aplicando.
-- Cambia los hashes: el token global `panel_l2_replicate_search` v1 provoca un único fallo de caché
-  también en configuraciones de un solo activo (ver tokens en `design.md` §9).
+### 7.2 Panel Layer 2 — re-search of the full grid per replicate (DG17 equivalent)
 
-### 7.3 Capa 3 — regla de θ̂_w por ventana, y Capas 4 y 5
+- Each replicate applies ONE single joint time-aligned draw (`TIME_ALIGNED_JOINT`, §6.1) shared by all
+  assets AND by all grid columns, and re-searches the FULL grid `P`. The grid is never reduced on the
+  null side. The replicate's statistic is the maximum over the admissible columns; the p-value is
+  `resampling_p_value(L1.best_objective, null, GREATER)` unmodified, decision rule `p < α`. Any scheme
+  other than `TIME_ALIGNED_JOINT` is rejected.
+- **Accounting for the degenerate null and invalid replicates.** A replicate is invalid only when NO
+  column remains admissible under the pooled gate (not when an isolated column falls out: that would
+  make the null search differently from the observed Layer 1). Invalid replicates leave the
+  denominator (DG2) and count toward attrition; more than 50% invalid → `NOT_VALIDATABLE`. The
+  degenerate-null guard (`is_degenerate_null`) is shared with the single-asset path.
+- **Optional Besag-Clifford** (`PermutationLayerConfig.sequential_stop_h`, default `None` = `R` fixed
+  replicates, identical to before; rejected on the single-asset path). Replicates run in seed order
+  and stop at the first `L` with `h` valid exceedances, reporting `p = h/L`; otherwise
+  `p = (g+1)/(R+1)`. It is valid because the stateless seeds make the first `L` replicates independent
+  of `R`. With an early stop, the zero-variance half of the degenerate guard is skipped (the stop
+  itself proves the null did not collapse); the invalid-fraction half still applies.
+- It changes the hashes: the global token `panel_l2_replicate_search` v1 causes a single cache miss
+  also on single-asset configurations (see tokens in `design.md` §9 of the
+  `portfolio-optimization-layers` change).
 
-- **Regla.** Para cada ventana walk-forward `w`, θ̂_w se selecciona re-optimizando la grilla completa
-  usando SOLO las barras de entrenamiento de esa ventana, con el gate DG22 al umbral de ese tramo. Una
-  ventana sin θ admisible queda `admitted=False` y se excluye, de forma simétrica, del flujo pooled de
-  L3, de los totales observado/nulo de L4 y de L5; cero ventanas admitidas → `PanelAdmissionRefusedError`.
-- **Reutilización de cómputo.** Ventanas FIXED corren en frío. Ventanas INCREMENTAL reutilizan un
-  único cómputo de posiciones por activo (el prefijo), protegido por una auditoría causal contra un
-  cómputo en frío en el primer límite. La reutilización descansa en esa auditoría de un solo límite,
-  exactamente como lo especifica el diseño; una estrategia de usuario no se asume causal.
-- **Guarda de causalidad.** La extensión de 1 barra (la señal en `t` no puede cambiar al añadir la
-  barra `t+1`) se aplica en cada ventana, y la auditoría de prefijo también; una violación lanza
-  `PanelCausalityViolationError` y rechaza el run.
-- **L4 y L5 leen las selecciones por ventana y NUNCA la Capa 1.** L4 instancia la estrategia por
-  ventana desde `_panel_window_selections`; L5 simula sobre las posiciones decididas por ventana. Un
-  test de integración planta un resultado falso de Capa 1 y verifica que L3, L4 y L5 son idénticos
-  byte a byte con y sin él.
+### 7.3 Layer 3 — the per-window θ̂_w rule, and Layers 4 and 5
 
-### 7.4 Hallazgo de Slice D — la Capa 4 del panel no podía rechazar en universos en espacio log
+- **Rule.** For each walk-forward window `w`, θ̂_w is selected by re-optimizing the full grid using
+  ONLY that window's training bars, with the DG22 gate at the threshold of that span. A window without
+  an admissible θ is left `admitted=False` and is excluded, symmetrically, from the pooled L3 stream,
+  from the observed/null totals of L4 and from L5; zero admitted windows →
+  `PanelAdmissionRefusedError`.
+- **Compute reuse.** FIXED windows run cold. INCREMENTAL windows reuse a single per-asset position
+  computation (the prefix), protected by a causal audit against a cold computation at the first
+  boundary. The reuse rests on that single-boundary audit, exactly as the design specifies; a user
+  strategy is not assumed to be causal.
+- **Causality guard.** The 1-bar extension (the signal at `t` cannot change when bar `t+1` is added)
+  is applied in every window, and so is the prefix audit; a violation raises
+  `PanelCausalityViolationError` and rejects the run.
+- **L4 and L5 read the per-window selections and NEVER Layer 1.** L4 instantiates the strategy per
+  window from `_panel_window_selections`; L5 simulates on the positions decided per window. An
+  integration test plants a fake Layer 1 result and verifies that L3, L4 and L5 are byte-for-byte
+  identical with and without it.
 
-La Capa 4 del panel anterior a este cambio convertía cada réplica del motor a espacio de precios y la
-pegaba sobre barras observadas de calentamiento y previas que estaban en espacio log. En el empalme
-quedaba un salto de nivel de aproximadamente una unidad log: la nula quedaba muy por encima del
-estadístico observado y la capa **nunca podía rechazar** sobre universos en espacio log. Corregido en
-este cambio (`60724df`): solo se convierte cuando el mercado observado está en espacio de precios,
-igual que la Capa 4 de un solo activo y la Capa 2 del panel; un test con una cartera comprada y
-mantenida en ambos espacios lo fija. **Cualquier veredicto de Capa 4 del panel emitido antes de este
-cambio sobre un universo en espacio log es sospechoso y debe re-ejecutarse.** El camino de un solo activo
-no cambia (regresión byte a byte).
+### 7.4 Slice D finding — panel Layer 4 could not reject on log-space universes
 
-### 7.5 Ejecución en GPU y paridad
+The panel Layer 4 prior to this change converted every engine replicate to price space and pasted it
+onto observed warm-up and prior bars that were in log space. At the splice, a level jump of roughly one
+log unit remained: the null sat far above the observed statistic and the layer **could never reject**
+on log-space universes. Fixed in this change (`60724df`): conversion happens only when the observed
+market is in price space, as in the single-asset Layer 4 and the panel Layer 2; a test with a
+buy-and-hold portfolio in both spaces pins it. **Any panel Layer 4 verdict issued before this change on
+a log-space universe is suspect and must be re-run.** The single-asset path does not change
+(byte-for-byte regression).
 
-- Solo el NUEVO núcleo determinista del panel (L1/L2) se despacha a GPU, y solo si
-  `gpu_device_available()`. Los cuatro sitios previos que sortean aleatoriedad (walk-forward bootstrap,
-  dos réplicas de `wf_permutation`, `permutation_layer`) quedan fijos en CPU (`use_gpu=False`): su camino
-  GPU usa `cp.random`, cambiaría la nula en un host con GPU y rompería la regresión byte a byte. Todo
-  el sorteo aleatorio del panel es numpy en el host.
-- Toda acumulación es en **float64** (posiciones int8 en el dispositivo, convertidas al multiplicar; la
-  suma sobre `T` también en float64). L1 y L3 (selección por argmax) corren siempre en CPU.
-- **Re-puntuación en CPU de casi-empates.** Todo máximo de réplica en dispositivo a menos de `1e-12`
-  (relativo) del estadístico observado se vuelve a puntuar en CPU, de modo que el veredicto NO depende
-  del host: un host con GPU reporta exactamente el p-valor del host CPU.
-- **Paridad medida contra un contrato de 1e-12.** Núcleo a escala de diseño (26 activos × 1500 barras ×
-  100 combinaciones): desvío relativo máximo 1.9e-15; en tres corridas de Capa 2: ≤ 4.2e-17, con p-valores
-  idénticos. La garantía de la re-puntuación se apoya en esa cota medida; los tests de paridad se
-  saltan en hosts sin GPU. Ganancia de tiempo: el núcleo solo pasa de 0.330 s a 0.027 s, pero de punta a
-  punta no hay ganancia a esta escala (la generación de señales en pandas domina); Besag-Clifford sí
-  ahorra (≈ 9× en la fixture).
+### 7.5 GPU execution and parity
 
-### 7.6 Evidencia de calibración
+- Only the NEW deterministic panel core (L1/L2) is dispatched to GPU, and only if
+  `gpu_device_available()`. The four previous sites that draw randomness (walk-forward bootstrap, two
+  `wf_permutation` replicates, `permutation_layer`) stay pinned to CPU (`use_gpu=False`): their GPU path
+  uses `cp.random`, which would change the null on a GPU host and break the byte-for-byte regression.
+  All of the panel's random drawing is numpy on the host.
+- All accumulation is in **float64** (int8 positions on the device, converted when multiplying; the sum
+  over `T` also in float64). L1 and L3 (argmax selection) always run on CPU.
+- **CPU re-scoring of near-ties.** Any replicate maximum on the device within `1e-12` (relative) of the
+  observed statistic is re-scored on CPU, so that the verdict does NOT depend on the host: a GPU host
+  reports exactly the p-value of the CPU host.
+- **Parity measured against a 1e-12 contract.** Design-scale core (26 assets × 1500 bars × 100
+  combinations): maximum relative deviation 1.9e-15; across three Layer 2 runs: ≤ 4.2e-17, with
+  identical p-values. The re-scoring guarantee rests on that measured bound; the parity tests are
+  skipped on hosts without a GPU. Time gain: the core alone goes from 0.330 s to 0.027 s, but end to
+  end there is no gain at this scale (signal generation in pandas dominates); Besag-Clifford does save
+  (≈ 9× on the fixture).
 
-Todas con paneles N6 sin edge, intervalos Clopper-Pearson de nivel 0.001, `CALIBRATION_FAST` (200
-historias, B = 99, α = 0.05). Solo detecta una inflación de tamaño de alrededor de 2×: los intervalos no
-excluyen un sesgo conservador o liberal modesto.
+### 7.6 Calibration evidence
 
-| Estudio | ρ | Rechazos | Tamaño | Clopper-Pearson |
+All on signal-free N6 panels, Clopper-Pearson intervals at level 0.001, `CALIBRATION_FAST` (200
+histories, B = 99, α = 0.05). It only detects a size inflation of about 2×: the intervals do not
+exclude a modest conservative or liberal bias.
+
+| Study | ρ | Rejections | Size | Clopper-Pearson |
 |---|---|---|---|---|
-| C.15 (interino), L1→L2, 5 activos × 60 barras, P = 36 | 0.0 | 11/200 | 0.0550 | (0.0163, 0.1285) |
+| C.15 (interim), L1→L2, 5 assets × 60 bars, P = 36 | 0.0 | 11/200 | 0.0550 | (0.0163, 0.1285) |
 | C.15 | 0.5 | 9/200 | 0.0450 | (0.0113, 0.1144) |
 | C.15 | 0.9 | 8/200 | 0.0400 | (0.0090, 0.1072) |
-| D.30 (final), L1→L4 por ventana, 5 × 240 barras, 3 ventanas, P = 36: L2 | 0.0 | 10/200 | 0.0500 | (0.0137, 0.1215) |
+| D.30 (final), L1→L4 per window, 5 × 240 bars, 3 windows, P = 36: L2 | 0.0 | 10/200 | 0.0500 | (0.0137, 0.1215) |
 | D.30: L4 | 0.0 | 12/200 | 0.0600 | (0.0190, 0.1354) |
 | D.30: L2 | 0.5 | 3/200 | 0.0150 | (0.0008, 0.0678) |
 | D.30: L4 | 0.5 | 10/200 | 0.0500 | (0.0137, 0.1215) |
 | D.30: L2 | 0.9 | 5/200 | 0.0250 | (0.0032, 0.0844) |
 | D.30: L4 | 0.9 | 15/200 | 0.0750 | (0.0276, 0.1555) |
 
-- α = 0.05 está dentro de todos los intervalos. L2 a ρ = 0.5 y 0.9 queda por debajo del nominal
-  (0.015, 0.025): es el lado seguro, pero no se demostró tamaño nominal exacto.
-- 0 `NOT_VALIDATABLE`, mínimo `n_valid` 99/99 y las 3 ventanas admitidas en toda historia.
-- **Potencia (D.32, solo reportada, sin objetivo).** Panel de factor común con momentum AR(1)
-  (ρ = 0.5, φ = 0.3): L2 47/200 = 0.2350 (0.1453, 0.3451); L4 48/200 = 0.2400 (0.1494, 0.3506). Potencia
-  modesta por la debilidad del edge (φ = 0.3 sobre 240 barras).
-- **Besag-Clifford** (solo la primitiva, 20,000 ensayos nulos intercambiables, R = 99, h = 5): tasa de
-  rechazo 0.0494 a α = 0.05 (0.0097 / 0.0998 / 0.252 / 0.5003 a α = 0.01 / 0.1 / 0.25 / 0.5); 95% de los
-  ensayos se detienen antes, con L medio 19.5. No se ejerce en el estudio de calibración del panel.
-- Límite abierto: panel pequeño (5 activos, 3 ventanas); el comportamiento a mayor N o más ventanas no
-  está medido.
+- α = 0.05 lies inside every interval. L2 at ρ = 0.5 and 0.9 sits below nominal (0.015, 0.025): that
+  is the safe side, but exact nominal size was not demonstrated.
+- 0 `NOT_VALIDATABLE`, minimum `n_valid` 99/99 and all 3 windows admitted in every history.
+- **Power (D.32, reported only, no target).** Common-factor panel with AR(1) momentum (ρ = 0.5,
+  φ = 0.3): L2 47/200 = 0.2350 (0.1453, 0.3451); L4 48/200 = 0.2400 (0.1494, 0.3506). Modest power
+  because of the weak edge (φ = 0.3 over 240 bars).
+- **Besag-Clifford** (primitive only, 20,000 exchangeable null trials, R = 99, h = 5): rejection rate
+  0.0494 at α = 0.05 (0.0097 / 0.0998 / 0.252 / 0.5003 at α = 0.01 / 0.1 / 0.25 / 0.5); 95% of trials
+  stop early, with mean L 19.5. It is not exercised in the panel calibration study.
+- Open limit: small panel (5 assets, 3 windows); behavior at larger N or more windows is not measured.
 
 ---
 
-## Referencias
-- Masters, T. *Testing and Tuning Market Trading Systems* (permutación de entrenamiento / MCPT).
+## References
+- Masters, T. *Testing and Tuning Market Trading Systems* (training permutation / MCPT).
 - Romano, J. & Wolf, M. (2005) *Stepwise Multiple Testing as Formalized Data Snooping*.
 - Westfall, P. & Young, S. (1993) *Resampling-Based Multiple Testing*.
 - Benjamini, Y. & Hochberg, Y. (1995); Benjamini & Yekutieli (2001).
