@@ -1,7 +1,7 @@
 # Specification: Statistical Calibration Harness
 
-New capability. Every requirement traces to the agreed registry
-(`docs/STATISTICAL_AUDIT_REVIEW.md`) and to the phase that delivers it.
+New capability. Every requirement traces to the agreed statistical audit registry and to the
+phase that delivers it.
 
 ## Requirements
 

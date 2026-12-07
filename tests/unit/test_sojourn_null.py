@@ -5,8 +5,8 @@ That path resampled the historical duration array WITH replacement and took the
 per-resample maximum: a resample drawn from a finite empirical array can never
 exceed the sample's own maximum, so any observed duration longer than
 max(historical) received p=0.0 mechanically, with no graduation whatsoever
-(statistical_validation.py:185-188, closed 2026-08-14 in
-docs/STATISTICAL_AUDIT_REVIEW.md item 14).
+(statistical_validation.py:185-188, closed 2026-08-14 as item 14 of the
+statistical audit registry).
 
 See openspec/changes/statistical-calibration-audit/tasks.md 8.1-8.6.
 """
