@@ -14,6 +14,7 @@ import numpy as np
 from src.simulation.autocorr_detection import AutocorrelationDetector
 from src.simulation.confidence_intervals import ConfidenceIntervals
 from src.simulation.gpu_backend import ArrayLike, cp, gpu_device_available
+from src.simulation.resampling import Alternative, resampling_p_value
 from src.simulation.statistical_tests import StatisticalTests
 
 # NOTE: `.resampling` (Alternative, resampling_p_value) is imported LAZILY
@@ -611,8 +612,6 @@ class BootstrapEngine:
         0.0 is now unreachable, and every value shifts up by roughly
         `1/(n_valid+1)` relative to the old formula.
         """
-        from src.simulation.resampling import Alternative, resampling_p_value  # lazy: see module note above
-
         alternative_map = {
             "two-sided": Alternative.TWO_SIDED,
             "greater": Alternative.GREATER,

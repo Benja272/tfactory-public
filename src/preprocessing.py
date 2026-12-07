@@ -58,7 +58,7 @@ class OHLCData:
             try:
                 self.data.index = pd.to_datetime(self.data.index)
             except Exception as e:
-                raise ValueError(f"Could not convert index to datetime: {e}")
+                raise ValueError(f"Could not convert index to datetime: {e}") from e
 
         # Validate that OHLC data is numeric and positive (for log space conversion)
         for col in self._OHLC_COLS:
@@ -83,7 +83,7 @@ class OHLCData:
         try:
             log_data[self._OHLC_COLS] = np.log(log_data[self._OHLC_COLS])
         except Exception as e:
-            raise ValueError(f"Failed to convert to log space: {e}")
+            raise ValueError(f"Failed to convert to log space: {e}") from e
 
         return OHLCData(log_data, self.symbol, self.timeframe, is_log_space=True)
 
@@ -103,7 +103,7 @@ class OHLCData:
         try:
             price_data[self._OHLC_COLS] = np.exp(price_data[self._OHLC_COLS])
         except Exception as e:
-            raise ValueError(f"Failed to convert to price space: {e}")
+            raise ValueError(f"Failed to convert to price space: {e}") from e
 
         return OHLCData(price_data, self.symbol, self.timeframe, is_log_space=False)
 

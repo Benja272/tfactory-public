@@ -16,11 +16,13 @@ Key Features:
 import warnings
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.stats import qmc
 
 # Import from existing modules
 from src.core.backtest import Backtester
@@ -48,10 +50,11 @@ from src.core.return_series import ReturnSeriesKind
 from src.core.validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
 from src.logger_instance import validation_logger
 from src.preprocessing import MetricType, OHLCData
-from src.simulation import MonteCarloEngine
+from src.simulation import BenjaminiHochbergFDR, BootstrapEngine, MonteCarloEngine
 from src.simulation.autocorr_detection import ensure_autocorr_tokens_registered
 from src.simulation.monte_carlo_engine import ensure_gap_permutation_token_registered
 from src.simulation.resampling import Alternative, resampling_p_value
+from src.simulation.statistical_tests import StatisticalTests
 
 # P3 D3 cache-token registration reinforcement (Judgment Day P3 round 2,
 # Judge B CRITICAL; manifest extension granted — src/core/tester.py unowned
@@ -251,20 +254,14 @@ def _generate_advanced_random_signals(
 
     if method == "quasi_monte_carlo":
         # Use quasi-Monte Carlo for better space coverage
-        try:
-            from scipy.stats import qmc
-
-            sampler = qmc.LatinHypercube(d=1)
-            # Generate uniform samples and map to signal space
-            uniform_samples = sampler.random(n_periods).flatten()
-            # Map to signal probabilities with bias toward hold (0)
-            signal_probs = np.array([0.2, 0.6, 0.2])  # [-1, 0, 1] probabilities
-            cumulative_probs = np.cumsum(signal_probs)
-            signals = np.searchsorted(cumulative_probs, uniform_samples) - 1
-            return signals.astype(float)
-        except ImportError:
-            # Fallback to uniform if scipy.stats.qmc not available
-            method = "uniform"
+        sampler = qmc.LatinHypercube(d=1)
+        # Generate uniform samples and map to signal space
+        uniform_samples = sampler.random(n_periods).flatten()
+        # Map to signal probabilities with bias toward hold (0)
+        signal_probs = np.array([0.2, 0.6, 0.2])  # [-1, 0, 1] probabilities
+        cumulative_probs = np.cumsum(signal_probs)
+        signals = np.searchsorted(cumulative_probs, uniform_samples) - 1
+        return signals.astype(float)
 
     if method == "adaptive":
         # Adaptive sampling based on market volatility proxy
@@ -303,9 +300,6 @@ def multipletests(pvals, alpha=0.05, method="fdr_bh", is_sorted=False, returnsor
         alpha_sidak: Sidak correction (compatibility)
         alpha_bonf: Bonferroni correction (compatibility)
     """
-    # Import here to avoid circular dependency
-    from src.simulation import BenjaminiHochbergFDR
-
     pvals = np.array(pvals)
     m = len(pvals)
 
@@ -373,10 +367,6 @@ def monkey_test(
     Returns:
         Dictionary with percentile rank, p-value, and enhanced distribution stats
     """
-    # Import here to avoid circular dependency
-    from src.simulation import BootstrapEngine
-    from src.simulation.statistical_tests import StatisticalTests
-
     if random_state is not None:
         np.random.seed(random_state)
 
@@ -1757,6 +1747,33 @@ class TesterCore:
 
         return result
 
+    def _score_monkey_dataset(self, df: pd.DataFrame, best_params: Dict[str, Any]) -> float:
+        """Score one synthetic monkey dataset with the optimized strategy (NaN when it cannot be scored)."""
+        try:
+            strategy = self.strategy_class(best_params)
+            signals = strategy.generate_signals(df)
+
+            # Create OHLCData object to properly compute log returns
+            ohlc_data = OHLCData(df, self.data.symbol, self.data.timeframe, is_log_space=False)
+            log_returns = ohlc_data.compute_log_returns()
+            # run_backtest() returns List[BacktestResult], which has NO
+            # .trade_returns attribute — that lives on DetailedTradeAnalysis,
+            # obtained via extract_trades() (same fix pattern as 1.16a).
+            self._backtester_insample.run_backtest(signals, log_returns)
+            detailed = self._backtester_insample.extract_trades([0])[0]
+
+            if detailed.trade_returns is not None and len(detailed.trade_returns) > 0:
+                return calculate_performance_metrics(detailed.trade_returns, self.config.metric, "log")
+            else:
+                return np.nan
+        except ValueError as e:
+            # Malformed/degenerate synthetic signals or data for this monkey
+            # iteration (e.g. no common dates, invalid strategy params) — one
+            # failed monkey must not crash the whole batch, but the failure is
+            # never silent (project rule: no swallowing without a warning).
+            warnings.warn(f"Monkey strategy scoring failed: {e}")
+            return np.nan
+
     def run_monkey_test(self, **overrides) -> MonkeyTestResults:
         """Optional monkey test using cached baseline performance."""
 
@@ -1777,32 +1794,7 @@ class TesterCore:
             optimization_result = self.optimizer.optimize(self.data)
             best_params = optimization_result.best_params
 
-        # Create monkey strategy function
-        def monkey_strategy_func(df):
-            try:
-                strategy = self.strategy_class(best_params)
-                signals = strategy.generate_signals(df)
-
-                # Create OHLCData object to properly compute log returns
-                ohlc_data = OHLCData(df, self.data.symbol, self.data.timeframe, is_log_space=False)
-                log_returns = ohlc_data.compute_log_returns()
-                # run_backtest() returns List[BacktestResult], which has NO
-                # .trade_returns attribute — that lives on DetailedTradeAnalysis,
-                # obtained via extract_trades() (same fix pattern as 1.16a).
-                self._backtester_insample.run_backtest(signals, log_returns)
-                detailed = self._backtester_insample.extract_trades([0])[0]
-
-                if detailed.trade_returns is not None and len(detailed.trade_returns) > 0:
-                    return calculate_performance_metrics(detailed.trade_returns, self.config.metric, "log")
-                else:
-                    return np.nan
-            except ValueError as e:
-                # Malformed/degenerate synthetic signals or data for this monkey
-                # iteration (e.g. no common dates, invalid strategy params) — one
-                # failed monkey must not crash the whole batch, but the failure is
-                # never silent (project rule: no swallowing without a warning).
-                warnings.warn(f"Monkey strategy scoring failed: {e}")
-                return np.nan
+        monkey_strategy_func = partial(self._score_monkey_dataset, best_params=best_params)
 
         # Run monkey test using existing implementation
         monkey_results = monkey_test(

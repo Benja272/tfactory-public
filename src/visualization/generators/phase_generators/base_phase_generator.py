@@ -9,6 +9,8 @@ from abc import abstractmethod
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
+from jinja2 import Environment, FileSystemLoader
+
 from src.visualization.generators.base_generator import BaseGenerator
 
 
@@ -25,16 +27,12 @@ class BasePhaseGenerator(BaseGenerator):
         # Phase generators need access to both phase_reports and parent templates
         # for template inheritance (base.html is in parent directory)
         if template_dir is None:
-            from pathlib import Path
-
             current_dir = Path(__file__).parent.parent.parent
             parent_templates = str(current_dir / "templates")
             # Initialize with parent directory first, then override with custom loader
             super().__init__(parent_templates)
 
             # Create custom loader that searches both phase_reports and parent templates
-            from jinja2 import Environment, FileSystemLoader
-
             template_paths = [
                 str(current_dir / "templates" / "phase_reports"),  # Phase-specific templates
                 str(current_dir / "templates"),  # Parent templates (base.html, etc.)

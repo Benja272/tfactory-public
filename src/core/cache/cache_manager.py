@@ -4,6 +4,7 @@ Cache Manager
 High-level cache management and lifecycle operations.
 """
 
+import json
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -283,8 +284,6 @@ class CacheManager:
                 "config_hash": "unknown",
                 "repaired_at": datetime.now().isoformat(),
             }
-
-            import json
 
             with open(metadata_file, "w") as f:
                 json.dump(minimal_metadata, f, indent=2)

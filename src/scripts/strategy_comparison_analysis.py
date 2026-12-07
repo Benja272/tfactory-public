@@ -8,6 +8,7 @@ Generates cross-referenced reports comparing multiple strategies on the same dat
 
 import os
 import sys
+import traceback
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -105,8 +106,6 @@ def main():
 
     except Exception as e:
         print(f"\n❌ Analysis failed: {e}")
-        import traceback
-
         traceback.print_exc()
         return 1
 

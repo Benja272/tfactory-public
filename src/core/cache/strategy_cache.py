@@ -5,6 +5,7 @@ Main caching engine for strategy validation results.
 """
 
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -132,7 +133,7 @@ class StrategyCache:
             result = CacheSerializer.load_result(base_path)
             validation_logger.log_progress(f"Loaded cached {phase} result for {fingerprint.fingerprint}")
             return result
-        except (FileNotFoundError, Exception) as e:
+        except Exception as e:  # Intended: any unreadable cache entry degrades to a cache miss.
             validation_logger.log_progress(f"Cache load failed for {phase}: {e}")
             return None
 
@@ -211,8 +212,6 @@ class StrategyCache:
             return False
 
         # Remove all files in strategy directory
-        import shutil
-
         shutil.rmtree(strategy_dir)
 
         # Remove from index

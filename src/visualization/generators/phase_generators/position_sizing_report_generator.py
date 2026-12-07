@@ -13,12 +13,20 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 
 from src.visualization.core.chart_factory import ChartFactory
 from src.visualization.generators.phase_generators.base_phase_generator import BasePhaseGenerator
 
 if TYPE_CHECKING:
     from src.core.result_types.tester_results import PositionSizingResults
+
+
+def _ci_bound_pct(bound: Optional[float]) -> Optional[float]:
+    """11.17: honest absence — None (and NaN) stay None, never 0.0."""
+    if bound is None or not np.isfinite(bound):
+        return None
+    return round(bound * 100, 2)
 
 
 class PositionSizingReportGenerator(BasePhaseGenerator):
@@ -272,12 +280,6 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
         tuw_p95_finite = np.isfinite(diag.tuw_p95)
         tuw_max_finite = np.isfinite(diag.tuw_max)
 
-        def _ci_bound_pct(bound: Optional[float]) -> Optional[float]:
-            """11.17: honest absence — None (and NaN) stay None, never 0.0."""
-            if bound is None or not np.isfinite(bound):
-                return None
-            return round(bound * 100, 2)
-
         return {
             "path_risk_percentile": diag.path_risk_percentile,
             "path_risk_percentile_pct": round(diag.path_risk_percentile * 100, 1),
@@ -308,8 +310,6 @@ class PositionSizingReportGenerator(BasePhaseGenerator):
         """
         Create a bar chart comparing unsized vs sized OOS performance per period.
         """
-        import plotly.graph_objects as go
-
         period_details = self._create_period_details(result)
 
         if not period_details:

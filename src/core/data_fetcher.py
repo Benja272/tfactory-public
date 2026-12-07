@@ -71,7 +71,8 @@ class DataSourceConfig:
         try:
             with open(config_file, "r") as f:
                 return json.load(f)
-        except Exception as e:
+        except (OSError, json.JSONDecodeError) as e:
+            # Intended fallback: a missing or malformed optional config file means "no overrides".
             logger.warning(f"Failed to load config file {config_file}: {e}")
             return {}
 
@@ -188,7 +189,7 @@ class TiingoAPI(DataAPI):
             return df[["Open", "High", "Low", "Close", "Volume"]]
 
         except Exception as e:
-            raise ValueError(f"Tiingo API error for {symbol}: {e}")
+            raise ValueError(f"Tiingo API error for {symbol}: {e}") from e
 
 
 class YahooFinanceAPI(DataAPI):
@@ -230,7 +231,7 @@ class YahooFinanceAPI(DataAPI):
             return data
 
         except Exception as e:
-            raise ValueError(f"Yahoo Finance API error for {symbol}: {e}")
+            raise ValueError(f"Yahoo Finance API error for {symbol}: {e}") from e
 
 
 class CCXTAPI(DataAPI):
@@ -287,7 +288,7 @@ class CCXTAPI(DataAPI):
             return df[["Open", "High", "Low", "Close", "Volume"]]
 
         except Exception as e:
-            raise ValueError(f"CCXT API error for {symbol}: {e}")
+            raise ValueError(f"CCXT API error for {symbol}: {e}") from e
 
 
 class DataFetcher:
@@ -470,7 +471,7 @@ class DataFetcher:
                 return df
 
         except Exception as e:
-            raise ValueError(f"Error fetching live data for {symbol} on {exchange}: {e}")
+            raise ValueError(f"Error fetching live data for {symbol} on {exchange}: {e}") from e
 
     def _get_cache_path(self, symbol: str, start: str, end: str, source: str = "consolidated") -> Path:
         """Generate cache file path for given parameters"""
@@ -494,7 +495,7 @@ class DataFetcher:
         if self._is_cache_valid(cache_path):
             try:
                 return pd.read_parquet(cache_path)
-            except Exception as e:
+            except (OSError, ValueError) as e:
                 logger.warning(f"Failed to read cache for {symbol}: {e}")
                 # Remove corrupted cache file
                 cache_path.unlink(missing_ok=True)
@@ -508,7 +509,7 @@ class DataFetcher:
         try:
             data.to_parquet(cache_path)
             logger.debug(f"Cached data for {symbol} to {cache_path}")
-        except Exception as e:
+        except (OSError, ValueError) as e:
             logger.warning(f"Failed to cache data for {symbol}: {e}")
 
     def _determine_source_priority(self, symbol: str) -> List[str]:

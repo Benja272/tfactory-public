@@ -21,6 +21,7 @@ from src.core.result_types.position_sizing_results import VinceDrawdownRiskResul
 from src.logger_instance import validation_logger
 from src.preprocessing import OHLCData
 from src.visualization.generators.base_generator import BaseGenerator
+from src.visualization.generators.strategy_generator import StrategyReportGenerator
 
 
 class StrategyComparisonConfig:
@@ -572,8 +573,6 @@ class ComparisonReportGenerator(BaseGenerator):
     ):
         """Generate individual strategy report with cross-references and consistent colors."""
         # Use the existing StrategyReportGenerator with price space data
-        from src.visualization.generators.strategy_generator import StrategyReportGenerator
-
         # Create a custom generator that uses consistent colors
         generator = StrategyReportGenerator()
         price_space_data = ohlc_data.to_price_space()

@@ -472,7 +472,7 @@ class PermutationLayer(BaseValidationLayer):
 
         except Exception as e:
             validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
-            raise RuntimeError("Multiple optimization failed")
+            raise RuntimeError("Multiple optimization failed") from e
 
         permuted_results = np.array(permuted_results)
 

@@ -32,9 +32,6 @@ from src.core.result_types.matrix_backtest_cache import MatrixBacktestCache
 from src.core.signal_conversion import events_to_positions
 from src.preprocessing import MultiMarketOHLC, OHLCData
 
-# Note: vectorbt import will be added when the package is installed
-# import vectorbt as vbt
-
 # D3: registers the engine's execution-contract token so the persistent cache
 # invalidates cleanly (fingerprint.py hashes this into config_hash). Bump the
 # version string whenever the engine's position/return semantics change.

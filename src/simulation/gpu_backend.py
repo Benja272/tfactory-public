@@ -22,6 +22,7 @@ from typing import Union
 
 import numpy as np
 
+# cupy is an optional GPU dependency (not in requirements.txt): its absence selects the CPU path.
 try:
     import cupy as cp
 
@@ -47,5 +48,6 @@ def gpu_device_available() -> bool:
     try:
         cp.cuda.Device()
         return True
-    except Exception:
+    except (cp.cuda.runtime.CUDARuntimeError, cp.cuda.driver.CUDADriverError):
+        # No usable CUDA device: documented probe result, not a failure.
         return False

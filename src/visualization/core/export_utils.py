@@ -8,6 +8,7 @@ like PNG and PDF. HTML generation is handled by the Jinja2 template system.
 from pathlib import Path
 from typing import Optional
 
+import kaleido  # noqa: F401 - Plotly's static-image engine; fail fast at import if missing
 import plotly.graph_objects as go
 
 
@@ -34,17 +35,7 @@ def export_to_png(
     -------
     Path
         Absolute path to created PNG file
-
-    Raises
-    ------
-    ImportError
-        If kaleido is not installed
     """
-    try:
-        import kaleido  # noqa: F401
-    except ImportError:
-        raise ImportError("kaleido is required for PNG export. Install with: pip install kaleido")
-
     # Ensure output directory exists
     output_path = Path(output_path).resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)

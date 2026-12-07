@@ -17,7 +17,7 @@ import pandas as pd
 from src.core.cache.algo_registry import register_algo_token
 from src.core.result_types.backtest_results import PanelPositions
 from src.core.signal_conversion import SignalCode, events_to_positions
-from src.preprocessing import MultiMarketOHLC, OHLCData
+from src.preprocessing import MultiMarketOHLC, OHLCData, create_ohlc_data
 
 # B1.14/PEC2: registers resolve_positions_batch's contract (column p ==
 # resolve_positions for combos[p]) so a persistent-cache fingerprint
@@ -167,8 +167,6 @@ class Strategy(ABC):
             return data.to_price_space()  # Ensure we're in price space
         elif isinstance(data, pd.DataFrame):
             # Legacy DataFrame support - create OHLCData in price space
-            from src.preprocessing import create_ohlc_data
-
             return create_ohlc_data(
                 dataframe=data,
                 symbol="UNKNOWN",  # Fallback for legacy data

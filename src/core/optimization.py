@@ -4,6 +4,8 @@ Strategy Optimization Module
 This module provides tools for optimizing the parameters of trading strategies.
 """
 
+import hashlib
+import json
 import os
 import time
 from abc import ABC, abstractmethod
@@ -226,9 +228,6 @@ class StrategyOptimizer(BaseOptimizer):
         Returns:
             String identifier including param grid and optimizer settings
         """
-        import hashlib
-        import json
-
         # Create a deterministic representation of the parameter grid
         param_grid_str = json.dumps(self.param_grid, sort_keys=True)
 

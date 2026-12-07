@@ -216,7 +216,7 @@ class OptimizationLayer(BaseValidationLayer):
 
             except Exception as e:
                 validation_logger.log_result("Layer 1", str(e), False)
-                raise RuntimeError(f"Layer 1 optimization failed: {str(e)}")
+                raise RuntimeError(f"Layer 1 optimization failed: {str(e)}") from e
 
     def _generate_phase_report(
         self,

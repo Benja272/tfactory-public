@@ -1293,8 +1293,8 @@ class WalkForwardLayer(BaseValidationLayer):
             consistency_panel=consistency_panel,
         )
 
-        # Regime breakdown (opt-in, default off). Import inside conditional to avoid
-        # mandatory hmmlearn dependency when the flag is False.
+        # Regime breakdown (opt-in, default off). Import inside the conditional to avoid the
+        # hmmlearn dependency when the flag is False (pinned by test_regime_breakdown).
         if config.enable_regime_breakdown and oos_results:
             try:
                 from src.analysis.regime_detection import RegimeDetector

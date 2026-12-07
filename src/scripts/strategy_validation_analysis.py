@@ -7,9 +7,12 @@ Generates detailed validation reports using real-world market data.
 """
 
 import argparse
+import importlib.util
+import inspect
 import json
 import os
 import sys
+import traceback
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -25,6 +28,7 @@ sys.path.insert(0, project_root)
 from src.core.backtest import Backtester
 from src.core.data_fetcher import DataFetcher
 from src.core.metrics import compute_lsm_metrics
+from src.core.optimization import StrategyOptimizer
 from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
@@ -160,6 +164,38 @@ def fetch_market_data(symbol: str, start_date: date, end_date: date):
         raise
 
 
+# Create a combined result that maintains professional validation compatibility
+# This preserves the mathematical rigor of individual trade analysis
+class _CombinedBacktestResult:
+    def __init__(self, matrix_result, trade_analysis):
+        # Matrix aggregate metrics (fast)
+        self.total_return = matrix_result.total_return
+        self.total_commission_costs = matrix_result.total_commission_costs
+        self.total_slippage_costs = matrix_result.total_slippage_costs
+        self.commission_cost_per_trade_pct = matrix_result.commission_cost_per_trade_pct
+        self.slippage_cost_per_trade = matrix_result.slippage_cost_per_trade
+        self.commission_type = matrix_result.commission_type
+        self.net_return_after_costs = matrix_result.net_return_after_costs
+        self.total_costs = matrix_result.total_costs
+
+        # Detailed trade analysis (professional validation)
+        self.num_trades = trade_analysis.num_trades
+        self.trade_returns = trade_analysis.trade_returns  # Individual trade returns
+        self.trades = trade_analysis.trades  # Individual Trade objects
+        self.cumulative_returns = trade_analysis.cumulative_returns
+
+        # LSM compatibility - use detailed trade returns for position sizing
+        self.pl_array = trade_analysis.trade_returns  # Professional: actual trade returns, not simplified
+
+        # Professional validation properties
+        self.winning_trades = trade_analysis.winning_trades
+        self.losing_trades = trade_analysis.losing_trades
+        self.win_rate = trade_analysis.win_rate
+        self.average_trade_return = trade_analysis.average_trade_return
+        self.best_trade_return = trade_analysis.best_trade_return
+        self.worst_trade_return = trade_analysis.worst_trade_return
+
+
 def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_config: ValidationConfig):
     """Run backtest using optimal parameters from validation."""
 
@@ -193,38 +229,7 @@ def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_co
     detailed_trades = backtester.extract_trades([0])  # Extract trades for strategy 0
     trade_analysis = detailed_trades[0]  # Get DetailedTradeAnalysis for strategy 0
 
-    # Create a combined result that maintains professional validation compatibility
-    # This preserves the mathematical rigor of individual trade analysis
-    class BacktestResult:
-        def __init__(self, matrix_result, trade_analysis):
-            # Matrix aggregate metrics (fast)
-            self.total_return = matrix_result.total_return
-            self.total_commission_costs = matrix_result.total_commission_costs
-            self.total_slippage_costs = matrix_result.total_slippage_costs
-            self.commission_cost_per_trade_pct = matrix_result.commission_cost_per_trade_pct
-            self.slippage_cost_per_trade = matrix_result.slippage_cost_per_trade
-            self.commission_type = matrix_result.commission_type
-            self.net_return_after_costs = matrix_result.net_return_after_costs
-            self.total_costs = matrix_result.total_costs
-
-            # Detailed trade analysis (professional validation)
-            self.num_trades = trade_analysis.num_trades
-            self.trade_returns = trade_analysis.trade_returns  # Individual trade returns
-            self.trades = trade_analysis.trades  # Individual Trade objects
-            self.cumulative_returns = trade_analysis.cumulative_returns
-
-            # LSM compatibility - use detailed trade returns for position sizing
-            self.pl_array = trade_analysis.trade_returns  # Professional: actual trade returns, not simplified
-
-            # Professional validation properties
-            self.winning_trades = trade_analysis.winning_trades
-            self.losing_trades = trade_analysis.losing_trades
-            self.win_rate = trade_analysis.win_rate
-            self.average_trade_return = trade_analysis.average_trade_return
-            self.best_trade_return = trade_analysis.best_trade_return
-            self.worst_trade_return = trade_analysis.worst_trade_return
-
-    return BacktestResult(backtest_result, trade_analysis)
+    return _CombinedBacktestResult(backtest_result, trade_analysis)
 
 
 def calculate_lsm_metrics(backtest_result, comprehensive_results=None):
@@ -320,9 +325,6 @@ def run_strategy_validation(
         walkforward_layer_config.update({"train_size": train_periods, "step_size": step_periods})
 
     # Create optimizer with strategy and parameter grid
-    from src.core.backtest import Backtester
-    from src.core.optimization import StrategyOptimizer
-
     backtester = Backtester(
         initial_capital=validation_config.initial_capital,
         estimated_trade_size_pct=validation_config.position_size_pct,
@@ -597,9 +599,6 @@ def load_custom_strategies() -> List[Dict[str, Any]]:
 
         try:
             # Import the strategy module dynamically
-            import importlib.util
-            import sys
-
             strategy_file = strategy_files[0]  # Take first .py file
             module_name = f"custom_strategy_{strategy_folder.name}"
 
@@ -904,8 +903,6 @@ def main():
             strategy_validation_config = validation_config
             if "validation_config" in strategy_config and strategy_config["validation_config"]:
                 # Get valid ValidationConfig parameters
-                import inspect
-
                 valid_params = set(inspect.signature(ValidationConfig.__init__).parameters.keys()) - {"self"}
 
                 # Filter strategy validation config to only include valid parameters
@@ -979,8 +976,6 @@ if __name__ == "__main__":
         exit_code = 130
     except Exception as e:
         print(f"\n💥 Unexpected error: {str(e)}")
-        import traceback
-
         traceback.print_exc()
         exit_code = 1
 

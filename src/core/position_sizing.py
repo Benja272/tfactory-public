@@ -1230,6 +1230,56 @@ def simulate_aggregate_equity(
     return equity_curve
 
 
+def _portfolio_ghpr_objective(
+    f_vector: np.ndarray,
+    scenario_combinations: List[ScenarioCombination],
+    largest_log_loss_vector: np.ndarray,
+    log_returns_matrix: np.ndarray,
+    car_confidence: float,
+    ruin_threshold: float,
+    random_state: int,
+    use_car: bool,
+    max_dd_threshold: float,
+) -> float:
+    """
+    Objective: maximize empirical GHPR = ∏ₖ HPRₖ^probₖ
+    Returns negative value for minimization algorithms
+
+    No try/except here (F7-c): the sizing configuration was already validated
+    once above, so anything raised inside this loop is a genuine error, not an
+    admissibility question, and must propagate rather than be scored as a 1e6
+    penalty indistinguishable from a real ruin/constraint violation.
+    """
+    # Normalize f_vector if sum > 1
+    f_sum = np.sum(f_vector)
+    if f_sum > 1.0:
+        f_vector = f_vector / f_sum
+
+    # Calculate empirical GHPR
+    ghpr = compute_empirical_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
+
+    if ghpr <= 0:
+        return 1e6  # Large penalty for ruin
+
+    # Validate risk constraints
+    # Use CAR constraint with portfolio log returns
+    portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
+    vince_results = vince_drawdown_risk(
+        [portfolio_log_returns],  # Wrap in list for new interface
+        quantile_level=car_confidence,
+        is_log_returns=True,  # Log returns, not P&L values
+        ruin_threshold=ruin_threshold,
+        random_state=random_state,  # Use consistent random state
+    )
+    vince_result = vince_results[0]  # Extract single result
+
+    if use_car and vince_result.car < max_dd_threshold or not use_car and vince_result.max_dd < max_dd_threshold:
+        return 1e6
+
+    # Return negative GHPR (for minimization)
+    return -(ghpr - 1.0)
+
+
 def find_optimal_f(
     log_returns_matrix: np.ndarray,
     n_clusters: int = 10,
@@ -1361,47 +1411,17 @@ def find_optimal_f(
     # over-cell configuration must raise upfront too, as promised above.
     _check_cell_bound(_resolved_n_sims, n_trades)
 
-    # Define objective function
-    def objective_function(f_vector: np.ndarray) -> float:
-        """
-        Objective: maximize empirical GHPR = ∏ₖ HPRₖ^probₖ
-        Returns negative value for minimization algorithms
-
-        No try/except here (F7-c): the sizing configuration was already validated
-        once above, so anything raised inside this loop is a genuine error, not an
-        admissibility question, and must propagate rather than be scored as a 1e6
-        penalty indistinguishable from a real ruin/constraint violation.
-        """
-        # Normalize f_vector if sum > 1
-        f_sum = np.sum(f_vector)
-        if f_sum > 1.0:
-            f_vector = f_vector / f_sum
-
-        # Calculate empirical GHPR
-        ghpr = compute_empirical_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
-
-        if ghpr <= 0:
-            return 1e6  # Large penalty for ruin
-
-        # Validate risk constraints
-        # Use CAR constraint with portfolio log returns
-        portfolio_log_returns = np.sum(
-            log_returns_matrix * f_vector, axis=1
-        )  # Weighted portfolio log returns per trade
-        vince_results = vince_drawdown_risk(
-            [portfolio_log_returns],  # Wrap in list for new interface
-            quantile_level=car_confidence,
-            is_log_returns=True,  # Log returns, not P&L values
-            ruin_threshold=ruin_threshold,
-            random_state=random_state,  # Use consistent random state
-        )
-        vince_result = vince_results[0]  # Extract single result
-
-        if use_car and vince_result.car < max_dd_threshold or not use_car and vince_result.max_dd < max_dd_threshold:
-            return 1e6
-
-        # Return negative GHPR (for minimization)
-        return -(ghpr - 1.0)
+    # Positional arguments of _portfolio_ghpr_objective after the f_vector
+    objective_args = (
+        scenario_combinations,
+        largest_log_loss_vector,
+        log_returns_matrix,
+        car_confidence,
+        ruin_threshold,
+        random_state,
+        use_car,
+        max_dd_threshold,
+    )
 
     # Optimization
     success = False
@@ -1411,16 +1431,15 @@ def find_optimal_f(
         # Use genetic algorithm for multi-asset
         validation_logger.log_progress("Using genetic algorithm optimization...")
 
-        def fitness_function(ga_instance, solution, solution_idx):
-            return -objective_function(solution)
-
         # Define parameter bounds
         gene_space = [{"low": f_bounds[0], "high": f_bounds[1]} for _ in range(n_systems)]
 
         ga_instance = pygad.GA(
             num_generations=genetic_config.num_generations,
             num_parents_mating=genetic_config.num_parents_mating,
-            fitness_func=fitness_function,
+            fitness_func=lambda ga_instance, solution, solution_idx: (
+                -_portfolio_ghpr_objective(solution, *objective_args)
+            ),
             sol_per_pop=genetic_config.sol_per_pop,
             num_genes=n_systems,
             gene_space=gene_space,
@@ -1452,7 +1471,13 @@ def find_optimal_f(
         bounds = [f_bounds for _ in range(n_systems)]
 
         result = minimize(
-            objective_function, x0, method="SLSQP", bounds=bounds, constraints=constraints, options={"maxiter": 1000}
+            _portfolio_ghpr_objective,
+            x0,
+            args=objective_args,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=constraints,
+            options={"maxiter": 1000},
         )
 
         optimal_f_vector = result.x

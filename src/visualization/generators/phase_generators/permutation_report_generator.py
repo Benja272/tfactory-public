@@ -21,6 +21,10 @@ if TYPE_CHECKING:
     from src.core.result_types.tester_results import PermutationResults
 
 
+def _format_decomposition_term(value: float, decomposition_computed: bool) -> str:
+    return f"{value:.4f}" if decomposition_computed else "Not computed"
+
+
 class PermutationReportGenerator(BasePhaseGenerator):
     """
     Generate Phase 2 In-Sample Permutation Test detailed reports.
@@ -169,9 +173,6 @@ class PermutationReportGenerator(BasePhaseGenerator):
         skill = getattr(result, "skill", float("nan"))
         decomposition_computed = all(np.isfinite(v) for v in (trend, training_bias, skill))
 
-        def fmt(value: float) -> str:
-            return f"{value:.4f}" if decomposition_computed else "Not computed"
-
         return {
             "series_kind": series_kind.value if series_kind is not None else None,
             "series_label": getattr(result, "series_label", None),
@@ -184,9 +185,9 @@ class PermutationReportGenerator(BasePhaseGenerator):
             "n_attempted": n_attempted if n_attempted is not None else n_valid,
             "n_failed": (n_attempted - n_valid) if n_attempted is not None else 0,
             "decomposition_computed": decomposition_computed,
-            "trend_fmt": fmt(trend),
-            "training_bias_fmt": fmt(training_bias),
-            "skill_fmt": fmt(skill),
+            "trend_fmt": _format_decomposition_term(trend, decomposition_computed),
+            "training_bias_fmt": _format_decomposition_term(training_bias, decomposition_computed),
+            "skill_fmt": _format_decomposition_term(skill, decomposition_computed),
             "decomposition_definition": getattr(result, "decomposition_definition", ""),
             "decomposition_metric_is_return_scale": getattr(result, "decomposition_metric_is_return_scale", False),
         }

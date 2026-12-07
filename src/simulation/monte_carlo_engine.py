@@ -296,6 +296,7 @@ class MonteCarloEngine:
         try:
             ensure_gap_permutation_token_registered()
         except ImportError:
+            # Best-effort: a missed token registration only causes an extra cache MISS (see algo_registry).
             pass
 
         if autocorr_decision is not None:

@@ -29,6 +29,39 @@ def _is_displayable_number(value: Any) -> bool:
         return False
 
 
+def _format_percentage(value: float, decimals: int = 2) -> str:
+    """Format float as percentage with specified decimals.
+
+    Guards against None and non-finite values (NaN, +inf, -inf) —
+    these render as "N/A" rather than leaking "-inf%"/"nan%".
+    """
+    if not _is_displayable_number(value):
+        return "N/A"
+    return f"{value * 100:.{decimals}f}%"
+
+
+def _format_currency(value: float, symbol: str = "$") -> str:
+    """Format float as currency.
+
+    Guards against None and non-finite values (NaN, +inf, -inf) —
+    these render as "N/A" rather than leaking "-inf"/"nan".
+    """
+    if not _is_displayable_number(value):
+        return "N/A"
+    return f"{symbol}{value:,.2f}"
+
+
+def _format_number(value: float, decimals: int = 2) -> str:
+    """Format float with specified decimals.
+
+    Guards against None and non-finite values (NaN, +inf, -inf) —
+    these render as "N/A" rather than leaking "-inf"/"nan".
+    """
+    if not _is_displayable_number(value):
+        return "N/A"
+    return f"{value:.{decimals}f}"
+
+
 class BaseGenerator:
     """
     Base class for generating HTML reports using Jinja2 templates.
@@ -72,40 +105,10 @@ class BaseGenerator:
     def _setup_custom_filters(self):
         """Setup custom Jinja2 filters for trading data."""
 
-        def format_percentage(value: float, decimals: int = 2) -> str:
-            """Format float as percentage with specified decimals.
-
-            Guards against None and non-finite values (NaN, +inf, -inf) —
-            these render as "N/A" rather than leaking "-inf%"/"nan%".
-            """
-            if not _is_displayable_number(value):
-                return "N/A"
-            return f"{value * 100:.{decimals}f}%"
-
-        def format_currency(value: float, symbol: str = "$") -> str:
-            """Format float as currency.
-
-            Guards against None and non-finite values (NaN, +inf, -inf) —
-            these render as "N/A" rather than leaking "-inf"/"nan".
-            """
-            if not _is_displayable_number(value):
-                return "N/A"
-            return f"{symbol}{value:,.2f}"
-
-        def format_number(value: float, decimals: int = 2) -> str:
-            """Format float with specified decimals.
-
-            Guards against None and non-finite values (NaN, +inf, -inf) —
-            these render as "N/A" rather than leaking "-inf"/"nan".
-            """
-            if not _is_displayable_number(value):
-                return "N/A"
-            return f"{value:.{decimals}f}"
-
         # Register filters
-        self.env.filters["percentage"] = format_percentage
-        self.env.filters["currency"] = format_currency
-        self.env.filters["number"] = format_number
+        self.env.filters["percentage"] = _format_percentage
+        self.env.filters["currency"] = _format_currency
+        self.env.filters["number"] = _format_number
 
         # Register a shared "finite" test so templates can guard raw
         # "%.4f"|format(value) calls that don't go through the filters above,
@@ -212,7 +215,7 @@ class BaseGenerator:
             template = self.env.get_template(template_name)
             return template.render(**context)
         except Exception as e:
-            raise RuntimeError(f"Error rendering template '{template_name}': {str(e)}")
+            raise RuntimeError(f"Error rendering template '{template_name}': {str(e)}") from e
 
     def save_html(self, html_content: str, output_path: Union[str, Path]) -> Path:
         """

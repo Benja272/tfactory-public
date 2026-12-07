@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from src.core.result_types.optimization_results import OptimizationLayerResult
 from src.core.return_series import ReturnSeriesKind
@@ -795,8 +796,6 @@ class PermutationResults:
             delta = abs(self.effect_size) * np.sqrt(self.n_samples / 2)
 
             # Convert delta to approximate power using normal approximation
-            from scipy import stats
-
             critical_value = stats.norm.ppf(0.975)  # For alpha = 0.05, two-tailed
             power_estimate = 1 - stats.norm.cdf(critical_value - delta) + stats.norm.cdf(-critical_value - delta)
 
@@ -810,8 +809,6 @@ class PermutationResults:
         n_for_power_95 = 10
 
         if abs(self.effect_size) > 0.01:  # Avoid division by very small numbers
-            from scipy import stats
-
             # Rough sample size calculation for t-test
             # n ≈ 2 * (z_α/2 + z_β)² / δ²
             z_alpha = 1.96  # For alpha = 0.05

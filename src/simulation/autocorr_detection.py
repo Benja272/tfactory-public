@@ -12,9 +12,9 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import numpy as np
-from scipy.stats import ttest_ind
+from scipy.stats import chi2, ttest_ind
 from statsmodels.stats.diagnostic import acorr_ljungbox
-from statsmodels.tsa.stattools import acf
+from statsmodels.tsa.stattools import acf, acovf, adfuller
 
 if TYPE_CHECKING:
     from src.core.return_series import ReturnSeries
@@ -235,8 +235,6 @@ class AutocorrelationDetector:
                 lm_statistic = n * (1 - ssr_unrestricted / ssr_restricted)
 
                 # Chi-square p-value (approximate)
-                from scipy.stats import chi2
-
                 p_value = 1 - chi2.cdf(lm_statistic, df=max_lag)
 
                 return {
@@ -594,8 +592,6 @@ class AutocorrelationDetector:
         n = len(data)
 
         try:
-            from statsmodels.tsa.stattools import acovf
-
             threshold = c * np.sqrt(np.log10(n) / n)
             # kn/m_max/fallback below are aligned to the `arch.bootstrap`
             # reference implementation's `_single_optimal_block` (empirically
@@ -709,6 +705,7 @@ class AutocorrelationDetector:
         try:
             ensure_autocorr_tokens_registered()
         except ImportError:
+            # Best-effort: a missed token registration only causes an extra cache MISS (see algo_registry).
             pass
 
         n = len(data)
@@ -763,8 +760,6 @@ class AutocorrelationDetector:
 
         # Stationarity test (ADF)
         try:
-            from statsmodels.tsa.stattools import adfuller
-
             adf_result = adfuller(data, autolag="AIC")
             results["adf_statistic"] = float(adf_result[0])
             results["adf_p_value"] = float(adf_result[1])
@@ -891,6 +886,7 @@ class AutocorrelationGate:
         try:
             ensure_autocorr_tokens_registered()
         except ImportError:
+            # Best-effort: a missed token registration only causes an extra cache MISS (see algo_registry).
             pass
 
         if series.kind is not ReturnSeriesKind.IN_MARKET_BARS:

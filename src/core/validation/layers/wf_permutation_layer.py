@@ -56,6 +56,7 @@ the observed `IN_MARKET_BARS` series (RS6) before any permutation is drawn.
 import traceback
 import warnings
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -97,7 +98,7 @@ from src.logger_instance import validation_logger
 from src.preprocessing import MetricType, MultiMarketOHLC, OHLCData
 from src.simulation import MonteCarloEngine
 from src.simulation.autocorr_detection import AutocorrelationGate, AutocorrLadderDecision, AutocorrTier
-from src.simulation.calibration.granularity import measure_granularity
+from src.simulation.calibration.granularity import GranularityResult, measure_granularity
 from src.simulation.permutation_scheme import PermutationScheme
 from src.simulation.resampling import Alternative, resampling_p_value
 
@@ -308,6 +309,43 @@ def pooled_descriptive_profit_factor(bar_returns: NDArray[np.float64]) -> float:
     if losses == 0.0:
         return float("inf") if gains > 0.0 else float("nan")
     return gains / losses
+
+
+def _panel_refusal(
+    n_valid_count: int,
+    reason: PooledRefusalReason,
+    *,
+    observed_total: Optional[float],
+    n_attempted: int,
+    config: WFPermutationLayerConfig,
+    scheme: PermutationScheme,
+    justification: Optional[str],
+    symbols: List[str],
+    universe: MultiMarketOHLC,
+    n_windows: int,
+    shared_digests: List[List[str]],
+    transition_bar_excluded: bool,
+    transition_bar_exclusion_reason: str,
+) -> PortfolioPooledVerdict:
+    """The NOT_VALIDATABLE pooled panel verdict for `reason` (no p-value is reported)."""
+    return PortfolioPooledVerdict(
+        observed_statistic=observed_total,
+        p_value=None,
+        p_min=1.0 / (n_valid_count + 1),
+        n_valid_replicates=n_valid_count,
+        n_attempted_replicates=n_attempted,
+        alpha=config.alpha,
+        verdict=PooledVerdict.NOT_VALIDATABLE,
+        scheme_name=scheme.name,
+        independent_per_asset_justification=justification,
+        symbols=symbols,
+        as_of_date=universe.index[-1],
+        n_windows=n_windows,
+        shared_index_digests=shared_digests,
+        refusal_reason=reason,
+        transition_bar_excluded=transition_bar_excluded,
+        transition_bar_exclusion_reason=transition_bar_exclusion_reason,
+    )
 
 
 class WFPermutationLayer(BaseValidationLayer):
@@ -528,25 +566,20 @@ class WFPermutationLayer(BaseValidationLayer):
         n_attempted = config.n_permutations
         n_valid = int(np.sum(np.isfinite(null_totals)))
 
-        def refuse(n_valid_count: int, reason: PooledRefusalReason) -> PortfolioPooledVerdict:
-            return PortfolioPooledVerdict(
-                observed_statistic=observed_total,
-                p_value=None,
-                p_min=1.0 / (n_valid_count + 1),
-                n_valid_replicates=n_valid_count,
-                n_attempted_replicates=n_attempted,
-                alpha=config.alpha,
-                verdict=PooledVerdict.NOT_VALIDATABLE,
-                scheme_name=scheme.name,
-                independent_per_asset_justification=justification,
-                symbols=symbols,
-                as_of_date=universe.index[-1],
-                n_windows=n_windows,
-                shared_index_digests=shared_digests,
-                refusal_reason=reason,
-                transition_bar_excluded=transition_bar_excluded,
-                transition_bar_exclusion_reason=transition_bar_exclusion_reason,
-            )
+        refuse = partial(
+            _panel_refusal,
+            observed_total=observed_total,
+            n_attempted=n_attempted,
+            config=config,
+            scheme=scheme,
+            justification=justification,
+            symbols=symbols,
+            universe=universe,
+            n_windows=n_windows,
+            shared_digests=shared_digests,
+            transition_bar_excluded=transition_bar_excluded,
+            transition_bar_exclusion_reason=transition_bar_exclusion_reason,
+        )
 
         if observed_total is None:
             validation_logger.log_progress("Panel Layer 4: no observed windows to pool -- there is nothing to test")
@@ -877,22 +910,17 @@ class WFPermutationLayer(BaseValidationLayer):
             seed=0,
         )
 
-        def refuse(reason: PooledRefusalReason, n_valid_count: int) -> PooledOOSVerdict:
-            return self._build_verdict(
-                observed_statistic=observed_statistic,
-                observed_bars=observed_bars,
-                p_value=None,
-                p_min=1.0 / (n_valid_count + 1),
-                n_valid=n_valid_count,
-                n_attempted=n_attempted,
-                config=config,
-                granularity=granularity,
-                pooled_windows=pooled_windows,
-                n_refused=n_refused,
-                n_unscorable=n_unscorable,
-                verdict=PooledVerdict.NOT_VALIDATABLE,
-                refusal_reason=reason,
-            )
+        refuse = partial(
+            self._refusal_verdict,
+            observed_statistic=observed_statistic,
+            observed_bars=observed_bars,
+            n_attempted=n_attempted,
+            config=config,
+            granularity=granularity,
+            pooled_windows=pooled_windows,
+            n_refused=n_refused,
+            n_unscorable=n_unscorable,
+        )
 
         if not pooled_windows:
             if not window_results:
@@ -958,6 +986,37 @@ class WFPermutationLayer(BaseValidationLayer):
             # `p <= alpha`, not `<`: see `PooledOOSVerdict.is_significant`.
             verdict=PooledVerdict.PASS if pooled.p_value <= alpha else PooledVerdict.FAIL,
             refusal_reason=None,
+        )
+
+    def _refusal_verdict(
+        self,
+        reason: PooledRefusalReason,
+        n_valid_count: int,
+        *,
+        observed_statistic: Optional[float],
+        observed_bars: NDArray[np.float64],
+        n_attempted: int,
+        config: WFPermutationLayerConfig,
+        granularity: GranularityResult,
+        pooled_windows: List[WindowNullResult],
+        n_refused: int,
+        n_unscorable: int,
+    ) -> PooledOOSVerdict:
+        """The NOT_VALIDATABLE pooled verdict for `reason` (no p-value is reported)."""
+        return self._build_verdict(
+            observed_statistic=observed_statistic,
+            observed_bars=observed_bars,
+            p_value=None,
+            p_min=1.0 / (n_valid_count + 1),
+            n_valid=n_valid_count,
+            n_attempted=n_attempted,
+            config=config,
+            granularity=granularity,
+            pooled_windows=pooled_windows,
+            n_refused=n_refused,
+            n_unscorable=n_unscorable,
+            verdict=PooledVerdict.NOT_VALIDATABLE,
+            refusal_reason=reason,
         )
 
     @staticmethod
