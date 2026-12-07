@@ -149,21 +149,22 @@ Scopes: `core`, `validation`, `visualization`, `analysis`, `simulation`, `strate
 
 ## File Structure
 
-**Keep updated. Last Updated: 2026-01-17**
+**Keep updated. Last Updated: 2026-12-07**
 
 ```
 tfactory/
 ├── CLAUDE.md
 ├── src/
 │   ├── preprocessing.py                # OHLCData class, log returns
-│   ├── logger_instance.py / validation_logger.py / progress_tracker.py
+│   ├── logger_instance.py / validation_logger.py
 │   ├── core/
 │   │   ├── backtest.py                 # Matrix-based backtesting engine
 │   │   ├── strategies.py               # Strategy framework (base class)
+│   │   ├── signal_conversion.py        # Event signals to positions
 │   │   ├── metrics.py                  # LSM performance metrics
 │   │   ├── position_sizing.py          # Ralph Vince LSM
 │   │   ├── optimization.py             # Vectorized parameter optimization
-│   │   ├── hybrid_bayesian_optimizer.py
+│   │   ├── panel_*.py / portfolio_*.py # Multi-asset (panel) scoring, objective and return series
 │   │   ├── data_fetcher.py / tester.py
 │   │   ├── cache/                      # strategy_cache, fingerprint, serialization, cache_manager
 │   │   ├── result_types/               # backtest, metrics, optimization, position_sizing, tester results
@@ -171,19 +172,23 @@ tfactory/
 │   │       ├── orchestrator.py         # Main validation orchestrator
 │   │       ├── base/                   # layer_base, execution_context, config_classes
 │   │       └── layers/                 # optimization, permutation, walk_forward, wf_permutation, position_sizing, monkey_test
-│   ├── analysis/                       # regime_detection, features, persistence, seasonality, statistical_validation, cross_timeframe
-│   ├── simulation/                     # bootstrap, monte_carlo, romano_wolf, westfall_young, multiple_testing, statistical_tests, confidence_intervals
+│   ├── analysis/                       # regime detection (HMM, macro), features, persistence, seasonality, cross_timeframe
+│   ├── simulation/                     # bootstrap, monte_carlo, romano_wolf, westfall_young, reality_check, HAC, calibration
+│   ├── ar_bonds/                       # Argentine sovereign bonds: cash flows, settlement, yields, total return
+│   ├── carry/                          # Funding-carry core: windows, aggregation, ledger, hedge cost
+│   ├── data912/                        # data912 market-data recorders (live quotes, daily history)
 │   ├── visualization/
 │   │   ├── core/                       # chart_factory, export_utils
 │   │   ├── charts/                     # metrics, regime, validation charts
 │   │   ├── generators/                 # base, strategy, regime, validation, comparison, progressive + phase_generators/
 │   │   ├── templates/                  # HTML templates
 │   │   └── static/css/
-│   └── scripts/                        # strategy_validation_analysis, strategy_comparison_analysis
-├── strategies/                         # Custom strategy implementations (cvx_rsi_range, momentum_breakout, etc.)
-├── examples/                           # Usage examples (phase2-7, integrated, regime, cross_timeframe)
-├── tests/                              # unit/ and integration/
+│   └── scripts/                        # strategy_validation_analysis, panel_validation, strategy_comparison_analysis
+├── strategies/                         # Example strategy implementations (cvx_rsi_range, trend_rsi_reversal)
+├── examples/                           # Usage examples (phases, regime, cross_timeframe)
+├── tests/                              # unit/, integration/, calibration/
 ├── cache/tools/                        # cache_inspector, cache_cleaner
-├── docs/                               # .mdc and .md documentation files
-└── research/                           # Research notes
+├── skills/                             # Agent skills (procedural how-to)
+├── openspec/                           # Design history: proposals, specs, decision logs
+└── docs/                               # Design and statistical documentation
 ```

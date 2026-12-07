@@ -16,7 +16,6 @@ tfactory/
 │   ├── preprocessing.py               # OHLCData class, log returns computation
 │   ├── logger_instance.py             # Logging configuration
 │   ├── validation_logger.py           # Validation-specific logging
-│   ├── progress_tracker.py            # Progress tracking utilities
 │   │
 │   ├── core/                          # Core trading infrastructure
 │   │   ├── __init__.py
@@ -27,7 +26,6 @@ tfactory/
 │   │   ├── metrics.py                 # LSM performance metrics
 │   │   ├── position_sizing.py         # Ralph Vince LSM with GPU acceleration
 │   │   ├── optimization.py            # Vectorized parameter optimization
-│   │   ├── hybrid_bayesian_optimizer.py # Bayesian + VectorBT optimizer
 │   │   │
 │   │   ├── cache/                     # Persistent result caching
 │   │   │   ├── __init__.py
