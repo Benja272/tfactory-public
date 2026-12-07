@@ -1,7 +1,7 @@
 """
 Conditional priors table: official global regime state x observable Argentine buckets.
 
-Reproduces the conditional priors catalog (macro-pipeline). The global axis is the
+Reproduces the conditional priors catalog of the macro pipeline. The global axis is the
 walk-forward HMM state from the official ``GLOBAL_FEATURES`` preset. The local axis is
 NOT inferred: riesgo país and brecha levels are bucketed and a bucket change is only
 confirmed after ``PERSIST`` consecutive business days in the new bucket (Argentine
@@ -20,7 +20,7 @@ If ``global_states.csv`` (a ``MacroRegimeResult.to_csv`` export) is omitted the 
 global walk-forward is run first (about six minutes on the 2006-2026 window).
 
 ``--export-observation`` additionally writes the machine-readable regime observation
-contract consumed by macro-pipeline's report layer: the current cell plus the trailing 21-day
+contract consumed by the downstream report layer: the current cell plus the trailing 21-day
 correlations for exactly the pairs in ``src.analysis.conditional_priors.PRIORS_ALLOWLIST``,
 so it pairs key-for-key with the priors document. The printed analysis below is unchanged
 with or without the flag.
@@ -124,7 +124,7 @@ def correlation_table(df: pd.DataFrame, by: str) -> pd.DataFrame:
 
 def parse_args(argv: list) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Conditional priors table: global regime state x Argentine buckets.")
-    parser.add_argument("macro_matrix", type=Path, help="macro-pipeline macro matrix CSV")
+    parser.add_argument("macro_matrix", type=Path, help="macro feature matrix CSV")
     parser.add_argument("out_dir", type=Path, help="directory for the emitted CSV tables")
     parser.add_argument(
         "global_states",

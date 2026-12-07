@@ -3,7 +3,7 @@
 :mod:`src.analysis.conditional_priors` ships what a cell is *expected* to look like.
 This module ships what is *actually* observed right now: the current macro-regime cell
 plus the trailing 21-day correlations for exactly the pairs the priors allowlist covers.
-macro-pipeline's ``regime_context`` report section reads both and flags an observed correlation
+the downstream ``regime_context`` report section reads both and flags an observed correlation
 that sits outside its cell's expected range; until now it received the cell and the
 observed values from its caller, which meant the numbers had no producer.
 

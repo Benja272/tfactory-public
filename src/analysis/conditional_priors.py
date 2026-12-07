@@ -1,8 +1,8 @@
 """Machine-readable export of the conditional priors catalog.
 
 The per-cell expected correlation ranges used to exist only as stdout prints in
-``examples/macro_regime_catalog_oos_check.py`` and as prose in macro-pipeline's
-``the conditional priors catalog``. macro-pipeline's report layer needs them as a
+``examples/macro_regime_catalog_oos_check.py`` and as prose in the macro
+pipeline's conditional priors catalog. The downstream report layer needs them as a
 parseable contract for its ``regime_context`` section, which flags an observed 21-day
 intermarket correlation that sits outside what its macro-regime cell supports.
 
@@ -53,7 +53,7 @@ CELL_LABELS = {
 }
 
 # ---------------------------------------------------------------------------
-# Curated allowlist — macro-pipeline the conditional priors catalog, catalog v0.1,
+# Curated allowlist — the macro pipeline's conditional priors catalog v0.1,
 # out-of-sample check dated 2026-09-05.
 #
 # These verdicts are HUMAN JUDGMENT transcribed from that document. They are deliberately
@@ -72,7 +72,7 @@ CELL_LABELS = {
 #     stress state cannot be validated with this sample. In-sample only, never exported.
 #
 # Adding an entry here is a catalog decision, not a refactor: bump CATALOG_VERSION and
-# record the evidence in the macro-pipeline catalog first.
+# record the evidence in the catalog first.
 # ---------------------------------------------------------------------------
 PRIORS_ALLOWLIST: Tuple[Dict[str, Any], ...] = (
     {

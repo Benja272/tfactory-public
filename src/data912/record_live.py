@@ -1,7 +1,7 @@
 """Record one data912 live quote snapshot of each named board (run every 5 or 15 minutes in BYMA hours by a timer).
 
-    python -m src.data912.record_live --endpoint arg_bonds --out-dir /srv/quotes
-    python -m src.data912.record_live --endpoint arg_bonds arg_notes ... --out-dir /srv/quotes
+    python -m src.data912.record_live --endpoint arg_bonds --out-dir /srv/quotes/ar_bonds
+    python -m src.data912.record_live --endpoint arg_bonds arg_notes ... --out-dir /srv/quotes/ar_market
 
 One endpoint writes ``<out-dir>/<date>.jsonl``; several write ``<out-dir>/<endpoint>/<date>.jsonl``. Each endpoint is
 fetched on its own: a failure (network, HTTP status, malformed payload) prints its traceback, writes nothing for that

@@ -9,9 +9,7 @@ own configuration rather than assumed or hardcoded to a grid search.
 DG18/M5 decomposes the observed in-sample performance into
 ``total = trend + training_bias + skill``, verified against the reference
 decomposition in ``MCPT_TRN.CPP:357,371,385-394`` (Masters, *Testing and
-Tuning Market Trading Systems*, vendored read-only at
-``research/reference-implementations/``, provenance in
-``MCPT_TRN.PROVENANCE.md``):
+Tuning Market Trading Systems*, book's companion source code):
 
 - ``trend_per_return = (close[-1] - close[0]) / (n_bars - 1)`` over the
   IN-SAMPLE window's own (unpermuted) close prices. This is permutation

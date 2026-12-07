@@ -1,6 +1,6 @@
 """P4b — the Phase 4 report survives the DEFAULT pooled path with a refused window.
 
-Inherited P4a follow-up (project notes #1439, item 3): the pooled path and the
+Inherited P4a follow-up (P4a review, item 3): the pooled path and the
 refused-window path were each covered on their own, and their COMBINATION was
 not. That is the combination production runs, because pooled aggregation is the
 default and the pre-flight ladder refuses a window on real data regularly. Both

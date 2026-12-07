@@ -2,7 +2,7 @@
 
 These helpers were written for ``examples/macro_regime_conditional_table.py``, which is
 lint-excluded and untested. They now have a second consumer — the regime observation
-contract exported for macro-pipeline's ``regime_context`` report section — so the bucket edges,
+contract exported for the downstream ``regime_context`` report section — so the bucket edges,
 the persistence filter and the state display names live here, once, instead of being
 re-typed next to every caller.
 

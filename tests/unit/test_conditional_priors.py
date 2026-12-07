@@ -1,6 +1,6 @@
 """Unit tests for the conditional priors export contract (src/analysis/conditional_priors.py).
 
-The exported JSON is a cross-repo contract consumed by macro-pipeline's report layer
+The exported JSON is a cross-repo contract consumed by the downstream report layer
 (``regime_context`` section), so these tests pin the schema keys, the allowlist
 enforcement and the range arithmetic, not just the happy path.
 """

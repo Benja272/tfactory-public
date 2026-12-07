@@ -1143,7 +1143,7 @@ class TestDegenerateNullGuard:
 
         P4b moved the guard onto the POOLED series: the per-window version
         inspected the display metric's statistics, which is not the series the
-        verdict is computed from (project notes #1439 follow-up 2).
+        verdict is computed from (P4a review, follow-up 2).
         """
         from src.core.validation.results.wf_permutation_results import PooledRefusalReason
 

@@ -1,7 +1,7 @@
 """
 Walk-Forward Macro Regime Detection
 
-Consumes the macro-pipeline macro feature matrix (wide CSV, one row per business day,
+Consumes the macro feature matrix (wide CSV, one row per business day,
 date-indexed) and detects macro regimes with a GaussianHMM fitted strictly
 walk-forward: at each refit date T the scaler and the HMM are fitted on data
 up to (and excluding) T only, and every day is scored with the model in force
@@ -9,7 +9,7 @@ using data up to that day. Unlike ``RegimeDetector.detect_regimes`` (which fits
 on the whole dataset — in-sample, with lookahead), states produced here are
 usable as point-in-time signals.
 
-NaN policy: macro-pipeline already forward-fills gaps up to 3 business days at build
+NaN policy: the upstream builder already forward-fills gaps up to 3 business days at build
 time; this module drops any row with a NaN in the selected feature subset, so
 the effective start of a run is the max of the selected columns' first-valid
 dates (e.g. ``brecha_level`` starts 2013, so the default preset starts there).
@@ -39,7 +39,7 @@ import pandas as pd
 from hmmlearn import hmm
 from sklearn.preprocessing import StandardScaler
 
-# Contract with macro-pipeline's matrix builder, schema v4 (29 columns, exact on-disk order
+# Contract with the upstream matrix builder, schema v4 (29 columns, exact on-disk order
 # after the date index; docs/plans/macro-regime-feature-matrix.md). Earlier schemas
 # (v1: 14 columns, v2: 22 columns, v3: 27 columns) are rejected by
 # ``load_macro_matrix`` because the newer columns are missing.
@@ -100,7 +100,7 @@ DEFAULT_START: str = "2013-01-01"
 # stress/calm cycles rather than secular eras. ``ust_10y2y_level`` is the one level
 # kept: the curve slope is mean-reverting and bounded, so it does not create an
 # absorbing state. States are labeled by ``nasdaq_rvol21`` (see ``global_config``).
-# Verified 2026-09-03 on macro-pipeline data/matrix/2026-09-03/r1: 220 refits, 111 regime
+# Verified 2026-09-03 on matrix build 2026-09-03/r1: 220 refits, 111 regime
 # runs, median run length 23 days.
 GLOBAL_CHANGE_FEATURES: Tuple[str, ...] = (
     "ust_10y2y_level",
@@ -118,7 +118,7 @@ GLOBAL_START: str = "2006-02-01"
 # Global equity preset: the change/vol preset plus S&P 500 21-day log-return and
 # realized vol and the EEM (emerging markets ETF) 21-day log-return, so equity
 # stress is read from broad and EM indices and not only from the Nasdaq.
-# Verified 2026-09-05 on macro-pipeline data/matrix/2026-09-05/r1 against the change/vol
+# Verified 2026-09-05 on matrix build 2026-09-05/r1 against the change/vol
 # preset (same window 2006-02-01..2026-09-02, 220 refits each): 122 regime runs,
 # median 22 days; the stress state is sharper (2.1% occupancy, avg 78 days, S&P
 # realized vol ~0.40, Baa spread widening, EM and USD moving against risk) and
@@ -144,7 +144,7 @@ GLOBAL_FEATURES_START: str = GLOBAL_EQUITY_START
 
 def load_macro_matrix(path: Union[str, Path]) -> pd.DataFrame:
     """
-    Load a macro-pipeline macro matrix CSV as a date-indexed DataFrame.
+    Load a macro feature matrix CSV as a date-indexed DataFrame.
 
     Validates the expected column set: missing expected columns raise ValueError,
     unknown extra columns are tolerated with a warning and kept. Rows are sorted
@@ -172,7 +172,7 @@ def select_features(
     """
     Select a feature subset and time window from the macro matrix.
 
-    Rows with any NaN in the selected subset are dropped (macro-pipeline already applied
+    Rows with any NaN in the selected subset are dropped (the upstream builder already applied
     its bounded forward-fill at build time), so the effective start date is the
     max of the selected columns' first-valid dates — later than ``start`` when a
     feature's history begins after it.

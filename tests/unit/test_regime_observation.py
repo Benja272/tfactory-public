@@ -1,6 +1,6 @@
 """Unit tests for the regime observation contract (src/analysis/regime_observation.py).
 
-The exported JSON is the second half of a cross-repo contract: macro-pipeline's ``regime_context``
+The exported JSON is the second half of a cross-repo contract: the downstream ``regime_context``
 report section reads the priors document for the expected range and this document for the
 cell it is in and the value actually observed. The pair list must therefore be derived
 from ``PRIORS_ALLOWLIST`` and can never drift from it, and a window that cannot support

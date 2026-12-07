@@ -1,6 +1,6 @@
 """Store today's data912 daily-history vintage of each named bond (run on weekdays at 16:35 ART by a timer).
 
-    python -m src.data912.record_history --ticker AL29D AL30D ... --out-dir /srv/quotes
+    python -m src.data912.record_history --ticker AL29D AL30D ... --out-dir /srv/quotes/ar_bond_history
 
 Writes ``<out-dir>/<local date>/<ticker>.json`` byte for byte and appends the fetch time to ``_fetched_at.txt``. A
 ticker whose vintage of today is already stored is kept and not fetched again, so a rerun only fills the gaps. Each

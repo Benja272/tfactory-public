@@ -1,4 +1,4 @@
-"""Out-of-sample check of the conditional priors catalog (macro-pipeline the conditional priors catalog v0.1).
+"""Out-of-sample check of the conditional priors catalog (catalog v0.1 of the macro pipeline).
 
 Usage:
     PYTHONPATH=. python examples/macro_regime_catalog_oos_check.py <macro_matrix.csv> <global_states.csv>
@@ -10,7 +10,7 @@ pooled as independent series for the bootstrap), chronological halves, correlati
 global state in each half plus a bootstrap 90% interval.
 
 ``--export-priors`` additionally writes the machine-readable conditional priors contract
-consumed by macro-pipeline's report layer. The printed analysis is unchanged with or without it:
+consumed by the downstream report layer. The printed analysis is unchanged with or without it:
 only the OOS-validated subset named in ``src.analysis.conditional_priors.PRIORS_ALLOWLIST``
 is exported, and that allowlist — not this script — decides what ships.
 """
@@ -29,7 +29,7 @@ from src.analysis.conditional_priors import (
 )
 
 parser = argparse.ArgumentParser(description="Out-of-sample check of the conditional priors catalog.")
-parser.add_argument("macro_matrix", type=Path, help="macro-pipeline macro matrix CSV")
+parser.add_argument("macro_matrix", type=Path, help="macro feature matrix CSV")
 parser.add_argument("global_states", type=Path, help="MacroRegimeResult.to_csv global states export")
 parser.add_argument(
     "--export-priors",

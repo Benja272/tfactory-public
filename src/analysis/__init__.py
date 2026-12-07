@@ -41,7 +41,7 @@ from .cross_timeframe import (
 # Feature engineering
 from .features import FeatureConfig, FeatureEngineer
 
-# Walk-forward macro regime detection (macro-pipeline macro matrix input)
+# Walk-forward macro regime detection (macro feature matrix input)
 from .macro_regime import (
     DEFAULT_FEATURES,
     DEFAULT_START,

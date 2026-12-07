@@ -35,7 +35,7 @@ from src.analysis.macro_regime import (
     select_features,
 )
 
-# macro-pipeline matrix schema v1 (14 columns): what a pre-v2 matrix file looks like on disk.
+# Macro matrix schema v1 (14 columns): what a pre-v2 matrix file looks like on disk.
 V1_MATRIX_COLUMNS = (
     "ust_10y2y_level",
     "ust_10y3m_level",
@@ -53,7 +53,7 @@ V1_MATRIX_COLUMNS = (
     "brecha_level",
 )
 
-# macro-pipeline matrix schema v2 (22 columns): what a pre-v3 matrix file looks like on disk.
+# Macro matrix schema v2 (22 columns): what a pre-v3 matrix file looks like on disk.
 V2_MATRIX_COLUMNS = (
     "ust_10y2y_level",
     "ust_10y3m_level",
@@ -79,7 +79,7 @@ V2_MATRIX_COLUMNS = (
     "brecha_level",
 )
 
-# macro-pipeline matrix schema v3 (27 columns): v2 with five global equity/commodity columns
+# Macro matrix schema v3 (27 columns): v2 with five global equity/commodity columns
 # inserted between mxn_logchg21 and the AR block. What a pre-v4 matrix looks like on disk.
 V3_MATRIX_COLUMNS = (
     "ust_10y2y_level",
@@ -111,7 +111,7 @@ V3_MATRIX_COLUMNS = (
     "brecha_level",
 )
 
-# macro-pipeline matrix schema v4 (29 columns), exact order after the date index: v3 with
+# Macro matrix schema v4 (29 columns), exact order after the date index: v3 with
 # riesgo_pais_logchg21 inserted after riesgo_pais_d21 and brecha_d21 appended last.
 V4_MATRIX_COLUMNS = (
     "ust_10y2y_level",
