@@ -15,6 +15,7 @@ from hmmlearn import hmm
 from sklearn.preprocessing import StandardScaler
 
 from src.analysis.features import FeatureConfig, FeatureEngineer
+from src.logger_instance import validation_logger
 from src.preprocessing import OHLCData
 
 
@@ -425,8 +426,8 @@ class RegimeDetector:
             result: RegimeAnalysisResult from detect_regimes
             features: Original features DataFrame used for analysis
         """
-        print(f"\n📊 HMM State Characteristics ({result.selected_n_states} states detected)")
-        print("=" * 70)
+        validation_logger.log_progress(f"\nHMM State Characteristics ({result.selected_n_states} states detected)")
+        validation_logger.log_progress("=" * 70)
 
         model = result.fitted_model
         hidden_states = result.hidden_states
@@ -442,14 +443,16 @@ class RegimeDetector:
             state_mask = states_aligned == state_idx
 
             if not np.any(state_mask):
-                print(f"\n🔍 {state_label.upper()} (State {state_idx}): No observations")
+                validation_logger.log_progress(f"\n{state_label.upper()} (State {state_idx}): No observations")
                 continue
 
             state_features = features_aligned[state_mask]
             n_periods = len(state_features)
 
-            print(f"\n🔍 {state_label.upper()} (State {state_idx}):")
-            print(f"   📈 Periods: {n_periods} ({n_periods / len(features_aligned) * 100:.1f}% of data)")
+            validation_logger.log_progress(f"\n{state_label.upper()} (State {state_idx}):")
+            validation_logger.log_progress(
+                f"Periods: {n_periods} ({n_periods / len(features_aligned) * 100:.1f}% of data)"
+            )
 
             # Feature statistics
             for i, feature_name in enumerate(features.columns):
@@ -457,8 +460,8 @@ class RegimeDetector:
                 mean_val = feature_values.mean()
                 std_val = feature_values.std()
 
-                print(f"   📊 {feature_name.title()}:")
-                print(f"      Mean: {mean_val:+.6f}, Std: {std_val:.6f}")
+                validation_logger.log_progress(f"{feature_name.title()}:")
+                validation_logger.log_progress(f"Mean: {mean_val:+.6f}, Std: {std_val:.6f}")
 
                 if feature_name == "return":
                     # Convert to annualized terms for returns
@@ -466,21 +469,23 @@ class RegimeDetector:
                     daily_std = std_val
                     annualized_return = daily_mean * 252  # Assuming daily data
                     annualized_vol = daily_std * np.sqrt(252)
-                    print(f"      Annualized: Return: {annualized_return:+.2%}, Volatility: {annualized_vol:.2%}")
+                    validation_logger.log_progress(
+                        f"Annualized: Return: {annualized_return:+.2%}, Volatility: {annualized_vol:.2%}"
+                    )
 
             # Transition probabilities
-            print("   🔄 Transition Probabilities:")
+            validation_logger.log_progress("Transition Probabilities:")
             for j, target_state_idx in enumerate(sorted(state_labels.keys())):
                 target_label = state_labels[target_state_idx]
                 prob = model.transmat_[state_idx, target_state_idx]
-                print(f"      → {target_label}: {prob:.3f}")
+                validation_logger.log_progress(f"→ {target_label}: {prob:.3f}")
 
             # Expected sojourn time
             self_transition = model.transmat_[state_idx, state_idx]
             if self_transition < 1.0:
                 expected_duration = 1.0 / (1.0 - self_transition)
-                print(f"   ⏱️  Expected Duration: {expected_duration:.1f} periods")
+                validation_logger.log_progress(f"⏱ Expected Duration: {expected_duration:.1f} periods")
             else:
-                print("   ⏱️  Expected Duration: Infinite (self-transition = 1.0)")
+                validation_logger.log_progress("⏱ Expected Duration: Infinite (self-transition = 1.0)")
 
-        print("\n" + "=" * 70)
+        validation_logger.log_progress("\n" + "=" * 70)

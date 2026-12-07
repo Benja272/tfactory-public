@@ -318,12 +318,12 @@ class MonteCarloEngine:
         if n_movements == 0:
             raise ValueError("No movements available for permutation")
 
-        print(f"   Calculated relative movements once: {n_movements} bars to permute")
+        validation_logger.log_progress(f"Calculated relative movements once: {n_movements} bars to permute")
 
         # Step 2: Determine if we should use GPU for batch operations
         use_gpu = self._should_use_gpu_for_permutation(n_permutations, n_movements)
         device_name = "gpu" if use_gpu else "cpu"
-        print(f"   Using {device_name} for batch permutation generation")
+        validation_logger.log_progress(f"Using {device_name} for batch permutation generation")
 
         # Step 3: Generate TWO INDEPENDENT permutation index sets: intrabar and
         # gap (DG10). Each is its own Fisher-Yates draw — never the same array
@@ -348,7 +348,7 @@ class MonteCarloEngine:
             intrabar_indices = self._generate_random_permutation_indices(n_movements, n_permutations, use_gpu)
             gap_indices = self._generate_random_permutation_indices(n_movements, n_permutations, use_gpu)
 
-        print(f"   Generated {n_permutations} permutation index sets")
+        validation_logger.log_progress(f"Generated {n_permutations} permutation index sets")
 
         # Step 4: Apply all permutations in batch (VECTORIZED RECONSTRUCTION!)
         return self._apply_permutation_batch(ohlc_data, movements, intrabar_indices, gap_indices, start_index, use_gpu)
@@ -564,7 +564,7 @@ class MonteCarloEngine:
         n_bars = len(ohlc_data)
         perm_index = start_index + 1
 
-        print(f"   Applying {n_permutations} permutations in batch...")
+        validation_logger.log_progress(f"Applying {n_permutations} permutations in batch...")
 
         # Get original OHLC data in log space for reconstruction
         if not ohlc_data.is_log_space:

@@ -93,6 +93,7 @@ from src.core.validation.results.wf_permutation_results import (
     WindowNullResult,
     WindowRefusalReason,
 )
+from src.logger_instance import validation_logger
 from src.preprocessing import MetricType, MultiMarketOHLC, OHLCData
 from src.simulation import MonteCarloEngine
 from src.simulation.autocorr_detection import AutocorrelationGate, AutocorrLadderDecision, AutocorrTier
@@ -488,8 +489,8 @@ class WFPermutationLayer(BaseValidationLayer):
             null_totals += window_null_totals
             shared_digests.append(window_digests)
             if window_failed:
-                print(
-                    f"   Window {period_idx + 1}: {window_failed}/{n_attempted} null replicates failed "
+                validation_logger.log_progress(
+                    f"Window {period_idx + 1}: {window_failed}/{n_attempted} null replicates failed "
                     "(counted, not silently dropped)"
                 )
 
@@ -506,7 +507,7 @@ class WFPermutationLayer(BaseValidationLayer):
             panel_transition_bar_excluded,
             panel_transition_bar_exclusion_reason,
         )
-        print(f"   Portfolio pooled verdict: {verdict.verdict.value}")
+        validation_logger.log_progress(f"Portfolio pooled verdict: {verdict.verdict.value}")
         return PortfolioPooledResult(verdict=verdict, null_statistics=[float(x) for x in null_totals])
 
     @staticmethod
@@ -548,7 +549,7 @@ class WFPermutationLayer(BaseValidationLayer):
             )
 
         if observed_total is None:
-            print("   Panel Layer 4: no observed windows to pool -- there is nothing to test")
+            validation_logger.log_progress("Panel Layer 4: no observed windows to pool -- there is nothing to test")
             return refuse(n_valid, PooledRefusalReason.NO_TESTABLE_WINDOWS)
 
         # Guard 1 of 2 (Block 1a), on the POOLED panel replicate series the
@@ -558,8 +559,8 @@ class WFPermutationLayer(BaseValidationLayer):
         # below.
         invalid_fraction = 1.0 - (n_valid / n_attempted) if n_attempted else 1.0
         if invalid_fraction > PANEL_MAX_INVALID_REPLICATE_FRACTION:
-            print(
-                f"   Only {n_valid}/{n_attempted} POOLED panel replicates survived "
+            validation_logger.log_progress(
+                f"Only {n_valid}/{n_attempted} POOLED panel replicates survived "
                 f"({invalid_fraction:.0%} lost, floor is {PANEL_MAX_INVALID_REPLICATE_FRACTION:.0%}) — "
                 f"NOT_VALIDATABLE, no p-value reported"
             )
@@ -568,8 +569,8 @@ class WFPermutationLayer(BaseValidationLayer):
         finite_nulls = null_totals[np.isfinite(null_totals)]
         null_std = float(np.std(finite_nulls))
         if null_std < PANEL_MIN_NULL_STATISTIC_STD:
-            print(
-                f"   The {n_valid} surviving pooled panel replicates have no spread "
+            validation_logger.log_progress(
+                f"The {n_valid} surviving pooled panel replicates have no spread "
                 f"(std={null_std:.3e} < {PANEL_MIN_NULL_STATISTIC_STD:.0e}) — the null carries no "
                 f"information, NOT_VALIDATABLE, no p-value reported"
             )
@@ -582,8 +583,8 @@ class WFPermutationLayer(BaseValidationLayer):
         # not have rejected whatever the data said, so a reported number would
         # invite a comparison against a threshold it could never have crossed.
         if pooled.p_min > config.alpha:
-            print(
-                f"   p_min={pooled.p_min:.4f} > alpha={config.alpha}: {pooled.n_valid} valid panel "
+            validation_logger.log_progress(
+                f"p_min={pooled.p_min:.4f} > alpha={config.alpha}: {pooled.n_valid} valid panel "
                 f"replicates cannot resolve the level — NOT_VALIDATABLE, no p-value reported"
             )
             return refuse(pooled.n_valid, PooledRefusalReason.INSUFFICIENT_GRANULARITY)
@@ -645,14 +646,14 @@ class WFPermutationLayer(BaseValidationLayer):
         self._reject_unreproducible_metric(POOLED_STATISTIC, "POOLED_STATISTIC")
         self._reject_lower_is_better(POOLED_STATISTIC, "POOLED_STATISTIC")
 
-        print("Running walk-forward permutation test with cached data...")
+        validation_logger.log_progress("Running walk-forward permutation test with cached data...")
 
         # Ensure base walk-forward has been run to populate caches
         memory_cache = context.get_memory_cache()
         if not memory_cache.get("_base_walk_forward_complete", False):
             raise RuntimeError("Layer 4 requires Layer 3 results. Run Layer 3 (walk-forward) first.")
 
-        print("   Using cached walk-forward results...")
+        validation_logger.log_progress("Using cached walk-forward results...")
 
         # C2/RS4: the observed side is Layer 3's ALL_BARS bar-return cache, not
         # the PER_TRADE cache Layer 4 used to score against.
@@ -679,7 +680,7 @@ class WFPermutationLayer(BaseValidationLayer):
         )
 
         # Process each OOS period for permutation testing using original results
-        print(f"   Running {config.n_permutations} permutations per OOS period...")
+        validation_logger.log_progress(f"Running {config.n_permutations} permutations per OOS period...")
 
         permutation_results = []
         window_results: List[WindowNullResult] = []
@@ -694,7 +695,7 @@ class WFPermutationLayer(BaseValidationLayer):
         engine = MonteCarloEngine(use_gpu=False)
 
         for artifact in artifacts:
-            print(f"   Processing period {artifact.period}...")
+            validation_logger.log_progress(f"Processing period {artifact.period}...")
             window_result = self._run_window(
                 context=context,
                 config=config,
@@ -709,14 +710,16 @@ class WFPermutationLayer(BaseValidationLayer):
                 # Counted rather than skipped in silence — an invisible drop is
                 # evidence leaving the run without appearing in the accounting.
                 n_unscorable += 1
-                print(f"   Period {artifact.period}: no scorable bars, kept OUT of the pooled stream")
+                validation_logger.log_progress(
+                    f"Period {artifact.period}: no scorable bars, kept OUT of the pooled stream"
+                )
                 continue
 
             window_results.append(window_result)
             permutation_results.append(self._period_report(window_result))
 
         # ONE verdict over the concatenated stream (DG3).
-        print("   Pooling the OOS windows in period order...")
+        validation_logger.log_progress("Pooling the OOS windows in period order...")
         verdict = self._pooled_verdict(window_results, config, n_unscorable=n_unscorable)
         pooled_analysis = self._pooled_result(verdict, config, self.pooled_null_statistics(window_results))
 
@@ -732,8 +735,8 @@ class WFPermutationLayer(BaseValidationLayer):
             statistical_confidence=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
         )
 
-        print(f"   Walk-forward permutation test complete: {verdict.verdict.value}")
-        print(f"   {self._verdict_narrative(verdict)}")
+        validation_logger.log_progress(f"Walk-forward permutation test complete: {verdict.verdict.value}")
+        validation_logger.log_progress(f"{self._verdict_narrative(verdict)}")
 
         result = WalkForwardPermutationResults(
             original_walk_forward=original_walk_forward,
@@ -758,7 +761,7 @@ class WFPermutationLayer(BaseValidationLayer):
                 if report_path:
                     result.detailed_report_path = str(report_path)
             except Exception as e:
-                print(f"Phase 4 report generation failed: {e}")
+                validation_logger.log_progress(f"Phase 4 report generation failed: {e}")
                 traceback.print_exc()
 
         return result
@@ -893,12 +896,12 @@ class WFPermutationLayer(BaseValidationLayer):
 
         if not pooled_windows:
             if not window_results:
-                print(
-                    "   Layer 3 produced no validatable OOS window — there is nothing to pool and nothing was refused"
+                validation_logger.log_progress(
+                    "Layer 3 produced no validatable OOS window — there is nothing to pool and nothing was refused"
                 )
                 return refuse(PooledRefusalReason.NO_TESTABLE_WINDOWS, 0)
-            print(
-                f"   All {len(window_results)} windows were refused by the autocorrelation "
+            validation_logger.log_progress(
+                f"All {len(window_results)} windows were refused by the autocorrelation "
                 f"pre-flight ladder (DG8) — there is no legal pooled stream to test"
             )
             return refuse(PooledRefusalReason.ALL_WINDOWS_REFUSED, 0)
@@ -909,8 +912,8 @@ class WFPermutationLayer(BaseValidationLayer):
         # reached below.
         invalid_fraction = 1.0 - (n_valid / n_attempted) if n_attempted else 1.0
         if invalid_fraction > MAX_INVALID_REPLICATE_FRACTION:
-            print(
-                f"   Only {n_valid}/{n_attempted} POOLED replicates survived "
+            validation_logger.log_progress(
+                f"Only {n_valid}/{n_attempted} POOLED replicates survived "
                 f"({invalid_fraction:.0%} lost, floor is {MAX_INVALID_REPLICATE_FRACTION:.0%}) — "
                 f"NOT_VALIDATABLE, no p-value reported"
             )
@@ -920,8 +923,8 @@ class WFPermutationLayer(BaseValidationLayer):
         # carry no information — every one of them landing on the same value.
         null_std = float(np.std(null_statistics[np.isfinite(null_statistics)]))
         if null_std < MIN_NULL_STATISTIC_STD:
-            print(
-                f"   The {n_valid} surviving pooled replicates have no spread "
+            validation_logger.log_progress(
+                f"The {n_valid} surviving pooled replicates have no spread "
                 f"(std={null_std:.3e} < {MIN_NULL_STATISTIC_STD:.0e}) — the null carries no "
                 f"information, NOT_VALIDATABLE, no p-value reported"
             )
@@ -934,8 +937,8 @@ class WFPermutationLayer(BaseValidationLayer):
         # have rejected whatever the data said, so reporting a number invites a
         # comparison against a threshold it could never have crossed.
         if pooled.p_min > alpha:
-            print(
-                f"   p_min={pooled.p_min:.4f} > alpha={alpha}: {pooled.n_valid} valid replicates "
+            validation_logger.log_progress(
+                f"p_min={pooled.p_min:.4f} > alpha={alpha}: {pooled.n_valid} valid replicates "
                 f"cannot resolve the level — NOT_VALIDATABLE, no p-value reported"
             )
             return refuse(PooledRefusalReason.INSUFFICIENT_GRANULARITY, pooled.n_valid)
@@ -1302,8 +1305,8 @@ class WFPermutationLayer(BaseValidationLayer):
         # loop below already keeps such a replicate for exactly this reason.
         observed_statistic = display_statistic if np.isfinite(display_statistic) else None
         if observed_statistic is None:
-            print(
-                f"   Period {artifact.period}: {config.metric.name} is undefined on the observed window — "
+            validation_logger.log_progress(
+                f"Period {artifact.period}: {config.metric.name} is undefined on the observed window — "
                 f"the window STAYS in the pooled stream, its display statistic is reported as absent"
             )
 
@@ -1330,8 +1333,8 @@ class WFPermutationLayer(BaseValidationLayer):
         null_total_returns = np.full(n_attempted, np.nan, dtype=np.float64)
 
         if decision.tier is AutocorrTier.NOT_VALIDATABLE:
-            print(
-                f"   Period {artifact.period}: autocorrelation pre-flight refused the window "
+            validation_logger.log_progress(
+                f"Period {artifact.period}: autocorrelation pre-flight refused the window "
                 f"(NOT_VALIDATABLE) — no permutation run, the window is kept OUT of the pooled stream"
             )
             return WindowNullResult(
@@ -1391,8 +1394,8 @@ class WFPermutationLayer(BaseValidationLayer):
         # floor sees them; a window-level floor applied to `config.metric`
         # statistics would be measuring a series no verdict depends on.
         n_valid = int(np.sum(np.isfinite(null_total_returns)))
-        print(
-            f"   Period {artifact.period}: {n_valid}/{n_attempted} replicates contributed to the "
+        validation_logger.log_progress(
+            f"Period {artifact.period}: {n_valid}/{n_attempted} replicates contributed to the "
             f"pooled stream (ladder={decision.tier.value}, {failed} failed, {degenerate} degenerate "
             f"under the display metric)"
         )
@@ -1560,11 +1563,11 @@ class WFPermutationLayer(BaseValidationLayer):
                 title=f"{strategy_info['name']} - Phase 4: Walk-Forward Permutation Test",
             )
 
-            print(f"   Generated Phase 4 report: {generated_path.name}")
+            validation_logger.log_progress(f"Generated Phase 4 report: {generated_path.name}")
             return generated_path
 
         except Exception as e:
-            print(f"DEBUG: Exception in _generate_phase_report (layer 4): {e}")
+            validation_logger.log_progress(f"DEBUG: Exception in _generate_phase_report (layer 4): {e}")
             traceback.print_exc()
             return None
 

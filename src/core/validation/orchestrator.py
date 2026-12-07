@@ -167,11 +167,13 @@ class ValidationOrchestrator:
         # Initialize validation layers
         self.layers = self._initialize_layers()
 
-        print(f"ValidationOrchestrator initialized for {strategy_class.__name__}")
-        print(
+        validation_logger.log_progress(f"ValidationOrchestrator initialized for {strategy_class.__name__}")
+        validation_logger.log_progress(
             f"Data: {data.symbol} ({len(data.data)} rows), Cache: {'enabled' if self.persistent_cache else 'disabled'}"
         )
-        print("⚠️  Data boundaries not set. Use configure_data_boundaries() to set in-sample/OOS splits.")
+        validation_logger.log_progress(
+            " Data boundaries not set. Use configure_data_boundaries() to set in-sample/OOS splits."
+        )
 
     def configure_phase_reports(
         self, enable: bool = True, output_dir: Optional[Path] = None, strategy_name: Optional[str] = None
@@ -218,9 +220,11 @@ class ValidationOrchestrator:
             "oos_end": total_rows,
         }
 
-        print("📊 Data boundaries configured:")
-        print(f"   In-sample: {insample_end} rows ({insample_ratio * 100:.1f}% of data)")
-        print(f"   OOS: {total_rows - oos_start} rows ({(1 - oos_start_ratio) * 100:.1f}% of data)")
+        validation_logger.log_progress("Data boundaries configured:")
+        validation_logger.log_progress(f"In-sample: {insample_end} rows ({insample_ratio * 100:.1f}% of data)")
+        validation_logger.log_progress(
+            f"OOS: {total_rows - oos_start} rows ({(1 - oos_start_ratio) * 100:.1f}% of data)"
+        )
 
     def _initialize_layers(self) -> Dict[int, Any]:
         """Initialize all validation layers."""
@@ -270,7 +274,7 @@ class ValidationOrchestrator:
 
             # Check if dependency is already cached
             if self.context.memory_cache is None or cache_key not in self.context.memory_cache:
-                print(f"   Dependency Layer {dep_layer} not found, executing...")
+                validation_logger.log_progress(f"Dependency Layer {dep_layer} not found, executing...")
 
                 # Get config for dependency layer if provided
                 dep_config_key = f"layer_{dep_layer}"
@@ -323,14 +327,14 @@ class ValidationOrchestrator:
 
         # Check if result is already cached
         if self.context.memory_cache is not None and cache_key in self.context.memory_cache:
-            print(f"   Layer {layer_number}: Using cached result")
+            validation_logger.log_progress(f"Layer {layer_number}: Using cached result")
             return self.context.memory_cache[cache_key]
 
         # Check persistent cache
         if self.persistent_cache and self.strategy_fingerprint:
             cached_result = self.persistent_cache.load_phase_result(self.strategy_fingerprint, cache_key)
             if cached_result is not None:
-                print(f"   Layer {layer_number}: Loaded from persistent cache")
+                validation_logger.log_progress(f"Layer {layer_number}: Loaded from persistent cache")
                 if self.context.memory_cache is not None:
                     self.context.memory_cache[cache_key] = cached_result
                 return cached_result
@@ -349,7 +353,7 @@ class ValidationOrchestrator:
             self.context.walk_forward_config = config
 
         # Execute the layer
-        print(f"   Executing Layer {layer_number}: {layer.layer_name}")
+        validation_logger.log_progress(f"Executing Layer {layer_number}: {layer.layer_name}")
         result = layer.execute(self.context, config=config, **layer_params)
 
         # Cache the result
@@ -383,7 +387,7 @@ class ValidationOrchestrator:
         if layer_number not in range(1, 7):
             raise ValueError(f"Invalid layer number: {layer_number}. Must be 1-6.")
 
-        print(f"Running Layer {layer_number} with dependency resolution...")
+        validation_logger.log_progress(f"Running Layer {layer_number} with dependency resolution...")
 
         # Ensure dependencies are satisfied
         self._ensure_dependencies(layer_number, **layer_params)
@@ -391,7 +395,7 @@ class ValidationOrchestrator:
         # Execute the requested layer
         result = self._execute_single_layer(layer_number, config=config, **layer_params)
 
-        print(f"Layer {layer_number} completed successfully")
+        validation_logger.log_progress(f"Layer {layer_number} completed successfully")
         return result
 
     def run_layers(self, layer_numbers: List[int], **layer_configs) -> Dict[int, Any]:
@@ -416,7 +420,7 @@ class ValidationOrchestrator:
         """
         results = {}
 
-        print(f"Running layers {layer_numbers} with dependency resolution...")
+        validation_logger.log_progress(f"Running layers {layer_numbers} with dependency resolution...")
 
         # Sort layers to ensure dependencies are executed in order
         sorted_layers = sorted(layer_numbers)
@@ -433,7 +437,7 @@ class ValidationOrchestrator:
             result = self.run_layer(layer_number, **layer_config_params)
             results[layer_number] = result
 
-        print(f"All requested layers completed: {list(results.keys())}")
+        validation_logger.log_progress(f"All requested layers completed: {list(results.keys())}")
         return results
 
     def run_comprehensive(
@@ -470,7 +474,7 @@ class ValidationOrchestrator:
                 layer_6={'n_monkey_strategies': 2000}
             )
         """
-        print("Running comprehensive validation with all layers...")
+        validation_logger.log_progress("Running comprehensive validation with all layers...")
 
         # Define layers to run
         layer_numbers = [n for n in [1, 2, 3, 4, 5] if n >= start_from_layer]
@@ -536,9 +540,9 @@ class ValidationOrchestrator:
             comprehensive_result.optional_monkey_test = self._resolve_layer_status(all_results.get(6))
 
         summary = self._create_validation_summary(all_results)
-        print(f"Comprehensive validation completed: {comprehensive_result.robustness_rating}")
-        print(
-            f"   {summary['gate_composition']} — "
+        validation_logger.log_progress(f"Comprehensive validation completed: {comprehensive_result.robustness_rating}")
+        validation_logger.log_progress(
+            f"{summary['gate_composition']} — "
             f"{summary['gates_passed']} passed, {summary['gates_failed']} failed, "
             f"{summary['gates_not_validatable']} not validatable "
             f"of {summary['formal_gates_executed']} gates executed"
@@ -643,7 +647,7 @@ class ValidationOrchestrator:
             return False
 
         skipped_layers = [n for n in sorted(layer_numbers) if n > 1]
-        print(
+        validation_logger.log_progress(
             "Layer 1 Result: NOT VALIDATABLE — no parameter set produced a measurable metric; "
             f"skipping layers {skipped_layers}"
         )
@@ -686,7 +690,7 @@ class ValidationOrchestrator:
             6: "Monkey Test (Optional)",
         }
 
-        print("🔄 Interactive validation mode: Will ask for confirmation between layers")
+        validation_logger.log_progress("Interactive validation mode: Will ask for confirmation between layers")
 
         # Initialize progressive reporting if enabled
         progressive_generator = None
@@ -720,18 +724,18 @@ class ValidationOrchestrator:
                 layer_numbers=layer_numbers,
                 title=f"{strategy_info['name']} Progressive Validation",
             )
-            print(f"📊 Progressive report initialized: {report_path}")
+            validation_logger.log_progress(f"Progressive report initialized: {report_path}")
 
         for i, layer_number in enumerate(sorted(layer_numbers)):
             layer_name = layer_names.get(layer_number, f"Layer {layer_number}")
 
-            print(f"\n{'=' * 60}")
-            print(f"📊 LAYER {layer_number}: {layer_name}")
-            print(f"{'=' * 60}")
+            validation_logger.log_progress(f"\n{'=' * 60}")
+            validation_logger.log_progress(f"LAYER {layer_number}: {layer_name}")
+            validation_logger.log_progress(f"{'=' * 60}")
 
             if i == 0:
                 # Always run the first layer
-                print(f"🚀 Starting with Layer {layer_number}...")
+                validation_logger.log_progress(f"Starting with Layer {layer_number}...")
             else:
                 # Ask for confirmation for subsequent layers
                 while True:
@@ -742,16 +746,18 @@ class ValidationOrchestrator:
                     )
 
                     if response in ["y", "yes"]:
-                        print(f"✅ Proceeding with Layer {layer_number}...")
+                        validation_logger.log_progress(f"Proceeding with Layer {layer_number}...")
                         break
                     elif response in ["n", "no"]:
-                        print(f"⏹️  Stopping validation at user request before Layer {layer_number}")
+                        validation_logger.log_progress(
+                            f"⏹ Stopping validation at user request before Layer {layer_number}"
+                        )
                         return results
                     elif response in ["q", "quit"]:
-                        print("❌ Validation cancelled by user")
+                        validation_logger.log_progress("Validation cancelled by user")
                         return results
                     else:
-                        print("   Please enter 'y' (yes), 'n' (no), or 'q' (quit)")
+                        validation_logger.log_progress("Please enter 'y' (yes), 'n' (no), or 'q' (quit)")
 
             # Get configuration for this layer
             layer_config_key = f"layer_{layer_number}"
@@ -788,12 +794,12 @@ class ValidationOrchestrator:
                         status = "NOT VALIDATABLE"
                     else:
                         status = "FAILED"
-                    print(f"Layer {layer_number} Result: {status}")
+                    validation_logger.log_progress(f"Layer {layer_number} Result: {status}")
                 else:
-                    print(f"📋 Layer {layer_number} completed successfully")
+                    validation_logger.log_progress(f"Layer {layer_number} completed successfully")
 
             except Exception as e:
-                print(f"❌ Layer {layer_number} failed with error: {e}")
+                validation_logger.log_progress(f"Layer {layer_number} failed with error: {e}")
 
                 # Update progressive report with error
                 if progressive_generator:
@@ -807,20 +813,20 @@ class ValidationOrchestrator:
                         results[layer_number] = {"error": str(e)}
                         break
                     elif response in ["n", "no"]:
-                        print("⏹️  Validation stopped due to layer error")
+                        validation_logger.log_progress("⏹ Validation stopped due to layer error")
                         return results
                     else:
-                        print("   Please enter 'y' (yes) or 'n' (no)")
+                        validation_logger.log_progress("Please enter 'y' (yes) or 'n' (no)")
 
-        print(f"\n🎉 Interactive validation completed! Executed {len(results)} layers")
+        validation_logger.log_progress(f"\nInteractive validation completed! Executed {len(results)} layers")
 
         # Finalize progressive report if enabled
         if progressive_generator:
             try:
                 final_report_path = progressive_generator.finalize_progressive_report()
-                print(f"📊 Progressive report finalized: {final_report_path}")
+                validation_logger.log_progress(f"Progressive report finalized: {final_report_path}")
             except Exception as e:
-                print(f"⚠️  Failed to finalize progressive report: {e}")
+                validation_logger.log_progress(f" Failed to finalize progressive report: {e}")
 
         return results
 
@@ -851,7 +857,7 @@ class ValidationOrchestrator:
         """
         results: Dict[int, Any] = {}
 
-        print("⚙️  Non-interactive validation mode: running all layers back-to-back")
+        validation_logger.log_progress(" Non-interactive validation mode: running all layers back-to-back")
 
         # Initialize progressive reporting if enabled
         progressive_generator = None
@@ -882,7 +888,7 @@ class ValidationOrchestrator:
                 layer_numbers=layer_numbers,
                 title=f"{strategy_info['name']} Progressive Validation",
             )
-            print(f"📊 Progressive report initialized: {report_path}")
+            validation_logger.log_progress(f"Progressive report initialized: {report_path}")
 
         for layer_number in sorted(layer_numbers):
             if layer_number not in range(1, 7):
@@ -912,25 +918,25 @@ class ValidationOrchestrator:
                     break
 
             except Exception as e:
-                print(f"❌ Layer {layer_number} failed with error: {e}")
+                validation_logger.log_progress(f"Layer {layer_number} failed with error: {e}")
                 if progressive_generator:
                     progressive_generator.update_layer_state(layer_number, LayerState.FAILED, str(e))
                     try:
                         progressive_generator.finalize_progressive_report()
                     except Exception as finalize_error:
-                        print(f"⚠️  Failed to finalize progressive report: {finalize_error}")
+                        validation_logger.log_progress(f" Failed to finalize progressive report: {finalize_error}")
                 # Do not swallow — surface the error loudly
                 raise
 
-        print(f"Layers executed: {list(results.keys())}")
+        validation_logger.log_progress(f"Layers executed: {list(results.keys())}")
 
         # Finalize progressive report if enabled
         if progressive_generator:
             try:
                 final_report_path = progressive_generator.finalize_progressive_report()
-                print(f"📊 Progressive report finalized: {final_report_path}")
+                validation_logger.log_progress(f"Progressive report finalized: {final_report_path}")
             except Exception as e:
-                print(f"⚠️  Failed to finalize progressive report: {e}")
+                validation_logger.log_progress(f" Failed to finalize progressive report: {e}")
 
         return results
 
@@ -1028,7 +1034,7 @@ class ValidationOrchestrator:
         """Clear all cached results (memory cache only)."""
         if self.context.memory_cache is not None:
             self.context.memory_cache.clear()
-        print("Memory cache cleared")
+        validation_logger.log_progress("Memory cache cleared")
 
     def get_cache_stats(self) -> Dict[str, Any]:
         """

@@ -394,11 +394,13 @@ def monkey_test(
     # Initialize statistical tests for enhanced analysis
     stat_tests = StatisticalTests()
 
-    print(f"   Generating {n_random_strategies} random strategies using {config.sampling_method}...")
+    validation_logger.log_progress(
+        f"Generating {n_random_strategies} random strategies using {config.sampling_method}..."
+    )
 
     for i in range(n_random_strategies):
         if i > 0 and i % 200 == 0:
-            print(f"   Progress: {i}/{n_random_strategies} random strategies completed")
+            validation_logger.log_progress(f"Progress: {i}/{n_random_strategies} random strategies completed")
 
         # Generate enhanced random signals
         if config.advanced_sampling:
@@ -561,7 +563,7 @@ class TesterCore:
                 self.config,
                 self.sizing_config,
             )
-            print(f"Persistent cache enabled: {self._strategy_fingerprint.fingerprint}")
+            validation_logger.log_progress(f"Persistent cache enabled: {self._strategy_fingerprint.fingerprint}")
         else:
             self._persistent_cache = None
             self._strategy_fingerprint = None
@@ -716,7 +718,7 @@ class TesterCore:
         Returns:
             WalkForwardResults with complete walk-forward analysis
         """
-        print("Running walk-forward test with intelligent caching...")
+        validation_logger.log_progress("Running walk-forward test with intelligent caching...")
 
         # Work with OOS portion of data only (respecting temporal separation)
         boundaries = self._data_boundaries
@@ -751,7 +753,9 @@ class TesterCore:
             # Split data
             oos_data = data_df.iloc[oos_start:oos_end].copy()
 
-            print(f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]")
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]"
+            )
 
             # STEP 1: Optimize parameters on training data (CACHE THIS)
             train_ohlc = oos_data_full.slice_by_index(train_start, train_end)
@@ -778,7 +782,9 @@ class TesterCore:
             train_signals = optimization_result.best_signals
             train_backtest = optimization_result.best_backtest_result
 
-            print(f"   Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)")
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)"
+            )
 
             # CACHE: Store trade returns for position sizing
             # Note: BacktestResult doesn't have trade_returns; that's on DetailedTradeAnalysis
@@ -919,9 +925,11 @@ class TesterCore:
         consistency_significant = consistency_test.is_significant if consistency_test else False
         recommendation = "PASS" if consistency_significant else "FAIL"
 
-        print(f"Walk-forward test complete: {len(oos_results)} periods, {len(valid_performances)} valid")
-        print(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
-        print(f"Recommendation: {recommendation}")
+        validation_logger.log_progress(
+            f"Walk-forward test complete: {len(oos_results)} periods, {len(valid_performances)} valid"
+        )
+        validation_logger.log_progress(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
+        validation_logger.log_progress(f"Recommendation: {recommendation}")
 
         return WalkForwardResults(
             oos_results=oos_results,
@@ -956,18 +964,18 @@ class TesterCore:
         Returns:
             PermutationResults with overfitting analysis
         """
-        print("Running bar permutation test for overfitting detection...")
+        validation_logger.log_progress("Running bar permutation test for overfitting detection...")
 
         # Check persistent cache first
         if self._persistent_cache and self._strategy_fingerprint:
             cached_result = self._persistent_cache.load_phase_result(self._strategy_fingerprint, "phase_2_permutation")
             if cached_result is not None:
-                print("   ✅ Loaded from persistent cache")
+                validation_logger.log_progress("Loaded from persistent cache")
                 return cached_result
 
         # Get permutation metric (should match the metric used for in-sample optimization)
         permutation_metric = overrides.get("permutation_metric", self.config.permutation_metric)
-        print(f"   Using in-sample baseline: {in_sample_performance:.4f} ({permutation_metric})")
+        validation_logger.log_progress(f"Using in-sample baseline: {in_sample_performance:.4f} ({permutation_metric})")
 
         # Use the provided in-sample results as baseline (assumes same metric)
         original_performance = in_sample_performance
@@ -977,7 +985,9 @@ class TesterCore:
             np.random.seed(self.random_state)
 
         # Step 2: Generate null distribution by optimizing on permuted data
-        print(f"   Step 2: Running {self.config.n_permutations} permutations for null distribution...")
+        validation_logger.log_progress(
+            f"Step 2: Running {self.config.n_permutations} permutations for null distribution..."
+        )
 
         # Use in-sample data only for permutation testing (same as Layer 1 optimization)
         insample_ohlc = self._get_insample_data()
@@ -1079,7 +1089,7 @@ class TesterCore:
             p_value = float("nan")
             recommendation = "NOT_VALIDATABLE"
             interpretation = (
-                f"⚠️ NOT VALIDATABLE: Permutation null distribution is degenerate "
+                f"NOT VALIDATABLE: Permutation null distribution is degenerate "
                 f"(permuted_std={permuted_std:.6f}, {failed_permutations}/{len(optimization_results)} iterations "
                 f"invalid = {invalid_fraction:.1%}). Cannot assess overfitting from this null distribution."
             )
@@ -1089,21 +1099,21 @@ class TesterCore:
 
             # Step 3: Interpret results for overfitting detection
             if is_significant:
-                interpretation = f"✅ LIKELY GENUINE: In-sample performance ({original_performance:.4f}) significantly outperforms random optimization (p={p_value:.4f})"
+                interpretation = f"LIKELY GENUINE: In-sample performance ({original_performance:.4f}) significantly outperforms random optimization (p={p_value:.4f})"
             else:
-                interpretation = f"⚠️ POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
+                interpretation = f"POSSIBLE OVERFITTING: In-sample performance ({original_performance:.4f}) not significantly better than random (p={p_value:.4f})"
 
-        print(
-            f"   Overfitting test complete: p-value = {p_value:.4f}"
+        validation_logger.log_progress(
+            f"Overfitting test complete: p-value = {p_value:.4f}"
             if np.isfinite(p_value)
             else "   Overfitting test complete: p-value = N/A"
         )
-        print(
-            f"   Effect size (Cohen's d): {effect_size:.4f}"
+        validation_logger.log_progress(
+            f"Effect size (Cohen's d): {effect_size:.4f}"
             if np.isfinite(effect_size)
             else "   Effect size (Cohen's d): N/A"
         )
-        print(f"   {interpretation}")
+        validation_logger.log_progress(f"{interpretation}")
 
         result = PermutationResults(
             test_statistic=original_performance,
@@ -1152,7 +1162,7 @@ class TesterCore:
             WalkForwardPermutationResults with comprehensive permutation analysis
         """
 
-        print("Running walk-forward permutation test with cached data...")
+        validation_logger.log_progress("Running walk-forward permutation test with cached data...")
 
         # Check persistent cache first
         if self._persistent_cache and self._strategy_fingerprint:
@@ -1160,15 +1170,15 @@ class TesterCore:
                 self._strategy_fingerprint, "phase_4_wf_permutation"
             )
             if cached_result is not None:
-                print("   ✅ Loaded from persistent cache")
+                validation_logger.log_progress("Loaded from persistent cache")
                 return cached_result
 
         # Ensure base walk-forward has been run to populate caches
         if not self._base_walk_forward_complete:
-            print("   Cache not populated, running walk-forward test first...")
+            validation_logger.log_progress("Cache not populated, running walk-forward test first...")
             original_walk_forward = self.run_walk_forward_test()
         else:
-            print("   Using cached walk-forward results...")
+            validation_logger.log_progress("Using cached walk-forward results...")
             # Create minimal walk-forward results from cache
             oos_results = []
             for period_idx in sorted(self._optimization_cache.keys()):
@@ -1213,20 +1223,22 @@ class TesterCore:
         metric = overrides.get("metric", self.config.metric)
 
         # Process each OOS period for permutation testing using original results
-        print(f"   Running {n_permutations} permutations per OOS period...")
+        validation_logger.log_progress(f"Running {n_permutations} permutations per OOS period...")
 
         permutation_results = []
         all_p_values = []
 
         for oos_result in original_walk_forward.oos_results:
             period_idx = oos_result.period - 1  # Convert back to 0-based index
-            print(f"   Processing period {oos_result.period}...")
+            validation_logger.log_progress(f"Processing period {oos_result.period}...")
 
             # Use OOS performance from original walk-forward results (SIMPLE!)
             original_oos_performance = oos_result.oos_performance
 
             if not np.isfinite(original_oos_performance):
-                print(f"   Period {oos_result.period}: No valid original performance, skipping...")
+                validation_logger.log_progress(
+                    f"Period {oos_result.period}: No valid original performance, skipping..."
+                )
                 continue
 
             # Get OOS data for permutation
@@ -1332,12 +1344,14 @@ class TesterCore:
                 permutation_results.append(period_result)
                 all_p_values.append(p_value)
 
-                print(f"   Period {oos_result.period}: p-value = {p_value:.4f}, effect size = {effect_size:.4f}")
+                validation_logger.log_progress(
+                    f"Period {oos_result.period}: p-value = {p_value:.4f}, effect size = {effect_size:.4f}"
+                )
             else:
-                print(f"   Period {oos_result.period}: No valid permutation results")
+                validation_logger.log_progress(f"Period {oos_result.period}: No valid permutation results")
 
         # Aggregate analysis across all periods
-        print("   Calculating aggregate permutation statistics...")
+        validation_logger.log_progress("Calculating aggregate permutation statistics...")
 
         # Multiple testing correction
         if all_p_values:
@@ -1386,9 +1400,9 @@ class TesterCore:
             statistical_confidence=1.0 - mean_p_value if mean_p_value < 1.0 else 0.0,
         )
 
-        print(f"   Walk-forward permutation test complete: {overall_recommendation}")
-        print(f"   Significant periods: {n_significant_periods}/{total_periods}")
-        print(f"   Mean p-value: {mean_p_value:.4f}")
+        validation_logger.log_progress(f"Walk-forward permutation test complete: {overall_recommendation}")
+        validation_logger.log_progress(f"Significant periods: {n_significant_periods}/{total_periods}")
+        validation_logger.log_progress(f"Mean p-value: {mean_p_value:.4f}")
 
         result = WalkForwardPermutationResults(
             original_walk_forward=original_walk_forward,
@@ -1428,7 +1442,7 @@ class TesterCore:
         Returns:
             PositionSizingResults with comprehensive position sizing analysis
         """
-        print("Running position sizing validation with cached trade returns...")
+        validation_logger.log_progress("Running position sizing validation with cached trade returns...")
 
         # Check persistent cache first
         if self._persistent_cache and self._strategy_fingerprint:
@@ -1436,15 +1450,15 @@ class TesterCore:
                 self._strategy_fingerprint, "phase_5_position_sizing"
             )
             if cached_result is not None:
-                print("   ✅ Loaded from persistent cache")
+                validation_logger.log_progress("Loaded from persistent cache")
                 return cached_result
 
         # Ensure base walk-forward has been run to populate caches
         if not self._base_walk_forward_complete:
-            print("   Cache not populated, running walk-forward test first...")
+            validation_logger.log_progress("Cache not populated, running walk-forward test first...")
             base_wf_results = self.run_walk_forward_test()
         else:
-            print("   Using cached walk-forward results...")
+            validation_logger.log_progress("Using cached walk-forward results...")
             # Create minimal base results from cache
             base_wf_results = WalkForwardResults(
                 oos_results=[],
@@ -1473,14 +1487,14 @@ class TesterCore:
         position_sizing_evolution = []
 
         # Process each cached period for position sizing
-        print(f"   Processing {len(self._optimization_cache)} cached periods...")
+        validation_logger.log_progress(f"Processing {len(self._optimization_cache)} cached periods...")
 
         for period_idx in sorted(self._optimization_cache.keys()):
             cached_opt = self._optimization_cache[period_idx]
             cached_trades = self._trade_returns_cache.get(period_idx, [])
 
-            print(
-                f"   Period {period_idx + 1}: {len(self._accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: {len(self._accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
             )
 
             # Calculate optimal f if we have enough accumulated trades
@@ -1496,8 +1510,8 @@ class TesterCore:
 
             if len(accumulated_up_to_period) >= sizing_config.min_trades_for_sizing:
                 try:
-                    print(
-                        f"   Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
+                    validation_logger.log_progress(
+                        f"Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
                     )
 
                     # Convert to numpy array for position sizing
@@ -1518,18 +1532,18 @@ class TesterCore:
                     if sizing_result.success and sizing_result.constraint_satisfied:
                         optimal_f = sizing_result.optimal_f_vector[0]
                         position_sizing_success = True
-                        print(f"   Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
+                        validation_logger.log_progress(f"Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
                     else:
                         sizing_error = "Position sizing optimization failed or constraints not satisfied"
-                        print(f"   Period {period_idx + 1}: Position sizing failed - using f=1.0")
+                        validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing failed - using f=1.0")
 
                 except Exception as e:
                     sizing_error = str(e)
-                    print(f"   Period {period_idx + 1}: Position sizing error: {e}")
+                    validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing error: {e}")
                     optimal_f = 1.0
             else:
-                print(
-                    f"   Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {sizing_config.min_trades_for_sizing} - using f=1.0"
+                validation_logger.log_progress(
+                    f"Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {sizing_config.min_trades_for_sizing} - using f=1.0"
                 )
 
             # Calculate dual OOS performance using cached results (PERFORMANCE GAIN!)
@@ -1543,10 +1557,10 @@ class TesterCore:
             if cache_key in self._backtest_cache:
                 # Use cached OOS backtest (PERFORMANCE GAIN!)
                 oos_backtest = self._backtest_cache[cache_key]
-                print(f"   Period {period_idx + 1}: Using cached OOS backtest result")
+                validation_logger.log_progress(f"Period {period_idx + 1}: Using cached OOS backtest result")
             else:
                 # Fallback: Run OOS backtest
-                print(f"   Period {period_idx + 1}: Cache miss, running OOS backtest")
+                validation_logger.log_progress(f"Period {period_idx + 1}: Cache miss, running OOS backtest")
                 oos_ohlc = self.data.slice_by_index(oos_start, oos_end)
                 oos_strategy = self.strategy_class(best_params)
                 oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
@@ -1588,12 +1602,14 @@ class TesterCore:
                         sized_simple_returns, self.config.metric, "simple"
                     )
 
-                    print(
-                        f"   Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
+                    validation_logger.log_progress(
+                        f"Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
                     )
 
                 except Exception as e:
-                    print(f"   Period {period_idx + 1}: Error applying position sizing to OOS: {e}")
+                    validation_logger.log_progress(
+                        f"Period {period_idx + 1}: Error applying position sizing to OOS: {e}"
+                    )
                     sized_performance = unsized_performance
 
             # Build enhanced period result
@@ -1637,7 +1653,7 @@ class TesterCore:
             )
 
         # Calculate position sizing summary statistics
-        print("   Calculating position sizing summary statistics...")
+        validation_logger.log_progress("Calculating position sizing summary statistics...")
 
         valid_unsized = [
             r["unsized_performance"] for r in enhanced_oos_results if np.isfinite(r["unsized_performance"])
@@ -1703,10 +1719,10 @@ class TesterCore:
                 f"Poor sizing performance: mean benefit={mean_benefit:.4f}, improvement rate={improvement_rate:.1%}"
             )
 
-        print(f"   Position sizing validation complete: {recommendation}")
-        print(f"   Periods with sizing: {periods_with_sizing}/{len(enhanced_oos_results)}")
-        print(f"   Mean benefit: {mean_benefit:.4f}")
-        print(f"   Total accumulated trades: {len(self._accumulated_returns)}")
+        validation_logger.log_progress(f"Position sizing validation complete: {recommendation}")
+        validation_logger.log_progress(f"Periods with sizing: {periods_with_sizing}/{len(enhanced_oos_results)}")
+        validation_logger.log_progress(f"Mean benefit: {mean_benefit:.4f}")
+        validation_logger.log_progress(f"Total accumulated trades: {len(self._accumulated_returns)}")
 
         result = PositionSizingResults(
             strategy_class=self.strategy_class.__name__,
@@ -1748,7 +1764,7 @@ class TesterCore:
         if self._persistent_cache and self._strategy_fingerprint:
             cached_result = self._persistent_cache.load_phase_result(self._strategy_fingerprint, "monkey_test")
             if cached_result is not None:
-                print("   ✅ Loaded from persistent cache")
+                validation_logger.log_progress("Loaded from persistent cache")
                 return cached_result
 
         # Get best parameters from cache or run optimization
@@ -1979,15 +1995,13 @@ class TesterCore:
 
         if highest_cached_layer >= 5:
             # All layers cached - assemble from cache and return
-            validation_logger.log_operation("🚀 OPTIMIZATION: All 5 layers cached, assembling results from cache")
+            validation_logger.log_operation("OPTIMIZATION: All 5 layers cached, assembling results from cache")
             return self._assemble_cached_results(
                 highest_cached_layer, apply_position_sizing, run_permutation_tests, run_monkey_test
             )
         elif highest_cached_layer >= 4:
             # Layers 1-4 cached, start from layer 5
-            validation_logger.log_operation(
-                "🚀 OPTIMIZATION: Layers 1-4 cached, starting from layer 5 (Position Sizing)"
-            )
+            validation_logger.log_operation("OPTIMIZATION: Layers 1-4 cached, starting from layer 5 (Position Sizing)")
             if not apply_position_sizing:
                 # Position sizing not needed, return cached results
                 return self._assemble_cached_results(
@@ -1995,7 +2009,7 @@ class TesterCore:
                 )
         elif highest_cached_layer >= 2:
             # Layers 1-2 cached, start from layer 3
-            validation_logger.log_operation("🚀 OPTIMIZATION: Layers 1-2 cached, starting from layer 3 (Walk-Forward)")
+            validation_logger.log_operation("OPTIMIZATION: Layers 1-2 cached, starting from layer 3 (Walk-Forward)")
 
         results = ComprehensiveResults(
             strategy_class=self.strategy_class.__name__,
@@ -2068,7 +2082,7 @@ class TesterCore:
                         return self._finalize_results(results, layer_passes, run_monkey_test, False)
         else:
             # Layer 1 skipped due to cache - load from cached Layer 2 results
-            validation_logger.log_operation("⚡ SKIPPED Layer 1: Using cached optimization parameters")
+            validation_logger.log_operation("SKIPPED Layer 1: Using cached optimization parameters")
             layer_passes.append(True)
             if self._persistent_cache and self._strategy_fingerprint:
                 cached_perm = self._persistent_cache.load_phase_result(
@@ -2142,7 +2156,7 @@ class TesterCore:
                         return self._finalize_results(results, layer_passes, run_monkey_test, False)
         elif run_permutation_tests and start_from_layer > 2:
             # Layer 2 skipped due to cache
-            validation_logger.log_operation("⚡ SKIPPED Layer 2: Using cached permutation test results")
+            validation_logger.log_operation("SKIPPED Layer 2: Using cached permutation test results")
             layer_2_pass = True
             layer_passes.append(True)
             # Load cached layer 2 results
@@ -2161,7 +2175,7 @@ class TesterCore:
         # LAYER 3: WALK-FORWARD TESTING
         # =========================================================================
         if start_from_layer <= 3:
-            print("Running Layer 3: Walk-Forward Testing...")
+            validation_logger.log_progress("Running Layer 3: Walk-Forward Testing...")
             try:
                 wf_result = self.run_walk_forward_test()
                 results.walk_forward_test = wf_result
@@ -2171,27 +2185,25 @@ class TesterCore:
                 layer_passes.append(layer_3_pass)
 
                 if layer_3_pass:
-                    print("✅ Layer 3 PASSED: Strategy maintains performance out-of-sample")
+                    validation_logger.log_progress("Layer 3 PASSED: Strategy maintains performance out-of-sample")
                 else:
-                    print("❌ Layer 3 FAILED: Strategy fails out-of-sample validation")
+                    validation_logger.log_progress("Layer 3 FAILED: Strategy fails out-of-sample validation")
                     if halt_on_failure:
-                        print("🛑 HALTING: Strategy fails out-of-sample - not robust")
+                        validation_logger.log_progress("HALTING: Strategy fails out-of-sample - not robust")
                         return self._finalize_results(results, layer_passes, run_monkey_test, False)
 
             except Exception as e:
-                print(f"❌ Layer 3 FAILED: {e}")
+                validation_logger.log_progress(f"Layer 3 FAILED: {e}")
                 results.walk_forward_test = None
                 layer_3_pass = False
                 layer_passes.append(False)
 
                 if halt_on_failure:
-                    print("🛑 HALTING: Layer 3 walk-forward test failed with error")
+                    validation_logger.log_progress("HALTING: Layer 3 walk-forward test failed with error")
                     return self._finalize_results(results, layer_passes, run_monkey_test, False)
         else:
             # Layer 3 skipped due to cache
-            validation_logger.log_operation(
-                "⚡ SKIPPED Layer 3: Walk-forward already validated in cached higher layers"
-            )
+            validation_logger.log_operation("SKIPPED Layer 3: Walk-forward already validated in cached higher layers")
             layer_3_pass = True
             layer_passes.append(True)
 
@@ -2199,7 +2211,7 @@ class TesterCore:
         # LAYER 4: WALK-FORWARD PERMUTATION TEST
         # =========================================================================
         if run_permutation_tests and start_from_layer <= 4:
-            print("Running Layer 4: Walk-Forward Permutation Test...")
+            validation_logger.log_progress("Running Layer 4: Walk-Forward Permutation Test...")
             try:
                 wf_perm_result = self.run_walk_forward_permutation(**test_overrides)
                 results.walk_forward_permutation_test = wf_perm_result
@@ -2208,25 +2220,29 @@ class TesterCore:
                 layer_passes.append(layer_4_pass)
 
                 if layer_4_pass:
-                    print("✅ Layer 4 PASSED: Out-of-sample performance statistically significant")
+                    validation_logger.log_progress(
+                        "Layer 4 PASSED: Out-of-sample performance statistically significant"
+                    )
                 else:
-                    print("❌ Layer 4 FAILED: Out-of-sample performance not statistically significant")
+                    validation_logger.log_progress(
+                        "Layer 4 FAILED: Out-of-sample performance not statistically significant"
+                    )
                     if halt_on_failure:
-                        print("🛑 HALTING: Strategy fails out-of-sample permutation test")
+                        validation_logger.log_progress("HALTING: Strategy fails out-of-sample permutation test")
                         return self._finalize_results(results, layer_passes, run_monkey_test, False)
 
             except Exception as e:
-                print(f"❌ Layer 4 FAILED: {e}")
+                validation_logger.log_progress(f"Layer 4 FAILED: {e}")
                 results.walk_forward_permutation_test = None
                 layer_4_pass = False
                 layer_passes.append(False)
 
                 if halt_on_failure:
-                    print("🛑 HALTING: Layer 4 walk-forward permutation test failed with error")
+                    validation_logger.log_progress("HALTING: Layer 4 walk-forward permutation test failed with error")
                     return self._finalize_results(results, layer_passes, run_monkey_test, False)
         elif run_permutation_tests and start_from_layer > 4:
             # Layer 4 skipped due to cache
-            validation_logger.log_operation("⚡ SKIPPED Layer 4: Using cached walk-forward permutation results")
+            validation_logger.log_operation("SKIPPED Layer 4: Using cached walk-forward permutation results")
             layer_4_pass = True
             layer_passes.append(True)
             # Load cached layer 4 results
@@ -2239,13 +2255,13 @@ class TesterCore:
         else:
             layer_4_pass = True  # Skip layer
             layer_passes.append(True)
-            print("⏭️ Layer 4 SKIPPED: Walk-forward permutation test disabled")
+            validation_logger.log_progress("⏭Layer 4 SKIPPED: Walk-forward permutation test disabled")
 
         # =========================================================================
         # LAYER 5: WALK-FORWARD POSITION SIZING
         # =========================================================================
         if apply_position_sizing and start_from_layer <= 5:
-            print("Running Layer 5: Walk-Forward Position Sizing Validation...")
+            validation_logger.log_progress("Running Layer 5: Walk-Forward Position Sizing Validation...")
             try:
                 sizing_result = self.run_position_sizing_validation(**test_overrides)
                 results.position_sizing_results = sizing_result
@@ -2254,23 +2270,25 @@ class TesterCore:
                 layer_passes.append(layer_5_pass)
 
                 if layer_5_pass:
-                    print("✅ Layer 5 PASSED: Position sizing improves performance")
+                    validation_logger.log_progress("Layer 5 PASSED: Position sizing improves performance")
                 else:
-                    print("❌ Layer 5 FAILED: Position sizing does not improve performance")
+                    validation_logger.log_progress("Layer 5 FAILED: Position sizing does not improve performance")
                     # Position sizing failure is not critical - strategy can still be deployed with f=1
                     if halt_on_failure:
-                        print("⚠️ WARNING: Position sizing failed, but strategy may still be viable with fixed sizing")
+                        validation_logger.log_progress(
+                            "WARNING: Position sizing failed, but strategy may still be viable with fixed sizing"
+                        )
 
             except Exception as e:
-                print(f"❌ Layer 5 FAILED: {e}")
+                validation_logger.log_progress(f"Layer 5 FAILED: {e}")
                 results.position_sizing_results = None
                 layer_5_pass = False
                 layer_passes.append(False)
                 # Don't halt on position sizing failures - not critical for deployment
-                print("⚠️ WARNING: Position sizing failed, continuing with fixed sizing")
+                validation_logger.log_progress("WARNING: Position sizing failed, continuing with fixed sizing")
         elif apply_position_sizing and start_from_layer > 5:
             # This shouldn't happen since Layer 5 is the highest regular layer
-            validation_logger.log_operation("⚡ SKIPPED Layer 5: Using cached position sizing results")
+            validation_logger.log_operation("SKIPPED Layer 5: Using cached position sizing results")
             layer_5_pass = True
             layer_passes.append(True)
             # Load cached layer 5 results
@@ -2283,25 +2301,27 @@ class TesterCore:
         else:
             layer_5_pass = True  # Skip layer
             layer_passes.append(True)
-            print("⏭️ Layer 5 SKIPPED: Position sizing validation disabled")
+            validation_logger.log_progress("⏭Layer 5 SKIPPED: Position sizing validation disabled")
 
         # =========================================================================
         # OPTIONAL: MONKEY TEST
         # =========================================================================
         if run_monkey_test:
-            print("Running Optional: Monkey Test...")
+            validation_logger.log_progress("Running Optional: Monkey Test...")
             try:
                 monkey_result = self.run_monkey_test(**test_overrides)
                 results.monkey_test = monkey_result
                 monkey_test_pass = monkey_result.percentile_rank > 95
 
                 if monkey_test_pass:
-                    print("✅ Monkey Test PASSED: Strategy outperforms random strategies")
+                    validation_logger.log_progress("Monkey Test PASSED: Strategy outperforms random strategies")
                 else:
-                    print("❌ Monkey Test FAILED: Strategy does not significantly outperform random")
+                    validation_logger.log_progress(
+                        "Monkey Test FAILED: Strategy does not significantly outperform random"
+                    )
 
             except Exception as e:
-                print(f"❌ Optional monkey test failed: {e}")
+                validation_logger.log_progress(f"Optional monkey test failed: {e}")
                 results.monkey_test = None
                 monkey_test_pass = False
         else:
@@ -2368,12 +2388,12 @@ class TesterCore:
         results.optional_monkey_test = "PASS" if monkey_test_pass else "FAIL" if run_monkey_test else "SKIPPED"
 
         # Print final summary
-        print(f"\n{'=' * 80}")
-        print("🎯 VALIDATION SUMMARY:")
-        print(f"   Layers Passed: {layers_passed}/{total_layers}")
-        print(f"   Robustness Rating: {robustness_rating}")
-        print(f"   Deployment Ready: {'✅ YES' if results.deployment_ready else '❌ NO'}")
-        print(f"{'=' * 80}")
+        validation_logger.log_progress(f"\n{'=' * 80}")
+        validation_logger.log_progress("VALIDATION SUMMARY:")
+        validation_logger.log_progress(f"Layers Passed: {layers_passed}/{total_layers}")
+        validation_logger.log_progress(f"Robustness Rating: {robustness_rating}")
+        validation_logger.log_progress(f"Deployment Ready: {'YES' if results.deployment_ready else 'NO'}")
+        validation_logger.log_progress(f"{'=' * 80}")
 
         return results
 

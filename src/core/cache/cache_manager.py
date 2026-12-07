@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from src.core.cache.fingerprint import StrategyFingerprint
 from src.core.cache.strategy_cache import StrategyCache
+from src.logger_instance import validation_logger
 
 
 class CacheManager:
@@ -40,7 +41,7 @@ class CacheManager:
         cleaned_strategies = []
         total_size_freed = 0
 
-        print(f"Cleaning cache entries older than {max_age_days} days...")
+        validation_logger.log_progress(f"Cleaning cache entries older than {max_age_days} days...")
 
         for strategy_info in self.strategy_cache.list_all_strategies():
             strategy_key = strategy_info["fingerprint"]
@@ -87,7 +88,7 @@ class CacheManager:
         Returns:
             Dictionary with validation results
         """
-        print("Validating cache integrity...")
+        validation_logger.log_progress("Validating cache integrity...")
 
         issues = []
         valid_strategies = 0
@@ -156,7 +157,7 @@ class CacheManager:
         if validation_result["is_healthy"]:
             return {"message": "Cache is healthy, no repairs needed"}
 
-        print("Attempting cache repairs...")
+        validation_logger.log_progress("Attempting cache repairs...")
 
         repaired_strategies = []
         removed_strategies = []
@@ -176,7 +177,7 @@ class CacheManager:
                 self._repair_strategy_metadata(strategy_key, strategy_dir)
                 repaired_strategies.append(strategy_key)
             except Exception as e:
-                print(f"Could not repair {strategy_key}: {e}")
+                validation_logger.log_progress(f"Could not repair {strategy_key}: {e}")
                 # Remove completely corrupted entries
                 shutil.rmtree(strategy_dir, ignore_errors=True)
                 if strategy_key in self.strategy_cache._index["strategies"]:
@@ -259,7 +260,7 @@ class CacheManager:
         if output_file:
             with open(output_file, "w") as f:
                 f.write(report_content)
-            print(f"Cache report saved to: {output_file}")
+            validation_logger.log_progress(f"Cache report saved to: {output_file}")
 
         return report_content
 

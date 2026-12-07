@@ -26,6 +26,7 @@ from src.core.result_types.position_sizing_results import (
     ScenarioCombination,
     VinceDrawdownRiskResult,
 )
+from src.logger_instance import validation_logger
 
 # Single source of truth for cupy availability/device detection (gpu_backend.py).
 # `cp` is None on hosts without cupy installed; every GPU branch below is gated
@@ -1107,7 +1108,7 @@ def generate_scenario_combinations(
     total_combinations = np.prod(cluster_counts)
 
     if total_combinations > max_combinations:
-        print(f"Warning: {total_combinations} combinations exceed limit of {max_combinations}")
+        validation_logger.log_progress(f"Warning: {total_combinations} combinations exceed limit of {max_combinations}")
         # Could implement sampling here, for now we'll take all
 
     combinations = []
@@ -1318,7 +1319,7 @@ def find_optimal_f(
     )
 
     # Create empirical distributions for each system
-    print(f"Creating empirical distributions with {n_clusters} clusters per system...")
+    validation_logger.log_progress(f"Creating empirical distributions with {n_clusters} clusters per system...")
 
     # Create empirical distributions for each system
     empirical_distributions = []
@@ -1327,12 +1328,12 @@ def find_optimal_f(
         empirical_distributions.append(dist)
         # Only show details for first system to reduce logging
         if k == 0:
-            print(f"System {k + 1}: {len(np.nonzero(dist.probabilities)[0])} active clusters")
+            validation_logger.log_progress(f"System {k + 1}: {len(np.nonzero(dist.probabilities)[0])} active clusters")
 
     # Generate scenario combinations
-    print("Generating scenario combinations...")
+    validation_logger.log_progress("Generating scenario combinations...")
     scenario_combinations = generate_scenario_combinations(empirical_distributions, max_combinations=10000)
-    print(f"Generated {len(scenario_combinations)} scenario combinations")
+    validation_logger.log_progress(f"Generated {len(scenario_combinations)} scenario combinations")
 
     # F7-c batch item c: the sizing configuration derived from car_confidence
     # (quantile_level/ci_level/error/n_simulations) is INVARIANT across every
@@ -1408,7 +1409,7 @@ def find_optimal_f(
 
     if optimization_method == "genetic" and n_systems > 1:
         # Use genetic algorithm for multi-asset
-        print("Using genetic algorithm optimization...")
+        validation_logger.log_progress("Using genetic algorithm optimization...")
 
         def fitness_function(ga_instance, solution, solution_idx):
             return -objective_function(solution)
@@ -1439,7 +1440,7 @@ def find_optimal_f(
 
     else:
         # Use scipy optimization
-        print("Using scipy optimization...")
+        validation_logger.log_progress("Using scipy optimization...")
 
         # Initial guess
         x0 = np.ones(n_systems) / n_systems * 0.1

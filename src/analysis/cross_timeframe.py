@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from src.analysis.regime_detection import RegimeAnalysisResult
+from src.logger_instance import validation_logger
 from src.preprocessing import OHLCData
 
 
@@ -125,7 +126,9 @@ class CrossTimeframeAnalyzer:
         )
 
         self.timeframes[name] = timeframe_data
-        print(f"✅ Added {name} timeframe: {len(regime_series)} periods, {regime_result.selected_n_states} states")
+        validation_logger.log_progress(
+            f"Added {name} timeframe: {len(regime_series)} periods, {regime_result.selected_n_states} states"
+        )
 
     def _align_timeframes(self) -> pd.DataFrame:
         """
@@ -142,7 +145,7 @@ class CrossTimeframeAnalyzer:
         common_start = max(dates.min() for dates in all_dates)
         common_end = min(dates.max() for dates in all_dates)
 
-        print(f"📅 Common date range: {common_start.date()} to {common_end.date()}")
+        validation_logger.log_progress(f"Common date range: {common_start.date()} to {common_end.date()}")
 
         # Create aligned DataFrame
         aligned_data = pd.DataFrame()
@@ -157,7 +160,7 @@ class CrossTimeframeAnalyzer:
         # Forward fill for lower frequency data (weekly/monthly)
         aligned_data = aligned_data.ffill()
 
-        print(f"📊 Aligned data shape: {aligned_data.shape}")
+        validation_logger.log_progress(f"Aligned data shape: {aligned_data.shape}")
         return aligned_data.dropna()
 
     def analyze_alignment(self) -> AlignmentResult:

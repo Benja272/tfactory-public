@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Optional
 
 from src.core.validation.base.execution_context import LayerExecutionContext
+from src.logger_instance import validation_logger
 
 
 class BaseValidationLayer(ABC):
@@ -38,20 +39,20 @@ class BaseValidationLayer(ABC):
             Layer-specific validation results
         """
         if context.enable_logging:
-            print(f"🔍 Executing {self.layer_name}...")
+            validation_logger.log_progress(f"Executing {self.layer_name}...")
 
         # Check persistent cache first
         cached_result = self._check_persistent_cache(context)
         if cached_result is not None:
             if context.enable_logging:
-                print("   ✅ Loaded from persistent cache")
+                validation_logger.log_progress("Loaded from persistent cache")
             return cached_result
 
         # Check memory cache
         memory_cache = context.get_memory_cache()
         if self.cache_key in memory_cache:
             if context.enable_logging:
-                print("   ⚡ Loaded from memory cache")
+                validation_logger.log_progress("Loaded from memory cache")
             return memory_cache[self.cache_key]
 
         # Execute layer logic
@@ -62,7 +63,7 @@ class BaseValidationLayer(ABC):
         self._save_to_persistent_cache(context, result)
 
         if context.enable_logging:
-            print(f"   ✅ {self.layer_name} completed")
+            validation_logger.log_progress(f"{self.layer_name} completed")
 
         return result
 

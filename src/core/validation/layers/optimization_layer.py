@@ -189,7 +189,7 @@ class OptimizationLayer(BaseValidationLayer):
                             validation_logger.log_operation("Phase 1 report generation returned None")
                     except Exception as e:
                         validation_logger.log_operation(f"Phase 1 report generation failed with error: {e}")
-                        print(f"DEBUG: Report generation exception: {e}")
+                        validation_logger.log_progress(f"DEBUG: Report generation exception: {e}")
                         traceback.print_exc()
 
                 validation_logger.log_result("Best Parameters", best_in_sample_params)
@@ -282,8 +282,8 @@ class OptimizationLayer(BaseValidationLayer):
             return generated_path
 
         except Exception as e:
-            print(f"DEBUG: Exception caught in _generate_phase_report: {e}")
-            print(f"DEBUG: Exception type: {type(e)}")
+            validation_logger.log_progress(f"DEBUG: Exception caught in _generate_phase_report: {e}")
+            validation_logger.log_progress(f"DEBUG: Exception type: {type(e)}")
             traceback.print_exc()
             validation_logger.log_operation(f"Failed to generate Phase 1 report: {str(e)}")
             return None

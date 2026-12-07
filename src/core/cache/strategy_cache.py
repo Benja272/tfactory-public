@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from src.core.cache.fingerprint import StrategyFingerprint
 from src.core.cache.serialization import CacheSerializer
+from src.logger_instance import validation_logger
 
 
 class StrategyCache:
@@ -108,7 +109,7 @@ class StrategyCache:
         # Update index
         self._update_index(fingerprint, phase, metadata)
 
-        print(f"   Cached {phase} result for {fingerprint.fingerprint}")
+        validation_logger.log_progress(f"Cached {phase} result for {fingerprint.fingerprint}")
 
     def load_phase_result(self, fingerprint: StrategyFingerprint, phase: str) -> Optional[Any]:
         """
@@ -129,10 +130,10 @@ class StrategyCache:
 
         try:
             result = CacheSerializer.load_result(base_path)
-            print(f"   Loaded cached {phase} result for {fingerprint.fingerprint}")
+            validation_logger.log_progress(f"Loaded cached {phase} result for {fingerprint.fingerprint}")
             return result
         except (FileNotFoundError, Exception) as e:
-            print(f"   Cache load failed for {phase}: {e}")
+            validation_logger.log_progress(f"Cache load failed for {phase}: {e}")
             return None
 
     def has_phase_result(self, fingerprint: StrategyFingerprint, phase: str) -> bool:
@@ -220,7 +221,7 @@ class StrategyCache:
             del self._index["strategies"][strategy_key]
             self._save_index()
 
-        print(f"   Cleared cache for {fingerprint.fingerprint}")
+        validation_logger.log_progress(f"Cleared cache for {fingerprint.fingerprint}")
         return True
 
     def list_all_strategies(self) -> List[Dict[str, Any]]:

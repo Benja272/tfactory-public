@@ -110,6 +110,7 @@ from src.core.validation.results.monkey_test_results import (
     ScoringProvenance,
     SegmentDecomposition,
 )
+from src.logger_instance import validation_logger
 from src.preprocessing import MetricType
 from src.simulation.calibration.granularity import measure_granularity
 from src.simulation.resampling import Alternative, resampling_p_value
@@ -624,7 +625,9 @@ class MonkeyTestLayer(BaseValidationLayer):
             if hasattr(config, key):
                 setattr(config, key, value)
 
-        print("Running monkey test with a structure-preserving exposure-segment re-placement null...")
+        validation_logger.log_progress(
+            "Running monkey test with a structure-preserving exposure-segment re-placement null..."
+        )
 
         # The criterion gate runs FIRST: a rejected metric must not cost a
         # backtest, and it must not depend on the window being long enough.
@@ -753,13 +756,17 @@ class MonkeyTestLayer(BaseValidationLayer):
             trade_durations_summary=_duration_summary(decomposition),
         )
 
-        print(f"   Monkey test complete: {result.recommendation}")
-        print(
-            f"   Segments re-placed: {result.n_segments} ({result.n_trades} trades, "
+        validation_logger.log_progress(f"Monkey test complete: {result.recommendation}")
+        validation_logger.log_progress(
+            f"Segments re-placed: {result.n_segments} ({result.n_trades} trades, "
             f"{result.n_reversals} reversals)  |  time in market: {result.time_in_market_layout:.1%}"
         )
-        print(f"   P-value: {result.p_value:.4f} (p_min={result.p_min:.4f}, n_valid={result.n_valid})")
-        print(f"   Null granularity: {granularity.distinct_count} distinct values (recorded, not a gate)")
+        validation_logger.log_progress(
+            f"P-value: {result.p_value:.4f} (p_min={result.p_min:.4f}, n_valid={result.n_valid})"
+        )
+        validation_logger.log_progress(
+            f"Null granularity: {granularity.distinct_count} distinct values (recorded, not a gate)"
+        )
 
         self._generate_phase_report_if_enabled(context, result)
         return result
@@ -769,16 +776,16 @@ class MonkeyTestLayer(BaseValidationLayer):
         every other layer's `enable_phase_reports`/`output_dir` check (11.16).
         """
         if context.enable_phase_reports and context.output_dir:
-            print("   Generating Phase 6 monkey-test report...")
+            validation_logger.log_progress("Generating Phase 6 monkey-test report...")
             try:
                 report_path = self._generate_phase_report(context, result)
                 if report_path:
-                    print(f"   Phase 6 report generated: {report_path}")
+                    validation_logger.log_progress(f"Phase 6 report generated: {report_path}")
                     result.detailed_report_path = str(report_path)
                 else:
-                    print("   Phase 6 report generation returned None")
+                    validation_logger.log_progress("Phase 6 report generation returned None")
             except Exception as e:
-                print(f"   Phase 6 report generation failed with error: {e}")
+                validation_logger.log_progress(f"Phase 6 report generation failed with error: {e}")
                 traceback.print_exc()
 
     def _generate_phase_report(
@@ -819,11 +826,11 @@ class MonkeyTestLayer(BaseValidationLayer):
                 title=f"{strategy_info['name']} - Phase 6: Monkey Test",
             )
 
-            print(f"   Generated Phase 6 report: {generated_path.name}")
+            validation_logger.log_progress(f"Generated Phase 6 report: {generated_path.name}")
             return generated_path
 
         except Exception as e:
-            print(f"   Failed to generate Phase 6 report: {str(e)}")
+            validation_logger.log_progress(f"Failed to generate Phase 6 report: {str(e)}")
             traceback.print_exc()
             return None
 
@@ -907,8 +914,8 @@ class MonkeyTestLayer(BaseValidationLayer):
         self, decomposition: SegmentDecomposition, config: MonkeyTestLayerConfig, random_seed: int
     ) -> MonkeyPlacementResults:
         """Degenerate input: the permutation group is too small for a null."""
-        print(
-            f"   Monkey test NOT_VALIDATABLE: the observed run has {decomposition.n_segments} exposure segment(s), "
+        validation_logger.log_progress(
+            f"Monkey test NOT_VALIDATABLE: the observed run has {decomposition.n_segments} exposure segment(s), "
             f"fewer than the {MIN_SEGMENTS_FOR_PLACEMENT} needed for a permutation group with an order to permute."
         )
         series_kind = series_kind_for_metric(config.metric)

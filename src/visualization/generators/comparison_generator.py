@@ -18,6 +18,7 @@ from src.core.backtest import Backtester
 from src.core.data_fetcher import DataFetcher
 from src.core.result_types.backtest_results import BacktestResult
 from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
+from src.logger_instance import validation_logger
 from src.preprocessing import OHLCData
 from src.visualization.generators.base_generator import BaseGenerator
 
@@ -117,17 +118,17 @@ class ComparisonReportGenerator(BaseGenerator):
         Dict[str, Any]
             Analysis results and report paths
         """
-        print(f"🔍 Strategy Comparison Analysis for {config.symbol}")
-        print(f"📅 Period: {config.start_date} to {config.end_date}")
-        print(f"💰 Initial Capital: ${config.initial_capital:,.2f}")
-        print("=" * 60)
+        validation_logger.log_progress(f"Strategy Comparison Analysis for {config.symbol}")
+        validation_logger.log_progress(f"Period: {config.start_date} to {config.end_date}")
+        validation_logger.log_progress(f"Initial Capital: ${config.initial_capital:,.2f}")
+        validation_logger.log_progress("=" * 60)
 
         # Create output directory
         output_path = Path(output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
 
         # Fetch data using OHLCData everywhere
-        print("\n📊 1. Fetching Market Data...")
+        validation_logger.log_progress("\n1. Fetching Market Data...")
         ohlc_data = self.data_fetcher.get_historical(
             symbol=config.symbol,
             start=config.start_date,
@@ -148,19 +149,21 @@ class ComparisonReportGenerator(BaseGenerator):
 
         # Get price space data for display
         price_space_data = ohlc_data.to_price_space()
-        print(f"   ✅ Fetched {len(ohlc_data)} days of data")
-        print(f"   📈 Price range: ${price_space_data['Close'].min():.2f} - ${price_space_data['Close'].max():.2f}")
+        validation_logger.log_progress(f"Fetched {len(ohlc_data)} days of data")
+        validation_logger.log_progress(
+            f"Price range: ${price_space_data['Close'].min():.2f} - ${price_space_data['Close'].max():.2f}"
+        )
 
         # Run strategy analysis
-        print("\n🎯 2. Running Strategy Analysis...")
+        validation_logger.log_progress("\n2. Running Strategy Analysis...")
         strategy_results = self._run_strategies(strategies, ohlc_data, log_returns, config)
 
         # Generate comparison metrics
-        print("\n📊 3. Computing Comparison Metrics...")
+        validation_logger.log_progress("\n3. Computing Comparison Metrics...")
         comparison_metrics = self._compute_comparison_metrics(strategy_results)
 
         # Generate reports
-        print("\n📄 4. Generating Reports...")
+        validation_logger.log_progress("\n4. Generating Reports...")
         report_paths = self._generate_reports(strategy_results, comparison_metrics, ohlc_data, config, output_path)
 
         return {
@@ -197,7 +200,7 @@ class ComparisonReportGenerator(BaseGenerator):
         )
 
         for i, strategy_config in enumerate(strategies):
-            print(f"   🎯 Testing {strategy_config['name']}...")
+            validation_logger.log_progress(f"Testing {strategy_config['name']}...")
 
             # Assign color to strategy (either from config or default palette)
             strategy_color = strategy_config.get("color", self.DEFAULT_COLORS[i % len(self.DEFAULT_COLORS)])
@@ -210,7 +213,7 @@ class ComparisonReportGenerator(BaseGenerator):
             price_space_data = ohlc_data.to_price_space()
             signals = strategy.generate_signals(price_space_data.data)
             total_signals = signals.abs().sum()
-            print(f"      Generated {total_signals} total signals")
+            validation_logger.log_progress(f"Generated {total_signals} total signals")
 
             # Run backtest
             backtest_result = backtester.run_backtest(signals, log_returns)
@@ -234,8 +237,8 @@ class ComparisonReportGenerator(BaseGenerator):
 
             # Log performance (convert log return to simple return for display)
             total_return_pct = (np.exp(backtest_result.total_return) - 1) * 100
-            print(f"      💰 Total Return: {total_return_pct:.2f}%")
-            print(f"      📈 Total Trades: {backtest_result.num_trades}")
+            validation_logger.log_progress(f"Total Return: {total_return_pct:.2f}%")
+            validation_logger.log_progress(f"Total Trades: {backtest_result.num_trades}")
 
         return results
 
@@ -426,10 +429,10 @@ class ComparisonReportGenerator(BaseGenerator):
         )
         report_paths["detailed"] = detailed_path
 
-        print(f"   ✅ Generated reports in {output_path}")
-        print(f"   📊 Main dashboard: {dashboard_path.name}")
-        print(f"   📈 Individual reports: {len(individual_paths)}")
-        print(f"   📋 Detailed comparison: {detailed_path.name}")
+        validation_logger.log_progress(f"Generated reports in {output_path}")
+        validation_logger.log_progress(f"Main dashboard: {dashboard_path.name}")
+        validation_logger.log_progress(f"Individual reports: {len(individual_paths)}")
+        validation_logger.log_progress(f"Detailed comparison: {detailed_path.name}")
 
         return report_paths
 

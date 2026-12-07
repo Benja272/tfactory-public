@@ -381,8 +381,8 @@ class StrategyOptimizer(BaseOptimizer):
             non_empty_returns = [tr for tr in all_trade_returns if len(tr) > 0]
             if non_empty_returns:
                 if self.verbose:
-                    print(
-                        f"🎮 Using GPU-accelerated position sizing for {len(non_empty_returns)} valid strategy results..."
+                    validation_logger.log_progress(
+                        f"Using GPU-accelerated position sizing for {len(non_empty_returns)} valid strategy results..."
                     )
                 vince_results = vince_drawdown_risk(
                     non_empty_returns,
@@ -416,7 +416,7 @@ class StrategyOptimizer(BaseOptimizer):
                 # No trades generated
                 no_trades_count += 1
                 if self.verbose:
-                    print(f"   ⚠️  Parameter set {i + 1}: No trades generated with params {params}")
+                    validation_logger.log_progress(f" Parameter set {i + 1}: No trades generated with params {params}")
                 metrics_dict = {
                     "romad": -np.inf,
                     "romad_car": -np.inf,
@@ -494,24 +494,26 @@ class StrategyOptimizer(BaseOptimizer):
                             )
                             # Debug logging for all metric values (especially Sharpe ratios)
                             if self.verbose and metric_type.value == "sharpe_ratio":
-                                print(
-                                    f"   📊 Param {i + 1}: Sharpe = {metric_value:.6f}, trades = {len(trade_returns_array)}"
+                                validation_logger.log_progress(
+                                    f"Param {i + 1}: Sharpe = {metric_value:.6f}, trades = {len(trade_returns_array)}"
                                 )
-                                print(
-                                    f"       Returns: mean={np.mean(trade_returns_array):.6f}, std={np.std(trade_returns_array):.6f}"
+                                validation_logger.log_progress(
+                                    f"Returns: mean={np.mean(trade_returns_array):.6f}, std={np.std(trade_returns_array):.6f}"
                                 )
                                 if len(trade_returns_array) <= 5:  # Show actual returns for small arrays
-                                    print(f"       Actual returns: {trade_returns_array}")
+                                    validation_logger.log_progress(f"Actual returns: {trade_returns_array}")
 
                             # Replace NaN with -inf for consistency with no-trades case
                             if np.isnan(metric_value):
                                 if self.verbose:
-                                    print(f"   🐛 DEBUG: NaN detected for {metric_type.value}, replacing with -inf")
-                                    print(f"       Trade returns: {trade_returns_array}")
-                                    print(
-                                        f"       Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}"
+                                    validation_logger.log_progress(
+                                        f"DEBUG: NaN detected for {metric_type.value}, replacing with -inf"
                                     )
-                                    print(f"       Length: {len(trade_returns_array)}")
+                                    validation_logger.log_progress(f"Trade returns: {trade_returns_array}")
+                                    validation_logger.log_progress(
+                                        f"Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}"
+                                    )
+                                    validation_logger.log_progress(f"Length: {len(trade_returns_array)}")
                                 validation_logger.log_operation(
                                     f"NaN metric {metric_type.value} replaced with -inf for param set {i}"
                                 )
@@ -519,7 +521,7 @@ class StrategyOptimizer(BaseOptimizer):
                             base_metrics[metric_type.value] = metric_value
                         except Exception as e:
                             if self.verbose:
-                                print(f"   Warning: Failed to calculate {metric_type.value}: {e}")
+                                validation_logger.log_progress(f"Warning: Failed to calculate {metric_type.value}: {e}")
                             base_metrics[metric_type.value] = -np.inf
 
                     base_metrics["n_trades"] = len(trade_returns_array)
@@ -550,12 +552,14 @@ class StrategyOptimizer(BaseOptimizer):
                 f"{min_trades_for_metric} trades (min_trades_for_metric) — metric set to -inf"
             )
         if self.verbose:
-            print("\n📊 Parameter Set Statistics:")
-            print(f"   Total parameter combinations tested: {total_params}")
-            print(f"   ✅ Generated trades: {successful_params} ({success_rate:.1f}%)")
-            print(f"   ⚠️  No trades generated: {no_trades_count} ({100 - success_rate:.1f}%)")
+            validation_logger.log_progress("\nParameter Set Statistics:")
+            validation_logger.log_progress(f"Total parameter combinations tested: {total_params}")
+            validation_logger.log_progress(f"Generated trades: {successful_params} ({success_rate:.1f}%)")
+            validation_logger.log_progress(f" No trades generated: {no_trades_count} ({100 - success_rate:.1f}%)")
             if insufficient_trades_count > 0:
-                print(f"   🔻 Insufficient trades for Sharpe (<{min_trades_for_metric}): {insufficient_trades_count}")
+                validation_logger.log_progress(
+                    f"Insufficient trades for Sharpe (<{min_trades_for_metric}): {insufficient_trades_count}"
+                )
 
         # Assemble final result
         if not results:
@@ -576,11 +580,13 @@ class StrategyOptimizer(BaseOptimizer):
 
         # Debug logging for final best result
         if self.verbose:
-            print("   🔍 DEBUG: Best result analysis:")
-            print(f"       Objective metric ({objective_metric.value}): {best_result[objective_metric.value]}")
+            validation_logger.log_progress("DEBUG: Best result analysis:")
+            validation_logger.log_progress(
+                f"Objective metric ({objective_metric.value}): {best_result[objective_metric.value]}"
+            )
             if "sharpe_ratio" in best_result:
-                print(f"       Best Sharpe ratio: {best_result['sharpe_ratio']}")
-            print(f"       Best params: {best_result['params']}")
+                validation_logger.log_progress(f"Best Sharpe ratio: {best_result['sharpe_ratio']}")
+            validation_logger.log_progress(f"Best params: {best_result['params']}")
 
         # Get strategy returns directly from the best backtest (reuse calculated returns)
         log_returns = data.compute_log_returns()
@@ -655,7 +661,7 @@ class StrategyOptimizer(BaseOptimizer):
             f"bottleneck: {timings.bottleneck} ({timings.bottleneck_pct:.0f}%)"
         )
         if self.verbose:
-            print(f"\n{timings.summary(n_params=total_params, n_bars=len(data.data))}")
+            validation_logger.log_progress(f"\n{timings.summary(n_params=total_params, n_bars=len(data.data))}")
 
         return OptimizationResult(
             best_params=best_result["params"],

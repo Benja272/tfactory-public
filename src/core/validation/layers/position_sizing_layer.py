@@ -215,7 +215,7 @@ class PositionSizingLayer(BaseValidationLayer):
             # this same flag (position_sizing_layer.py:547) -- the panel path
             # ignored it entirely before this fix.
             diagnostic_refusal_reason = "compute_path_risk_diagnostic=False -- diagnostic not computed"
-            print(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
+            validation_logger.log_progress(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
         elif not pooled_bar_returns.size:
             # Block 3.2 (Judgment Day round 2, fix 1): an empty pooled stream
             # cannot be bootstrapped at all -- there is nothing to resample a
@@ -224,7 +224,7 @@ class PositionSizingLayer(BaseValidationLayer):
             # stays None with a refusal reason, never a fabricated
             # `PathRiskDiagnostic` built from placeholder point estimates.
             diagnostic_refusal_reason = "no pooled OOS bar returns available -- nothing to bootstrap"
-            print(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
+            validation_logger.log_progress(f"Portfolio panel position sizing: {diagnostic_refusal_reason}")
         elif cohort_width >= pooled_bar_returns.size:
             # Block 3.3: `_block_bootstrap_paths` clamps `block_size` to the
             # stream length, leaving exactly ONE valid starting position --
@@ -237,7 +237,7 @@ class PositionSizingLayer(BaseValidationLayer):
                 "IDENTICAL zero-variance paths (a fabricated zero-width CI) rather than a real "
                 "resampling distribution"
             )
-            print(f"Portfolio panel position sizing: refused -- {diagnostic_refusal_reason}")
+            validation_logger.log_progress(f"Portfolio panel position sizing: refused -- {diagnostic_refusal_reason}")
         else:
             paths = _block_bootstrap_paths(pooled_bar_returns, cohort_width, n_simulations, rng)
             max_dds = np.empty(n_simulations, dtype=np.float64)
@@ -274,7 +274,7 @@ class PositionSizingLayer(BaseValidationLayer):
                 max_dd_ci_upper=max_dd_ci_upper,
             )
 
-        print(
+        validation_logger.log_progress(
             f"Portfolio panel position sizing: cohort_width={cohort_width} "
             f"(politis_white={politis_white_length}, p90_holding={p90_holding:.1f}d)"
         )
@@ -318,14 +318,14 @@ class PositionSizingLayer(BaseValidationLayer):
         if context.universe is not None:
             return self._execute_panel_layer(context, config)
 
-        print("Running position sizing validation with cached trade returns...")
+        validation_logger.log_progress("Running position sizing validation with cached trade returns...")
 
         # Ensure base walk-forward has been run to populate caches
         memory_cache = context.get_memory_cache()
         if not memory_cache.get("_base_walk_forward_complete", False):
             raise RuntimeError("Layer 5 requires Layer 3 results. Run Layer 3 (walk-forward) first.")
 
-        print("   Using cached walk-forward results...")
+        validation_logger.log_progress("Using cached walk-forward results...")
 
         # Get cached data
         optimization_cache = memory_cache.get("_optimization_cache", {})
@@ -360,7 +360,7 @@ class PositionSizingLayer(BaseValidationLayer):
         max_train_end: Optional[int] = None
 
         # Process each cached period for position sizing
-        print(f"   Processing {len(optimization_cache)} cached periods...")
+        validation_logger.log_progress(f"Processing {len(optimization_cache)} cached periods...")
 
         for period_idx in sorted(optimization_cache.keys()):
             cached_opt = optimization_cache[period_idx]
@@ -374,8 +374,8 @@ class PositionSizingLayer(BaseValidationLayer):
                 cached_opt["train_end"] if max_train_end is None else max(max_train_end, cached_opt["train_end"])
             )
 
-            print(
-                f"   Period {period_idx + 1}: {len(accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: {len(accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
             )
 
             # Calculate optimal f if we have enough accumulated trades
@@ -391,8 +391,8 @@ class PositionSizingLayer(BaseValidationLayer):
 
             if len(accumulated_up_to_period) >= config.min_trades_for_sizing:
                 try:
-                    print(
-                        f"   Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
+                    validation_logger.log_progress(
+                        f"Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
                     )
 
                     # Convert to numpy array for position sizing
@@ -413,18 +413,18 @@ class PositionSizingLayer(BaseValidationLayer):
                     if sizing_result.success and sizing_result.constraint_satisfied:
                         optimal_f = sizing_result.optimal_f_vector[0]
                         position_sizing_success = True
-                        print(f"   Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
+                        validation_logger.log_progress(f"Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
                     else:
                         sizing_error = "Position sizing optimization failed or constraints not satisfied"
-                        print(f"   Period {period_idx + 1}: Position sizing failed - using f=1.0")
+                        validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing failed - using f=1.0")
 
                 except Exception as e:
                     sizing_error = str(e)
-                    print(f"   Period {period_idx + 1}: Position sizing error: {e}")
+                    validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing error: {e}")
                     optimal_f = 1.0
             else:
-                print(
-                    f"   Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {config.min_trades_for_sizing} - using f=1.0"
+                validation_logger.log_progress(
+                    f"Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {config.min_trades_for_sizing} - using f=1.0"
                 )
 
             # Calculate dual OOS performance using cached results (PERFORMANCE GAIN!)
@@ -439,10 +439,12 @@ class PositionSizingLayer(BaseValidationLayer):
             cached_oos_returns = oos_trade_returns_cache.get(period_idx, None)
             if cached_oos_returns is not None:
                 oos_trade_returns = np.array(cached_oos_returns) if len(cached_oos_returns) > 0 else np.array([])
-                print(f"   Period {period_idx + 1}: Using cached OOS trade returns ({len(oos_trade_returns)} trades)")
+                validation_logger.log_progress(
+                    f"Period {period_idx + 1}: Using cached OOS trade returns ({len(oos_trade_returns)} trades)"
+                )
             else:
                 # Fallback: Run OOS backtest and extract trades
-                print(f"   Period {period_idx + 1}: Cache miss, running OOS backtest")
+                validation_logger.log_progress(f"Period {period_idx + 1}: Cache miss, running OOS backtest")
                 oos_ohlc = context.data.slice_by_index(oos_start, oos_end)
                 oos_strategy = context.strategy_class(best_params)
                 oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
@@ -495,12 +497,14 @@ class PositionSizingLayer(BaseValidationLayer):
                         periods_per_year=365,
                     )
 
-                    print(
-                        f"   Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
+                    validation_logger.log_progress(
+                        f"Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
                     )
 
                 except Exception as e:
-                    print(f"   Period {period_idx + 1}: Error applying position sizing to OOS: {e}")
+                    validation_logger.log_progress(
+                        f"Period {period_idx + 1}: Error applying position sizing to OOS: {e}"
+                    )
                     sized_performance = unsized_performance
 
             # Build enhanced period result
@@ -544,7 +548,7 @@ class PositionSizingLayer(BaseValidationLayer):
             )
 
         # Calculate position sizing summary statistics
-        print("   Calculating position sizing summary statistics...")
+        validation_logger.log_progress("Calculating position sizing summary statistics...")
 
         valid_unsized = [
             r["unsized_performance"] for r in enhanced_oos_results if np.isfinite(r["unsized_performance"])
@@ -612,10 +616,10 @@ class PositionSizingLayer(BaseValidationLayer):
                 f"Poor sizing performance: mean benefit={mean_benefit:.4f}, improvement rate={improvement_rate:.1%}"
             )
 
-        print(f"   Position sizing validation complete: {recommendation}")
-        print(f"   Periods with sizing: {periods_with_sizing}/{len(enhanced_oos_results)}")
-        print(f"   Mean benefit: {mean_benefit:.4f}")
-        print(f"   Total accumulated trades: {len(accumulated_returns)}")
+        validation_logger.log_progress(f"Position sizing validation complete: {recommendation}")
+        validation_logger.log_progress(f"Periods with sizing: {periods_with_sizing}/{len(enhanced_oos_results)}")
+        validation_logger.log_progress(f"Mean benefit: {mean_benefit:.4f}")
+        validation_logger.log_progress(f"Total accumulated trades: {len(accumulated_returns)}")
 
         # Compute path-risk diagnostic from accumulated OOS trade returns
         path_risk_diagnostic = None
@@ -673,14 +677,14 @@ class PositionSizingLayer(BaseValidationLayer):
                         max_dd_ci_lower=vr.max_dd_ci_lower,
                         max_dd_ci_upper=vr.max_dd_ci_upper,
                     )
-                    print(
-                        f"   Path-risk diagnostic: percentile={path_risk_percentile:.3f}, "
+                    validation_logger.log_progress(
+                        f"Path-risk diagnostic: percentile={path_risk_percentile:.3f}, "
                         f"realized_dd={realized_max_dd:.4f}, TUW p50/p95/max="
                         f"{path_risk_diagnostic.tuw_p50:.1f}/{path_risk_diagnostic.tuw_p95:.1f}/"
                         f"{path_risk_diagnostic.tuw_max:.1f}"
                     )
             except Exception as e:
-                print(f"   Path-risk diagnostic skipped: {e}")
+                validation_logger.log_progress(f"Path-risk diagnostic skipped: {e}")
 
         # Create PositionSizingSummary with typed nested objects (not raw dicts)
         summary_fields = dict(position_sizing_summary_dict)

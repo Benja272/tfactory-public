@@ -382,7 +382,7 @@ class WalkForwardLayer(BaseValidationLayer):
         symbols = list(universe.symbols)
         grid = PanelParameterGrid.from_param_grid(strategy_class, pconfig.param_grid)
 
-        print("Running portfolio panel walk-forward test...")
+        validation_logger.log_progress("Running portfolio panel walk-forward test...")
 
         windows = PanelWindowPlanner.plan(universe, config)
         selections = self._select_window_params(strategy_class, universe, grid, windows, config, pconfig.weights)
@@ -414,8 +414,8 @@ class WalkForwardLayer(BaseValidationLayer):
         for period_idx, window in enumerate(windows):
             selection = selections[period_idx]
             if not selection.admitted:
-                print(
-                    f"   Window {period_idx + 1}: no admissible parameter set on TRAIN "
+                validation_logger.log_progress(
+                    f"Window {period_idx + 1}: no admissible parameter set on TRAIN "
                     f"(< {selection.min_trades_threshold} pooled trades, DG22) -- excluded"
                 )
                 continue
@@ -546,7 +546,7 @@ class WalkForwardLayer(BaseValidationLayer):
         )
         if bootstrap_status in (BootstrapStatus.SKIPPED_TOO_SHORT, BootstrapStatus.SKIPPED_ZERO_VARIANCE):
             validation_logger.log_result("Panel Layer 3 bootstrap range", bootstrap_status.value, warning=True)
-        print(
+        validation_logger.log_progress(
             f"Portfolio panel walk-forward complete: {result.windows_positive}/{result.windows_total} "
             "windows positive (descriptive, no verdict)"
         )
@@ -819,7 +819,7 @@ class WalkForwardLayer(BaseValidationLayer):
             if hasattr(config, key):
                 setattr(config, key, value)
 
-        print("Running walk-forward test with intelligent caching...")
+        validation_logger.log_progress("Running walk-forward test with intelligent caching...")
 
         # Work with OOS portion of data only (respecting temporal separation)
         boundaries = context.data_boundaries
@@ -866,7 +866,9 @@ class WalkForwardLayer(BaseValidationLayer):
             oos_start = current_pos
             oos_end = min(current_pos + config.step_size, n_data)
 
-            print(f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]")
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]"
+            )
 
             # STEP 1: Optimize parameters on training data (CACHE THIS)
             train_ohlc = oos_data_full.slice_by_index(train_start, train_end)
@@ -942,7 +944,9 @@ class WalkForwardLayer(BaseValidationLayer):
             train_backtest = train_backtest_list[0]
             train_detailed = context.backtester_insample.extract_trades([0])[0]
 
-            print(f"   Period {period_idx + 1}: Train backtest extracted {train_detailed.num_trades} trades")
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: Train backtest extracted {train_detailed.num_trades} trades"
+            )
 
             # CACHE: Store trade returns for position sizing
             if train_detailed.num_trades > 0:
@@ -1256,11 +1260,13 @@ class WalkForwardLayer(BaseValidationLayer):
         # accounting entirely (`FORMAL_GATE_LAYERS`).
         recommendation = L3_PANEL_STATUS
 
-        print(f"Walk-forward test complete: {len(oos_results)} periods, {len(valid_performances)} valid")
-        print(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
-        print(f"Consistency panel ({L3_PANEL_STATUS}, no verdict):")
+        validation_logger.log_progress(
+            f"Walk-forward test complete: {len(oos_results)} periods, {len(valid_performances)} valid"
+        )
+        validation_logger.log_progress(f"Mean OOS performance: {summary_stats.mean_oos_performance:.4f}")
+        validation_logger.log_progress(f"Consistency panel ({L3_PANEL_STATUS}, no verdict):")
         for line in consistency_panel.describe():
-            print(f"   {line}")
+            validation_logger.log_progress(f"{line}")
 
         # Resolve causality_check_passed:
         # - None  when enable_causality_check=False (check never ran)
