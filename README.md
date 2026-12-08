@@ -1,5 +1,7 @@
 # tfactory
 
+[![Test Python](https://github.com/Benja272/tfactory-public/actions/workflows/python-tests.yml/badge.svg)](https://github.com/Benja272/tfactory-public/actions/workflows/python-tests.yml)
+
 A Python library for deciding whether a trading strategy has a real edge or just looks good by
 chance. It backtests a strategy, optimizes its parameters, and then puts the optimized result
 through a pipeline of statistical tests designed to catch data-snooping and overfitting.
