@@ -270,12 +270,14 @@ class RegimeCharts:
     @staticmethod
     def _add_regime_average_bar(fig: go.Figure, regime_performance: pd.DataFrame, colors: List[str]) -> None:
         """Add the average performance bar chart (percent) to the left panel."""
+        # Performance is in log returns: display the mean as a simple percent, exp(mean) - 1.
+        mean_pct = (np.exp(regime_performance["mean"]) - 1.0) * 100
         fig.add_trace(
             go.Bar(
                 x=regime_performance["regime"],
-                y=regime_performance["mean"] * 100,  # Convert to percentage
+                y=mean_pct,  # log mean -> simple percent
                 marker_color=colors,
-                text=[f"{val:.2f}%" for val in regime_performance["mean"] * 100],
+                text=[f"{val:.2f}%" for val in mean_pct],
                 textposition="auto",
                 name="Avg Performance",
                 hovertemplate="<b>Regime:</b> %{x}<br>"
@@ -294,7 +296,7 @@ class RegimeCharts:
     ) -> None:
         """Add one performance box plot per regime to the right panel."""
         for i, regime in enumerate(regime_performance["regime"]):
-            regime_data = aligned_data[aligned_data["regime"] == regime]["performance"] * 100
+            regime_data = (np.exp(aligned_data[aligned_data["regime"] == regime]["performance"]) - 1.0) * 100
 
             fig.add_trace(
                 go.Box(
@@ -318,7 +320,7 @@ class RegimeCharts:
     ) -> None:
         """Apply the titled layout with overall statistics subtitle and axis labels."""
         total_periods = len(aligned_data)
-        avg_return = aligned_data["performance"].mean() * 100
+        avg_return = (np.exp(aligned_data["performance"].mean()) - 1.0) * 100
         subtitle = f"Total Periods: {total_periods} | Overall Avg: {avg_return:.2f}%"
 
         fig.update_layout(
