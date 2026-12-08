@@ -495,14 +495,31 @@ class ValidationCharts:
             vertical_spacing=0.12,
         )
 
-        # 1. IS vs OOS Performance
+        ValidationCharts._add_walkforward_is_oos_panel(fig, time_series_df, chart_config)
+        ValidationCharts._add_walkforward_cumulative_panel(fig, time_series_df, chart_config)
+        ValidationCharts._add_walkforward_ratio_panel(fig, time_series_df, chart_config)
+        ValidationCharts._add_walkforward_stability_panel(fig, time_series_df)
+
+        fig.update_layout(
+            title="Walk-Forward Performance Analysis",
+            width=chart_config["width"],
+            height=chart_config["height"] + 100,
+            template=chart_config["theme"],
+            showlegend=True,
+        )
+
+        return fig
+
+    @staticmethod
+    def _add_walkforward_is_oos_panel(fig: go.Figure, time_series_df: pd.DataFrame, config: Dict[str, Any]) -> None:
+        """Add the in-sample vs out-of-sample performance lines (row 1, col 1)."""
         fig.add_trace(
             go.Scatter(
                 x=time_series_df["Period"],
                 y=time_series_df["IS_Performance"],
                 mode="lines+markers",
                 name="In-Sample",
-                line=dict(color=chart_config["pass_color"]),
+                line=dict(color=config["pass_color"]),
                 hovertemplate="Period %{x}<br>IS Performance: %{y:.3f}<extra></extra>",
             ),
             row=1,
@@ -515,35 +532,39 @@ class ValidationCharts:
                 y=time_series_df["OOS_Performance"],
                 mode="lines+markers",
                 name="Out-of-Sample",
-                line=dict(color=chart_config["fail_color"]),
+                line=dict(color=config["fail_color"]),
                 hovertemplate="Period %{x}<br>OOS Performance: %{y:.3f}<extra></extra>",
             ),
             row=1,
             col=1,
         )
 
-        # 2. Cumulative OOS Performance
+    @staticmethod
+    def _add_walkforward_cumulative_panel(fig: go.Figure, time_series_df: pd.DataFrame, config: Dict[str, Any]) -> None:
+        """Add the cumulative out-of-sample performance line (row 1, col 2)."""
         fig.add_trace(
             go.Scatter(
                 x=time_series_df["Period"],
                 y=time_series_df["Cumulative_OOS"],
                 mode="lines+markers",
                 name="Cumulative OOS",
-                line=dict(color=chart_config["neutral_color"]),
+                line=dict(color=config["neutral_color"]),
                 hovertemplate="Period %{x}<br>Cumulative: %{y:.3f}<extra></extra>",
             ),
             row=1,
             col=2,
         )
 
-        # 3. Performance Ratio
+    @staticmethod
+    def _add_walkforward_ratio_panel(fig: go.Figure, time_series_df: pd.DataFrame, config: Dict[str, Any]) -> None:
+        """Add the OOS/IS performance ratio line with its 1.0 reference (row 2, col 1)."""
         fig.add_trace(
             go.Scatter(
                 x=time_series_df["Period"],
                 y=time_series_df["Performance_Ratio"],
                 mode="lines+markers",
                 name="OOS/IS Ratio",
-                line=dict(color=chart_config["skip_color"]),
+                line=dict(color=config["skip_color"]),
                 hovertemplate="Period %{x}<br>Ratio: %{y:.3f}<extra></extra>",
             ),
             row=2,
@@ -553,7 +574,9 @@ class ValidationCharts:
         # Add ratio reference line at 1.0
         fig.add_hline(y=1.0, line_dash="dash", line_color="gray", row=2, col=1)
 
-        # 4. Parameter Stability (Optimal F evolution)
+    @staticmethod
+    def _add_walkforward_stability_panel(fig: go.Figure, time_series_df: pd.DataFrame) -> None:
+        """Add the Optimal F evolution line when available (row 2, col 2)."""
         if "Optimal_F" in time_series_df.columns:
             fig.add_trace(
                 go.Scatter(
@@ -567,16 +590,6 @@ class ValidationCharts:
                 row=2,
                 col=2,
             )
-
-        fig.update_layout(
-            title="Walk-Forward Performance Analysis",
-            width=chart_config["width"],
-            height=chart_config["height"] + 100,
-            template=chart_config["theme"],
-            showlegend=True,
-        )
-
-        return fig
 
     @staticmethod
     def create_statistical_significance_suite(

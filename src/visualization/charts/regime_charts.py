@@ -214,7 +214,6 @@ class RegimeCharts:
         go.Figure
             Performance breakdown by regime chart
         """
-        # Merge configuration
         chart_config = {**RegimeCharts.REGIME_CONFIG, **(config or {})}
 
         # Align regime and performance data
@@ -254,7 +253,23 @@ class RegimeCharts:
             specs=[[{"type": "bar"}, {"type": "box"}]],
         )
 
-        # 1. Average performance bar chart
+        RegimeCharts._add_regime_average_bar(fig, regime_performance, colors)
+        RegimeCharts._add_regime_distribution_boxes(fig, regime_performance, aligned_data, colors)
+
+        # Add horizontal line at 0%
+        for col in [1, 2]:
+            fig.add_hline(y=0, line_dash="dash", line_color="gray", opacity=0.5, row=1, col=col)
+
+        if title is None:
+            title = "Performance by Market Regime"
+
+        RegimeCharts._apply_regime_summary_layout(fig, aligned_data, title, chart_config)
+
+        return fig
+
+    @staticmethod
+    def _add_regime_average_bar(fig: go.Figure, regime_performance: pd.DataFrame, colors: List[str]) -> None:
+        """Add the average performance bar chart (percent) to the left panel."""
         fig.add_trace(
             go.Bar(
                 x=regime_performance["regime"],
@@ -273,7 +288,11 @@ class RegimeCharts:
             col=1,
         )
 
-        # 2. Box plot showing distribution
+    @staticmethod
+    def _add_regime_distribution_boxes(
+        fig: go.Figure, regime_performance: pd.DataFrame, aligned_data: pd.DataFrame, colors: List[str]
+    ) -> None:
+        """Add one performance box plot per regime to the right panel."""
         for i, regime in enumerate(regime_performance["regime"]):
             regime_data = aligned_data[aligned_data["regime"] == regime]["performance"] * 100
 
@@ -293,15 +312,11 @@ class RegimeCharts:
                 col=2,
             )
 
-        # Add horizontal line at 0%
-        for col in [1, 2]:
-            fig.add_hline(y=0, line_dash="dash", line_color="gray", opacity=0.5, row=1, col=col)
-
-        # Update layout
-        if title is None:
-            title = "Performance by Market Regime"
-
-        # Calculate overall statistics for subtitle
+    @staticmethod
+    def _apply_regime_summary_layout(
+        fig: go.Figure, aligned_data: pd.DataFrame, title: str, chart_config: dict
+    ) -> None:
+        """Apply the titled layout with overall statistics subtitle and axis labels."""
         total_periods = len(aligned_data)
         avg_return = aligned_data["performance"].mean() * 100
         subtitle = f"Total Periods: {total_periods} | Overall Avg: {avg_return:.2f}%"
@@ -323,8 +338,6 @@ class RegimeCharts:
         fig.update_yaxes(title_text="Return (%)", row=1, col=2)
         fig.update_xaxes(title_text="Regime", row=1, col=1)
         fig.update_xaxes(title_text="Regime", row=1, col=2)
-
-        return fig
 
     @staticmethod
     def create_transition_heatmap(

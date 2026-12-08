@@ -255,102 +255,115 @@ class ChartFactory:
         chart_config = {**ChartFactory.DEFAULT_CONFIG, **(config or {})}
 
         if price_data.empty:
-            # Create empty chart
-            fig = go.Figure()
-            fig.add_annotation(
-                text="No price data available",
-                xref="paper",
-                yref="paper",
-                x=0.5,
-                y=0.5,
-                showarrow=False,
-                font=dict(size=16),
-            )
-            return fig
+            return ChartFactory._create_empty_price_chart()
 
-        # Create figure
         fig = go.Figure()
 
         # Convert chart_type to string if it's an enum
         chart_type_str = chart_type.value if isinstance(chart_type, ChartType) else chart_type
 
-        # Add price data based on chart type
+        fig.add_trace(ChartFactory._create_price_trace(price_data, chart_type_str, ohlc_data, chart_config))
+        ChartFactory._add_trade_signal_traces(fig, price_data, buy_timestamps, sell_timestamps, chart_config)
+
+        subtitle = ChartFactory._create_price_chart_subtitle(price_data, buy_timestamps, sell_timestamps)
+        ChartFactory._apply_price_chart_layout(fig, title, subtitle, chart_config)
+
+        return fig
+
+    @staticmethod
+    def _create_empty_price_chart() -> go.Figure:
+        """Create the placeholder figure shown when no price data is available."""
+        fig = go.Figure()
+        fig.add_annotation(
+            text="No price data available",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font=dict(size=16),
+        )
+        return fig
+
+    @staticmethod
+    def _validate_ohlc_data(ohlc_data: Optional[pd.DataFrame], chart_label: str) -> pd.DataFrame:
+        """Return ohlc_data after checking it is present and has the OHLC columns."""
+        if ohlc_data is None or ohlc_data.empty:
+            raise ValueError(f"ohlc_data is required for {chart_label} charts")
+
+        required_cols = ["Open", "High", "Low", "Close"]
+        missing_cols = [col for col in required_cols if col not in ohlc_data.columns]
+        if missing_cols:
+            raise ValueError(f"ohlc_data missing required columns: {missing_cols}")
+        return ohlc_data
+
+    @staticmethod
+    def _create_price_trace(
+        price_data: pd.Series,
+        chart_type_str: str,
+        ohlc_data: Optional[pd.DataFrame],
+        chart_config: dict,
+    ):
+        """Create the main price trace for the requested chart type (line by default)."""
         if chart_type_str == ChartType.CANDLESTICK.value:
-            if ohlc_data is None or ohlc_data.empty:
-                raise ValueError("ohlc_data is required for candlestick charts")
-
-            # Ensure required columns exist
-            required_cols = ["Open", "High", "Low", "Close"]
-            missing_cols = [col for col in required_cols if col not in ohlc_data.columns]
-            if missing_cols:
-                raise ValueError(f"ohlc_data missing required columns: {missing_cols}")
-
-            fig.add_trace(
-                go.Candlestick(
-                    x=ohlc_data.index,
-                    open=ohlc_data["Open"],
-                    high=ohlc_data["High"],
-                    low=ohlc_data["Low"],
-                    close=ohlc_data["Close"],
-                    name="Price",
-                    increasing_line_color=chart_config.get("candle_bullish_color", "#26a69a"),
-                    decreasing_line_color=chart_config.get("candle_bearish_color", "#ef5350"),
-                    increasing_fillcolor=chart_config.get("candle_bullish_fill", "#4db6ac"),
-                    decreasing_fillcolor=chart_config.get("candle_bearish_fill", "#e57373"),
-                    line=dict(width=1),
-                    hoverinfo="x+y",
-                )
+            ohlc = ChartFactory._validate_ohlc_data(ohlc_data, "candlestick")
+            return go.Candlestick(
+                x=ohlc.index,
+                open=ohlc["Open"],
+                high=ohlc["High"],
+                low=ohlc["Low"],
+                close=ohlc["Close"],
+                name="Price",
+                increasing_line_color=chart_config.get("candle_bullish_color", "#26a69a"),
+                decreasing_line_color=chart_config.get("candle_bearish_color", "#ef5350"),
+                increasing_fillcolor=chart_config.get("candle_bullish_fill", "#4db6ac"),
+                decreasing_fillcolor=chart_config.get("candle_bearish_fill", "#e57373"),
+                line=dict(width=1),
+                hoverinfo="x+y",
             )
 
-        elif chart_type_str == ChartType.OHLC.value:
-            if ohlc_data is None or ohlc_data.empty:
-                raise ValueError("ohlc_data is required for OHLC charts")
-
-            # Ensure required columns exist
-            required_cols = ["Open", "High", "Low", "Close"]
-            missing_cols = [col for col in required_cols if col not in ohlc_data.columns]
-            if missing_cols:
-                raise ValueError(f"ohlc_data missing required columns: {missing_cols}")
-
-            fig.add_trace(
-                go.Ohlc(
-                    x=ohlc_data.index,
-                    open=ohlc_data["Open"],
-                    high=ohlc_data["High"],
-                    low=ohlc_data["Low"],
-                    close=ohlc_data["Close"],
-                    name="Price",
-                    increasing_line_color=chart_config.get("candle_bullish_color", "#26a69a"),
-                    decreasing_line_color=chart_config.get("candle_bearish_color", "#ef5350"),
-                    line=dict(width=2),
-                    hoverinfo="x+y",
-                )
+        if chart_type_str == ChartType.OHLC.value:
+            ohlc = ChartFactory._validate_ohlc_data(ohlc_data, "OHLC")
+            return go.Ohlc(
+                x=ohlc.index,
+                open=ohlc["Open"],
+                high=ohlc["High"],
+                low=ohlc["Low"],
+                close=ohlc["Close"],
+                name="Price",
+                increasing_line_color=chart_config.get("candle_bullish_color", "#26a69a"),
+                decreasing_line_color=chart_config.get("candle_bearish_color", "#ef5350"),
+                line=dict(width=2),
+                hoverinfo="x+y",
             )
 
-        elif chart_type_str == ChartType.BAR.value:
-            fig.add_trace(
-                go.Bar(
-                    x=price_data.index,
-                    y=price_data.values,
-                    name="Price",
-                    marker_color=chart_config["line_color"],
-                    hovertemplate="<b>Date:</b> %{x}<br>" + "<b>Price:</b> $%{y:.2f}<br>" + "<extra></extra>",
-                )
+        if chart_type_str == ChartType.BAR.value:
+            return go.Bar(
+                x=price_data.index,
+                y=price_data.values,
+                name="Price",
+                marker_color=chart_config["line_color"],
+                hovertemplate="<b>Date:</b> %{x}<br>" + "<b>Price:</b> $%{y:.2f}<br>" + "<extra></extra>",
             )
 
-        else:  # Default to line chart
-            fig.add_trace(
-                go.Scatter(
-                    x=price_data.index,
-                    y=price_data.values,
-                    mode="lines",
-                    name="Asset Price",
-                    line=dict(color=chart_config["line_color"], width=2),
-                    hovertemplate="<b>Date:</b> %{x}<br>" + "<b>Price:</b> $%{y:.2f}<br>" + "<extra></extra>",
-                )
-            )
+        return go.Scatter(
+            x=price_data.index,
+            y=price_data.values,
+            mode="lines",
+            name="Asset Price",
+            line=dict(color=chart_config["line_color"], width=2),
+            hovertemplate="<b>Date:</b> %{x}<br>" + "<b>Price:</b> $%{y:.2f}<br>" + "<extra></extra>",
+        )
 
-        # Add buy signals (green triangles)
+    @staticmethod
+    def _add_trade_signal_traces(
+        fig: go.Figure,
+        price_data: pd.Series,
+        buy_timestamps: List[pd.Timestamp],
+        sell_timestamps: List[pd.Timestamp],
+        chart_config: dict,
+    ) -> None:
+        """Add buy (green) and sell (red) signal markers matched against the price series."""
         buy_prices = ChartFactory._find_matching_values(buy_timestamps, price_data)
         if buy_timestamps and buy_prices:
             fig.add_trace(
@@ -359,7 +372,6 @@ class ChartFactory:
                 )
             )
 
-        # Add sell signals (red triangles)
         sell_prices = ChartFactory._find_matching_values(sell_timestamps, price_data)
         if sell_timestamps and sell_prices:
             fig.add_trace(
@@ -368,17 +380,24 @@ class ChartFactory:
                 )
             )
 
-        # Generate subtitle
-        # Calculate price change percentage
+    @staticmethod
+    def _create_price_chart_subtitle(
+        price_data: pd.Series,
+        buy_timestamps: List[pd.Timestamp],
+        sell_timestamps: List[pd.Timestamp],
+    ) -> str:
+        """Build the price-change and signal-count subtitle."""
         if len(price_data) > 1:
             price_change = ((price_data.iloc[-1] / price_data.iloc[0]) - 1) * 100
         else:
             price_change = 0
 
         num_signals = len(buy_timestamps) + len(sell_timestamps)
-        subtitle = f"Price Change: {price_change:+.2f}% | Signals: {num_signals}"
+        return f"Price Change: {price_change:+.2f}% | Signals: {num_signals}"
 
-        # Update layout
+    @staticmethod
+    def _apply_price_chart_layout(fig: go.Figure, title: str, subtitle: str, chart_config: dict) -> None:
+        """Apply the title, axes, size and legend layout of the price chart."""
         fig.update_layout(
             title={
                 "text": f"{title}<br><span style='font-size: {chart_config['font_size']}px'>{subtitle}</span>",
@@ -394,8 +413,6 @@ class ChartFactory:
             showlegend=True,
             legend=dict(yanchor="top", y=0.99, xanchor="left", x=0.01),
         )
-
-        return fig
 
     @staticmethod
     def create_dual_axis_chart(
