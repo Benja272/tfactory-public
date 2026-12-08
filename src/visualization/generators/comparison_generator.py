@@ -5,9 +5,10 @@ Generates comprehensive comparison reports for multiple trading strategies
 on the same data source with cross-references and detailed analysis.
 """
 
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -66,6 +67,36 @@ class StrategyResult:
         self.lsm_result = lsm_result
 
 
+@dataclass(frozen=True)
+class ComparisonReportPaths:
+    """Paths of the reports written by a comparison analysis."""
+
+    dashboard: Path
+    detailed: Path
+    individual: Dict[str, Path]  # strategy name -> report path
+
+
+@dataclass(frozen=True)
+class ComparisonDataInfo:
+    """Description of the market data a comparison ran on."""
+
+    symbol: str
+    start_date: date
+    end_date: date
+    total_periods: int
+    price_range: Tuple[float, float]
+
+
+@dataclass(frozen=True)
+class ComparisonAnalysisResult:
+    """Everything produced by `ComparisonReportGenerator.analyze_strategies`."""
+
+    strategy_results: List[StrategyResult]
+    comparison_metrics: Dict[str, Any]
+    report_paths: ComparisonReportPaths
+    data_info: ComparisonDataInfo
+
+
 class ComparisonReportGenerator(BaseGenerator):
     """
     Generator for multi-strategy comparison reports.
@@ -98,7 +129,7 @@ class ComparisonReportGenerator(BaseGenerator):
         config: StrategyComparisonConfig,
         strategies: List[Dict[str, Any]],
         output_dir: Union[str, Path] = "comparison_reports",
-    ) -> Dict[str, Any]:
+    ) -> ComparisonAnalysisResult:
         """
         Analyze multiple strategies and generate comparison reports.
 
@@ -116,7 +147,7 @@ class ComparisonReportGenerator(BaseGenerator):
 
         Returns
         -------
-        Dict[str, Any]
+        ComparisonAnalysisResult
             Analysis results and report paths
         """
         validation_logger.log_progress(f"Strategy Comparison Analysis for {config.symbol}")
@@ -167,18 +198,18 @@ class ComparisonReportGenerator(BaseGenerator):
         validation_logger.log_progress("\n4. Generating Reports...")
         report_paths = self._generate_reports(strategy_results, comparison_metrics, ohlc_data, config, output_path)
 
-        return {
-            "strategy_results": strategy_results,
-            "comparison_metrics": comparison_metrics,
-            "report_paths": report_paths,
-            "data_info": {
-                "symbol": config.symbol,
-                "start_date": config.start_date,
-                "end_date": config.end_date,
-                "total_periods": len(ohlc_data),
-                "price_range": (price_space_data["Close"].min(), price_space_data["Close"].max()),
-            },
-        }
+        return ComparisonAnalysisResult(
+            strategy_results=strategy_results,
+            comparison_metrics=comparison_metrics,
+            report_paths=report_paths,
+            data_info=ComparisonDataInfo(
+                symbol=config.symbol,
+                start_date=config.start_date,
+                end_date=config.end_date,
+                total_periods=len(ohlc_data),
+                price_range=(price_space_data["Close"].min(), price_space_data["Close"].max()),
+            ),
+        )
 
     def _run_strategies(
         self,
@@ -397,14 +428,11 @@ class ComparisonReportGenerator(BaseGenerator):
         ohlc_data: "OHLCData",
         config: StrategyComparisonConfig,
         output_path: Path,
-    ) -> Dict[str, Path]:
+    ) -> ComparisonReportPaths:
         """Generate all comparison reports."""
-        report_paths = {}
-
         # 1. Generate main comparison dashboard
         dashboard_path = output_path / "strategy_comparison_dashboard.html"
         self._generate_comparison_dashboard(strategy_results, comparison_metrics, config, dashboard_path)
-        report_paths["dashboard"] = dashboard_path
 
         # 2. Generate individual strategy reports with cross-references
         individual_paths = {}
@@ -421,21 +449,22 @@ class ComparisonReportGenerator(BaseGenerator):
             )
             individual_paths[result.name] = individual_path
 
-        report_paths["individual"] = individual_paths
-
         # 3. Generate detailed comparison report
         detailed_path = output_path / "detailed_comparison.html"
         self._generate_detailed_comparison_report(
             strategy_results, comparison_metrics, ohlc_data, config, detailed_path
         )
-        report_paths["detailed"] = detailed_path
 
         validation_logger.log_progress(f"Generated reports in {output_path}")
         validation_logger.log_progress(f"Main dashboard: {dashboard_path.name}")
         validation_logger.log_progress(f"Individual reports: {len(individual_paths)}")
         validation_logger.log_progress(f"Detailed comparison: {detailed_path.name}")
 
-        return report_paths
+        return ComparisonReportPaths(
+            dashboard=dashboard_path,
+            detailed=detailed_path,
+            individual=individual_paths,
+        )
 
     def _generate_comparison_dashboard(
         self,
