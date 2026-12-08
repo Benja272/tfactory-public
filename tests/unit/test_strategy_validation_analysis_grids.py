@@ -20,6 +20,7 @@ import pytest
 
 from src.preprocessing import create_ohlc_data
 from src.scripts.strategy_validation_analysis import (
+    StrategyConfig,
     get_default_strategies,
     load_custom_strategies,
     resolve_param_grid,
@@ -56,7 +57,7 @@ def _param_combinations(param_grid: Dict[str, List[Any]]) -> List[Dict[str, Any]
     return [dict(zip(keys, v)) for v in product(*values)]
 
 
-def _all_strategy_configs() -> List[Dict[str, Any]]:
+def _all_strategy_configs() -> List[StrategyConfig]:
     return get_default_strategies() + load_custom_strategies()
 
 
@@ -65,14 +66,14 @@ def ohlc_data():
     return _make_price_ohlc()
 
 
-@pytest.mark.parametrize("strategy_config", _all_strategy_configs(), ids=lambda c: c["name"])
+@pytest.mark.parametrize("strategy_config", _all_strategy_configs(), ids=lambda c: c.name)
 def test_every_declared_grid_combo_runs_without_raising(strategy_config, ohlc_data):
-    strategy_class = strategy_config["strategy_class"]
+    strategy_class = strategy_config.strategy_class
     param_grid = resolve_param_grid(strategy_config)
     combos = _param_combinations(param_grid)
-    assert len(combos) > 0, f"{strategy_config['name']}'s grid produced zero combinations"
+    assert len(combos) > 0, f"{strategy_config.name}'s grid produced zero combinations"
 
-    seed_params = {**strategy_config.get("parameters", {}), **combos[0]}
+    seed_params = {**strategy_config.parameters, **combos[0]}
     strategy = strategy_class(seed_params)
 
     # Must not raise ParameterCombinationError (or anything else) for any combo.

@@ -20,7 +20,7 @@ from src.core.result_types.tester_results import (
     WalkForwardPermutationResults,
 )
 from src.core.return_series import ReturnSeries, ReturnSeriesKind, ReturnSeriesProducer
-from src.core.tester import TesterCore, WalkForwardConfig
+from src.core.tester import MonkeyTestOutcome, TesterCore, WalkForwardConfig
 from src.core.validation.base.config_classes import PermutationLayerConfig
 from src.core.validation.layers.permutation_layer import PermutationLayer
 from src.preprocessing import MetricType, OHLCData
@@ -406,15 +406,18 @@ class TestMonkeyTestResultsDeclaresSeriesKind:
         config = WalkForwardConfig(enable_persistent_cache=False, n_monkey_strategies=10)
         core = TesterCore(optimizer=optimizer, data=ohlc, config=config, random_state=42)
 
-        canned_monkey_results = {
-            "original_performance": 1.0,
-            "percentile_rank": 95.0,
-            "p_value": 0.03,
-            "is_significant": True,
-            "random_distribution": MagicMock(),
-            "n_random_strategies": 10,
-            "recommendation": "PASS",
-        }
+        canned_monkey_results = MonkeyTestOutcome(
+            original_performance=1.0,
+            percentile_rank=95.0,
+            p_value=0.03,
+            is_significant=True,
+            effect_size=1.0,
+            statistical_power=0.9,
+            random_distribution=MagicMock(),
+            enhanced_analysis=MagicMock(),
+            n_random_strategies=10,
+            recommendation="PASS",
+        )
         with patch("src.core.tester.monkey_test", return_value=canned_monkey_results):
             result = core.run_monkey_test()
 

@@ -19,6 +19,7 @@ from src.core.optimization import StrategyOptimizer
 from src.core.result_types.tester_results import ComprehensiveResults, WalkForwardResults
 from src.core.strategies import MovingAverageCrossStrategy
 from src.core.tester import (
+    MonkeyTestOutcome,
     PositionSizingConfig,
     SimulationConfig,
     TesterCore,
@@ -381,26 +382,26 @@ class TestMonkeyTest:
         )
 
         # Verify result structure
-        assert isinstance(results, dict)
-        assert "original_performance" in results
-        assert "percentile_rank" in results
-        assert "p_value" in results
-        assert "is_significant" in results
-        assert "effect_size" in results
-        assert "statistical_power" in results
-        assert "random_distribution" in results
-        assert "enhanced_analysis" in results
-        assert "n_random_strategies" in results
-        assert "recommendation" in results
+        assert isinstance(results, MonkeyTestOutcome)
+        assert hasattr(results, "original_performance")
+        assert hasattr(results, "percentile_rank")
+        assert hasattr(results, "p_value")
+        assert hasattr(results, "is_significant")
+        assert hasattr(results, "effect_size")
+        assert hasattr(results, "statistical_power")
+        assert hasattr(results, "random_distribution")
+        assert hasattr(results, "enhanced_analysis")
+        assert hasattr(results, "n_random_strategies")
+        assert hasattr(results, "recommendation")
 
         # Verify values
-        assert results["original_performance"] == 0.05
-        assert 0.0 <= results["percentile_rank"] <= 100.0
-        assert 0.0 <= results["p_value"] <= 1.0
-        assert isinstance(results["is_significant"], (bool, np.bool_)), "is_significant should be boolean type"
-        assert isinstance(results["effect_size"], float)
-        assert results["n_random_strategies"] <= 50  # Some might fail
-        assert results["recommendation"] in ["PASS", "FAIL"]
+        assert results.original_performance == 0.05
+        assert 0.0 <= results.percentile_rank <= 100.0
+        assert 0.0 <= results.p_value <= 1.0
+        assert isinstance(results.is_significant, (bool, np.bool_)), "is_significant should be boolean type"
+        assert isinstance(results.effect_size, float)
+        assert results.n_random_strategies <= 50  # Some might fail
+        assert results.recommendation in ["PASS", "FAIL"]
 
     def test_monkey_test_with_simulation_config(self):
         """Test monkey test with custom SimulationConfig."""
@@ -421,8 +422,8 @@ class TestMonkeyTest:
             config=config,
         )
 
-        assert isinstance(results, dict)
-        assert results["enhanced_analysis"]["sampling_method"] == "uniform"
+        assert isinstance(results, MonkeyTestOutcome)
+        assert results.enhanced_analysis.sampling_method == "uniform"
 
 
 class TestTesterCore:
@@ -573,19 +574,19 @@ class TestTesterCore:
         """Test cache management functionality."""
         # Initially empty caches
         stats = self.tester.get_cache_stats()
-        assert stats["caching_enabled"] is True
-        assert stats["optimization_cache_size"] == 0
-        assert stats["backtest_cache_size"] == 0
-        assert stats["trade_returns_cache_size"] == 0
-        assert stats["accumulated_returns_count"] == 0
-        assert stats["base_walk_forward_complete"] is False
+        assert stats.caching_enabled is True
+        assert stats.optimization_cache_size == 0
+        assert stats.backtest_cache_size == 0
+        assert stats.trade_returns_cache_size == 0
+        assert stats.accumulated_returns_count == 0
+        assert stats.base_walk_forward_complete is False
 
         # Clear cache (should work even when empty)
         self.tester.clear_cache()
 
         # Verify still empty after clear
         stats = self.tester.get_cache_stats()
-        assert stats["optimization_cache_size"] == 0
+        assert stats.optimization_cache_size == 0
 
     def test_accumulated_trade_returns_property(self):
         """Test accumulated trade returns property."""

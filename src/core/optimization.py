@@ -7,9 +7,11 @@ This module provides tools for optimizing the parameters of trading strategies.
 import hashlib
 import json
 import os
+import pickle
 import time
 from abc import ABC, abstractmethod
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from itertools import product
 from typing import Any, Dict, List, Optional, Tuple, Type
@@ -179,7 +181,8 @@ class BaseOptimizer(ABC):
                 result = self.optimize(data, **kwargs)
                 results.append(result)
             except Exception as e:
-                # Create failed result
+                # Intended: a dataset that fails is recorded on its result (error text,
+                # optimization_success=False) so callers count it; it never aborts the rest.
                 failed_result = OptimizationResult(
                     best_params={},
                     best_metric_value=-np.inf,
@@ -475,9 +478,11 @@ class StrategyOptimizer(BaseOptimizer):
                 )
                 metric_value = -np.inf
             return metric_value
-        except Exception as e:
-            if self.verbose:
-                validation_logger.log_progress(f"Warning: Failed to calculate {metric_type.value}: {e}")
+        except (ValueError, ZeroDivisionError, FloatingPointError) as e:
+            # Intended: a parameter set whose metric is mathematically undefined (e.g. a
+            # degenerate return stream) ranks last, like the no-trades case. Programming
+            # errors (TypeError, AttributeError, ...) propagate.
+            validation_logger.log_progress(f"Warning: Failed to calculate {metric_type.value}: {e}")
             return -np.inf
 
     def _non_permutation_metrics(
@@ -1050,7 +1055,9 @@ class StrategyOptimizer(BaseOptimizer):
 
         try:
             return self._run_parallel(datasets, max_workers, **kwargs)
-        except Exception as e:
+        except (BrokenProcessPool, pickle.PicklingError, OSError) as e:
+            # Intended: a pool that cannot start or ship its inputs falls back to the
+            # sequential run, which computes the identical results (only slower).
             validation_logger.log_operation(f"Parallel execution failed ({e}), falling back to sequential")
             return self._run_sequential(datasets, **kwargs)
 
@@ -1081,6 +1088,8 @@ class StrategyOptimizer(BaseOptimizer):
                 try:
                     results[idx] = future.result()
                 except Exception as e:
+                    # Intended: recorded on the dataset's result (error text,
+                    # optimization_success=False), never silently dropped.
                     results[idx] = OptimizationResult(
                         best_params={},
                         best_metric_value=-np.inf,
@@ -1122,6 +1131,8 @@ class StrategyOptimizer(BaseOptimizer):
                 result = self.optimize(data, **kwargs)
                 results.append(result)
             except Exception as e:
+                # Intended: recorded on the dataset's result (error text,
+                # optimization_success=False), never silently dropped.
                 results.append(
                     OptimizationResult(
                         best_params={},

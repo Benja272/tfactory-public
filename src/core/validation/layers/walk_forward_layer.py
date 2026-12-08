@@ -37,7 +37,7 @@ from src.core.result_types.tester_results import (
 from src.core.return_series import ReturnSeriesKind
 from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import WalkForwardLayerConfig, WindowType
-from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.execution_context import REPORT_RENDER_ERRORS, LayerExecutionContext
 from src.core.validation.base.layer_base import BaseValidationLayer
 from src.core.validation.panel_windows import (
     BOUNDARY_CARRY_PORTED_REASON,
@@ -159,11 +159,9 @@ def _compute_regime_breakdown(
     state_labels = regime_analysis.state_labels
 
     for period in oos_results:
-        try:
-            label = _majority_vote_regime_label(hidden_states, state_labels, period.oos_start, period.oos_end)
-            period.regime_label = label
-        except Exception:
-            period.regime_label = "unknown"
+        # An empty or out-of-range window already maps to "unknown" inside the vote;
+        # any other failure is a real error and propagates.
+        period.regime_label = _majority_vote_regime_label(hidden_states, state_labels, period.oos_start, period.oos_end)
 
     return _aggregate_regime_performances(oos_results)
 
@@ -1519,7 +1517,9 @@ class WalkForwardLayer(BaseValidationLayer):
                 f"CI=[{ci_lower:.6f}, {ci_upper:.6f}], significant={is_significant}",
             )
             return bootstrap_test
-        except Exception as exc:
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            # Intended: the bootstrap test is a descriptive add-on (Layer 3 decides nothing);
+            # a degenerate sample is surfaced as a warning and the test is left out.
             warnings.warn(
                 f"Block-bootstrap consistency test failed (non-fatal): {exc}",
                 UserWarning,
@@ -1545,7 +1545,9 @@ class WalkForwardLayer(BaseValidationLayer):
                     "Regime breakdown computed",
                     f"{len(result.regime_breakdown.regime_performances)} regimes detected",
                 )
-            except Exception as e:
+            except (ValueError, np.linalg.LinAlgError) as e:
+                # Intended: the regime breakdown is descriptive; an HMM that cannot be fit on
+                # this OOS sample (degenerate or too short) leaves it out, logged.
                 validation_logger.log_operation(f"Regime breakdown failed (non-fatal): {e}")
 
     def _attach_phase_report(
@@ -1561,7 +1563,8 @@ class WalkForwardLayer(BaseValidationLayer):
                     result.detailed_report_path = str(report_path)
                 else:
                     validation_logger.log_operation("Phase 3 report generation returned None")
-            except Exception as e:
+            except REPORT_RENDER_ERRORS as e:
+                # Intended: a failed HTML render must not discard the finished layer result.
                 validation_logger.log_operation(f"Phase 3 report generation failed with error: {e}")
                 traceback.print_exc()
 
@@ -1628,7 +1631,8 @@ class WalkForwardLayer(BaseValidationLayer):
             validation_logger.log_operation(f"Generated Phase 3 report: {generated_path.name}")
             return generated_path
 
-        except Exception as e:
+        except REPORT_RENDER_ERRORS as e:
+            # Intended: a failed HTML render must not discard the finished layer result.
             validation_logger.log_operation(f"Failed to generate Phase 3 report: {str(e)}")
             traceback.print_exc()
             return None

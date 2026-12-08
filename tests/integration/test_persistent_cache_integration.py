@@ -112,8 +112,8 @@ class TestPersistentCacheIntegration:
         cache_manager = CacheManager(cache_config.cache_dir)
         overview = cache_manager.get_cache_overview()
 
-        assert overview["statistics"]["total_strategies"] == 0  # No strategies cached yet
-        assert overview["health"]["is_healthy"] is True
+        assert overview.statistics.total_strategies == 0  # No strategies cached yet
+        assert overview.health.is_healthy is True
 
     def test_comprehensive_validation_caching(self, sample_data, cache_config, sizing_config):
         """Test comprehensive validation with caching integration."""
@@ -153,8 +153,8 @@ class TestPersistentCacheIntegration:
         # Check that results were cached
         cache_manager = CacheManager(cache_config.cache_dir)
         overview = cache_manager.get_cache_overview()
-        assert overview["statistics"]["total_strategies"] == 1
-        assert overview["statistics"]["phase_distribution"]  # Should have multiple phases
+        assert overview.statistics.total_strategies == 1
+        assert overview.statistics.phase_distribution  # Should have multiple phases
 
         # Second run - should use cache for computation-heavy phases
         print("\n--- Second run (should use cached results) ---")
@@ -172,7 +172,7 @@ class TestPersistentCacheIntegration:
 
         # Cache should still have only one strategy
         overview = cache_manager.get_cache_overview()
-        assert overview["statistics"]["total_strategies"] == 1
+        assert overview.statistics.total_strategies == 1
 
     def test_cache_hit_miss_behavior(self, sample_data, cache_config, sizing_config):
         """Test cache hit/miss behavior with different strategy configurations."""
@@ -315,7 +315,7 @@ class TestPersistentCacheIntegration:
         # Cache should have multiple strategies
         cache_manager = CacheManager(cache_config.cache_dir)
         overview = cache_manager.get_cache_overview()
-        assert overview["statistics"]["total_strategies"] >= 2  # At least 2 strategies cached
+        assert overview.statistics.total_strategies >= 2  # At least 2 strategies cached
 
     def test_cache_disabled_integration(self, sample_data, sizing_config, temp_cache_dir):
         """Test that disabling cache works correctly."""
@@ -361,7 +361,7 @@ class TestPersistentCacheIntegration:
             # If directory exists, it should be empty or have no strategies
             cache_manager = CacheManager(temp_cache_dir)
             overview = cache_manager.get_cache_overview()
-            assert overview["statistics"]["total_strategies"] == 0
+            assert overview.statistics.total_strategies == 0
 
     def test_cache_integrity_after_operations(self, sample_data, cache_config, sizing_config):
         """Test cache integrity after comprehensive validation."""
@@ -393,14 +393,14 @@ class TestPersistentCacheIntegration:
         cache_manager = CacheManager(cache_config.cache_dir)
         validation = cache_manager.validate_cache_integrity()
 
-        assert validation["is_healthy"] is True
-        assert validation["total_strategies"] == 1
-        assert validation["valid_strategies"] == 1
-        assert len(validation["issues"]) == 0
+        assert validation.is_healthy is True
+        assert validation.total_strategies == 1
+        assert validation.valid_strategies == 1
+        assert len(validation.issues) == 0
 
         # Check that phases are cached for the strategy
         overview = cache_manager.get_cache_overview()
-        phase_dist = overview["statistics"]["phase_distribution"]
+        phase_dist = overview.statistics.phase_distribution
 
         # Should have cached results for at least one phase
         assert len(phase_dist) >= 1

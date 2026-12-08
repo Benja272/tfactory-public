@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import src.scripts.strategy_validation_analysis as sva
+from src.core.result_types.strategy_validation_results import StrategyValidationOutcome
 
 
 def _grid_combinations(grid):
@@ -29,49 +30,56 @@ class TestBuiltinStrategiesOwnTheirGrid:
         """No fallback that infers parameter units from parameter names."""
         assert not hasattr(sva, "create_optimized_param_grid")
 
-    @pytest.mark.parametrize("strategy_config", sva.get_default_strategies(), ids=lambda c: c["name"])
+    @pytest.mark.parametrize("strategy_config", sva.get_default_strategies(), ids=lambda c: c.name)
     def test_every_builtin_declares_a_non_empty_grid(self, strategy_config):
-        grid = strategy_config["optimization_grid"]
+        grid = strategy_config.optimization_grid
         assert isinstance(grid, dict) and grid
-        assert set(grid) == set(strategy_config["parameters"]), "grid must cover exactly the strategy parameters"
+        assert set(grid) == set(strategy_config.parameters), "grid must cover exactly the strategy parameters"
         assert all(len(values) > 1 for values in grid.values()), "a grid with a single value optimizes nothing"
 
-    @pytest.mark.parametrize("strategy_config", sva.get_default_strategies(), ids=lambda c: c["name"])
+    @pytest.mark.parametrize("strategy_config", sva.get_default_strategies(), ids=lambda c: c.name)
     def test_every_grid_combination_passes_strategy_validation(self, strategy_config):
         """The grid is expressed in the strategy's own units, so no combination is rejected."""
-        strategy_class = strategy_config["strategy_class"]
-        combinations = _grid_combinations(strategy_config["optimization_grid"])
+        strategy_class = strategy_config.strategy_class
+        combinations = _grid_combinations(strategy_config.optimization_grid)
         assert len(combinations) >= 36
         for params in combinations:
             strategy_class(params)
 
     def test_default_parameters_are_inside_their_grid(self):
         for strategy_config in sva.get_default_strategies():
-            for name, default in strategy_config["parameters"].items():
-                assert default in strategy_config["optimization_grid"][name], (
-                    f"{strategy_config['name']}.{name}={default} not in grid"
+            for name, default in strategy_config.parameters.items():
+                assert default in strategy_config.optimization_grid[name], (
+                    f"{strategy_config.name}.{name}={default} not in grid"
                 )
 
 
 class TestResolveParamGrid:
     def test_returns_the_declared_grid(self):
         grid = {"lookback_window": [10, 20], "entry_threshold": [2.0, 3.0]}
-        config = {"name": "X", "parameters": {"lookback_window": 20, "entry_threshold": 2.0}, "optimization_grid": grid}
+        config = sva.StrategyConfig(
+            name="X",
+            strategy_class=object,
+            parameters={"lookback_window": 20, "entry_threshold": 2.0},
+            optimization_grid=grid,
+        )
         assert sva.resolve_param_grid(config) == grid
 
     @pytest.mark.parametrize("missing", [None, {}])
     def test_missing_grid_is_an_error_not_a_guess(self, missing):
-        config = {"name": "Orphan", "parameters": {"lookback_window": 20}, "optimization_grid": missing}
+        config = sva.StrategyConfig(
+            name="Orphan", strategy_class=object, parameters={"lookback_window": 20}, optimization_grid=missing
+        )
         with pytest.raises(ValueError, match="Orphan.*optimization_grid"):
             sva.resolve_param_grid(config)
 
     def test_absent_key_is_an_error_not_a_guess(self):
-        config = {"name": "Orphan", "parameters": {"lookback_window": 20}}
+        config = sva.StrategyConfig(name="Orphan", strategy_class=object, parameters={"lookback_window": 20})
         with pytest.raises(ValueError, match="Orphan.*optimization_grid"):
             sva.resolve_param_grid(config)
 
 
-def _success_result(name: str) -> dict:
+def _success_result(name: str) -> StrategyValidationOutcome:
     backtest = MagicMock()
     backtest.total_return = 0.1
     backtest.num_trades = 12
@@ -79,19 +87,19 @@ def _success_result(name: str) -> dict:
     val_results.layers_passed = 1
     val_results.total_layers = 5
     val_results.robustness_rating = "MIXED"
-    return {
-        "strategy_name": name,
-        "deployment_ready": False,
-        "overall_score": 0.2,
-        "backtest_result": backtest,
-        "validation_results": val_results,
-        "validation_report_path": Path(f"/tmp/{name}/validation_report.html"),
-        "strategy_report_path": Path(f"/tmp/{name}/strategy_report.html"),
-    }
+    return StrategyValidationOutcome(
+        strategy_name=name,
+        deployment_ready=False,
+        overall_score=0.2,
+        backtest_result=backtest,
+        validation_results=val_results,
+        validation_report_path=Path(f"/tmp/{name}/validation_report.html"),
+        strategy_report_path=Path(f"/tmp/{name}/strategy_report.html"),
+    )
 
 
-def _failed_result(name: str, error: str) -> dict:
-    return {"strategy_name": name, "error": error, "deployment_ready": False, "overall_score": 0.0}
+def _failed_result(name: str, error: str) -> StrategyValidationOutcome:
+    return StrategyValidationOutcome(strategy_name=name, error=error, deployment_ready=False, overall_score=0.0)
 
 
 class TestFailedStrategiesStayInTheSummary:

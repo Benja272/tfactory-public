@@ -7,9 +7,11 @@ RED tests - these fail until SummaryGenerator and template exist.
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from src.core.result_types.strategy_validation_results import StrategyValidationOutcome
+
 
 def _make_result(name: str, score: float, deployment_ready: bool, log_return: float):
-    """Build a minimal validation_result dict as produced by the script."""
+    """Build a minimal StrategyValidationOutcome as produced by the script."""
     backtest = MagicMock()
     backtest.total_return = log_return
     backtest.num_trades = 42
@@ -19,15 +21,15 @@ def _make_result(name: str, score: float, deployment_ready: bool, log_return: fl
     val_results.total_layers = 5
     val_results.robustness_rating = "ROBUST" if deployment_ready else "FRAGILE"
 
-    return {
-        "strategy_name": name,
-        "deployment_ready": deployment_ready,
-        "overall_score": score,
-        "backtest_result": backtest,
-        "validation_results": val_results,
-        "validation_report_path": Path(f"/tmp/{name}/validation_report.html"),
-        "strategy_report_path": Path(f"/tmp/{name}/strategy_report.html"),
-    }
+    return StrategyValidationOutcome(
+        strategy_name=name,
+        deployment_ready=deployment_ready,
+        overall_score=score,
+        backtest_result=backtest,
+        validation_results=val_results,
+        validation_report_path=Path(f"/tmp/{name}/validation_report.html"),
+        strategy_report_path=Path(f"/tmp/{name}/strategy_report.html"),
+    )
 
 
 class TestSummaryGenerator:

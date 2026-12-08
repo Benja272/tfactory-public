@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import traceback
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -31,9 +32,11 @@ from src.core.metrics import compute_lsm_metrics
 from src.core.optimization import StrategyOptimizer
 from src.core.result_types.backtest_results import BacktestResult
 from src.core.result_types.metrics_results import LSMMetricsResult
+from src.core.result_types.strategy_validation_results import CombinedBacktestResult, StrategyValidationOutcome
 from src.core.result_types.tester_results import LAYERS_PASSED_NOTE, ComprehensiveResults
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
+from src.core.validation.base.execution_context import REPORT_RENDER_ERRORS
 from src.preprocessing import OHLCData
 from src.scripts.panel_validation import (
     DEFAULT_PANEL_ALPHA,
@@ -91,7 +94,21 @@ class ValidationConfig:
         }
 
 
-def get_default_strategies() -> List[Dict[str, Any]]:
+@dataclass(frozen=True)
+class StrategyConfig:
+    """A strategy to validate: its class, default parameters, optimization grid and report styling."""
+
+    name: str
+    strategy_class: type
+    parameters: Dict[str, Any]
+    description: str = ""
+    color: str = "#17becf"
+    optimization_grid: Optional[Dict[str, List]] = None
+    folder: Optional[Path] = None
+    validation_config: Dict[str, Any] = field(default_factory=dict)
+
+
+def get_default_strategies() -> List[StrategyConfig]:
     """
     Get default strategy configurations for validation.
 
@@ -99,40 +116,40 @@ def get_default_strategies() -> List[Dict[str, Any]]:
     units (bars, price fractions, z-scores). The script never infers units.
     """
     return [
-        {
-            "name": "MovingAverageCross",
-            "strategy_class": MovingAverageCrossStrategy,
-            "parameters": {"fast_window": 20, "slow_window": 50},
-            "optimization_grid": {
+        StrategyConfig(
+            name="MovingAverageCross",
+            strategy_class=MovingAverageCrossStrategy,
+            parameters={"fast_window": 20, "slow_window": 50},
+            optimization_grid={
                 "fast_window": [5, 8, 10, 12, 15, 20],
                 "slow_window": [25, 30, 40, 50, 60, 75],
             },
-            "description": "Moving average crossover strategy",
-            "color": "#1f77b4",
-        },
-        {
-            "name": "BreakoutStrategy",
-            "strategy_class": BreakoutStrategy,
-            "parameters": {"lookback_window": 20, "breakout_threshold": 1.0},
-            "optimization_grid": {
+            description="Moving average crossover strategy",
+            color="#1f77b4",
+        ),
+        StrategyConfig(
+            name="BreakoutStrategy",
+            strategy_class=BreakoutStrategy,
+            parameters={"lookback_window": 20, "breakout_threshold": 1.0},
+            optimization_grid={
                 "lookback_window": [10, 15, 20, 25, 30, 40],
                 "breakout_threshold": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],  # multiples of rolling volatility
             },
-            "description": "Price breakout strategy",
-            "color": "#ff7f0e",
-        },
-        {
-            "name": "MeanReversion",
-            "strategy_class": MeanReversionStrategy,
-            "parameters": {"lookback_window": 20, "entry_threshold": 2.0, "exit_threshold": 1.0},
-            "optimization_grid": {
+            description="Price breakout strategy",
+            color="#ff7f0e",
+        ),
+        StrategyConfig(
+            name="MeanReversion",
+            strategy_class=MeanReversionStrategy,
+            parameters={"lookback_window": 20, "entry_threshold": 2.0, "exit_threshold": 1.0},
+            optimization_grid={
                 "lookback_window": [10, 15, 20, 25, 30, 40],
                 "entry_threshold": [1.5, 2.0, 2.5, 3.0],  # z-score; must exceed every exit_threshold
                 "exit_threshold": [0.25, 0.5, 0.75, 1.0],  # z-score
             },
-            "description": "Mean reversion strategy",
-            "color": "#2ca02c",
-        },
+            description="Mean reversion strategy",
+            color="#2ca02c",
+        ),
     ]
 
 
@@ -165,38 +182,6 @@ def fetch_market_data(symbol: str, start_date: date, end_date: date):
     except Exception as e:
         print(f"   ❌ Data fetching failed: {e}")
         raise
-
-
-# Create a combined result that maintains professional validation compatibility
-# This preserves the mathematical rigor of individual trade analysis
-class _CombinedBacktestResult:
-    def __init__(self, matrix_result, trade_analysis):
-        # Matrix aggregate metrics (fast)
-        self.total_return = matrix_result.total_return
-        self.total_commission_costs = matrix_result.total_commission_costs
-        self.total_slippage_costs = matrix_result.total_slippage_costs
-        self.commission_cost_per_trade_pct = matrix_result.commission_cost_per_trade_pct
-        self.slippage_cost_per_trade = matrix_result.slippage_cost_per_trade
-        self.commission_type = matrix_result.commission_type
-        self.net_return_after_costs = matrix_result.net_return_after_costs
-        self.total_costs = matrix_result.total_costs
-
-        # Detailed trade analysis (professional validation)
-        self.num_trades = trade_analysis.num_trades
-        self.trade_returns = trade_analysis.trade_returns  # Individual trade returns
-        self.trades = trade_analysis.trades  # Individual Trade objects
-        self.cumulative_returns = trade_analysis.cumulative_returns
-
-        # LSM compatibility - use detailed trade returns for position sizing
-        self.pl_array = trade_analysis.trade_returns  # Professional: actual trade returns, not simplified
-
-        # Professional validation properties
-        self.winning_trades = trade_analysis.winning_trades
-        self.losing_trades = trade_analysis.losing_trades
-        self.win_rate = trade_analysis.win_rate
-        self.average_trade_return = trade_analysis.average_trade_return
-        self.best_trade_return = trade_analysis.best_trade_return
-        self.worst_trade_return = trade_analysis.worst_trade_return
 
 
 def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_config: ValidationConfig):
@@ -232,55 +217,48 @@ def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_co
     detailed_trades = backtester.extract_trades([0])  # Extract trades for strategy 0
     trade_analysis = detailed_trades[0]  # Get DetailedTradeAnalysis for strategy 0
 
-    return _CombinedBacktestResult(backtest_result, trade_analysis)
+    return CombinedBacktestResult(backtest_result, trade_analysis)
 
 
-def calculate_lsm_metrics(backtest_result, comprehensive_results=None):
-    """Calculate LSM metrics using optimal f from validation when available."""
+def calculate_lsm_metrics(backtest_result, comprehensive_results=None) -> Optional[LSMMetricsResult]:
+    """Calculate LSM metrics using optimal f from validation when available (None when there are no trades)."""
 
     # Professional validation: use detailed trade returns for LSM calculations
-    if backtest_result.num_trades > 0 and len(backtest_result.trade_returns) > 0:
-        try:
-            trade_returns_array = np.array(backtest_result.trade_returns)
+    if backtest_result.num_trades == 0 or len(backtest_result.trade_returns) == 0:
+        return None
 
-            if len(trade_returns_array) > 0:
-                # Try to extract optimal f from validation results
-                optimal_f = 1.0  # Default fallback
+    trade_returns_array = np.array(backtest_result.trade_returns)
 
-                if (
-                    comprehensive_results
-                    and hasattr(comprehensive_results, "position_sizing_results")
-                    and comprehensive_results.position_sizing_results
-                    and hasattr(comprehensive_results.position_sizing_results, "final_optimal_f")
-                ):
-                    optimal_f = comprehensive_results.position_sizing_results.final_optimal_f
-                    print(f"      ✅ Using optimal f from validation: {optimal_f:.4f}")
-                else:
-                    print("      ⚠️ Using default f=1.0 (no position sizing from validation)")
+    # Extract optimal f from validation results when position sizing ran; f=1.0 otherwise
+    optimal_f = 1.0
+    if (
+        comprehensive_results
+        and hasattr(comprehensive_results, "position_sizing_results")
+        and comprehensive_results.position_sizing_results
+        and hasattr(comprehensive_results.position_sizing_results, "final_optimal_f")
+    ):
+        optimal_f = comprehensive_results.position_sizing_results.final_optimal_f
+        print(f"      ✅ Using optimal f from validation: {optimal_f:.4f}")
+    else:
+        print("      ⚠️ Using default f=1.0 (no position sizing from validation)")
 
-                # Calculate LSM metrics with optimal or default f
-                lsm_result = compute_lsm_metrics(trade_returns_array, f=optimal_f)
-
-                if lsm_result:
-                    return lsm_result
-
-        except Exception as e:
-            print(f"      ⚠️ LSM calculation failed: {e}")
-
-    return None
+    # A failing LSM computation propagates: a report without it would silently differ.
+    return compute_lsm_metrics(trade_returns_array, f=optimal_f)
 
 
-def resolve_param_grid(strategy_config: Dict[str, Any]) -> Dict[str, List]:
+def resolve_param_grid(strategy_config: StrategyConfig) -> Dict[str, List]:
     """
     Return the optimization grid declared by the strategy config.
+
+    The grid is a mapping from parameter name to candidate values, so it stays a dict.
 
     Parameter units (bars, price fractions, z-scores) are strategy-specific, so
     a grid is never inferred from parameter names: a missing grid is an error.
     """
-    param_grid = strategy_config.get("optimization_grid")
+    param_grid = strategy_config.optimization_grid
     if not param_grid:
         raise ValueError(
-            f"Strategy '{strategy_config['name']}' declares no optimization_grid; "
+            f"Strategy '{strategy_config.name}' declares no optimization_grid; "
             "add one to its config in the strategy's own parameter units"
         )
     return param_grid
@@ -310,7 +288,7 @@ def _build_walkforward_layer_config(validation_config: ValidationConfig, ohlc_da
 
 
 def _build_orchestrator(
-    strategy_config: Dict[str, Any],
+    strategy_config: StrategyConfig,
     validation_config: ValidationConfig,
     ohlc_data: OHLCData,
     param_grid: Dict[str, List],
@@ -329,13 +307,13 @@ def _build_orchestrator(
     )
 
     optimizer = StrategyOptimizer(
-        strategy_class=strategy_config["strategy_class"], param_grid=param_grid, backtester=backtester, random_state=42
+        strategy_class=strategy_config.strategy_class, param_grid=param_grid, backtester=backtester, random_state=42
     )
 
     # Initialize ValidationOrchestrator with optimizer
     orchestrator = ValidationOrchestrator(
         data=ohlc_data,
-        strategy_class=strategy_config["strategy_class"],
+        strategy_class=strategy_config.strategy_class,
         optimizer=optimizer,
         enable_persistent_cache=enable_cache,
         random_state=42,
@@ -354,9 +332,9 @@ def _build_orchestrator(
     return orchestrator
 
 
-def _select_best_params(strategy_config: Dict[str, Any], comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
+def _select_best_params(strategy_config: StrategyConfig, comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
     """Pick the parameters for the strategy report: validated ones when available, else the config defaults."""
-    best_params = strategy_config["parameters"]  # Default fallback
+    best_params = strategy_config.parameters  # Default fallback
 
     # Extract best parameters from validation results if available
     if (
@@ -397,7 +375,9 @@ def _generate_validation_report(
             )
             print(f"   ✅ Validation report generated: {validation_report_path.name}")
 
-        except Exception as e:
+        except REPORT_RENDER_ERRORS as e:
+            # Intended: a failed HTML render must not discard the finished validation;
+            # programming errors (TypeError, AttributeError, ...) still propagate.
             print(f"   ❌ Validation report generation failed: {e}")
             validation_report_path = None
     else:
@@ -454,7 +434,9 @@ def _generate_strategy_report(
             )
             print(f"   ✅ Strategy report generated: {strategy_report_path.name}")
 
-        except Exception as e:
+        except REPORT_RENDER_ERRORS as e:
+            # Intended: a failed HTML render must not discard the finished validation;
+            # programming errors (TypeError, AttributeError, ...) still propagate.
             print(f"   ❌ Strategy report generation failed: {e}")
             strategy_report_path = None
     else:
@@ -477,7 +459,7 @@ def _print_reports_summary(validation_report_path: Optional[Path], strategy_repo
 
 
 def run_strategy_validation(
-    strategy_config: Dict[str, Any],
+    strategy_config: StrategyConfig,
     validation_config: ValidationConfig,
     ohlc_data,
     price_data,
@@ -485,10 +467,10 @@ def run_strategy_validation(
     interactive: bool = True,
     enable_cache: bool = True,
     start_from_layer: int = 1,
-) -> Dict[str, Any]:
+) -> StrategyValidationOutcome:
     """Run comprehensive validation for a single strategy."""
 
-    strategy_name = strategy_config["name"]
+    strategy_name = strategy_config.name
     print(f"\n🧪 Running 5-Layer validation for {strategy_name}")
     print("-" * 60)
 
@@ -529,9 +511,7 @@ def run_strategy_validation(
 
     # Get optimized backtest for strategy report
     print("   📈 Running optimized backtest for strategy analysis...")
-    backtest_result = run_optimized_backtest(
-        strategy_config["strategy_class"], best_params, ohlc_data, validation_config
-    )
+    backtest_result = run_optimized_backtest(strategy_config.strategy_class, best_params, ohlc_data, validation_config)
 
     # Calculate LSM metrics using optimal f from validation when available
     print("   💰 Calculating LSM metrics...")
@@ -553,32 +533,30 @@ def run_strategy_validation(
     )
     _print_reports_summary(validation_report_path, strategy_report_path)
 
-    return {
-        "strategy_name": strategy_name,
-        "validation_results": comprehensive_results,
-        "backtest_result": backtest_result,
-        "lsm_result": lsm_result,
-        "validation_report_path": validation_report_path,
-        "strategy_report_path": strategy_report_path,
-        "deployment_ready": comprehensive_results.deployment_ready,
-        "overall_score": comprehensive_results.layers_passed / comprehensive_results.total_layers
+    return StrategyValidationOutcome(
+        strategy_name=strategy_name,
+        validation_results=comprehensive_results,
+        backtest_result=backtest_result,
+        lsm_result=lsm_result,
+        validation_report_path=validation_report_path,
+        strategy_report_path=strategy_report_path,
+        deployment_ready=comprehensive_results.deployment_ready,
+        overall_score=comprehensive_results.layers_passed / comprehensive_results.total_layers
         if comprehensive_results.total_layers > 0
         else 0.0,
-    }
+    )
 
 
-def create_summary_report(validation_results: List[Dict[str, Any]], output_dir: Path, symbol: str):
+def create_summary_report(validation_results: List[StrategyValidationOutcome], output_dir: Path, symbol: str):
     """Create a summary report comparing all validated strategies."""
 
     print("\n📊 Creating Summary Report")
     print("-" * 40)
 
     # Failed strategies stay in the summary so a crash is never mistaken for "not tested"
-    failed_validations = [r for r in validation_results if "error" in r]
+    failed_validations = [r for r in validation_results if r.error is not None]
     successful_validations = [
-        r
-        for r in validation_results
-        if "error" not in r and (r.get("validation_report_path") or r.get("strategy_report_path"))
+        r for r in validation_results if r.error is None and (r.validation_report_path or r.strategy_report_path)
     ]
     summarized = successful_validations + failed_validations
 
@@ -593,7 +571,7 @@ def create_summary_report(validation_results: List[Dict[str, Any]], output_dir: 
 
     print(f"   ✅ Summary report saved: {summary_path.name}")
 
-    deployment_ready_strategies = [r for r in successful_validations if r["deployment_ready"]]
+    deployment_ready_strategies = [r for r in successful_validations if r.deployment_ready]
 
     print("\n🎯 Deployment Readiness Summary:")
     print(f"   📊 Total Strategies Analyzed: {len(validation_results)}")
@@ -602,41 +580,41 @@ def create_summary_report(validation_results: List[Dict[str, Any]], output_dir: 
 
     if deployment_ready_strategies:
         print("\n   🚀 Strategies Ready for Deployment:")
-        for result in sorted(deployment_ready_strategies, key=lambda x: x["overall_score"], reverse=True):
-            score = result["overall_score"] * 100
+        for result in sorted(deployment_ready_strategies, key=lambda x: x.overall_score, reverse=True):
+            score = result.overall_score * 100
             # total_return is log return, convert to simple return for display
-            log_return = result["backtest_result"].total_return
+            log_return = result.backtest_result.total_return
             simple_return = (np.exp(log_return) - 1) * 100
-            print(f"      • {result['strategy_name']}: {score:.1f}% validation score, {simple_return:.2f}% return")
+            print(f"      • {result.strategy_name}: {score:.1f}% validation score, {simple_return:.2f}% return")
     else:
         print("\n   ⚠️  No strategies passed all validation requirements")
 
 
-def export_summary_json(validation_results: List[Dict[str, Any]], output_dir: Path):
+def export_summary_json(validation_results: List[StrategyValidationOutcome], output_dir: Path):
     """Export summary data as JSON for further analysis."""
 
     summary_data = {
         "generated_on": date.today().isoformat(),
         "total_strategies": len(validation_results),
-        "deployment_ready_count": len([r for r in validation_results if r["deployment_ready"]]),
+        "deployment_ready_count": len([r for r in validation_results if r.deployment_ready]),
         "strategies": [],
     }
 
     for result in validation_results:
         strategy_data = {
-            "name": result["strategy_name"],
-            "deployment_ready": result["deployment_ready"],
-            "overall_score": result["overall_score"],
+            "name": result.strategy_name,
+            "deployment_ready": result.deployment_ready,
+            "overall_score": result.overall_score,
         }
-        if "error" in result:
+        if result.error is not None:
             strategy_data["robustness_rating"] = "ERROR"
-            strategy_data["error"] = result["error"]
+            strategy_data["error"] = result.error
         else:
-            strategy_data["total_return"] = result["backtest_result"].total_return
-            strategy_data["num_trades"] = result["backtest_result"].num_trades
-            strategy_data["layers_passed"] = result["validation_results"].layers_passed
-            strategy_data["total_layers"] = result["validation_results"].total_layers
-            strategy_data["robustness_rating"] = result["validation_results"].robustness_rating
+            strategy_data["total_return"] = result.backtest_result.total_return
+            strategy_data["num_trades"] = result.backtest_result.num_trades
+            strategy_data["layers_passed"] = result.validation_results.layers_passed
+            strategy_data["total_layers"] = result.validation_results.total_layers
+            strategy_data["robustness_rating"] = result.validation_results.robustness_rating
         summary_data["strategies"].append(strategy_data)
 
     json_path = output_dir / "validation_summary.json"
@@ -644,7 +622,7 @@ def export_summary_json(validation_results: List[Dict[str, Any]], output_dir: Pa
         json.dump(summary_data, f, indent=2)
 
 
-def load_custom_strategies() -> List[Dict[str, Any]]:
+def load_custom_strategies() -> List[StrategyConfig]:
     """Load custom strategies from strategies/ folder structure."""
     strategies = []
     strategies_dir = Path("strategies")
@@ -721,21 +699,23 @@ def load_custom_strategies() -> List[Dict[str, Any]]:
             merged_validation_config = config_data.get("validation_config", {})
             merged_validation_config.update(val_config_data)
 
-            strategy_config = {
-                "name": config_data.get("name", strategy_folder.name),
-                "strategy_class": strategy_class,
-                "parameters": config_data.get("parameters", {}),
-                "description": config_data.get("description", f"Custom strategy: {strategy_folder.name}"),
-                "color": config_data.get("color", "#17becf"),
-                "folder": strategy_folder,
-                "optimization_grid": config_data.get("optimization_grid", None),
-                "validation_config": merged_validation_config,
-            }
+            strategy_config = StrategyConfig(
+                name=config_data.get("name", strategy_folder.name),
+                strategy_class=strategy_class,
+                parameters=config_data.get("parameters", {}),
+                description=config_data.get("description", f"Custom strategy: {strategy_folder.name}"),
+                color=config_data.get("color", "#17becf"),
+                folder=strategy_folder,
+                optimization_grid=config_data.get("optimization_grid", None),
+                validation_config=merged_validation_config,
+            )
 
             strategies.append(strategy_config)
-            print(f"   ✅ Loaded custom strategy: {strategy_config['name']}")
+            print(f"   ✅ Loaded custom strategy: {strategy_config.name}")
 
-        except Exception as e:
+        except (ImportError, SyntaxError, OSError, ValueError) as e:
+            # Intended: one broken strategy folder (bad module, unreadable or malformed
+            # JSON config) is reported and skipped so the other strategies still load.
             print(f"   ❌ Failed to load strategy from {strategy_folder}: {e}")
             continue
 
@@ -744,15 +724,11 @@ def load_custom_strategies() -> List[Dict[str, Any]]:
 
 def add_custom_strategy(
     strategy_class: type, name: str, parameters: Dict[str, Any], description: str = "", color: str = "#17becf"
-) -> Dict[str, Any]:
-    """Helper function to add custom strategy configuration."""
-    return {
-        "name": name,
-        "strategy_class": strategy_class,
-        "parameters": parameters,
-        "description": description,
-        "color": color,
-    }
+) -> StrategyConfig:
+    """Build a custom strategy configuration (it declares no optimization grid)."""
+    return StrategyConfig(
+        name=name, strategy_class=strategy_class, parameters=parameters, description=description, color=color
+    )
 
 
 def parse_symbols(raw: str) -> List[str]:
@@ -832,19 +808,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def select_strategies(strategy: str, custom_strategy: Optional[str], custom_strategies: List[Dict[str, Any]]):
+def select_strategies(
+    strategy: str, custom_strategy: Optional[str], custom_strategies: List[StrategyConfig]
+) -> List[StrategyConfig]:
     """Resolve the strategy configs a `--strategy` selection names."""
     all_strategies = get_default_strategies()
     if strategy == "all":
         return all_strategies + custom_strategies
     if strategy == "ma":
-        return [s for s in all_strategies if "MovingAverage" in s["name"]]
+        return [s for s in all_strategies if "MovingAverage" in s.name]
     if strategy == "breakout":
-        return [s for s in all_strategies if "Breakout" in s["name"]]
+        return [s for s in all_strategies if "Breakout" in s.name]
     if strategy == "meanrev":
-        return [s for s in all_strategies if "MeanReversion" in s["name"]]
+        return [s for s in all_strategies if "MeanReversion" in s.name]
     if custom_strategy:
-        return [s for s in custom_strategies if s.get("folder", Path()).name == custom_strategy]
+        return [s for s in custom_strategies if s.folder is not None and s.folder.name == custom_strategy]
     return custom_strategies
 
 
@@ -890,8 +868,8 @@ def run_panel_cli(args: argparse.Namespace) -> int:
     output_dir = panel_output_dir(args.strategy, args.custom_strategy, args.symbols)
     run = run_panel_validation(
         markets=markets,
-        strategy_class=strategy_config["strategy_class"],
-        strategy_name=strategy_config["name"],
+        strategy_class=strategy_config.strategy_class,
+        strategy_name=strategy_config.name,
         param_grid=param_grid,
         output_dir=output_dir,
         random_state=42,
@@ -936,16 +914,16 @@ def _resolve_output_dir(args: argparse.Namespace, validation_config: ValidationC
 
 
 def _strategy_validation_config(
-    strategy_config: Dict[str, Any], validation_config: ValidationConfig, days: int
+    strategy_config: StrategyConfig, validation_config: ValidationConfig, days: int
 ) -> ValidationConfig:
     """Merge a strategy's own `validation_config` over the base config (the base itself when it has none)."""
     # Use strategy-specific validation config if available
-    if "validation_config" in strategy_config and strategy_config["validation_config"]:
+    if strategy_config.validation_config:
         # Get valid ValidationConfig parameters
         valid_params = set(inspect.signature(ValidationConfig.__init__).parameters.keys()) - {"self"}
 
         # Filter strategy validation config to only include valid parameters
-        strategy_val_config = strategy_config["validation_config"]
+        strategy_val_config = strategy_config.validation_config
         filtered_config = {k: v for k, v in strategy_val_config.items() if k in valid_params}
 
         # Handle days_history specially to calculate start_date
@@ -1015,7 +993,7 @@ def main():
 
     print(f"\n🎯 Validating {len(strategies_to_test)} strategies")
 
-    validation_results = []
+    validation_results: List[StrategyValidationOutcome] = []
 
     for strategy_config in strategies_to_test:
         try:
@@ -1034,14 +1012,13 @@ def main():
             validation_results.append(result)
 
         except Exception as e:
+            # Intended: a crash in one strategy is recorded in the summary as that
+            # strategy's error (never as "not tested") and the remaining ones still run.
             print(f"   ❌ Validation failed: {str(e)}")
             validation_results.append(
-                {
-                    "strategy_name": strategy_config["name"],
-                    "error": str(e),
-                    "deployment_ready": False,
-                    "overall_score": 0.0,
-                }
+                StrategyValidationOutcome(
+                    strategy_name=strategy_config.name, deployment_ready=False, overall_score=0.0, error=str(e)
+                )
             )
 
     create_summary_report(validation_results, output_dir, validation_config.symbol)

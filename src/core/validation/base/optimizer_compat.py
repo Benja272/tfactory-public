@@ -10,9 +10,10 @@ shared home both layers import.
 """
 
 import inspect
+from typing import Dict
 
 
-def resolve_optimizer_kwargs(optimizer: object, min_trades_threshold: int) -> dict:
+def resolve_optimizer_kwargs(optimizer: object, min_trades_threshold: int) -> Dict[str, int]:
     """Only pass ``min_trades_for_metric`` when the optimizer's own
     ``optimize`` accepts it.
 

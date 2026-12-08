@@ -6,9 +6,10 @@ Generates unique fingerprints for strategy configurations based on metadata.
 
 import hashlib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Dict, Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 
 from src.core.cache.algo_registry import registered_tokens
+from src.core.result_types.cache_results import DataMetadata
 from src.preprocessing import MultiMarketOHLC, OHLCData
 
 if TYPE_CHECKING:
@@ -23,7 +24,7 @@ class StrategyFingerprint:
     fingerprint: str
     strategy_class: str
     optimizer_id: str  # Unique identifier from optimizer
-    data_metadata: Dict[str, Union[str, int]]
+    data_metadata: DataMetadata
     config_hash: str
 
     @property
@@ -34,7 +35,7 @@ class StrategyFingerprint:
 
 def extract_data_metadata(
     ohlc_data: Union[OHLCData, MultiMarketOHLC], as_of_date: Optional[str] = None
-) -> Dict[str, Union[str, int]]:
+) -> DataMetadata:
     """
     Extract lightweight metadata from OHLCData (or a portfolio universe) for
     fingerprinting.
@@ -51,29 +52,29 @@ def extract_data_metadata(
             OHLCData input.
 
     Returns:
-        Dictionary with metadata (NOT actual data)
+        DataMetadata record (NOT actual data)
     """
     if isinstance(ohlc_data, MultiMarketOHLC):
         sorted_symbols = sorted(ohlc_data.symbols)
         symbols_digest = hashlib.sha1(",".join(sorted_symbols).encode()).hexdigest()
         resolved_as_of_date = as_of_date if as_of_date is not None else ohlc_data.index[-1].strftime("%Y-%m-%d")
-        return {
-            "symbol": f"UNIVERSE:{symbols_digest}@{resolved_as_of_date}",
-            "timeframe": ohlc_data.markets[0].timeframe,
-            "start_date": ohlc_data.index[0].strftime("%Y-%m-%d"),
-            "end_date": ohlc_data.index[-1].strftime("%Y-%m-%d"),
-            "n_rows": len(ohlc_data.index),
-        }
+        return DataMetadata(
+            symbol=f"UNIVERSE:{symbols_digest}@{resolved_as_of_date}",
+            timeframe=ohlc_data.markets[0].timeframe,
+            start_date=ohlc_data.index[0].strftime("%Y-%m-%d"),
+            end_date=ohlc_data.index[-1].strftime("%Y-%m-%d"),
+            n_rows=len(ohlc_data.index),
+        )
 
     data = ohlc_data.data
 
-    return {
-        "symbol": ohlc_data.symbol,
-        "timeframe": ohlc_data.timeframe,
-        "start_date": data.index[0].strftime("%Y-%m-%d"),
-        "end_date": data.index[-1].strftime("%Y-%m-%d"),
-        "n_rows": len(data),
-    }
+    return DataMetadata(
+        symbol=ohlc_data.symbol,
+        timeframe=ohlc_data.timeframe,
+        start_date=data.index[0].strftime("%Y-%m-%d"),
+        end_date=data.index[-1].strftime("%Y-%m-%d"),
+        n_rows=len(data),
+    )
 
 
 def generate_config_hash(
@@ -168,9 +169,9 @@ def generate_strategy_fingerprint(
 
     # Create readable fingerprint using optimizer_id (which already includes param info)
     fingerprint = (
-        f"{strategy_class}_{data_metadata['symbol']}_{data_metadata['timeframe']}_"
-        f"{data_metadata['start_date']}_{data_metadata['end_date']}_"
-        f"{data_metadata['n_rows']}rows_opt{optimizer_id}_c{config_hash}"
+        f"{strategy_class}_{data_metadata.symbol}_{data_metadata.timeframe}_"
+        f"{data_metadata.start_date}_{data_metadata.end_date}_"
+        f"{data_metadata.n_rows}rows_opt{optimizer_id}_c{config_hash}"
     )
 
     # Ensure filesystem safety

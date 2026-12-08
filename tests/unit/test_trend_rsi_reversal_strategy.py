@@ -273,10 +273,10 @@ class TestSharedRSI:
 
 class TestPipelineDiscovery:
     def test_custom_strategy_loader_finds_the_strategy_with_its_config(self):
-        loaded = [s for s in load_custom_strategies() if s["folder"].name == "trend_rsi_reversal"]
+        loaded = [s for s in load_custom_strategies() if s.folder.name == "trend_rsi_reversal"]
         assert len(loaded) == 1
         config = loaded[0]
-        assert config["strategy_class"].__name__ == "TrendRSIReversalStrategy"
-        assert config["optimization_grid"] == {"rsi_period": [2, 3, 4, 5], "oversold_level": [10, 15, 20, 25]}
-        assert config["validation_config"]["symbol"] == "XOM"
-        config["strategy_class"](config["parameters"])
+        assert config.strategy_class.__name__ == "TrendRSIReversalStrategy"
+        assert config.optimization_grid == {"rsi_period": [2, 3, 4, 5], "oversold_level": [10, 15, 20, 25]}
+        assert config.validation_config["symbol"] == "XOM"
+        config.strategy_class(config.parameters)
