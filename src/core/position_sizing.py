@@ -945,9 +945,16 @@ def _gpu_strategy_result(
 
     rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
 
+    # Representative (worst) path, as on the CPU path: the permutation with the
+    # largest max drawdown, over the prepended start column plus this strategy's
+    # valid trade columns (0..valid_count), excluding the batch padding.
+    worst_idx = int(cp.argmax(strategy_drawdowns))
+    peaks = cp.asnumpy(simulation.running_max[i, worst_idx, : valid_count + 1])
+    worst_drawdowns = cp.asnumpy(simulation.drawdowns[i, worst_idx, : valid_count + 1])
+
     return VinceDrawdownRiskResult(
-        peaks=simulation.running_max[i].get()[:valid_count],
-        drawdowns=simulation.drawdowns[i].get()[:valid_count],
+        peaks=peaks,
+        drawdowns=worst_drawdowns,
         max_dd=max_dd,
         car=car,
         rrr=rrr,
