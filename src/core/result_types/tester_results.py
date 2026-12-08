@@ -1154,12 +1154,16 @@ class RandomDistributionStats:
         """Validate random distribution statistics."""
         if self.std < 0:
             raise ValueError("std must be non-negative")
-        # Ordering holds up to float rounding (relative 1e-12 of the range's magnitude): np.mean of a
-        # constant sample can land one ulp outside [p5, p95], e.g. 50 copies of 0.1 average 0.09999999999999998.
+        # Only invariants every sample satisfies: min <= p5 <= p95 <= max and min <= mean <= max.
+        # The mean may fall outside [p5, p95] in a skewed sample (49 zeros and one 100: mean 2, p95 0).
+        # Checked up to float rounding (relative 1e-12 of the range's magnitude): np.mean of a constant
+        # sample can land one ulp off it, e.g. 50 copies of 0.1 average 0.09999999999999998.
         tolerance = 1e-12 * max(abs(self.min), abs(self.max))
-        ordered = [self.min, self.p5, self.mean, self.p95, self.max]
-        if any(lower > upper + tolerance for lower, upper in zip(ordered, ordered[1:])):
+        percentiles = [self.min, self.p5, self.p95, self.max]
+        if any(lower > upper + tolerance for lower, upper in zip(percentiles, percentiles[1:])):
             raise ValueError("Percentiles must be ordered correctly")
+        if not (self.min - tolerance <= self.mean <= self.max + tolerance):
+            raise ValueError("mean must lie within [min, max]")
 
     @property
     def distribution_quality(self) -> str:

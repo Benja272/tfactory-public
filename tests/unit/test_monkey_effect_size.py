@@ -107,6 +107,44 @@ def test_float_rounded_constant_null_is_not_validatable(constant):
     assert np.isnan(result.effect_size)
 
 
-def test_random_distribution_stats_still_rejects_real_misordering():
-    with pytest.raises(ValueError, match="Percentiles must be ordered correctly"):
-        RandomDistributionStats(mean=0.5, std=0.1, min=0.0, max=1.0, p5=0.6, p95=0.9, skewness=0.0, kurtosis=0.0)
+def _skewed_null() -> np.ndarray:
+    # 49 zeros and one large value: mean 2.0 lies above p95 (0.0), a valid distribution.
+    return np.append(np.zeros(49), 100.0)
+
+
+def test_random_distribution_stats_accepts_mean_above_p95():
+    sample = _skewed_null()
+    stats = RandomDistributionStats(
+        mean=float(np.mean(sample)),
+        std=float(np.std(sample)),
+        min=float(np.min(sample)),
+        max=float(np.max(sample)),
+        p5=float(np.percentile(sample, 5)),
+        p95=float(np.percentile(sample, 95)),
+        skewness=0.0,
+        kurtosis=0.0,
+    )
+
+    assert stats.mean > stats.p95
+
+
+def test_monkey_test_accepts_a_skewed_null():
+    with patch("src.core.tester._generate_random_performances", return_value=_skewed_null()):
+        result = monkey_test(
+            _null_performance, _prices(), n_random_strategies=50, metric=MetricType.TOTAL_RETURN, random_state=1
+        )
+
+    assert result.random_distribution.mean > result.random_distribution.p95
+    assert np.isfinite(result.effect_size)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"p5": 0.95, "p95": 0.9}, {"mean": 1.5}, {"mean": -0.5}, {"p95": 1.2}, {"std": -0.1}],
+)
+def test_random_distribution_stats_rejects_impossible_values(overrides):
+    fields = {"mean": 0.5, "std": 0.1, "min": 0.0, "max": 1.0, "p5": 0.1, "p95": 0.9, "skewness": 0.0, "kurtosis": 0.0}
+    fields.update(overrides)
+
+    with pytest.raises(ValueError):
+        RandomDistributionStats(**fields)
