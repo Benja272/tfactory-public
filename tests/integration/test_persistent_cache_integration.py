@@ -406,6 +406,41 @@ class TestPersistentCacheIntegration:
         assert len(phase_dist) >= 1
         assert all(count >= 1 for count in phase_dist.values())
 
+    @staticmethod
+    def _run_ma_cross_validation(sample_data, cache_config, sizing_config):
+        """One full validation of a 5/10 MA cross with a fresh TesterCore on the shared cache."""
+        optimizer = StrategyOptimizer(
+            strategy_class=MovingAverageCrossStrategy,
+            param_grid={"fast_window": [5], "slow_window": [10]},
+            backtester=Backtester(initial_capital=10000, estimated_trade_size_pct=0.1),
+        )
+        tester = TesterCore(optimizer=optimizer, data=sample_data, config=cache_config, sizing_config=sizing_config)
+        return tester.run_comprehensive_validation(
+            apply_position_sizing=True, run_permutation_tests=True, run_monkey_test=False
+        )
+
+    def test_cached_rerun_keeps_every_layer_verdict(self, sample_data, cache_config, sizing_config):
+        """A rerun served from the cache must reach the same verdicts as the run that filled it.
+
+        Failed layers are cached too, so a cache hit can never be read as a pass. The random
+        walk has no edge, so the first run fails a gate; the warm rerun must fail it the same way.
+        """
+        cold = self._run_ma_cross_validation(sample_data, cache_config, sizing_config)
+        assert cold.layers_passed < cold.total_layers, "precondition: the no-edge random walk must fail a gate"
+
+        warm = self._run_ma_cross_validation(sample_data, cache_config, sizing_config)
+        layer_fields = [
+            "layer_1_in_sample_optimization",
+            "layer_2_in_sample_permutation",
+            "layer_3_walk_forward",
+            "layer_4_walk_forward_permutation",
+            "layer_5_walk_forward_position_sizing",
+        ]
+        assert [getattr(warm, f) for f in layer_fields] == [getattr(cold, f) for f in layer_fields]
+        assert (warm.layers_passed, warm.total_layers) == (cold.layers_passed, cold.total_layers)
+        assert warm.robustness_rating == cold.robustness_rating
+        assert warm.deployment_ready == cold.deployment_ready
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

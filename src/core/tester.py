@@ -31,7 +31,7 @@ from src.core.metrics import calculate_performance_metrics, compute_hpr
 from src.core.optimization import StrategyOptimizer
 from src.core.position_sizing import find_optimal_f
 from src.core.result_types.backtest_results import BacktestResult
-from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
+from src.core.result_types.optimization_results import OptimizationLayerResult
 from src.core.result_types.tester_results import (
     AggregateAnalysis,
     ComprehensiveResults,
@@ -974,12 +974,12 @@ class TesterCore:
             recommendation=recommendation,
         )
 
-    def _generate_permutation_null(self) -> PermutationNull:
+    def _generate_permutation_null(self, n_permutations: int, preserve_trend: bool) -> PermutationNull:
         """Optimize the strategy on in-sample permutations and collect the null distribution."""
         # Use in-sample data only for permutation testing (same as Layer 1 optimization)
         insample_ohlc = self._get_insample_data()
         validation_logger.log_operation(
-            f"Generating {self.config.n_permutations} permutations from in-sample data",
+            f"Generating {n_permutations} permutations from in-sample data",
             f"Using {len(insample_ohlc.data)} rows ({len(insample_ohlc.data) / len(self._ohlc_data.data) * 100:.1f}% of total dataset)",
         )
 
@@ -987,14 +987,14 @@ class TesterCore:
         mc_engine = MonteCarloEngine(use_gpu=False)
         permuted_datasets = mc_engine.generate_permutation_batch(
             ohlc_data=insample_ohlc,  # Use in-sample data only
-            n_permutations=self.config.n_permutations,  # Generate ALL permutations at once
-            preserve_trend=self.config.preserve_trend,
+            n_permutations=n_permutations,  # Generate ALL permutations at once
+            preserve_trend=preserve_trend,
             seed=self.random_state,
         )
 
-        if not permuted_datasets or len(permuted_datasets) != self.config.n_permutations:
+        if not permuted_datasets or len(permuted_datasets) != n_permutations:
             raise RuntimeError(
-                f"Expected {self.config.n_permutations} permutations, got {len(permuted_datasets) if permuted_datasets else 0}"
+                f"Expected {n_permutations} permutations, got {len(permuted_datasets) if permuted_datasets else 0}"
             )
         validation_logger.log_progress(
             f"Generated {len(permuted_datasets)} permuted datasets, running batch optimizations"
@@ -1028,9 +1028,7 @@ class TesterCore:
             validation_logger.log_progress(f"Optimization completed: {len(permuted_results)} results generated")
             invalid_fraction = failed_permutations / len(optimization_results)
             if invalid_fraction > MAX_INVALID_PERMUTATION_FRACTION:
-                warnings.warn(
-                    f"High permutation failure rate: {failed_permutations}/{self.config.n_permutations} failed"
-                )
+                warnings.warn(f"High permutation failure rate: {failed_permutations}/{n_permutations} failed")
 
         except Exception as e:
             validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
@@ -1044,7 +1042,12 @@ class TesterCore:
         )
 
     def _build_permutation_results(
-        self, original_performance: float, null: PermutationNull, permutation_metric: Union[MetricType, str]
+        self,
+        original_performance: float,
+        null: PermutationNull,
+        permutation_metric: Union[MetricType, str],
+        alpha: float,
+        preserve_trend: bool,
     ) -> PermutationResults:
         """Turn the null distribution into p-value, effect size, CI and recommendation."""
         permuted_results = null.values
@@ -1094,7 +1097,7 @@ class TesterCore:
                 f"invalid = {invalid_fraction:.1%}). Cannot assess overfitting from this null distribution."
             )
         else:
-            is_significant = p_value < self.config.alpha
+            is_significant = p_value < alpha
             recommendation = "PASS" if is_significant else "FAIL"
 
             # Step 3: Interpret results for overfitting detection
@@ -1124,9 +1127,9 @@ class TesterCore:
             # VALID replicate count (nan-aware effect_size/CI basis); see
             # n_permutations_attempted below for the separate attempted total.
             n_samples=resampling_result.n_valid,
-            method=f"in_sample_overfitting_test_{'trend_preserving' if self.config.preserve_trend else 'full_shuffle'}",
+            method=f"in_sample_overfitting_test_{'trend_preserving' if preserve_trend else 'full_shuffle'}",
             recommendation=recommendation,
-            alpha=self.config.alpha,
+            alpha=alpha,
             # RS3/RS4/RS5: best_metric_value is computed by optimization.py from
             # trade_returns_array (optimization.py:404-447) — PER_TRADE today, not
             # IN_MARKET_BARS. Migrating the statistic basis is future scope.
@@ -1169,6 +1172,10 @@ class TesterCore:
 
         # Get permutation metric (should match the metric used for in-sample optimization)
         permutation_metric = overrides.get("permutation_metric", self.config.permutation_metric)
+        # Same overrides as run_walk_forward_permutation, so one call configures both permutation layers.
+        n_permutations = overrides.get("n_permutations", self.config.n_permutations)
+        preserve_trend = overrides.get("preserve_trend", self.config.preserve_trend)
+        alpha = overrides.get("alpha", self.config.alpha)
         validation_logger.log_progress(f"Using in-sample baseline: {in_sample_performance:.4f} ({permutation_metric})")
 
         # Use the provided in-sample results as baseline (assumes same metric)
@@ -1179,18 +1186,16 @@ class TesterCore:
             np.random.seed(self.random_state)
 
         # Step 2: Generate null distribution by optimizing on permuted data
-        validation_logger.log_progress(
-            f"Step 2: Running {self.config.n_permutations} permutations for null distribution..."
-        )
+        validation_logger.log_progress(f"Step 2: Running {n_permutations} permutations for null distribution...")
 
-        null = self._generate_permutation_null()
+        null = self._generate_permutation_null(n_permutations, preserve_trend)
 
-        result = self._build_permutation_results(original_performance, null, permutation_metric)
+        result = self._build_permutation_results(original_performance, null, permutation_metric, alpha, preserve_trend)
 
         # Save to persistent cache
         if self._persistent_cache and self._strategy_fingerprint:
             # Calculate approximate computation time (this is a rough estimate)
-            computation_time = self.config.n_permutations * 0.05  # Rough estimate: 0.05s per permutation
+            computation_time = n_permutations * 0.05  # Rough estimate: 0.05s per permutation
             self._persistent_cache.save_phase_result(
                 self._strategy_fingerprint, "phase_2_permutation", result, computation_time
             )
@@ -1982,217 +1987,63 @@ class TesterCore:
 
         return result
 
-    def _check_highest_cached_layer(self) -> int:
-        """
-        Check what's the highest validation layer that has cached results.
-
-        Returns:
-            int: Highest cached layer number (0 = none cached, 1-5 = layer cached)
-        """
-        if not self._persistent_cache or not self._strategy_fingerprint:
-            return 0
-
-        highest_cached = 0
-
-        # Check layer 2 (permutation test)
-        if self._persistent_cache.load_phase_result(self._strategy_fingerprint, "phase_2_permutation") is not None:
-            highest_cached = 2
-
-        # Check layer 4 (walk-forward permutation)
-        if self._persistent_cache.load_phase_result(self._strategy_fingerprint, "phase_4_wf_permutation") is not None:
-            highest_cached = 4
-
-        # Check layer 5 (position sizing)
-        if self._persistent_cache.load_phase_result(self._strategy_fingerprint, "phase_5_position_sizing") is not None:
-            highest_cached = 5
-
-        # Check monkey test (optional)
-        if self._persistent_cache.load_phase_result(self._strategy_fingerprint, "monkey_test") is not None:
-            highest_cached = max(highest_cached, 5)  # Monkey test implies all 5 layers passed
-
-        return highest_cached
-
-    def _assemble_cached_results(
-        self,
-        highest_cached_layer: int,
-        apply_position_sizing: bool = True,
-        run_permutation_tests: bool = True,
-        run_monkey_test: bool = False,
-    ) -> ComprehensiveResults:
-        """
-        Assemble ComprehensiveResults from cached layer results.
-
-        Args:
-            highest_cached_layer: Highest layer that is cached
-            apply_position_sizing: Whether position sizing was requested
-            run_permutation_tests: Whether permutation tests were requested
-            run_monkey_test: Whether monkey test was requested
-
-        Returns:
-            ComprehensiveResults assembled from cached data
-        """
-        results = ComprehensiveResults(
-            strategy_class=self.strategy_class.__name__,
-            optimizer_id=self.optimizer.get_id(),
-        )
-
-        # Since we have cached higher layers, we assume all lower layers passed
-        layer_passes = [True] * min(5, highest_cached_layer + 1)
-
-        # Load cached results (only if cache is available)
-        if self._persistent_cache and self._strategy_fingerprint:
-            if highest_cached_layer >= 2 and run_permutation_tests:
-                cached_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_2_permutation"
-                )
-                if cached_perm:
-                    results.in_sample_permutation_test = cached_perm
-                    # Extract best parameters from cached permutation result if available
-                    if hasattr(cached_perm, "best_params_used") and cached_perm.best_params_used:
-                        results.best_parameters_used = cached_perm.best_params_used
-
-            if highest_cached_layer >= 4 and run_permutation_tests:
-                cached_wf_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_4_wf_permutation"
-                )
-                if cached_wf_perm:
-                    results.walk_forward_permutation_test = cached_wf_perm
-
-            if highest_cached_layer >= 5 and apply_position_sizing:
-                cached_pos_sizing = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_5_position_sizing"
-                )
-                if cached_pos_sizing:
-                    results.position_sizing_results = cached_pos_sizing
-
-            if run_monkey_test:
-                cached_monkey = self._persistent_cache.load_phase_result(self._strategy_fingerprint, "monkey_test")
-                if cached_monkey:
-                    results.monkey_test = cached_monkey
-
-        # Set placeholder optimization results (since we're skipping layer 1)
-        if not results.best_parameters_used:
-            # No meaningful fallback parameters available
-            results.best_parameters_used = {}
-
-        results.in_sample_optimization = OptimizationLayerResult(
-            best_params=results.best_parameters_used,
-            best_performance=0.0,
-            optimization_success=True,
-            n_parameter_combinations=1,
-            metric_used=self.config.permutation_metric.value,
-            optimization_result=OptimizationResult(
-                best_params=results.best_parameters_used,
-                best_metric_value=0.0,
-                best_signals=None,
-                best_backtest_result=None,
-                best_strategy_returns=None,
-                optimization_success=True,
-                n_evaluations=1,
-                objective_metric=self.config.permutation_metric.value,
-            ),
-        )
-
-        monkey_test_passed = False
-        if run_monkey_test and self._persistent_cache and self._strategy_fingerprint:
-            monkey_test_passed = (
-                self._persistent_cache.load_phase_result(self._strategy_fingerprint, "monkey_test") is not None
-            )
-
-        return self._finalize_results(results, layer_passes, run_monkey_test, monkey_test_passed)
-
     def _run_layer_1(
-        self, results: ComprehensiveResults, layer_passes: List[bool], start_from_layer: int, halt_on_failure: bool
+        self, results: ComprehensiveResults, layer_passes: List[bool], halt_on_failure: bool
     ) -> InSampleOutcome:
         """Layer 1: in-sample optimization, or the cache-based stand-in when the layer is skipped."""
         best_in_sample_performance = float("nan")
-        if start_from_layer <= 1:
-            with validation_logger.phase(1, "In-Sample Optimization") as _phase:
-                try:
-                    # Note: Parameter combination count no longer logged to maintain modular design
+        with validation_logger.phase(1, "In-Sample Optimization") as _phase:
+            try:
+                # Note: Parameter combination count no longer logged to maintain modular design
 
-                    # Use in-sample data only (first 10% of dataset - oldest data)
-                    insample_data = self._get_insample_data()
-                    validation_logger.log_operation(
-                        f"Optimizing {self.strategy_class.__name__} with configured optimizer",
-                        f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data) / len(self.data.data) * 100:.1f}% of total)",
-                    )
-
-                    # Use existing optimizer for in-sample optimization
-                    optimization_result = self.optimizer.optimize(insample_data)
-
-                    if optimization_result.error is not None:
-                        raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
-
-                    best_in_sample_params = optimization_result.best_params
-                    best_in_sample_performance = optimization_result.best_metric_value
-
-                    n_combinations = (
-                        len(optimization_result.all_results)
-                        if optimization_result.all_results is not None
-                        else optimization_result.n_evaluations
-                    )
-                    results.in_sample_optimization = OptimizationLayerResult(
-                        best_params=best_in_sample_params,
-                        best_performance=best_in_sample_performance,
-                        optimization_success=True,
-                        n_parameter_combinations=n_combinations,
-                        metric_used=self.config.permutation_metric.value,
-                        optimization_result=optimization_result,
-                    )
-
-                    results.best_parameters_used = best_in_sample_params
-                    layer_passes.append(True)
-                    validation_logger.log_result("Best Parameters", best_in_sample_params)
-                    validation_logger.log_result(
-                        f"Best {self.config.permutation_metric.value}", best_in_sample_performance, True
-                    )
-
-                except Exception as e:
-                    validation_logger.log_result("Layer 1", str(e), False)
-                    results.in_sample_optimization = None
-                    layer_passes.append(False)
-                    best_in_sample_params = {}  # No meaningful fallback available
-
-                    if halt_on_failure:
-                        validation_logger.log_operation("HALTING: Layer 1 failed - no viable parameters found")
-                        return InSampleOutcome(
-                            best_params=best_in_sample_params, performance=best_in_sample_performance, halt=True
-                        )
-        else:
-            # Layer 1 skipped due to cache - load from cached Layer 2 results
-            validation_logger.log_operation("SKIPPED Layer 1: Using cached optimization parameters")
-            layer_passes.append(True)
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_2_permutation"
+                # Use in-sample data only (first 10% of dataset - oldest data)
+                insample_data = self._get_insample_data()
+                validation_logger.log_operation(
+                    f"Optimizing {self.strategy_class.__name__} with configured optimizer",
+                    f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data) / len(self.data.data) * 100:.1f}% of total)",
                 )
-                if cached_perm and hasattr(cached_perm, "best_params_used") and cached_perm.best_params_used:
-                    best_in_sample_params = cached_perm.best_params_used
-                    results.best_parameters_used = best_in_sample_params
-                else:
-                    best_in_sample_params = {}  # No meaningful fallback available
-            else:
+
+                # Use existing optimizer for in-sample optimization
+                optimization_result = self.optimizer.optimize(insample_data)
+
+                if optimization_result.error is not None:
+                    raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
+
+                best_in_sample_params = optimization_result.best_params
+                best_in_sample_performance = optimization_result.best_metric_value
+
+                n_combinations = (
+                    len(optimization_result.all_results)
+                    if optimization_result.all_results is not None
+                    else optimization_result.n_evaluations
+                )
+                results.in_sample_optimization = OptimizationLayerResult(
+                    best_params=best_in_sample_params,
+                    best_performance=best_in_sample_performance,
+                    optimization_success=True,
+                    n_parameter_combinations=n_combinations,
+                    metric_used=self.config.permutation_metric.value,
+                    optimization_result=optimization_result,
+                )
+
+                results.best_parameters_used = best_in_sample_params
+                layer_passes.append(True)
+                validation_logger.log_result("Best Parameters", best_in_sample_params)
+                validation_logger.log_result(
+                    f"Best {self.config.permutation_metric.value}", best_in_sample_performance, True
+                )
+
+            except Exception as e:
+                validation_logger.log_result("Layer 1", str(e), False)
+                results.in_sample_optimization = None
+                layer_passes.append(False)
                 best_in_sample_params = {}  # No meaningful fallback available
 
-            results.in_sample_optimization = OptimizationLayerResult(
-                best_params=best_in_sample_params,
-                best_performance=0.0,
-                optimization_success=True,
-                n_parameter_combinations=1,
-                metric_used=self.config.permutation_metric.value,
-                optimization_result=OptimizationResult(
-                    best_params=best_in_sample_params,
-                    best_metric_value=0.0,
-                    best_signals=None,
-                    best_backtest_result=None,
-                    best_strategy_returns=None,
-                    optimization_success=True,
-                    n_evaluations=1,
-                    objective_metric=self.config.permutation_metric.value,
-                ),
-            )
-            results.best_parameters_used = best_in_sample_params
+                if halt_on_failure:
+                    validation_logger.log_operation("HALTING: Layer 1 failed - no viable parameters found")
+                    return InSampleOutcome(
+                        best_params=best_in_sample_params, performance=best_in_sample_performance, halt=True
+                    )
         return InSampleOutcome(best_params=best_in_sample_params, performance=best_in_sample_performance, halt=False)
 
     def _run_layer_2(
@@ -2201,14 +2052,13 @@ class TesterCore:
         layer_passes: List[bool],
         in_sample: InSampleOutcome,
         run_permutation_tests: bool,
-        start_from_layer: int,
         halt_on_failure: bool,
         test_overrides: Dict[str, object],
     ) -> bool:
         """Layer 2: in-sample permutation test; returns True when the run must halt."""
         best_in_sample_params = in_sample.best_params
         best_in_sample_performance = in_sample.performance
-        if run_permutation_tests and start_from_layer <= 2:
+        if run_permutation_tests:
             with validation_logger.phase(2, "In-Sample Permutation Test") as _phase:
                 try:
                     if not best_in_sample_params:
@@ -2244,60 +2094,40 @@ class TesterCore:
                     if halt_on_failure:
                         validation_logger.log_operation("HALTING: Layer 2 permutation test failed with error")
                         return True
-        elif run_permutation_tests and start_from_layer > 2:
-            # Layer 2 skipped due to cache
-            validation_logger.log_operation("SKIPPED Layer 2: Using cached permutation test results")
-            layer_2_pass = True
-            layer_passes.append(True)
-            # Load cached layer 2 results
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_2_permutation"
-                )
-                if cached_perm:
-                    results.in_sample_permutation_test = cached_perm
         else:
             layer_2_pass = True  # Skip layer
             layer_passes.append(True)
             validation_logger.log_operation("Layer 2 SKIPPED: Permutation test disabled")
         return False
 
-    def _run_layer_3(
-        self, results: ComprehensiveResults, layer_passes: List[bool], start_from_layer: int, halt_on_failure: bool
-    ) -> bool:
+    def _run_layer_3(self, results: ComprehensiveResults, layer_passes: List[bool], halt_on_failure: bool) -> bool:
         """Layer 3: walk-forward test; returns True when the run must halt."""
-        if start_from_layer <= 3:
-            validation_logger.log_progress("Running Layer 3: Walk-Forward Testing...")
-            try:
-                wf_result = self.run_walk_forward_test()
-                results.walk_forward_test = wf_result
+        validation_logger.log_progress("Running Layer 3: Walk-Forward Testing...")
+        try:
+            wf_result = self.run_walk_forward_test()
+            results.walk_forward_test = wf_result
 
-                # Check if walk-forward test passed
-                layer_3_pass = wf_result.recommendation == "PASS"
-                layer_passes.append(layer_3_pass)
+            # Check if walk-forward test passed
+            layer_3_pass = wf_result.recommendation == "PASS"
+            layer_passes.append(layer_3_pass)
 
-                if layer_3_pass:
-                    validation_logger.log_progress("Layer 3 PASSED: Strategy maintains performance out-of-sample")
-                else:
-                    validation_logger.log_progress("Layer 3 FAILED: Strategy fails out-of-sample validation")
-                    if halt_on_failure:
-                        validation_logger.log_progress("HALTING: Strategy fails out-of-sample - not robust")
-                        return True
-
-            except Exception as e:
-                validation_logger.log_progress(f"Layer 3 FAILED: {e}")
-                results.walk_forward_test = None
-                layer_3_pass = False
-                layer_passes.append(False)
-
+            if layer_3_pass:
+                validation_logger.log_progress("Layer 3 PASSED: Strategy maintains performance out-of-sample")
+            else:
+                validation_logger.log_progress("Layer 3 FAILED: Strategy fails out-of-sample validation")
                 if halt_on_failure:
-                    validation_logger.log_progress("HALTING: Layer 3 walk-forward test failed with error")
+                    validation_logger.log_progress("HALTING: Strategy fails out-of-sample - not robust")
                     return True
-        else:
-            # Layer 3 skipped due to cache
-            validation_logger.log_operation("SKIPPED Layer 3: Walk-forward already validated in cached higher layers")
-            layer_3_pass = True
-            layer_passes.append(True)
+
+        except Exception as e:
+            validation_logger.log_progress(f"Layer 3 FAILED: {e}")
+            results.walk_forward_test = None
+            layer_3_pass = False
+            layer_passes.append(False)
+
+            if halt_on_failure:
+                validation_logger.log_progress("HALTING: Layer 3 walk-forward test failed with error")
+                return True
         return False
 
     def _run_layer_4(
@@ -2305,12 +2135,11 @@ class TesterCore:
         results: ComprehensiveResults,
         layer_passes: List[bool],
         run_permutation_tests: bool,
-        start_from_layer: int,
         halt_on_failure: bool,
         test_overrides: Dict[str, object],
     ) -> bool:
         """Layer 4: walk-forward permutation test; returns True when the run must halt."""
-        if run_permutation_tests and start_from_layer <= 4:
+        if run_permutation_tests:
             validation_logger.log_progress("Running Layer 4: Walk-Forward Permutation Test...")
             try:
                 wf_perm_result = self.run_walk_forward_permutation(**test_overrides)
@@ -2340,18 +2169,6 @@ class TesterCore:
                 if halt_on_failure:
                     validation_logger.log_progress("HALTING: Layer 4 walk-forward permutation test failed with error")
                     return True
-        elif run_permutation_tests and start_from_layer > 4:
-            # Layer 4 skipped due to cache
-            validation_logger.log_operation("SKIPPED Layer 4: Using cached walk-forward permutation results")
-            layer_4_pass = True
-            layer_passes.append(True)
-            # Load cached layer 4 results
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_wf_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_4_wf_permutation"
-                )
-                if cached_wf_perm:
-                    results.walk_forward_permutation_test = cached_wf_perm
         else:
             layer_4_pass = True  # Skip layer
             layer_passes.append(True)
@@ -2363,12 +2180,11 @@ class TesterCore:
         results: ComprehensiveResults,
         layer_passes: List[bool],
         apply_position_sizing: bool,
-        start_from_layer: int,
         halt_on_failure: bool,
         test_overrides: Dict[str, object],
     ) -> None:
         """Layer 5: walk-forward position sizing (never halts the run)."""
-        if apply_position_sizing and start_from_layer <= 5:
+        if apply_position_sizing:
             validation_logger.log_progress("Running Layer 5: Walk-Forward Position Sizing Validation...")
             try:
                 sizing_result = self.run_position_sizing_validation(**test_overrides)
@@ -2394,18 +2210,6 @@ class TesterCore:
                 layer_passes.append(False)
                 # Don't halt on position sizing failures - not critical for deployment
                 validation_logger.log_progress("WARNING: Position sizing failed, continuing with fixed sizing")
-        elif apply_position_sizing and start_from_layer > 5:
-            # This shouldn't happen since Layer 5 is the highest regular layer
-            validation_logger.log_operation("SKIPPED Layer 5: Using cached position sizing results")
-            layer_5_pass = True
-            layer_passes.append(True)
-            # Load cached layer 5 results
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_pos_sizing = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_5_position_sizing"
-                )
-                if cached_pos_sizing:
-                    results.position_sizing_results = cached_pos_sizing
         else:
             layer_5_pass = True  # Skip layer
             layer_passes.append(True)
@@ -2468,62 +2272,28 @@ class TesterCore:
         if self.random_state is not None:
             np.random.seed(self.random_state)
 
-        # =========================================================================
-        # CACHE-AWARE LAYER SKIPPING OPTIMIZATION
-        # =========================================================================
-        highest_cached_layer = self._check_highest_cached_layer()
-
-        if highest_cached_layer >= 5:
-            # All layers cached - assemble from cache and return
-            validation_logger.log_operation("OPTIMIZATION: All 5 layers cached, assembling results from cache")
-            return self._assemble_cached_results(
-                highest_cached_layer, apply_position_sizing, run_permutation_tests, run_monkey_test
-            )
-        elif highest_cached_layer >= 4:
-            # Layers 1-4 cached, start from layer 5
-            validation_logger.log_operation("OPTIMIZATION: Layers 1-4 cached, starting from layer 5 (Position Sizing)")
-            if not apply_position_sizing:
-                # Position sizing not needed, return cached results
-                return self._assemble_cached_results(
-                    highest_cached_layer, apply_position_sizing, run_permutation_tests, run_monkey_test
-                )
-        elif highest_cached_layer >= 2:
-            # Layers 1-2 cached, start from layer 3
-            validation_logger.log_operation("OPTIMIZATION: Layers 1-2 cached, starting from layer 3 (Walk-Forward)")
-
+        # Every layer runs on every call. The computation-heavy layers (2, 4, 5 and the monkey
+        # test) load their own persisted results inside their methods, so a cache hit saves the
+        # work while each verdict is still read from the result itself, never assumed.
         results = ComprehensiveResults(
             strategy_class=self.strategy_class.__name__,
             optimizer_id=self.optimizer.get_id(),
         )
-
         layer_passes = []
-
-        # Determine starting layer based on cache
-        start_from_layer = 1
-        if highest_cached_layer >= 4:
-            start_from_layer = 5
-        elif highest_cached_layer >= 2:
-            start_from_layer = 3
 
         # =========================================================================
         # LAYERS 1-5 AND OPTIONAL MONKEY TEST
         # =========================================================================
-        in_sample = self._run_layer_1(results, layer_passes, start_from_layer, halt_on_failure)
+        in_sample = self._run_layer_1(results, layer_passes, halt_on_failure)
         if in_sample.halt:
             return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        if self._run_layer_2(
-            results, layer_passes, in_sample, run_permutation_tests, start_from_layer, halt_on_failure, test_overrides
-        ):
+        if self._run_layer_2(results, layer_passes, in_sample, run_permutation_tests, halt_on_failure, test_overrides):
             return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        if self._run_layer_3(results, layer_passes, start_from_layer, halt_on_failure):
+        if self._run_layer_3(results, layer_passes, halt_on_failure):
             return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        if self._run_layer_4(
-            results, layer_passes, run_permutation_tests, start_from_layer, halt_on_failure, test_overrides
-        ):
+        if self._run_layer_4(results, layer_passes, run_permutation_tests, halt_on_failure, test_overrides):
             return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        self._run_layer_5(
-            results, layer_passes, apply_position_sizing, start_from_layer, halt_on_failure, test_overrides
-        )
+        self._run_layer_5(results, layer_passes, apply_position_sizing, halt_on_failure, test_overrides)
         monkey_test_pass = self._run_optional_monkey_test(results, run_monkey_test, test_overrides)
 
         return self._finalize_results(results, layer_passes, run_monkey_test, monkey_test_pass)

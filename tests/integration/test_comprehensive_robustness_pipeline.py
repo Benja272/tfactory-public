@@ -131,6 +131,7 @@ class TestComprehensiveRobustnessPipeline:
         param_grid = {"fast_window": [2], "slow_window": [8]}  # Extremely small windows for maximum crossovers
 
         wf_cfg = WalkForwardConfig(
+            enable_persistent_cache=False,  # isolated from the repository cache
             train_size=200,  # Longer training for stability
             step_size=60,  # Moderate OOS periods for more trades per period
             window_type=WindowType.INCREMENTAL,
@@ -162,6 +163,7 @@ class TestComprehensiveRobustnessPipeline:
             run_monkey_test=False,  # keep test fast
             n_permutations=25,  # Reduced for faster testing while maintaining statistics
             alpha=0.10,  # More lenient alpha for noisy data
+            halt_on_failure=False,  # framework integrity: every layer runs even when one fails
         )
 
         # --- 4. Assertions - Focus on framework functionality -------------------
@@ -173,10 +175,10 @@ class TestComprehensiveRobustnessPipeline:
         # Test that at least some layers execute (even if they fail)
         assert results.total_layers == 5, f"Expected 5 total layers, got {results.total_layers}"
 
-        # Test that permutation test runs (this is the most reliable layer)
-        if results.in_sample_permutation_test is not None:
-            assert hasattr(results.in_sample_permutation_test, "p_value"), "Permutation test should have p_value"
-            assert 0.0 <= results.in_sample_permutation_test.p_value <= 1.0, "p_value should be between 0 and 1"
+        # Test that the permutation test ran with the requested overrides
+        assert results.in_sample_permutation_test is not None, "Layer 2 must run when permutation tests are on"
+        assert results.in_sample_permutation_test.n_permutations_attempted == 25
+        assert 0.0 <= results.in_sample_permutation_test.p_value <= 1.0, "p_value should be between 0 and 1"
 
         # Print diagnostic information
         print("\\nDiagnostic Information:")
@@ -310,6 +312,7 @@ class TestComprehensiveRobustnessPipeline:
             optimizer=optimizer,
             data=ohlc_data,
             config=WalkForwardConfig(
+                enable_persistent_cache=False,  # isolated from the repository cache
                 train_size=200,  # Longer training for more trades
                 step_size=75,  # Larger OOS periods
                 window_type=WindowType.INCREMENTAL,
@@ -415,6 +418,7 @@ class TestComprehensiveRobustnessPipeline:
                 optimizer=optimizer,
                 data=ohlc_data,
                 config=WalkForwardConfig(
+                    enable_persistent_cache=False,  # isolated from the repository cache
                     train_size=150,
                     step_size=50,
                     window_type=window_type,
@@ -581,6 +585,7 @@ class TestComprehensiveRobustnessPipeline:
             optimizer=optimizer,
             data=ohlc_data,
             config=WalkForwardConfig(
+                enable_persistent_cache=False,  # isolated from the repository cache
                 train_size=180,
                 step_size=40,
                 window_type=WindowType.INCREMENTAL,
@@ -666,6 +671,7 @@ class TestComprehensiveRobustnessPipeline:
             optimizer=optimizer,
             data=ohlc_data,
             config=WalkForwardConfig(
+                enable_persistent_cache=False,  # isolated from the repository cache
                 train_size=150,
                 step_size=40,
                 window_type=WindowType.INCREMENTAL,
