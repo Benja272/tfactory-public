@@ -12,8 +12,10 @@ import traceback
 from datetime import date, timedelta
 from pathlib import Path
 
-# Add src to path for imports
-sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
+# Add project root to path for imports
+script_dir = os.path.dirname(os.path.abspath(__file__))
+project_root = os.path.join(script_dir, "..", "..")
+sys.path.insert(0, project_root)
 
 from src.core.strategies import MeanReversionStrategy, MovingAverageCrossStrategy
 from src.visualization.generators.comparison_generator import ComparisonReportGenerator, StrategyComparisonConfig

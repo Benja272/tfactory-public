@@ -34,6 +34,7 @@ ban-relative-imports = "all"
 [tool.ruff.lint.per-file-ignores]
 # E402: sys.path must be set up before these imports (script/strategy files).
 "src/scripts/strategy_validation_analysis.py" = ["E402"]
+"src/scripts/strategy_comparison_analysis.py" = ["E402"]
 "strategies/cvx_rsi_range/strategy/rsi_range_strategy.py" = ["E402"]
 "strategies/simple_ma_crossover.py" = ["E402"]
 "strategies/trend_rsi_reversal/strategy/trend_rsi_reversal_strategy.py" = ["E402"]
