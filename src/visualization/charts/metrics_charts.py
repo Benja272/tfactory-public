@@ -71,7 +71,66 @@ class MetricsCharts:
             horizontal_spacing=0.12,  # Increased horizontal spacing
         )
 
-        # 1. Key Performance Metrics Table (top-left)
+        # Panels: 1 metrics table, 2 risk-return, 3 position sizing, 4 trades gauge
+        MetricsCharts._add_metrics_table_panel(
+            fig,
+            lsm_result,
+            chart_config["positive_color"],
+            chart_config["neutral_color"],
+            chart_config["background_color"],
+            chart_config["font_size"],
+        )
+        MetricsCharts._add_risk_return_panel(
+            fig, lsm_result, chart_config["positive_color"], chart_config["negative_color"]
+        )
+        MetricsCharts._add_position_sizing_panel(
+            fig,
+            lsm_result,
+            chart_config["positive_color"],
+            chart_config["neutral_color"],
+            chart_config["background_color"],
+        )
+        MetricsCharts._add_trades_gauge_panel(
+            fig,
+            lsm_result,
+            chart_config["positive_color"],
+            chart_config["warning_color"],
+            chart_config["background_color"],
+            chart_config["font_size"],
+        )
+
+        # Overall layout
+        if title is None:
+            title = "LSM Strategy Analysis Dashboard"
+
+        subtitle = MetricsCharts._lsm_score_subtitle(lsm_result)
+
+        fig.update_layout(
+            title={
+                "text": f"{title}<br><span style='font-size:{chart_config['font_size']}px; color: gray'>{subtitle}</span>",
+                "x": 0.5,
+                "xanchor": "center",
+                "y": 0.98,  # Move title up slightly
+            },
+            width=chart_config["width"],
+            height=chart_config["height"] + 50,  # Add extra height for better spacing
+            showlegend=False,
+            template="plotly_white",
+            margin=dict(t=100, b=50, l=50, r=50),  # Adjust margins
+        )
+
+        return fig
+
+    @staticmethod
+    def _add_metrics_table_panel(
+        fig: go.Figure,
+        lsm_result: LSMMetricsResult,
+        positive_color: str,
+        neutral_color: str,
+        background_color: str,
+        font_size: int,
+    ) -> None:
+        """Add the key performance metrics table (row 1, col 1)."""
         metrics_df = lsm_result.to_dataframe()
 
         # Color code values based on performance
@@ -79,25 +138,25 @@ class MetricsCharts:
         for _, row in metrics_df.iterrows():
             metric, value = row["Metric"], row["Value"]
             if metric in ["GHPR"] and value > 1.0:
-                colors.append(chart_config["positive_color"])
+                colors.append(positive_color)
             elif metric in ["Total Return (%)"] and value > 0:
-                colors.append(chart_config["positive_color"])
+                colors.append(positive_color)
             elif metric in ["Max Drawdown (%)"] and value < 10:
-                colors.append(chart_config["positive_color"])
+                colors.append(positive_color)
             elif metric in ["RoMaD", "Sharpe Ratio"] and value > 1.0:
-                colors.append(chart_config["positive_color"])
+                colors.append(positive_color)
             elif metric in ["Profit Factor"] and value > 1.2:
-                colors.append(chart_config["positive_color"])
+                colors.append(positive_color)
             else:
-                colors.append(chart_config["neutral_color"])
+                colors.append(neutral_color)
 
         fig.add_trace(
             go.Table(
                 header=dict(
                     values=["<b>Metric</b>", "<b>Value</b>"],
-                    fill_color=chart_config["background_color"],
+                    fill_color=background_color,
                     align="left",
-                    font=dict(size=chart_config["font_size"]),
+                    font=dict(size=font_size),
                 ),
                 cells=dict(
                     values=[
@@ -106,13 +165,21 @@ class MetricsCharts:
                     ],
                     fill_color=[colors, ["white"] * len(colors)],
                     align="left",
-                    font=dict(size=chart_config["font_size"] - 1),
+                    font=dict(size=font_size - 1),
                 ),
             ),
             row=1,
             col=1,
         )
 
+    @staticmethod
+    def _add_risk_return_panel(
+        fig: go.Figure,
+        lsm_result: LSMMetricsResult,
+        positive_color: str,
+        negative_color: str,
+    ) -> None:
+        """Add the risk-return scatter with reference lines (row 1, col 2)."""
         # 2. Risk-Return Profile (top-right)
         fig.add_trace(
             go.Scatter(
@@ -121,9 +188,7 @@ class MetricsCharts:
                 mode="markers",
                 marker=dict(
                     size=20,
-                    color=chart_config["positive_color"]
-                    if lsm_result.is_profitable
-                    else chart_config["negative_color"],
+                    color=positive_color if lsm_result.is_profitable else negative_color,
                     symbol="diamond",
                     line=dict(width=2, color="white"),
                 ),
@@ -164,6 +229,15 @@ class MetricsCharts:
         fig.update_xaxes(title_text="Max Drawdown (%)", row=1, col=2)
         fig.update_yaxes(title_text="Total Return (%)", row=1, col=2)
 
+    @staticmethod
+    def _add_position_sizing_panel(
+        fig: go.Figure,
+        lsm_result: LSMMetricsResult,
+        positive_color: str,
+        neutral_color: str,
+        background_color: str,
+    ) -> None:
+        """Add the position sizing bar chart (row 2, col 1)."""
         # 3. Position Sizing Analysis (bottom-left)
         sizing_data = {
             "Component": ["Optimal f", "Used Leverage", "Risk Capacity"],
@@ -172,7 +246,7 @@ class MetricsCharts:
                 lsm_result.f_fraction,  # Assuming full utilization
                 1.0,  # Maximum allowed
             ],
-            "Color": [chart_config["positive_color"], chart_config["neutral_color"], chart_config["background_color"]],
+            "Color": [positive_color, neutral_color, background_color],
         }
 
         fig.add_trace(
@@ -191,22 +265,30 @@ class MetricsCharts:
 
         fig.update_yaxes(title_text="Fraction", range=[0, 1], row=2, col=1)
 
+    @staticmethod
+    def _add_trades_gauge_panel(
+        fig: go.Figure,
+        lsm_result: LSMMetricsResult,
+        positive_color: str,
+        warning_color: str,
+        background_color: str,
+        font_size: int,
+    ) -> None:
+        """Add the trade-count gauge (row 2, col 2)."""
         # 4. Trading Statistics Gauge (bottom-right)
         # Create a simple indicator for win rate
-        win_rate_color = chart_config["positive_color"] if lsm_result.n_trades > 30 else chart_config["warning_color"]
+        win_rate_color = positive_color if lsm_result.n_trades > 30 else warning_color
 
         fig.add_trace(
             go.Indicator(
                 mode="gauge+number",
                 value=lsm_result.n_trades,
-                title={
-                    "text": f"<b>Trades</b><br><span style='font-size:{chart_config['font_size'] - 3}px'>Sample Size</span>"
-                },
+                title={"text": f"<b>Trades</b><br><span style='font-size:{font_size - 3}px'>Sample Size</span>"},
                 gauge={
                     "axis": {"range": [None, max(100, lsm_result.n_trades * 1.2)]},
                     "bar": {"color": win_rate_color},
                     "steps": [
-                        {"range": [0, 30], "color": chart_config["background_color"]},
+                        {"range": [0, 30], "color": background_color},
                         {"range": [30, 100], "color": "lightgray"},
                     ],
                     "threshold": {
@@ -215,16 +297,15 @@ class MetricsCharts:
                         "value": 30,  # Minimum recommended trades
                     },
                 },
-                number={"font": {"size": chart_config["font_size"] + 8}},  # Larger number font
+                number={"font": {"size": font_size + 8}},  # Larger number font
             ),
             row=2,
             col=2,
         )
 
-        # Overall layout
-        if title is None:
-            title = "LSM Strategy Analysis Dashboard"
-
+    @staticmethod
+    def _lsm_score_subtitle(lsm_result: LSMMetricsResult) -> str:
+        """Build the dashboard subtitle from pass/fail quality checks."""
         # Calculate overall score for subtitle
         score_components = []
         if lsm_result.is_profitable:
@@ -238,21 +319,7 @@ class MetricsCharts:
 
         subtitle = " | ".join(score_components) if score_components else "⚠ Needs Improvement"
 
-        fig.update_layout(
-            title={
-                "text": f"{title}<br><span style='font-size:{chart_config['font_size']}px; color: gray'>{subtitle}</span>",
-                "x": 0.5,
-                "xanchor": "center",
-                "y": 0.98,  # Move title up slightly
-            },
-            width=chart_config["width"],
-            height=chart_config["height"] + 50,  # Add extra height for better spacing
-            showlegend=False,
-            template="plotly_white",
-            margin=dict(t=100, b=50, l=50, r=50),  # Adjust margins
-        )
-
-        return fig
+        return subtitle
 
     @staticmethod
     def create_position_sizing_evolution(

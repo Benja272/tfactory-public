@@ -16,7 +16,9 @@ from plotly.subplots import make_subplots
 from src.core.result_types.tester_results import (
     LAYERS_PASSED_NOTE,
     ComprehensiveResults,
+    EffectSizeAnalysis,
     PermutationResults,
+    StatisticalPowerAnalysis,
     ValidationLayerDetail,
     WalkForwardResults,
 )
@@ -643,14 +645,56 @@ class ValidationCharts:
             vertical_spacing=0.15,
         )
 
-        # 1. P-value Distribution
+        ValidationCharts._add_pvalue_panel(fig, pvalue_dist, p_value_finite, chart_config["neutral_color"])
+        ValidationCharts._add_effect_size_panel(
+            fig,
+            effect_analysis,
+            effect_computable,
+            chart_config["pass_color"],
+            chart_config["skip_color"],
+        )
+        ValidationCharts._add_power_panel(
+            fig,
+            power_analysis,
+            power_computable,
+            chart_config["pass_color"],
+            chart_config["fail_color"],
+        )
+        ValidationCharts._add_confidence_interval_panel(
+            fig,
+            permutation_results,
+            effect_analysis,
+            stat_finite,
+            effect_computable,
+            p_value_finite,
+            chart_config["neutral_color"],
+        )
+
+        fig.update_layout(
+            title="Statistical Significance Analysis Suite",
+            width=chart_config["width"],
+            height=chart_config["height"] + 100,
+            template=chart_config["theme"],
+            showlegend=False,
+        )
+
+        return fig
+
+    @staticmethod
+    def _add_pvalue_panel(
+        fig: go.Figure,
+        pvalue_dist: np.ndarray,
+        p_value_finite: bool,
+        neutral_color: str,
+    ) -> None:
+        """Add the p-value histogram (row 1, col 1) or a not-computable note."""
         if p_value_finite:
             fig.add_trace(
                 go.Histogram(
                     x=pvalue_dist,
                     nbinsx=50,
                     name="P-value Distribution",
-                    marker_color=chart_config["neutral_color"],
+                    marker_color=neutral_color,
                     opacity=0.7,
                     hovertemplate="P-value Range: %{x}<br>Count: %{y}<extra></extra>",
                 ),
@@ -692,11 +736,17 @@ class ValidationCharts:
                 col=1,
             )
 
-        # 2. Effect Size Indicator
+    @staticmethod
+    def _add_effect_size_panel(
+        fig: go.Figure,
+        effect_analysis: EffectSizeAnalysis,
+        effect_computable: bool,
+        pass_color: str,
+        skip_color: str,
+    ) -> None:
+        """Add the effect size gauge (row 1, col 2) or a not-computable note."""
         if effect_computable:
-            effect_color = (
-                chart_config["pass_color"] if effect_analysis.practical_significance else chart_config["skip_color"]
-            )
+            effect_color = pass_color if effect_analysis.practical_significance else skip_color
 
             fig.add_trace(
                 go.Indicator(
@@ -741,7 +791,15 @@ class ValidationCharts:
                 col=2,
             )
 
-        # 3. Statistical Power Analysis
+    @staticmethod
+    def _add_power_panel(
+        fig: go.Figure,
+        power_analysis: StatisticalPowerAnalysis,
+        power_computable: bool,
+        pass_color: str,
+        fail_color: str,
+    ) -> None:
+        """Add the statistical power bars (row 2, col 1) or a not-computable note."""
         if power_computable:
             power_categories = ["Current Power", "80% Power", "90% Power", "95% Power"]
             power_values = [power_analysis.estimated_power * 100, 80, 90, 95]
@@ -751,9 +809,7 @@ class ValidationCharts:
                     x=power_categories,
                     y=power_values,
                     name="Power %",
-                    marker_color=[
-                        chart_config["pass_color"] if p >= 80 else chart_config["fail_color"] for p in power_values
-                    ],
+                    marker_color=[pass_color if p >= 80 else fail_color for p in power_values],
                     hovertemplate="%{x}<br>Power: %{y:.1f}%<extra></extra>",
                 ),
                 row=2,
@@ -775,6 +831,17 @@ class ValidationCharts:
                 col=1,
             )
 
+    @staticmethod
+    def _add_confidence_interval_panel(
+        fig: go.Figure,
+        permutation_results: PermutationResults,
+        effect_analysis: EffectSizeAnalysis,
+        stat_finite: bool,
+        effect_computable: bool,
+        p_value_finite: bool,
+        neutral_color: str,
+    ) -> None:
+        """Add the confidence interval panel (row 2, col 2) and the omission note."""
         # 4. Confidence Intervals
         # Non-finite metrics (test statistic and/or effect size, see NOT_COMPUTABLE
         # guard above) are excluded row-by-row rather than plotted as -inf points —
@@ -819,7 +886,7 @@ class ValidationCharts:
                     x=ci_data["Point_Estimate"],
                     y=ci_data["Metric"],
                     mode="markers",
-                    marker=dict(size=10, color=chart_config["neutral_color"]),
+                    marker=dict(size=10, color=neutral_color),
                     name="Point Estimates",
                     hovertemplate="%{y}<br>Estimate: %{x:.3f}<extra></extra>",
                 ),
@@ -835,7 +902,7 @@ class ValidationCharts:
                     x1=row_data["CI_Upper"],
                     y0=i,
                     y1=i,
-                    line=dict(color=chart_config["neutral_color"], width=3),
+                    line=dict(color=neutral_color, width=3),
                     row=2,
                     col=2,
                 )
@@ -868,16 +935,6 @@ class ValidationCharts:
                 row=2,
                 col=2,
             )
-
-        fig.update_layout(
-            title="Statistical Significance Analysis Suite",
-            width=chart_config["width"],
-            height=chart_config["height"] + 100,
-            template=chart_config["theme"],
-            showlegend=False,
-        )
-
-        return fig
 
     @staticmethod
     def create_failure_analysis_dashboard(

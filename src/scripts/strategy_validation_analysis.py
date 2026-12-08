@@ -29,9 +29,12 @@ from src.core.backtest import Backtester
 from src.core.data_fetcher import DataFetcher
 from src.core.metrics import compute_lsm_metrics
 from src.core.optimization import StrategyOptimizer
-from src.core.result_types.tester_results import LAYERS_PASSED_NOTE
+from src.core.result_types.backtest_results import BacktestResult
+from src.core.result_types.metrics_results import LSMMetricsResult
+from src.core.result_types.tester_results import LAYERS_PASSED_NOTE, ComprehensiveResults
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
+from src.preprocessing import OHLCData
 from src.scripts.panel_validation import (
     DEFAULT_PANEL_ALPHA,
     MIN_PANEL_ASSETS,
@@ -283,29 +286,8 @@ def resolve_param_grid(strategy_config: Dict[str, Any]) -> Dict[str, List]:
     return param_grid
 
 
-def run_strategy_validation(
-    strategy_config: Dict[str, Any],
-    validation_config: ValidationConfig,
-    ohlc_data,
-    price_data,
-    output_dir: Path,
-    interactive: bool = True,
-    enable_cache: bool = True,
-    start_from_layer: int = 1,
-) -> Dict[str, Any]:
-    """Run comprehensive validation for a single strategy."""
-
-    strategy_name = strategy_config["name"]
-    print(f"\n🧪 Running 5-Layer validation for {strategy_name}")
-    print("-" * 60)
-
-    param_grid = resolve_param_grid(strategy_config)
-
-    print("   🔧 Initializing ValidationOrchestrator for comprehensive validation...")
-    print(f"   📊 Optimized parameter grid: {param_grid}")
-
-    # Create WalkForwardConfig with data splitting parameters
-
+def _build_walkforward_layer_config(validation_config: ValidationConfig, ohlc_data: OHLCData) -> Dict[str, Any]:
+    """Build the walk-forward layer overrides from the validation config and data length."""
     # Pass walk-forward config through layer configurations instead of hardcoding
     # The ValidationOrchestrator will use default WalkForwardLayerConfig values unless overridden
     walkforward_layer_config = {
@@ -324,6 +306,19 @@ def run_strategy_validation(
 
         walkforward_layer_config.update({"train_size": train_periods, "step_size": step_periods})
 
+    return walkforward_layer_config
+
+
+def _build_orchestrator(
+    strategy_config: Dict[str, Any],
+    validation_config: ValidationConfig,
+    ohlc_data: OHLCData,
+    param_grid: Dict[str, List],
+    enable_cache: bool,
+    output_dir: Path,
+    strategy_name: str,
+) -> ValidationOrchestrator:
+    """Create the backtester, optimizer and configured ValidationOrchestrator."""
     # Create optimizer with strategy and parameter grid
     backtester = Backtester(
         initial_capital=validation_config.initial_capital,
@@ -356,29 +351,11 @@ def run_strategy_validation(
     orchestrator.configure_phase_reports(enable=True, output_dir=output_dir, strategy_name=strategy_name)
     print("   📊 Phase reports configured - individual layer reports will be generated")
 
-    print("   🧪 Running comprehensive 5-layer validation...")
-    print("       Layer 1: In-sample optimization")
-    print("       Layer 2: Permutation testing")
-    print("       Layer 3: Walk-forward validation")
-    print("       Layer 4: Walk-forward permutation")
-    print("       Layer 5: Position sizing optimization")
+    return orchestrator
 
-    # Set up progressive report path in the strategy's reports directory
-    progressive_report_path = output_dir / f"progressive_validation_{strategy_name.lower().replace(' ', '_')}.html"
 
-    # Run comprehensive validation with configurable interactive mode and progressive reporting
-    comprehensive_results = orchestrator.run_comprehensive(
-        include_monkey_test=False,
-        interactive=interactive,  # Use the passed interactive flag
-        progressive_reporting=True,  # Enable progressive HTML report generation
-        progressive_report_path=str(progressive_report_path),  # Save to strategy's reports directory
-        start_from_layer=start_from_layer,
-        layer_2={"n_permutations": validation_config.permutation_tests},  # Permutation layer
-        layer_3=walkforward_layer_config,  # Walk-forward layer
-        layer_4={"n_permutations": validation_config.permutation_tests},  # WF Permutation layer
-    )
-
-    # Determine best parameters to use for backtest report
+def _select_best_params(strategy_config: Dict[str, Any], comprehensive_results: ComprehensiveResults) -> Dict[str, Any]:
+    """Pick the parameters for the strategy report: validated ones when available, else the config defaults."""
     best_params = strategy_config["parameters"]  # Default fallback
 
     # Extract best parameters from validation results if available
@@ -395,20 +372,14 @@ def run_strategy_validation(
     else:
         print(f"   ⚠️  Using default parameters (validation incomplete): {best_params}")
 
-    # Get optimized backtest for strategy report
-    print("   📈 Running optimized backtest for strategy analysis...")
-    backtest_result = run_optimized_backtest(
-        strategy_config["strategy_class"], best_params, ohlc_data, validation_config
-    )
+    return best_params
 
-    # Calculate LSM metrics using optimal f from validation when available
-    print("   💰 Calculating LSM metrics...")
-    lsm_result = calculate_lsm_metrics(backtest_result, comprehensive_results)
 
-    # Only generate reports if validation has meaningful results
-    strategy_safe_name = strategy_name.lower().replace(" ", "_").replace("-", "_")
+def _generate_validation_report(
+    comprehensive_results: ComprehensiveResults, output_dir: Path, strategy_safe_name: str, strategy_name: str
+) -> Optional[Path]:
+    """Generate the validation HTML report; return its path or None when skipped or failed."""
     validation_report_path = None
-    strategy_report_path = None
 
     # Check if validation produced any successful results
     validation_successful = hasattr(comprehensive_results, "layers_passed") and comprehensive_results.layers_passed > 0
@@ -431,6 +402,22 @@ def run_strategy_validation(
             validation_report_path = None
     else:
         print("   ⚠️  Skipping validation report - no validation layers passed")
+
+    return validation_report_path
+
+
+def _generate_strategy_report(
+    backtest_result: BacktestResult,
+    lsm_result: LSMMetricsResult,
+    comprehensive_results: ComprehensiveResults,
+    price_data: OHLCData,
+    best_params: Dict[str, Any],
+    output_dir: Path,
+    strategy_safe_name: str,
+    strategy_name: str,
+) -> Optional[Path]:
+    """Generate the strategy HTML report; return its path or None when skipped or failed."""
+    strategy_report_path = None
 
     # Generate strategy report if backtest was successful
     if backtest_result.num_trades > 0:
@@ -473,7 +460,11 @@ def run_strategy_validation(
     else:
         print("   ⚠️  Skipping strategy report - no trades generated")
 
-    # Report final status
+    return strategy_report_path
+
+
+def _print_reports_summary(validation_report_path: Optional[Path], strategy_report_path: Optional[Path]) -> None:
+    """Print which reports were generated."""
     if validation_report_path or strategy_report_path:
         reports_generated = []
         if validation_report_path:
@@ -483,6 +474,84 @@ def run_strategy_validation(
         print(f"   ✅ Reports generated: {', '.join(reports_generated)}")
     else:
         print("   ❌ No reports generated - validation and strategy analysis both failed")
+
+
+def run_strategy_validation(
+    strategy_config: Dict[str, Any],
+    validation_config: ValidationConfig,
+    ohlc_data,
+    price_data,
+    output_dir: Path,
+    interactive: bool = True,
+    enable_cache: bool = True,
+    start_from_layer: int = 1,
+) -> Dict[str, Any]:
+    """Run comprehensive validation for a single strategy."""
+
+    strategy_name = strategy_config["name"]
+    print(f"\n🧪 Running 5-Layer validation for {strategy_name}")
+    print("-" * 60)
+
+    param_grid = resolve_param_grid(strategy_config)
+
+    print("   🔧 Initializing ValidationOrchestrator for comprehensive validation...")
+    print(f"   📊 Optimized parameter grid: {param_grid}")
+
+    walkforward_layer_config = _build_walkforward_layer_config(validation_config, ohlc_data)
+    orchestrator = _build_orchestrator(
+        strategy_config, validation_config, ohlc_data, param_grid, enable_cache, output_dir, strategy_name
+    )
+
+    print("   🧪 Running comprehensive 5-layer validation...")
+    print("       Layer 1: In-sample optimization")
+    print("       Layer 2: Permutation testing")
+    print("       Layer 3: Walk-forward validation")
+    print("       Layer 4: Walk-forward permutation")
+    print("       Layer 5: Position sizing optimization")
+
+    # Set up progressive report path in the strategy's reports directory
+    progressive_report_path = output_dir / f"progressive_validation_{strategy_name.lower().replace(' ', '_')}.html"
+
+    # Run comprehensive validation with configurable interactive mode and progressive reporting
+    comprehensive_results = orchestrator.run_comprehensive(
+        include_monkey_test=False,
+        interactive=interactive,  # Use the passed interactive flag
+        progressive_reporting=True,  # Enable progressive HTML report generation
+        progressive_report_path=str(progressive_report_path),  # Save to strategy's reports directory
+        start_from_layer=start_from_layer,
+        layer_2={"n_permutations": validation_config.permutation_tests},  # Permutation layer
+        layer_3=walkforward_layer_config,  # Walk-forward layer
+        layer_4={"n_permutations": validation_config.permutation_tests},  # WF Permutation layer
+    )
+
+    # Determine best parameters to use for backtest report
+    best_params = _select_best_params(strategy_config, comprehensive_results)
+
+    # Get optimized backtest for strategy report
+    print("   📈 Running optimized backtest for strategy analysis...")
+    backtest_result = run_optimized_backtest(
+        strategy_config["strategy_class"], best_params, ohlc_data, validation_config
+    )
+
+    # Calculate LSM metrics using optimal f from validation when available
+    print("   💰 Calculating LSM metrics...")
+    lsm_result = calculate_lsm_metrics(backtest_result, comprehensive_results)
+
+    strategy_safe_name = strategy_name.lower().replace(" ", "_").replace("-", "_")
+    validation_report_path = _generate_validation_report(
+        comprehensive_results, output_dir, strategy_safe_name, strategy_name
+    )
+    strategy_report_path = _generate_strategy_report(
+        backtest_result,
+        lsm_result,
+        comprehensive_results,
+        price_data,
+        best_params,
+        output_dir,
+        strategy_safe_name,
+        strategy_name,
+    )
+    _print_reports_summary(validation_report_path, strategy_report_path)
 
     return {
         "strategy_name": strategy_name,
