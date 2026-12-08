@@ -15,7 +15,7 @@ import pandas as pd
 
 from src.core.backtest import Backtester
 from src.core.cache.algo_registry import register_algo_token
-from src.core.metrics import calculate_performance_metrics, compute_hpr, max_drawdown
+from src.core.metrics import calculate_performance_metrics, compute_hpr, log_drawdown_path, max_drawdown
 from src.core.portfolio_return_series import PortfolioReturnSeriesProducer
 from src.core.position_sizing import (
     MAX_DD_QUANTILE_LEVEL,
@@ -136,9 +136,7 @@ def _block_bootstrap_paths(
 def _max_drawdown_and_tuw(log_returns: np.ndarray) -> "tuple[float, int]":
     """Max drawdown (simple-return scale, per CLAUDE.md's log-space formula)
     and time-under-water (bars) for one path."""
-    cumulative = np.cumsum(log_returns)
-    running_max = np.maximum.accumulate(cumulative)
-    drawdown = running_max - cumulative
+    drawdown = log_drawdown_path(log_returns)
     max_dd = float(1.0 - np.exp(-np.max(drawdown))) if len(drawdown) else 0.0
     tuw = int(np.sum(drawdown > 1e-12))
     return max_dd, tuw
