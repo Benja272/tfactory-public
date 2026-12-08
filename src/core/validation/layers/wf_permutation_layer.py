@@ -77,6 +77,7 @@ from src.core.result_types.tester_results import (
     WalkForwardSummaryStats,
 )
 from src.core.return_series import ReturnSeriesKind, ReturnSeriesProducer
+from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import WalkForwardLayerConfig, WFPermutationLayerConfig
 from src.core.validation.base.execution_context import LayerExecutionContext
 from src.core.validation.base.layer_base import BaseValidationLayer
@@ -348,6 +349,73 @@ def _panel_refusal(
     )
 
 
+@dataclass(frozen=True)
+class _PanelNullSetup:
+    """Run-wide inputs shared by every panel null replicate."""
+
+    universe: MultiMarketOHLC
+    symbols: List[str]
+    weights: Optional[Dict[str, float]]
+    scheme: PermutationScheme
+    justification: Optional[str]
+    allow_long: bool
+    allow_short: bool
+    root_seed: int
+    backtester: Backtester
+    engine: MonteCarloEngine
+
+
+@dataclass(frozen=True)
+class _PanelNullWindow:
+    """Per-window inputs shared by every null replicate of one admitted window."""
+
+    period_idx: int
+    strategy: Strategy
+    warmup: int
+    oos_universe: MultiMarketOHLC
+    has_boundary_carry: bool
+    has_prior_bar: bool
+    warm_markets: List[OHLCData]
+    prior_bars: Optional[List[OHLCData]]
+
+
+@dataclass(frozen=True)
+class _PanelWindowNull:
+    """One window's null totals (NaN where a replicate failed), digests and failure count."""
+
+    null_totals: NDArray[np.float64]
+    digests: List[str]
+    n_failed: int
+
+
+@dataclass(frozen=True)
+class _PanelPooledNull:
+    """The pooled panel null: summed totals, per-window digests and admitted-window count."""
+
+    null_totals: NDArray[np.float64]
+    shared_digests: List[List[str]]
+    n_pooled_windows: int
+
+
+@dataclass(frozen=True)
+class _WindowPassOutcome:
+    """Everything the single-asset window pass hands to the pooled verdict."""
+
+    permutation_results: List[dict]
+    window_results: List[WindowNullResult]
+    n_unscorable: int
+
+
+@dataclass(frozen=True)
+class _WindowReplicateNull:
+    """One window's replicate statistics (NaN where unscored) and attrition counts."""
+
+    null_statistics: NDArray[np.float64]
+    null_total_returns: NDArray[np.float64]
+    failed: int
+    degenerate: int
+
+
 class WFPermutationLayer(BaseValidationLayer):
     """
     Layer 4: Walk-Forward Permutation Test
@@ -407,8 +475,49 @@ class WFPermutationLayer(BaseValidationLayer):
         backtester = Backtester(commission_type="percentage")
         engine = MonteCarloEngine(use_gpu=False)
         root_seed = self._resolve_seed(context)
-        n_attempted = config.n_permutations
+        setup = _PanelNullSetup(
+            universe=universe,
+            symbols=symbols,
+            weights=weights,
+            scheme=scheme,
+            justification=justification,
+            allow_long=allow_long,
+            allow_short=allow_short,
+            root_seed=root_seed,
+            backtester=backtester,
+            engine=engine,
+        )
 
+        pooled = self._run_panel_pooled_null(context, setup, windows, selections, warmup_bars_config, config)
+        null_totals = pooled.null_totals
+
+        verdict = self._panel_pooled_verdict(
+            observed_total,
+            null_totals,
+            config,
+            symbols,
+            universe,
+            scheme,
+            justification,
+            pooled.n_pooled_windows,
+            pooled.shared_digests,
+            panel_transition_bar_excluded,
+            panel_transition_bar_exclusion_reason,
+        )
+        validation_logger.log_progress(f"Portfolio pooled verdict: {verdict.verdict.value}")
+        return PortfolioPooledResult(verdict=verdict, null_statistics=[float(x) for x in null_totals])
+
+    def _run_panel_pooled_null(
+        self,
+        context: LayerExecutionContext,
+        setup: _PanelNullSetup,
+        windows: List[DateWindow],
+        selections: Dict[int, PanelWindowSelection],
+        warmup_bars_config: int,
+        config: WFPermutationLayerConfig,
+    ) -> _PanelPooledNull:
+        """Sum every admitted window's null replicates into the pooled null."""
+        n_attempted = config.n_permutations
         null_totals = np.zeros(n_attempted, dtype=np.float64)
         shared_digests: List[List[str]] = []
 
@@ -420,133 +529,161 @@ class WFPermutationLayer(BaseValidationLayer):
                 # observed side contributes nothing to the null either.
                 continue
             n_pooled_windows += 1
-            # θ̂_w is fixed before the replicate loop and never re-selected
-            # inside it: the test stays conditional on θ̂_w (VDG3).
-            strategy = context.strategy_class(selection.params)
-            warmup = min(window.oos_start, warmup_bars_config)
-            oos_universe = universe.slice_by_index(window.oos_start, window.oos_end)
-            # Contract-A boundary-carry port (Slice 3b, task 3.33): mirrors
-            # `OOSWindowArtifact.has_boundary_carry` exactly (same `warmup`,
-            # same `oos_start`, computed identically on the observed side in
-            # `walk_forward_layer.py::_execute_panel_layer`). When it holds,
-            # each null replicate ALSO carries its own last-training/warm-up
-            # decision (real, drawn from `warm_markets` only -- never
-            # permuted) into the window's own `oos_start` bar, exactly as the
-            # observed side does, preserving DG4 symmetry. `prior_bars` widens
-            # from one real bar (Slice 3a's diff-anchor-only fallback) to two
-            # (`oos_start - 2, oos_start`) so the carried decision AND its own
-            # diff anchor both fit before the permuted replicate begins.
-            has_boundary_carry = warmup >= 1 and (window.oos_start - warmup - 1) >= 0
-            has_prior_bar = window.oos_start >= 1
-            warm_markets = [m.slice_by_index(window.oos_start - warmup, window.oos_start) for m in universe.markets]
-            prior_span = 2 if has_boundary_carry else 1
-            prior_bars = (
-                [m.slice_by_index(window.oos_start - prior_span, window.oos_start) for m in universe.markets]
-                if has_prior_bar
-                else None
+            null_window = self._build_panel_null_window(
+                context, setup.universe, window, selection, period_idx, warmup_bars_config
             )
-            window_null_totals = np.full(n_attempted, np.nan, dtype=np.float64)
-            window_digests: List[str] = []
-            window_failed = 0
-
-            for perm_idx in range(n_attempted):
-                batch = engine.generate_portfolio_permutation_batch(
-                    oos_universe,
-                    n_permutations=1,
-                    scheme=scheme,
-                    preserve_trend=config.preserve_trend,
-                    seed=derive_permutation_seed(root_seed, period_idx, perm_idx),
-                    independent_per_asset_justification=justification,
-                )
-                window_digests.append(batch.evidence.shared_index_digest)
-                replicate_log = batch.replicates[0]
-                # The engine returns log-space replicates. Each is stitched onto
-                # the OBSERVED warm-up/prior bars below, so it must be in the
-                # observed market's space (as in the single-asset layer and
-                # panel Layer 2), or a log-space universe gets a level jump at
-                # the junction.
-                replicate_markets = [
-                    perm_m.to_price_space() if perm_m.is_log_space and not observed_m.is_log_space else perm_m
-                    for perm_m, observed_m in zip(replicate_log.markets, universe.markets)
-                ]
-
-                combined_markets = []
-                for warm_m, perm_m in zip(warm_markets, replicate_markets):
-                    frame = pd.concat([warm_m.data, perm_m.data])
-                    combined_markets.append(
-                        OHLCData(frame, warm_m.symbol, warm_m.timeframe, is_log_space=warm_m.is_log_space)
-                    )
-                combined_universe = MultiMarketOHLC(combined_markets)
-
-                panel_positions_full = strategy.resolve_universe_positions(combined_universe, allow_long, allow_short)
-                position_start = warmup - 1 if has_boundary_carry else warmup
-                null_positions = {s: panel_positions_full[s].iloc[position_start:] for s in symbols}
-                if has_prior_bar:
-                    scored_markets = [
-                        OHLCData(
-                            pd.concat([prior_m.data, perm_m.data]),
-                            prior_m.symbol,
-                            prior_m.timeframe,
-                            is_log_space=prior_m.is_log_space,
-                        )
-                        for prior_m, perm_m in zip(prior_bars, replicate_markets)
-                    ]
-                else:
-                    scored_markets = replicate_markets
-                try:
-                    null_result = backtester.run_portfolio_backtest(
-                        PanelPositions(symbols=symbols, positions_by_symbol=null_positions), scored_markets
-                    )
-                except ValueError as error:
-                    # Only a domain refusal (ValueError: a replicate with no
-                    # common dates, a parameter-combination refusal, ...) is a
-                    # failed replicate. Programming defects (TypeError,
-                    # KeyError, ...) and `ReplicateAlignmentError` propagate.
-                    # Block 1 (Judgment Day round 1): COUNTED, not silently
-                    # swallowed -- the pooled attrition guard reads through
-                    # `null_totals`' finiteness, but the per-window count is
-                    # what the print below reports to a reader.
-                    window_failed += 1
-                    warnings.warn(f"Panel null replicate {perm_idx} failed at window {period_idx}: {error}")
-                    continue
-                null_all_bars = PortfolioReturnSeriesProducer.from_panel(
-                    null_result.per_asset_backtesters, weights, ReturnSeriesKind.ALL_BARS
-                )
-                # The leading sacrificial bar (index 0, absolute bar
-                # `oos_start` under Slice 3a's fallback, or the carried
-                # `oos_start - 1` bar under the Slice 3b port) is dropped
-                # identically to the observed side (L3's cache) -- symmetric
-                # with the extension above either way.
-                null_values = null_all_bars.values[1:] if has_prior_bar else null_all_bars.values
-                window_null_totals[perm_idx] = float(np.sum(null_values))
+            window_null = self._run_panel_window_null(setup, null_window, config)
 
             # Windows sum into the pooled statistic (log returns are additive
             # across bars): one window failing at replicate `b` makes that
             # replicate's pooled total non-finite, matching the single-asset
             # pooled contract.
-            null_totals += window_null_totals
-            shared_digests.append(window_digests)
-            if window_failed:
+            null_totals += window_null.null_totals
+            shared_digests.append(window_null.digests)
+            if window_null.n_failed:
                 validation_logger.log_progress(
-                    f"Window {period_idx + 1}: {window_failed}/{n_attempted} null replicates failed "
+                    f"Window {period_idx + 1}: {window_null.n_failed}/{n_attempted} null replicates failed "
                     "(counted, not silently dropped)"
                 )
-
-        verdict = self._panel_pooled_verdict(
-            observed_total,
-            null_totals,
-            config,
-            symbols,
-            universe,
-            scheme,
-            justification,
-            n_pooled_windows,
-            shared_digests,
-            panel_transition_bar_excluded,
-            panel_transition_bar_exclusion_reason,
+        return _PanelPooledNull(
+            null_totals=null_totals, shared_digests=shared_digests, n_pooled_windows=n_pooled_windows
         )
-        validation_logger.log_progress(f"Portfolio pooled verdict: {verdict.verdict.value}")
-        return PortfolioPooledResult(verdict=verdict, null_statistics=[float(x) for x in null_totals])
+
+    @staticmethod
+    def _build_panel_null_window(
+        context: LayerExecutionContext,
+        universe: MultiMarketOHLC,
+        window: DateWindow,
+        selection: PanelWindowSelection,
+        period_idx: int,
+        warmup_bars_config: int,
+    ) -> _PanelNullWindow:
+        """Fix everything one admitted window's replicates share."""
+        # θ̂_w is fixed before the replicate loop and never re-selected
+        # inside it: the test stays conditional on θ̂_w (VDG3).
+        strategy = context.strategy_class(selection.params)
+        warmup = min(window.oos_start, warmup_bars_config)
+        oos_universe = universe.slice_by_index(window.oos_start, window.oos_end)
+        # Contract-A boundary-carry port (Slice 3b, task 3.33): mirrors
+        # `OOSWindowArtifact.has_boundary_carry` exactly (same `warmup`,
+        # same `oos_start`, computed identically on the observed side in
+        # `walk_forward_layer.py::_execute_panel_layer`). When it holds,
+        # each null replicate ALSO carries its own last-training/warm-up
+        # decision (real, drawn from `warm_markets` only -- never
+        # permuted) into the window's own `oos_start` bar, exactly as the
+        # observed side does, preserving DG4 symmetry. `prior_bars` widens
+        # from one real bar (Slice 3a's diff-anchor-only fallback) to two
+        # (`oos_start - 2, oos_start`) so the carried decision AND its own
+        # diff anchor both fit before the permuted replicate begins.
+        has_boundary_carry = warmup >= 1 and (window.oos_start - warmup - 1) >= 0
+        has_prior_bar = window.oos_start >= 1
+        warm_markets = [m.slice_by_index(window.oos_start - warmup, window.oos_start) for m in universe.markets]
+        prior_span = 2 if has_boundary_carry else 1
+        prior_bars = (
+            [m.slice_by_index(window.oos_start - prior_span, window.oos_start) for m in universe.markets]
+            if has_prior_bar
+            else None
+        )
+        return _PanelNullWindow(
+            period_idx=period_idx,
+            strategy=strategy,
+            warmup=warmup,
+            oos_universe=oos_universe,
+            has_boundary_carry=has_boundary_carry,
+            has_prior_bar=has_prior_bar,
+            warm_markets=warm_markets,
+            prior_bars=prior_bars,
+        )
+
+    def _run_panel_window_null(
+        self, setup: _PanelNullSetup, null_window: _PanelNullWindow, config: WFPermutationLayerConfig
+    ) -> _PanelWindowNull:
+        """Draw and score every null replicate of one admitted window."""
+        n_attempted = config.n_permutations
+        window_null_totals = np.full(n_attempted, np.nan, dtype=np.float64)
+        window_digests: List[str] = []
+        window_failed = 0
+
+        for perm_idx in range(n_attempted):
+            batch = setup.engine.generate_portfolio_permutation_batch(
+                null_window.oos_universe,
+                n_permutations=1,
+                scheme=setup.scheme,
+                preserve_trend=config.preserve_trend,
+                seed=derive_permutation_seed(setup.root_seed, null_window.period_idx, perm_idx),
+                independent_per_asset_justification=setup.justification,
+            )
+            window_digests.append(batch.evidence.shared_index_digest)
+            replicate_log = batch.replicates[0]
+            # The engine returns log-space replicates. Each is stitched onto
+            # the OBSERVED warm-up/prior bars below, so it must be in the
+            # observed market's space (as in the single-asset layer and
+            # panel Layer 2), or a log-space universe gets a level jump at
+            # the junction.
+            replicate_markets = [
+                perm_m.to_price_space() if perm_m.is_log_space and not observed_m.is_log_space else perm_m
+                for perm_m, observed_m in zip(replicate_log.markets, setup.universe.markets)
+            ]
+            replicate_total = self._score_panel_replicate(setup, null_window, replicate_markets, perm_idx)
+            if replicate_total is None:
+                window_failed += 1
+                continue
+            window_null_totals[perm_idx] = replicate_total
+        return _PanelWindowNull(null_totals=window_null_totals, digests=window_digests, n_failed=window_failed)
+
+    @staticmethod
+    def _score_panel_replicate(
+        setup: _PanelNullSetup, null_window: _PanelNullWindow, replicate_markets: List[OHLCData], perm_idx: int
+    ) -> Optional[float]:
+        """Total log return of one stitched null replicate, or None when it failed."""
+        combined_markets = []
+        for warm_m, perm_m in zip(null_window.warm_markets, replicate_markets):
+            frame = pd.concat([warm_m.data, perm_m.data])
+            combined_markets.append(OHLCData(frame, warm_m.symbol, warm_m.timeframe, is_log_space=warm_m.is_log_space))
+        combined_universe = MultiMarketOHLC(combined_markets)
+
+        panel_positions_full = null_window.strategy.resolve_universe_positions(
+            combined_universe, setup.allow_long, setup.allow_short
+        )
+        position_start = null_window.warmup - 1 if null_window.has_boundary_carry else null_window.warmup
+        null_positions = {s: panel_positions_full[s].iloc[position_start:] for s in setup.symbols}
+        if null_window.has_prior_bar:
+            scored_markets = [
+                OHLCData(
+                    pd.concat([prior_m.data, perm_m.data]),
+                    prior_m.symbol,
+                    prior_m.timeframe,
+                    is_log_space=prior_m.is_log_space,
+                )
+                for prior_m, perm_m in zip(null_window.prior_bars, replicate_markets)
+            ]
+        else:
+            scored_markets = replicate_markets
+        try:
+            null_result = setup.backtester.run_portfolio_backtest(
+                PanelPositions(symbols=setup.symbols, positions_by_symbol=null_positions), scored_markets
+            )
+        except ValueError as error:
+            # Only a domain refusal (ValueError: a replicate with no
+            # common dates, a parameter-combination refusal, ...) is a
+            # failed replicate. Programming defects (TypeError,
+            # KeyError, ...) and `ReplicateAlignmentError` propagate.
+            # Block 1 (Judgment Day round 1): COUNTED, not silently
+            # swallowed -- the pooled attrition guard reads through
+            # `null_totals`' finiteness, but the per-window count is
+            # what the print below reports to a reader.
+            warnings.warn(f"Panel null replicate {perm_idx} failed at window {null_window.period_idx}: {error}")
+            return None
+        null_all_bars = PortfolioReturnSeriesProducer.from_panel(
+            null_result.per_asset_backtesters, setup.weights, ReturnSeriesKind.ALL_BARS
+        )
+        # The leading sacrificial bar (index 0, absolute bar
+        # `oos_start` under Slice 3a's fallback, or the carried
+        # `oos_start - 1` bar under the Slice 3b port) is dropped
+        # identically to the observed side (L3's cache) -- symmetric
+        # with the extension above either way.
+        null_values = null_all_bars.values[1:] if null_window.has_prior_bar else null_all_bars.values
+        return float(np.sum(null_values))
 
     @staticmethod
     def _panel_pooled_verdict(
@@ -694,7 +831,56 @@ class WFPermutationLayer(BaseValidationLayer):
         optimization_cache = memory_cache.get("_optimization_cache", {})
         observed_bar_returns_cache = {a.period - 1: a.observed_bar_returns for a in artifacts}
         oos_results = self._build_oos_results_from_cache(optimization_cache, observed_bar_returns_cache, config)
+        original_walk_forward = self._original_walk_forward_view(oos_results)
 
+        outcome = self._run_permutation_windows(context, config, artifacts)
+        window_results = outcome.window_results
+
+        # ONE verdict over the concatenated stream (DG3).
+        validation_logger.log_progress("Pooling the OOS windows in period order...")
+        verdict = self._pooled_verdict(window_results, config, n_unscorable=outcome.n_unscorable)
+        pooled_analysis = self._pooled_result(verdict, config, self.pooled_null_statistics(window_results))
+
+        interpretation = PermutationInterpretation(
+            recommendation=verdict.verdict.value,
+            interpretation=self._verdict_narrative(verdict),
+            # There is one hypothesis, so there is no "fraction of windows that
+            # rejected" to score robustness with. The score is the strength of
+            # the single result: 1 - p when it exists, and NOTHING when the test
+            # could not be run. The 0.0 that used to stand in for the absence
+            # reached the report as a measured rock-bottom score.
+            robustness_score=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
+            statistical_confidence=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
+        )
+
+        validation_logger.log_progress(f"Walk-forward permutation test complete: {verdict.verdict.value}")
+        validation_logger.log_progress(f"{self._verdict_narrative(verdict)}")
+
+        result = WalkForwardPermutationResults(
+            original_walk_forward=original_walk_forward,
+            permutation_results=outcome.permutation_results,
+            # P4b: AggregateAnalysis carried the deleted composite gate and the
+            # FDR-corrected p-value list. Layer 4 computes neither, so it
+            # publishes neither rather than shipping an empty shell of it.
+            aggregate_analysis=None,
+            interpretation=interpretation,
+            pooled_analysis=pooled_analysis,
+            window_results=window_results,
+            # RS3/RS5 (registry item 20): Layer 4 scores calendar-time bars now,
+            # not per-trade returns, and the report must say so.
+            series_kind=ReturnSeriesKind.ALL_BARS,
+            series_label="all-bars (calendar time, flat bars included)",
+        )
+
+        # Generate Phase 4 detailed report if enabled and output directory available
+        if context.enable_phase_reports and context.output_dir:
+            self._attach_phase_report(context, result)
+
+        return result
+
+    @staticmethod
+    def _original_walk_forward_view(oos_results: list) -> WalkForwardResults:
+        """Layer 4's embedded view of Layer 3's windows."""
         # W6: this embedded copy is a Layer 4 VIEW of Layer 3's windows, not
         # Layer 3's own result. Its `oos_performance` values are recomputed
         # under `WFPermutationLayerConfig.metric` — this layer's DISPLAY metric
@@ -702,7 +888,7 @@ class WFPermutationLayer(BaseValidationLayer):
         # two layers are configured with different metrics (the defaults are
         # ROMAD in both, so they usually agree). Comparing them across layers is
         # only meaningful metric-for-metric.
-        original_walk_forward = WalkForwardResults(
+        return WalkForwardResults(
             oos_results=oos_results,
             n_periods=len(oos_results),
             window_type="incremental",  # Default value
@@ -712,7 +898,10 @@ class WFPermutationLayer(BaseValidationLayer):
             recommendation="",
         )
 
-        # Process each OOS period for permutation testing using original results
+    def _run_permutation_windows(
+        self, context: LayerExecutionContext, config: WFPermutationLayerConfig, artifacts: List[OOSWindowArtifact]
+    ) -> _WindowPassOutcome:
+        """Process each OOS period for permutation testing using original results."""
         validation_logger.log_progress(f"Running {config.n_permutations} permutations per OOS period...")
 
         permutation_results = []
@@ -750,54 +939,19 @@ class WFPermutationLayer(BaseValidationLayer):
 
             window_results.append(window_result)
             permutation_results.append(self._period_report(window_result))
-
-        # ONE verdict over the concatenated stream (DG3).
-        validation_logger.log_progress("Pooling the OOS windows in period order...")
-        verdict = self._pooled_verdict(window_results, config, n_unscorable=n_unscorable)
-        pooled_analysis = self._pooled_result(verdict, config, self.pooled_null_statistics(window_results))
-
-        interpretation = PermutationInterpretation(
-            recommendation=verdict.verdict.value,
-            interpretation=self._verdict_narrative(verdict),
-            # There is one hypothesis, so there is no "fraction of windows that
-            # rejected" to score robustness with. The score is the strength of
-            # the single result: 1 - p when it exists, and NOTHING when the test
-            # could not be run. The 0.0 that used to stand in for the absence
-            # reached the report as a measured rock-bottom score.
-            robustness_score=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
-            statistical_confidence=(1.0 - verdict.p_value) if verdict.p_value is not None else None,
+        return _WindowPassOutcome(
+            permutation_results=permutation_results, window_results=window_results, n_unscorable=n_unscorable
         )
 
-        validation_logger.log_progress(f"Walk-forward permutation test complete: {verdict.verdict.value}")
-        validation_logger.log_progress(f"{self._verdict_narrative(verdict)}")
-
-        result = WalkForwardPermutationResults(
-            original_walk_forward=original_walk_forward,
-            permutation_results=permutation_results,
-            # P4b: AggregateAnalysis carried the deleted composite gate and the
-            # FDR-corrected p-value list. Layer 4 computes neither, so it
-            # publishes neither rather than shipping an empty shell of it.
-            aggregate_analysis=None,
-            interpretation=interpretation,
-            pooled_analysis=pooled_analysis,
-            window_results=window_results,
-            # RS3/RS5 (registry item 20): Layer 4 scores calendar-time bars now,
-            # not per-trade returns, and the report must say so.
-            series_kind=ReturnSeriesKind.ALL_BARS,
-            series_label="all-bars (calendar time, flat bars included)",
-        )
-
-        # Generate Phase 4 detailed report if enabled and output directory available
-        if context.enable_phase_reports and context.output_dir:
-            try:
-                report_path = self._generate_phase_report(context, result)
-                if report_path:
-                    result.detailed_report_path = str(report_path)
-            except Exception as e:
-                validation_logger.log_progress(f"Phase 4 report generation failed: {e}")
-                traceback.print_exc()
-
-        return result
+    def _attach_phase_report(self, context: LayerExecutionContext, result: WalkForwardPermutationResults) -> None:
+        """Best-effort Phase 4 report: a failure is logged, never raised."""
+        try:
+            report_path = self._generate_phase_report(context, result)
+            if report_path:
+                result.detailed_report_path = str(report_path)
+        except Exception as e:
+            validation_logger.log_progress(f"Phase 4 report generation failed: {e}")
+            traceback.print_exc()
 
     # ------------------------------------------------------------------
     # Window artifacts (4a.5) and the shared scoring path (4a.1/4a.7/4a.8)
@@ -1343,10 +1497,75 @@ class WFPermutationLayer(BaseValidationLayer):
         """
         self._reject_unreproducible_metric(config.metric, "WFPermutationLayerConfig.metric")
         self._reject_lower_is_better(config.metric, "WFPermutationLayerConfig.metric")
-        period_idx = artifact.period - 1
         n_attempted = config.n_permutations
         if artifact.observed_bar_returns.size == 0:
             return None
+        observed_statistic = self._observed_display_statistic(artifact, config)
+
+        # Replay the OBSERVED window through the very path the replicates take.
+        # This is the symmetry guarantee (DG4): if the two disagree, the null is
+        # being compared against a differently-scored observation.
+        replayed = self.score_frame(
+            context.strategy_class, artifact, self.observed_frame(oos_data, artifact), backtester
+        )
+        self._verify_observed_symmetry(artifact, replayed)
+
+        # RS6/DG8: the pre-flight ladder is defined on IN_MARKET_BARS, and the
+        # observed run is the series whose serial structure decides whether a
+        # plain permutation is legal at all.
+        decision = AutocorrelationGate.evaluate(
+            ReturnSeriesProducer.from_backtest(backtester, 0, ReturnSeriesKind.IN_MARKET_BARS),
+            significance_level=config.alpha,
+        )
+
+        if decision.tier is AutocorrTier.NOT_VALIDATABLE:
+            validation_logger.log_progress(
+                f"Period {artifact.period}: autocorrelation pre-flight refused the window "
+                f"(NOT_VALIDATABLE) — no permutation run, the window is kept OUT of the pooled stream"
+            )
+            return WindowNullResult(
+                artifact=artifact,
+                observed_statistic=observed_statistic,
+                null_statistics=np.full(n_attempted, np.nan, dtype=np.float64),
+                # Always populated: this IS the window's contribution to `T_pool*`, and
+                # the pooled statistic is TOTAL_RETURN by construction (P4b). It is no
+                # longer conditional on `config.metric` differing from it.
+                null_total_returns=np.full(n_attempted, np.nan, dtype=np.float64),
+                autocorr_decision=decision,
+                series_kind=ReturnSeriesKind.ALL_BARS,
+                failed_replicates=0,
+                degenerate_replicates=0,
+                refusal_reason=WindowRefusalReason.AUTOCORRELATION_PREFLIGHT,
+            )
+
+        null = self._run_window_replicates(context, config, artifact, oos_data, backtester, engine, root_seed, decision)
+
+        # NO window-level attrition or degeneracy guard, and no p-value: both
+        # guards moved onto the POOLED replicate series, which is the series the
+        # verdict is computed from (P4b). A window that lost most of its
+        # replicates propagates those losses into the pooled sum, where the
+        # floor sees them; a window-level floor applied to `config.metric`
+        # statistics would be measuring a series no verdict depends on.
+        n_valid = int(np.sum(np.isfinite(null.null_total_returns)))
+        validation_logger.log_progress(
+            f"Period {artifact.period}: {n_valid}/{n_attempted} replicates contributed to the "
+            f"pooled stream (ladder={decision.tier.value}, {null.failed} failed, {null.degenerate} degenerate "
+            f"under the display metric)"
+        )
+        return WindowNullResult(
+            artifact=artifact,
+            observed_statistic=observed_statistic,
+            null_statistics=null.null_statistics,
+            null_total_returns=null.null_total_returns,
+            autocorr_decision=decision,
+            series_kind=ReturnSeriesKind.ALL_BARS,
+            failed_replicates=null.failed,
+            degenerate_replicates=null.degenerate,
+        )
+
+    @staticmethod
+    def _observed_display_statistic(artifact: OOSWindowArtifact, config: WFPermutationLayerConfig) -> Optional[float]:
+        """The window's DISPLAY statistic, or None (logged) when it is undefined."""
         # `use_permutations=False` on EVERY metric evaluation in this layer.
         # The permutation-based branch routes the drawdown of ROMAD and
         # MAX_DRAWDOWN through `vince_drawdown_risk`, which draws from the
@@ -1368,45 +1587,24 @@ class WFPermutationLayer(BaseValidationLayer):
                 f"Period {artifact.period}: {config.metric.name} is undefined on the observed window — "
                 f"the window STAYS in the pooled stream, its display statistic is reported as absent"
             )
+        return observed_statistic
 
-        # Replay the OBSERVED window through the very path the replicates take.
-        # This is the symmetry guarantee (DG4): if the two disagree, the null is
-        # being compared against a differently-scored observation.
-        replayed = self.score_frame(
-            context.strategy_class, artifact, self.observed_frame(oos_data, artifact), backtester
-        )
-        self._verify_observed_symmetry(artifact, replayed)
-
-        # RS6/DG8: the pre-flight ladder is defined on IN_MARKET_BARS, and the
-        # observed run is the series whose serial structure decides whether a
-        # plain permutation is legal at all.
-        decision = AutocorrelationGate.evaluate(
-            ReturnSeriesProducer.from_backtest(backtester, 0, ReturnSeriesKind.IN_MARKET_BARS),
-            significance_level=config.alpha,
-        )
-
+    def _run_window_replicates(
+        self,
+        context: LayerExecutionContext,
+        config: WFPermutationLayerConfig,
+        artifact: OOSWindowArtifact,
+        oos_data: OHLCData,
+        backtester: Backtester,
+        engine: MonteCarloEngine,
+        root_seed: int,
+        decision: AutocorrLadderDecision,
+    ) -> _WindowReplicateNull:
+        """Draw and score every null replicate of one window."""
+        period_idx = artifact.period - 1
+        n_attempted = config.n_permutations
         null_statistics = np.full(n_attempted, np.nan, dtype=np.float64)
-        # Always populated: this IS the window's contribution to `T_pool*`, and
-        # the pooled statistic is TOTAL_RETURN by construction (P4b). It is no
-        # longer conditional on `config.metric` differing from it.
         null_total_returns = np.full(n_attempted, np.nan, dtype=np.float64)
-
-        if decision.tier is AutocorrTier.NOT_VALIDATABLE:
-            validation_logger.log_progress(
-                f"Period {artifact.period}: autocorrelation pre-flight refused the window "
-                f"(NOT_VALIDATABLE) — no permutation run, the window is kept OUT of the pooled stream"
-            )
-            return WindowNullResult(
-                artifact=artifact,
-                observed_statistic=observed_statistic,
-                null_statistics=null_statistics,
-                null_total_returns=null_total_returns,
-                autocorr_decision=decision,
-                series_kind=ReturnSeriesKind.ALL_BARS,
-                failed_replicates=0,
-                degenerate_replicates=0,
-                refusal_reason=WindowRefusalReason.AUTOCORRELATION_PREFLIGHT,
-            )
 
         failed = 0
         degenerate = 0
@@ -1445,28 +1643,11 @@ class WFPermutationLayer(BaseValidationLayer):
                 null_statistics[perm_idx] = statistic
             else:
                 degenerate += 1
-
-        # NO window-level attrition or degeneracy guard, and no p-value: both
-        # guards moved onto the POOLED replicate series, which is the series the
-        # verdict is computed from (P4b). A window that lost most of its
-        # replicates propagates those losses into the pooled sum, where the
-        # floor sees them; a window-level floor applied to `config.metric`
-        # statistics would be measuring a series no verdict depends on.
-        n_valid = int(np.sum(np.isfinite(null_total_returns)))
-        validation_logger.log_progress(
-            f"Period {artifact.period}: {n_valid}/{n_attempted} replicates contributed to the "
-            f"pooled stream (ladder={decision.tier.value}, {failed} failed, {degenerate} degenerate "
-            f"under the display metric)"
-        )
-        return WindowNullResult(
-            artifact=artifact,
-            observed_statistic=observed_statistic,
+        return _WindowReplicateNull(
             null_statistics=null_statistics,
             null_total_returns=null_total_returns,
-            autocorr_decision=decision,
-            series_kind=ReturnSeriesKind.ALL_BARS,
-            failed_replicates=failed,
-            degenerate_replicates=degenerate,
+            failed=failed,
+            degenerate=degenerate,
         )
 
     @staticmethod

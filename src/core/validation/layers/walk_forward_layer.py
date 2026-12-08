@@ -35,6 +35,7 @@ from src.core.result_types.tester_results import (
     WalkForwardSummaryStats,
 )
 from src.core.return_series import ReturnSeriesKind
+from src.core.strategies import Strategy
 from src.core.validation.base.config_classes import WalkForwardLayerConfig, WindowType
 from src.core.validation.base.execution_context import LayerExecutionContext
 from src.core.validation.base.layer_base import BaseValidationLayer
@@ -389,6 +390,27 @@ class _ScoredOOSInputs:
     carry_boundary: bool
 
 
+@dataclass(frozen=True)
+class _PanelWindowScores:
+    """Per-window OOS scores and the caches Layer 4 reads back."""
+
+    oos_bar_returns_cache: Dict[int, NDArray[np.float64]]
+    per_asset_bar_returns_cache: Dict[int, Dict[str, NDArray[np.float64]]]
+    oos_decided_positions: Dict[int, Dict[str, pd.Series]]
+    window_totals: List[float]
+    window_oos: List[PanelWindowOOSContribution]
+    window_has_carry: List[bool]
+
+
+@dataclass(frozen=True)
+class _PanelBootstrap:
+    """Panel bootstrap outcome: its status and, only when it ran, the CI bounds."""
+
+    status: BootstrapStatus
+    ci_lower: Optional[float]
+    ci_upper: Optional[float]
+
+
 class WalkForwardLayer(BaseValidationLayer):
     """
     Layer 3: Walk-Forward Testing
@@ -448,6 +470,99 @@ class WalkForwardLayer(BaseValidationLayer):
         memory_cache["_panel_justification"] = pconfig.independent_per_asset_justification
         memory_cache["_panel_allow_long"] = strategy_class.ALLOW_LONG
         memory_cache["_panel_allow_short"] = strategy_class.ALLOW_SHORT
+
+        scored = self._score_panel_windows(context, config, windows, selections, symbols)
+        window_totals = scored.window_totals
+        oos_bar_returns_cache = scored.oos_bar_returns_cache
+        per_asset_bar_returns_cache = scored.per_asset_bar_returns_cache
+
+        transition_bar_excluded, transition_bar_exclusion_reason = self._transition_bar_declaration(
+            scored.window_has_carry
+        )
+        self._publish_panel_scores(
+            memory_cache, config, scored, transition_bar_excluded, transition_bar_exclusion_reason
+        )
+
+        pooled_bar_returns = pooled_panel_oos_bar_returns(oos_bar_returns_cache)
+        per_asset_attribution = {
+            symbol: float(sum(per_asset_bar_returns_cache[i][symbol].sum() for i in per_asset_bar_returns_cache))
+            for symbol in symbols
+        }
+        effective_asset_count, top3_share = self._concentration_stats(per_asset_attribution)
+        bootstrap = self._panel_bootstrap_range(config, pooled_bar_returns)
+        bootstrap_status = bootstrap.status
+
+        result = PortfolioConsistencyPanelResult(
+            windows_positive=sum(1 for t in window_totals if t > 0),
+            windows_total=len(window_totals),
+            worst_window_total_return=float(min(window_totals)) if window_totals else float("nan"),
+            dispersion=float(np.std(window_totals)) if len(window_totals) > 1 else 0.0,
+            bootstrap_ci_lower=bootstrap.ci_lower,
+            bootstrap_ci_upper=bootstrap.ci_upper,
+            per_asset_attribution=per_asset_attribution,
+            effective_asset_count=effective_asset_count,
+            top3_share=top3_share,
+            symbols=symbols,
+            as_of_date=universe.index[-1],
+            scheme_name=pconfig.scheme.name,
+            independent_per_asset_justification=pconfig.independent_per_asset_justification,
+            n_windows=len(windows),
+            pooled_oos_total_return=float(np.sum(pooled_bar_returns)),
+            pooled_oos_bar_count=int(pooled_bar_returns.size),
+            window_oos=tuple(scored.window_oos),
+            window_selections=tuple(selections[i] for i in sorted(selections)),
+            transition_bar_excluded=transition_bar_excluded,
+            transition_bar_exclusion_reason=transition_bar_exclusion_reason,
+            bootstrap_status=bootstrap_status,
+        )
+        if bootstrap_status in (BootstrapStatus.SKIPPED_TOO_SHORT, BootstrapStatus.SKIPPED_ZERO_VARIANCE):
+            validation_logger.log_result("Panel Layer 3 bootstrap range", bootstrap_status.value, warning=True)
+        validation_logger.log_progress(
+            f"Portfolio panel walk-forward complete: {result.windows_positive}/{result.windows_total} "
+            "windows positive (descriptive, no verdict)"
+        )
+        return result
+
+    @staticmethod
+    def _transition_bar_declaration(window_has_carry: List[bool]) -> Tuple[bool, str]:
+        """Slice 3b (task 3.33): the result-level declaration is honest about
+        THIS run -- `False`/ported only when every window recovered its own
+        transition bar; `True`/Slice-3a-reason if even one window fell back
+        (warm-up disabled, or the true series origin).
+        """
+        transition_bar_excluded = not (bool(window_has_carry) and all(window_has_carry))
+        reason = TRANSITION_BAR_EXCLUSION_REASON if transition_bar_excluded else BOUNDARY_CARRY_PORTED_REASON
+        return transition_bar_excluded, reason
+
+    @staticmethod
+    def _publish_panel_scores(
+        memory_cache: dict,
+        config: WalkForwardLayerConfig,
+        scored: _PanelWindowScores,
+        transition_bar_excluded: bool,
+        transition_bar_exclusion_reason: str,
+    ) -> None:
+        """Hand the per-window OOS caches to Layer 4 through the memory cache."""
+        memory_cache["_panel_oos_bar_returns_cache"] = scored.oos_bar_returns_cache
+        memory_cache["_panel_per_asset_bar_returns_cache"] = scored.per_asset_bar_returns_cache
+        memory_cache["_panel_oos_decided_positions"] = scored.oos_decided_positions
+        memory_cache["_panel_warmup_bars"] = config.warmup_bars
+        memory_cache["_panel_transition_bar_excluded"] = transition_bar_excluded
+        memory_cache["_panel_transition_bar_exclusion_reason"] = transition_bar_exclusion_reason
+        memory_cache["_panel_base_walk_forward_complete"] = True
+
+    def _score_panel_windows(
+        self,
+        context: LayerExecutionContext,
+        config: WalkForwardLayerConfig,
+        windows: List[DateWindow],
+        selections: Dict[int, PanelWindowSelection],
+        symbols: List[str],
+    ) -> _PanelWindowScores:
+        """Score every admitted window's OOS span under its own selected params."""
+        universe = context.universe
+        strategy_class = context.strategy_class
+        weights = context.portfolio_config.weights
         oos_bar_returns_cache: Dict[int, NDArray[np.float64]] = {}
         per_asset_bar_returns_cache: Dict[int, Dict[str, NDArray[np.float64]]] = {}
         oos_decided_positions: Dict[int, Dict[str, pd.Series]] = {}
@@ -467,30 +582,9 @@ class WalkForwardLayer(BaseValidationLayer):
                 continue
             strategy = strategy_class(selection.params)
             warmup = min(window.oos_start, config.warmup_bars)
-            # Block 2c (task 3.6/Judgment Day round 1): wire the previously
-            # DEAD `PanelOOSWindowArtifact.has_boundary_carry` in as the
-            # uniformity assertion it was built for. `warmup` is config-driven
-            # (never per-asset in this build, task 3.3's deviation note), so
-            # this always holds today; it is wired in as a real runtime guard
-            # rather than left unreachable if that ever changes. Slice 3b
-            # (task 3.33) also uses its RESULT to decide whether this window
-            # gets the full boundary-carry port or Slice 3a's fallback.
-            per_asset_artifacts = {
-                symbol: OOSWindowArtifact(
-                    period=period_idx + 1,
-                    train_start=window.train_start,
-                    train_end=window.train_end,
-                    oos_start=window.oos_start,
-                    oos_end=window.oos_end,
-                    warmup_bars=warmup,
-                    best_params=selection.params,
-                    allow_long=strategy.ALLOW_LONG,
-                    allow_short=strategy.ALLOW_SHORT,
-                    observed_bar_returns=np.empty(0, dtype=np.float64),
-                )
-                for symbol in symbols
-            }
-            has_boundary_carry = PanelOOSWindowArtifact(window=window, per_asset=per_asset_artifacts).has_boundary_carry
+            has_boundary_carry = self._panel_window_has_boundary_carry(
+                period_idx, window, selection, strategy, warmup, symbols
+            )
             window_has_carry.append(has_boundary_carry)
             score = self._score_panel_window(
                 universe,
@@ -499,7 +593,7 @@ class WalkForwardLayer(BaseValidationLayer):
                 window,
                 warmup,
                 symbols,
-                pconfig.weights,
+                weights,
                 has_boundary_carry,
                 config.enable_causality_check,
             )
@@ -515,31 +609,55 @@ class WalkForwardLayer(BaseValidationLayer):
                     n_trades=score.oos_trade_count,
                 )
             )
-
-        # Slice 3b (task 3.33): the result-level declaration is honest about
-        # THIS run -- `False`/ported only when every window recovered its own
-        # transition bar; `True`/Slice-3a-reason if even one window fell back
-        # (warm-up disabled, or the true series origin).
-        transition_bar_excluded = not (bool(window_has_carry) and all(window_has_carry))
-        transition_bar_exclusion_reason = (
-            TRANSITION_BAR_EXCLUSION_REASON if transition_bar_excluded else BOUNDARY_CARRY_PORTED_REASON
+        return _PanelWindowScores(
+            oos_bar_returns_cache=oos_bar_returns_cache,
+            per_asset_bar_returns_cache=per_asset_bar_returns_cache,
+            oos_decided_positions=oos_decided_positions,
+            window_totals=window_totals,
+            window_oos=window_oos,
+            window_has_carry=window_has_carry,
         )
 
-        memory_cache["_panel_oos_bar_returns_cache"] = oos_bar_returns_cache
-        memory_cache["_panel_per_asset_bar_returns_cache"] = per_asset_bar_returns_cache
-        memory_cache["_panel_oos_decided_positions"] = oos_decided_positions
-        memory_cache["_panel_warmup_bars"] = config.warmup_bars
-        memory_cache["_panel_transition_bar_excluded"] = transition_bar_excluded
-        memory_cache["_panel_transition_bar_exclusion_reason"] = transition_bar_exclusion_reason
-        memory_cache["_panel_base_walk_forward_complete"] = True
-
-        pooled_bar_returns = pooled_panel_oos_bar_returns(oos_bar_returns_cache)
-        per_asset_attribution = {
-            symbol: float(sum(per_asset_bar_returns_cache[i][symbol].sum() for i in per_asset_bar_returns_cache))
+    @staticmethod
+    def _panel_window_has_boundary_carry(
+        period_idx: int,
+        window: DateWindow,
+        selection: PanelWindowSelection,
+        strategy: Strategy,
+        warmup: int,
+        symbols: List[str],
+    ) -> bool:
+        """Whether every asset's artifact for this window carries its boundary decision."""
+        # Block 2c (task 3.6/Judgment Day round 1): wire the previously
+        # DEAD `PanelOOSWindowArtifact.has_boundary_carry` in as the
+        # uniformity assertion it was built for. `warmup` is config-driven
+        # (never per-asset in this build, task 3.3's deviation note), so
+        # this always holds today; it is wired in as a real runtime guard
+        # rather than left unreachable if that ever changes. Slice 3b
+        # (task 3.33) also uses its RESULT to decide whether this window
+        # gets the full boundary-carry port or Slice 3a's fallback.
+        per_asset_artifacts = {
+            symbol: OOSWindowArtifact(
+                period=period_idx + 1,
+                train_start=window.train_start,
+                train_end=window.train_end,
+                oos_start=window.oos_start,
+                oos_end=window.oos_end,
+                warmup_bars=warmup,
+                best_params=selection.params,
+                allow_long=strategy.ALLOW_LONG,
+                allow_short=strategy.ALLOW_SHORT,
+                observed_bar_returns=np.empty(0, dtype=np.float64),
+            )
             for symbol in symbols
         }
-        effective_asset_count, top3_share = self._concentration_stats(per_asset_attribution)
+        return PanelOOSWindowArtifact(window=window, per_asset=per_asset_artifacts).has_boundary_carry
 
+    @staticmethod
+    def _panel_bootstrap_range(
+        config: WalkForwardLayerConfig, pooled_bar_returns: NDArray[np.float64]
+    ) -> _PanelBootstrap:
+        """Bootstrap CI over the pooled OOS stream, or the reason it was skipped."""
         bootstrap_ci_lower: Optional[float] = None
         bootstrap_ci_upper: Optional[float] = None
         bootstrap_status = BootstrapStatus.DISABLED
@@ -566,37 +684,7 @@ class WalkForwardLayer(BaseValidationLayer):
             bootstrap_ci_lower = float(bootstrap_result.confidence_interval[0])
             bootstrap_ci_upper = float(bootstrap_result.confidence_interval[1])
             bootstrap_status = BootstrapStatus.RAN
-
-        result = PortfolioConsistencyPanelResult(
-            windows_positive=sum(1 for t in window_totals if t > 0),
-            windows_total=len(window_totals),
-            worst_window_total_return=float(min(window_totals)) if window_totals else float("nan"),
-            dispersion=float(np.std(window_totals)) if len(window_totals) > 1 else 0.0,
-            bootstrap_ci_lower=bootstrap_ci_lower,
-            bootstrap_ci_upper=bootstrap_ci_upper,
-            per_asset_attribution=per_asset_attribution,
-            effective_asset_count=effective_asset_count,
-            top3_share=top3_share,
-            symbols=symbols,
-            as_of_date=universe.index[-1],
-            scheme_name=pconfig.scheme.name,
-            independent_per_asset_justification=pconfig.independent_per_asset_justification,
-            n_windows=len(windows),
-            pooled_oos_total_return=float(np.sum(pooled_bar_returns)),
-            pooled_oos_bar_count=int(pooled_bar_returns.size),
-            window_oos=tuple(window_oos),
-            window_selections=tuple(selections[i] for i in sorted(selections)),
-            transition_bar_excluded=transition_bar_excluded,
-            transition_bar_exclusion_reason=transition_bar_exclusion_reason,
-            bootstrap_status=bootstrap_status,
-        )
-        if bootstrap_status in (BootstrapStatus.SKIPPED_TOO_SHORT, BootstrapStatus.SKIPPED_ZERO_VARIANCE):
-            validation_logger.log_result("Panel Layer 3 bootstrap range", bootstrap_status.value, warning=True)
-        validation_logger.log_progress(
-            f"Portfolio panel walk-forward complete: {result.windows_positive}/{result.windows_total} "
-            "windows positive (descriptive, no verdict)"
-        )
-        return result
+        return _PanelBootstrap(status=bootstrap_status, ci_lower=bootstrap_ci_lower, ci_upper=bootstrap_ci_upper)
 
     @staticmethod
     def _select_window_params(
