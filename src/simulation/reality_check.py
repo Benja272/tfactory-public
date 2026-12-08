@@ -153,6 +153,16 @@ class RealityCheckResult:
     deterministic_edge: bool
 
 
+@dataclass(frozen=True)
+class _ObservedSide:
+    """Observed per-column means, scales and statistics of a Reality Check run."""
+
+    means: np.ndarray
+    scales: np.ndarray
+    statistics: np.ndarray
+    deterministic_columns: Tuple[int, ...]
+
+
 def reality_check_p_value(
     performance_differentials: np.ndarray,
     n_bootstrap: int = 1000,
@@ -196,6 +206,54 @@ def reality_check_p_value(
             (order-invariant statistic, see the guard's own message), or a matrix in
             which EVERY column has zero variance.
     """
+    differentials = _validated_differentials(performance_differentials)
+    n_obs, n_models = differentials.shape
+    block_size = _validated_resampling_arguments(n_bootstrap, method, block_size, n_obs)
+
+    root_seed = int(random_state) if random_state is not None else int(np.random.SeedSequence().entropy)
+
+    observed = _observed_side(differentials, studentized)
+
+    selected_index = int(np.nanargmax(observed.statistics))
+    observed_statistic = float(observed.statistics[selected_index])
+
+    shared_row_indices, resampled_means = _resample_column_means(
+        differentials, n_bootstrap, method, block_size, root_seed
+    )
+    null_statistics, null_argmax = _null_maxima(resampled_means, observed, studentized, n_obs)
+
+    resampling_result = resampling_p_value(
+        observed=observed_statistic,
+        null_stats=null_statistics,
+        alternative=Alternative.GREATER,
+        n_attempted=n_bootstrap,
+    )
+
+    shared_row_indices.setflags(write=False)
+    null_statistics.setflags(write=False)
+    null_argmax.setflags(write=False)
+
+    return RealityCheckResult(
+        p_value=resampling_result.p_value,
+        p_min=resampling_result.p_min,
+        observed_statistic=observed_statistic,
+        null_statistics=null_statistics,
+        null_argmax=null_argmax,
+        shared_row_indices=shared_row_indices,
+        selected_index=selected_index,
+        n_models=n_models,
+        n_bootstrap=n_bootstrap,
+        n_valid=resampling_result.n_valid,
+        studentized=studentized,
+        method=WHITE_RC_STUDENTIZED if studentized else WHITE_REALITY_CHECK,
+        resampling_method=method,
+        deterministic_columns=observed.deterministic_columns,
+        deterministic_edge=selected_index in observed.deterministic_columns,
+    )
+
+
+def _validated_differentials(performance_differentials: np.ndarray) -> np.ndarray:
+    """The differentials as a float matrix, refused unless 2-D, at least 2x2 and finite."""
     differentials = np.asarray(performance_differentials, dtype=float)
     if differentials.ndim != 2:
         raise ValueError("performance_differentials must be 2-dimensional (n_obs x n_models)")
@@ -236,6 +294,11 @@ def reality_check_p_value(
             "series and call again."
         )
 
+    return differentials
+
+
+def _validated_resampling_arguments(n_bootstrap: int, method: str, block_size: Optional[int], n_obs: int) -> int:
+    """Check the replicate count and row-index scheme; returns the effective block size."""
     if n_bootstrap < 1:
         raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
     if method not in NULL_METHODS:
@@ -256,9 +319,13 @@ def reality_check_p_value(
         block_size = default_block_size(n_obs)
     if not 1 <= block_size <= n_obs:
         raise ValueError(f"block_size must be in [1, {n_obs}], got {block_size}")
+    return block_size
 
-    root_seed = int(random_state) if random_state is not None else int(np.random.SeedSequence().entropy)
 
+def _observed_side(differentials: np.ndarray, studentized: bool) -> _ObservedSide:
+    """Per-column means, scales and observed statistics, with the c/0 and 0/0
+    degeneracies resolved; refused when every column has zero variance."""
+    n_obs, n_models = differentials.shape
     observed_means = differentials.mean(axis=0)
     if studentized:
         # The scale is fixed at its OBSERVED value and reused by every replicate.
@@ -300,8 +367,19 @@ def reality_check_p_value(
             "select between, because selection is the whole construction."
         )
 
-    selected_index = int(np.nanargmax(observed_statistics))
-    observed_statistic = float(observed_statistics[selected_index])
+    return _ObservedSide(
+        means=observed_means,
+        scales=scales,
+        statistics=observed_statistics,
+        deterministic_columns=deterministic_columns,
+    )
+
+
+def _resample_column_means(
+    differentials: np.ndarray, n_bootstrap: int, method: str, block_size: int, root_seed: int
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Shared row indices (n_bootstrap, n_obs) and the resampled column means (n_bootstrap, n_models)."""
+    n_obs, n_models = differentials.shape
 
     # The (n_bootstrap, n_obs, n_models) gather is the transient this construction
     # would otherwise blow up on — 403 MB at the defaults with ten years of daily
@@ -319,6 +397,15 @@ def reality_check_p_value(
                 replicate_rng(root_seed, replicate), n_obs, method, block_size
             )
         resampled_means[start:stop] = differentials[shared_row_indices[start:stop], :].mean(axis=1)
+    return shared_row_indices, resampled_means
+
+
+def _null_maxima(
+    resampled_means: np.ndarray, observed: _ObservedSide, studentized: bool, n_obs: int
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Per-replicate maximum of the recentered, scaled column means and the column achieving it."""
+    observed_means = observed.means
+    scales = observed.scales
 
     # Recenter each column FIRST, then maximize. Reversing the two is the invalid
     # hybrid: it subtracts an observed maximum from a resampled maximum, folding
@@ -343,32 +430,4 @@ def reality_check_p_value(
     # observed side skipped too, never a column the caller still believes is in.
     null_statistics = np.nanmax(null_columns, axis=1)
     null_argmax = np.nanargmax(null_columns, axis=1)
-
-    resampling_result = resampling_p_value(
-        observed=observed_statistic,
-        null_stats=null_statistics,
-        alternative=Alternative.GREATER,
-        n_attempted=n_bootstrap,
-    )
-
-    shared_row_indices.setflags(write=False)
-    null_statistics.setflags(write=False)
-    null_argmax.setflags(write=False)
-
-    return RealityCheckResult(
-        p_value=resampling_result.p_value,
-        p_min=resampling_result.p_min,
-        observed_statistic=observed_statistic,
-        null_statistics=null_statistics,
-        null_argmax=null_argmax,
-        shared_row_indices=shared_row_indices,
-        selected_index=selected_index,
-        n_models=n_models,
-        n_bootstrap=n_bootstrap,
-        n_valid=resampling_result.n_valid,
-        studentized=studentized,
-        method=WHITE_RC_STUDENTIZED if studentized else WHITE_REALITY_CHECK,
-        resampling_method=method,
-        deterministic_columns=deterministic_columns,
-        deterministic_edge=selected_index in deterministic_columns,
-    )
+    return null_statistics, null_argmax
