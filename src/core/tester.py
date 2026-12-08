@@ -1744,6 +1744,9 @@ class TesterCore:
 
                 # Convert HPRs to simple returns for metric calculation
                 sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
+                # Mixed conventions vs the unsized score above: for ROMAD the numerator here is
+                # a compounded SIMPLE total return, there a LOG total return (the permutation
+                # drawdown denominator is a simple fraction in both).
                 sized_performance = calculate_performance_metrics(sized_simple_returns, self.config.metric, "simple")
 
                 validation_logger.log_progress(

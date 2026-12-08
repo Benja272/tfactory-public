@@ -183,9 +183,19 @@ def log_drawdown_path(log_returns_array: np.ndarray) -> np.ndarray:
     """
     Per-bar drawdown in log space: running max of the cumulative log return minus it.
 
-    The path is NOT anchored at the origin: the first bar's cumulative return sets the
-    running max, so a loss on the first bar is not a drawdown. Prepend a zero return to
-    measure from the initial equity.
+    Reference point: the FIRST OBSERVED BAR, not the starting equity. The first bar's
+    cumulative return seeds the running max, so a loss on the first bar is not a
+    drawdown (``[-0.1, 0.05, 0.02]`` -> ``[0, 0, 0]``). Prepend a zero return to measure
+    from the starting equity instead.
+
+    Units: LOG drawdown (``max_log_peak - cum_log``); convert with ``1 - exp(-dd)``.
+
+    Shared by every historical drawdown in the library, each choosing its own convention:
+        - ``max_drawdown`` (historical): prepends 0 -> starting equity, simple fraction.
+        - ``calculate_max_drawdown_from_returns`` (log, historical): as-is -> first
+          observed bar, log units.
+        - ``position_sizing_layer._max_drawdown_and_tuw``: as-is -> first observed bar,
+          simple fraction.
 
     Args:
         log_returns_array: Per-bar log returns
@@ -207,10 +217,26 @@ def max_drawdown(
     ruin_threshold: float = 0.5,
 ) -> float:
     """
-    Calculate maximum drawdown from equity curve using Monte Carlo permutations
+    Maximum drawdown of a log-return series, as a SIMPLE fraction (0 to 1).
+
+    Convention (deliberately different from ``calculate_max_drawdown_from_returns`` and
+    ``position_sizing_layer._max_drawdown_and_tuw``; the owner keeps them separate):
+        - Historical (``use_permutations=False``): reference point is the STARTING
+          EQUITY (a zero return is prepended), so a first-bar loss IS a drawdown.
+          Returns ``1 - exp(-max_log_dd)``. ``[-0.1, 0.05, 0.02]`` -> 0.0952 (= 1 - e^-0.1);
+          ``[0.1, -0.05, 0.02]`` -> 0.0488 (= 1 - e^-0.05).
+        - Permutation (``use_permutations=True``): the ``confidence`` quantile of
+          ``vince_drawdown_risk``'s simulated per-path max drawdown, also anchored at the
+          starting equity and a simple fraction. A length-1 input short-circuits to 0.0
+          (``[-0.2]`` -> 0.0), unlike ``calculate_max_drawdown_from_returns``.
+
+    Callers: ``compute_lsm_metrics`` and ``compute_portfolio_lsm_metrics`` (RoMaD
+    denominator, permutation branch); ``PositionSizingLayer`` single-asset path
+    (``realized_max_dd``, historical branch, compared with Vince's anchored per-path
+    distribution).
 
     Args:
-        log_returns_array: Series or array of equity values over time
+        log_returns_array: Per-bar (or per-trade) log returns
         use_permutations: If True, use Monte Carlo permutations; if False, use historical max
         confidence: Confidence level for permutation-based max drawdown (percentile)
         error: Error margin for Monte Carlo simulation. Omitted resolves to the
@@ -958,7 +984,25 @@ def calculate_romad_from_returns(
     ruin_threshold: float = 0.5,
 ) -> float:
     """
-    Calculate Return over Maximum Drawdown (RoMaD) from returns series using permutation-based drawdown.
+    Calculate Return over Maximum Drawdown (RoMaD) from a returns series.
+
+    WARNING: the two paths use DIFFERENT drawdown conventions. The denominator is
+    ``calculate_max_drawdown_from_returns`` with the same arguments, so:
+        - Historical, ``return_type="log"``: total LOG return divided by a LOG-unit
+          drawdown measured from the first observed bar (a first-bar loss is ignored).
+          ``[0.1, -0.05, 0.02]`` -> 0.07 / 0.05 = 1.4.
+        - Historical, ``return_type="simple"``: compounded simple return divided by a
+          simple-fraction drawdown, also from the first observed bar.
+        - Permutation (``use_permutations=True``): total return (log or simple, per
+          ``return_type``) divided by Vince's SIMPLE-fraction drawdown anchored at the
+          starting equity. ``[-0.2]`` (log) -> -0.2 / (1 - e^-0.2) = -1.1033.
+    A non-positive drawdown returns the total return if positive, else 0.0
+    (``[-0.1, 0.05, 0.02]`` historical log -> 0.0). Unifying the conventions changes
+    RoMaD values and is an owner decision (docs/KNOWN_ISSUES.md).
+
+    Callers (via ``calculate_performance_metrics(MetricType.ROMAD)``): the optimizer and
+    the tester / walk-forward / position-sizing OOS scoring (permutation branch); the
+    monkey test and the WF-permutation layer (historical log branch).
 
     Args:
         returns: Series or array of returns
@@ -1144,7 +1188,24 @@ def calculate_max_drawdown_from_returns(
     ruin_threshold: float = 0.5,
 ) -> float:
     """
-    Calculate maximum drawdown from returns series using Monte Carlo permutations
+    Maximum drawdown of a returns series; units and reference point depend on the branch.
+
+    Convention (deliberately different from ``max_drawdown``; the owner keeps them
+    separate):
+        - Historical, ``return_type="log"``: max of ``log_drawdown_path`` -> reference
+          point is the FIRST OBSERVED BAR (a first-bar loss is NOT a drawdown) and the
+          result is in LOG units, not a fraction. ``[-0.1, 0.05, 0.02]`` -> 0.0;
+          ``[0.1, -0.05, 0.02]`` -> 0.05 (``max_drawdown`` gives 0.0488).
+        - Historical, ``return_type="simple"``: simple-fraction drawdown of the
+          compounded equity, also from the first observed bar.
+        - Permutation (``use_permutations=True``): the ``confidence`` quantile of
+          ``vince_drawdown_risk``'s per-path max drawdown, anchored at the starting
+          equity, SIMPLE fraction. No length-1 short-circuit: ``[-0.2]`` -> 0.1813
+          (= 1 - e^-0.2), where ``max_drawdown`` returns 0.0.
+
+    Callers: ``calculate_romad_from_returns`` (denominator) and
+    ``calculate_performance_metrics(MetricType.MAX_DRAWDOWN)`` (optimizer, tester,
+    walk-forward, position sizing, monkey test, WF-permutation).
 
     Args:
         returns: Series or array of returns
@@ -1160,7 +1221,8 @@ def calculate_max_drawdown_from_returns(
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
 
     Returns:
-        Maximum drawdown as a fraction
+        Maximum drawdown: LOG units on the historical log branch, a simple fraction on the
+        historical simple and permutation branches
     """
     returns_array = np.asarray(returns.values if isinstance(returns, pd.Series) else returns)
 

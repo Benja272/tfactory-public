@@ -45,3 +45,9 @@ the reported sample std, or document the population-vs-sample choice explicitly.
   overrides the flags at the layer/config level, in-sample optimization and OOS evaluation use
   different trading rules. (The PR fixes the `SIGNALS_ARE_EVENTS` propagation; full allow-flag
   plumbing into the optimizer is a separate change.)
+- Drawdown conventions are split: `max_drawdown` (historical) measures from the starting equity as a
+  simple fraction, `calculate_max_drawdown_from_returns` (historical log) from the first observed bar
+  in log units, and `_max_drawdown_and_tuw` from the first observed bar as a simple fraction; so
+  `calculate_romad_from_returns` divides by different drawdowns on its historical and permutation
+  paths. Pinned by `tests/unit/test_drawdown_conventions.py`; unifying them is an owner decision
+  because it changes ROMAD values.
