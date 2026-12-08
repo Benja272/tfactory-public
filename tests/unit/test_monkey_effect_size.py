@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.core.result_types.tester_results import RandomDistributionStats
 from src.core.tester import _monkey_effect_size, monkey_test
 from src.preprocessing import MetricType
 
@@ -90,3 +91,22 @@ class TestMonkeyEffectSize:
         assert np.isnan(result.effect_size)
         assert np.isnan(result.statistical_power)
         assert result.recommendation == "NOT_VALIDATABLE"
+
+
+@pytest.mark.parametrize("constant", [0.1, 0.3])
+def test_float_rounded_constant_null_is_not_validatable(constant):
+    # np.mean of 50 copies rounds outside [p5, p95]: 0.1 -> 0.09999999999999998 (below p5),
+    # 0.3 -> 0.30000000000000004 (above p95). It must still reach the degenerate-null guard.
+    with patch("src.core.tester._generate_random_performances", return_value=np.full(50, constant)):
+        with pytest.warns(UserWarning, match="Degenerate monkey-test null"):
+            result = monkey_test(
+                _strong_performance, _prices(), n_random_strategies=50, metric=MetricType.TOTAL_RETURN, random_state=1
+            )
+
+    assert result.recommendation == "NOT_VALIDATABLE"
+    assert np.isnan(result.effect_size)
+
+
+def test_random_distribution_stats_still_rejects_real_misordering():
+    with pytest.raises(ValueError, match="Percentiles must be ordered correctly"):
+        RandomDistributionStats(mean=0.5, std=0.1, min=0.0, max=1.0, p5=0.6, p95=0.9, skewness=0.0, kurtosis=0.0)
