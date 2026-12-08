@@ -107,6 +107,7 @@ class GeneticConfig:
         mutation_type: str = "random",
         mutation_percent_genes: str = "default",
         suppress_warnings: bool = True,
+        random_seed: Optional[int] = None,
     ):
         """
         Initialize genetic algorithm configuration.
@@ -121,6 +122,7 @@ class GeneticConfig:
             mutation_type: Mutation method
             mutation_percent_genes: Percentage of genes to mutate
             suppress_warnings: Whether to suppress PyGAD warnings
+            random_seed: Seed for the PyGAD random generators (None keeps it unseeded)
         """
         self.num_generations = num_generations
         self.sol_per_pop = sol_per_pop
@@ -131,6 +133,7 @@ class GeneticConfig:
         self.mutation_type = mutation_type
         self.mutation_percent_genes = mutation_percent_genes
         self.suppress_warnings = suppress_warnings
+        self.random_seed = random_seed
 
     @classmethod
     def for_testing(cls) -> "GeneticConfig":
@@ -1544,6 +1547,7 @@ def _optimize_f_genetic(
         mutation_type=genetic_config.mutation_type,
         mutation_percent_genes=genetic_config.mutation_percent_genes,
         suppress_warnings=genetic_config.suppress_warnings,
+        random_seed=genetic_config.random_seed,
     )
 
     ga_instance.run()

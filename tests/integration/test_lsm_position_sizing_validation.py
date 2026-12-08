@@ -764,6 +764,7 @@ class TestEdgeCasesAndErrorHandling:
 
         # Test genetic method with fast configuration for testing
         genetic_config = GeneticConfig.for_testing()  # Fast settings for test
+        genetic_config.random_seed = 42  # PyGAD is otherwise unseeded
         result_genetic = find_optimal_f(
             test_data,
             optimization_method="genetic",
