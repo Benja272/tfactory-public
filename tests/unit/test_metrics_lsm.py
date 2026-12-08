@@ -24,6 +24,7 @@ from src.core.metrics import (
     compute_ghpr,
     compute_hpr,
     geometric_mean,
+    log_drawdown_path,
     max_drawdown,
     profit_factor,
     sharpe_ratio,
@@ -257,6 +258,30 @@ class TestAdaptiveRankErrorDefaultEngages:
 
         assert dd >= 0.0
         assert np.isfinite(dd)
+
+
+class TestLogDrawdownPath:
+    """Pin the shared log-space drawdown path the historical drawdowns build on."""
+
+    def test_path_is_running_max_minus_cumulative_log_return(self):
+        returns = np.array([0.1, -0.05, 0.02, -0.2, 0.3])
+        expected = np.array([0.0, 0.05, 0.03, 0.23, 0.0])
+        np.testing.assert_allclose(log_drawdown_path(returns), expected, atol=1e-15)
+
+    def test_path_is_not_anchored_at_the_origin(self):
+        """A loss on the first bar sets the running max, so it is not a drawdown
+        unless the caller prepends a zero return (as max_drawdown does)."""
+        returns = np.array([-0.1, 0.05, 0.02])
+        np.testing.assert_array_equal(log_drawdown_path(returns), np.zeros(3))
+        anchored = log_drawdown_path(np.concatenate([[0.0], returns]))
+        assert anchored.max() == pytest.approx(0.1)
+
+    def test_historical_max_drawdown_counts_the_first_bar_loss(self):
+        returns = np.array([-0.1, 0.05, 0.02])
+        assert max_drawdown(returns, use_permutations=False) == pytest.approx(1.0 - np.exp(-0.1))
+
+    def test_empty_path(self):
+        assert log_drawdown_path(np.array([])).shape == (0,)
 
 
 if __name__ == "__main__":

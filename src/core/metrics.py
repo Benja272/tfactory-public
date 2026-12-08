@@ -179,6 +179,24 @@ def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_lo
     return float(np.prod(hpr_array))
 
 
+def log_drawdown_path(log_returns_array: np.ndarray) -> np.ndarray:
+    """
+    Per-bar drawdown in log space: running max of the cumulative log return minus it.
+
+    The path is NOT anchored at the origin: the first bar's cumulative return sets the
+    running max, so a loss on the first bar is not a drawdown. Prepend a zero return to
+    measure from the initial equity.
+
+    Args:
+        log_returns_array: Per-bar log returns
+
+    Returns:
+        Non-negative log drawdown per bar (same length as the input)
+    """
+    cumulative_returns = np.cumsum(log_returns_array)
+    return np.maximum.accumulate(cumulative_returns) - cumulative_returns
+
+
 def max_drawdown(
     log_returns_array: np.ndarray,
     use_permutations: bool = True,
@@ -216,10 +234,8 @@ def max_drawdown(
         return 0.0
 
     if not use_permutations:
-        # Historical calculation - stay in log space throughout
-        cumulative_returns = np.concatenate([[0.0], np.cumsum(log_returns_array)])  # Start from log(1) = 0
-        running_max = np.maximum.accumulate(cumulative_returns)
-        drawdown_log = running_max - cumulative_returns
+        # Historical calculation in log space, anchored at the initial equity log(1) = 0
+        drawdown_log = log_drawdown_path(np.concatenate([[0.0], log_returns_array]))
         max_drawdown_pct = 1.0 - np.exp(-np.max(drawdown_log))  # Convert back to percentage
         return float(max_drawdown_pct)
 
@@ -1154,11 +1170,8 @@ def calculate_max_drawdown_from_returns(
     if not use_permutations:
         # Historical calculation (original method)
         if return_type == "log":
-            # For log returns
-            cumulative_returns = np.cumsum(returns_array)
-            running_max = np.maximum.accumulate(cumulative_returns)
-            drawdowns = running_max - cumulative_returns
-            return float(np.max(drawdowns)) if len(drawdowns) > 0 else 0.0
+            # For log returns: log-unit drawdown, not anchored at the origin
+            return float(np.max(log_drawdown_path(returns_array)))
 
         else:  # simple returns
             # For simple returns
