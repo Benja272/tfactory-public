@@ -367,6 +367,16 @@ class RegimeValidationResult:
     not_validatable_tests: List[str]
 
 
+@dataclass(frozen=True)
+class _IndicatorStateTests:
+    """Per indicator/state persistence tests and intervals, with the flat p-value family they produced."""
+
+    persistence_tests: Dict[str, Dict[str, PersistenceTestResult]]
+    confidence_intervals: Dict[str, Dict[str, ConfidenceIntervals]]
+    p_values: List[float]
+    test_descriptions: List[str]
+
+
 class RegimeValidator:
     """
     Statistical validation for regime persistence using Phase 6 simulation framework.
@@ -619,6 +629,51 @@ class RegimeValidator:
         Returns:
             RegimeValidationResult with comprehensive validation
         """
+        tested = self._test_indicator_states(current_regimes, historical_regimes, p_ii_by_state)
+        persistence_tests = tested.persistence_tests
+        confidence_intervals = tested.confidence_intervals
+        p_values = tested.p_values
+        test_descriptions = tested.test_descriptions
+
+        # The tested FAMILY is the evaluable subset. A NOT_VALIDATABLE sojourn
+        # (floor-clamped p_ii) reports a NaN p-value, and a NaN is not a
+        # hypothesis the correction can act on: `scipy.stats.false_discovery_control`
+        # raises `ValueError("ps must include only numbers between 0 and 1")`,
+        # which `BenjaminiHochbergFDR.fdr_procedure`'s `except (AttributeError,
+        # TypeError)` does not catch. Dropping it here is the statistically
+        # correct move independently of the crash: an unmeasured hypothesis
+        # cannot be rejected and must not inflate the multiplicity denominator.
+        evaluable_indices = [index for index, p_val in enumerate(p_values) if np.isfinite(p_val)]
+        not_validatable_tests = [
+            test_descriptions[index] for index in range(len(p_values)) if not np.isfinite(p_values[index])
+        ]
+
+        correction_method, significant_indicators = self._correct_for_multiplicity(
+            p_values, test_descriptions, evaluable_indices
+        )
+
+        # Assess overall risk level
+        risk_level, risk_factors = self._assess_risk_level(persistence_tests, significant_indicators)
+
+        return RegimeValidationResult(
+            asset_symbol="UNKNOWN",  # Will be set by caller
+            analysis_timestamp=pd.Timestamp.now(),
+            persistence_tests=persistence_tests,
+            confidence_intervals=confidence_intervals,
+            risk_level=risk_level,
+            significant_indicators=list(set(significant_indicators)),
+            risk_factors=risk_factors,
+            correction_method=correction_method,
+            not_validatable_tests=not_validatable_tests,
+        )
+
+    def _test_indicator_states(
+        self,
+        current_regimes: Dict[str, Dict[str, int]],
+        historical_regimes: Dict[str, Dict[str, List[int]]],
+        p_ii_by_state: Optional[Dict[str, Dict[str, float]]],
+    ) -> _IndicatorStateTests:
+        """Persistence test and bootstrap interval for every indicator/state with enough history."""
         persistence_tests = {}
         confidence_intervals = {}
         p_values = []
@@ -659,19 +714,20 @@ class RegimeValidator:
                     ci.indicator = indicator  # Set correct indicator
                     confidence_intervals[indicator][state] = ci
 
-        # The tested FAMILY is the evaluable subset. A NOT_VALIDATABLE sojourn
-        # (floor-clamped p_ii) reports a NaN p-value, and a NaN is not a
-        # hypothesis the correction can act on: `scipy.stats.false_discovery_control`
-        # raises `ValueError("ps must include only numbers between 0 and 1")`,
-        # which `BenjaminiHochbergFDR.fdr_procedure`'s `except (AttributeError,
-        # TypeError)` does not catch. Dropping it here is the statistically
-        # correct move independently of the crash: an unmeasured hypothesis
-        # cannot be rejected and must not inflate the multiplicity denominator.
-        evaluable_indices = [index for index, p_val in enumerate(p_values) if np.isfinite(p_val)]
-        not_validatable_tests = [
-            test_descriptions[index] for index in range(len(p_values)) if not np.isfinite(p_values[index])
-        ]
+        return _IndicatorStateTests(
+            persistence_tests=persistence_tests,
+            confidence_intervals=confidence_intervals,
+            p_values=p_values,
+            test_descriptions=test_descriptions,
+        )
 
+    def _correct_for_multiplicity(
+        self,
+        p_values: List[float],
+        test_descriptions: List[str],
+        evaluable_indices: List[int],
+    ) -> Tuple[str, List[str]]:
+        """Return (correction_method, significant test descriptions) over the evaluable tests."""
         # Apply multiple testing correction if we have multiple EVALUABLE tests.
         # The closed-form sojourn null (DG13) produces valid p-values directly
         # (`test_result.p_value`, the single-regime geometric survival), so
@@ -706,21 +762,7 @@ class RegimeValidator:
             significant_indicators = [
                 test_descriptions[index] for index in evaluable_indices if p_values[index] < self.alpha
             ]
-
-        # Assess overall risk level
-        risk_level, risk_factors = self._assess_risk_level(persistence_tests, significant_indicators)
-
-        return RegimeValidationResult(
-            asset_symbol="UNKNOWN",  # Will be set by caller
-            analysis_timestamp=pd.Timestamp.now(),
-            persistence_tests=persistence_tests,
-            confidence_intervals=confidence_intervals,
-            risk_level=risk_level,
-            significant_indicators=list(set(significant_indicators)),
-            risk_factors=risk_factors,
-            correction_method=correction_method,
-            not_validatable_tests=not_validatable_tests,
-        )
+        return correction_method, significant_indicators
 
     def _estimate_persistence_power(
         self, historical_durations: np.ndarray, current_duration: int

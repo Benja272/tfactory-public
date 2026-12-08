@@ -8,13 +8,18 @@ and various hypothesis families for trading strategy validation.
 
 import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
 from src.simulation.advanced_optimization import OptimizationConfig, ParallelBootstrapEngine, auto_optimize_config
 from src.simulation.bootstrap_engine import BootstrapEngine
-from src.simulation.hypothesis_families import BootstrapNullGenerator, HypothesisFamilies, SharedIndexNullPanel
+from src.simulation.hypothesis_families import (
+    BootstrapNullGenerator,
+    HypothesisFamilies,
+    HypothesisFamily,
+    SharedIndexNullPanel,
+)
 from src.simulation.romano_wolf import MultipleTestingController, MultipleTestingResult
 
 
@@ -139,16 +144,48 @@ class StrategyValidator:
         if strategy_names is None:
             strategy_names = [f"Strategy_{i + 1}" for i in range(n_strategies)]
 
-        # Create hypothesis family
+        family = self._build_family(hypothesis_family, returns_matrix, strategy_names, null_mean)
+        result = self._run_correction(returns_matrix, family)
+
+        significant_strategies, insignificant_strategies = self._split_strategies(
+            result, family, hypothesis_family, strategy_names, n_strategies
+        )
+
+        # Compute summary statistics
+        summary_stats = self._compute_summary_statistics(returns_matrix, strategy_names, result)
+
+        # Generate recommendations
+        recommendations = self._generate_recommendations(
+            result, significant_strategies, insignificant_strategies, summary_stats
+        )
+
+        return StrategyValidationResult(
+            original_result=result,
+            significant_strategies=significant_strategies,
+            insignificant_strategies=insignificant_strategies,
+            summary_statistics=summary_stats,
+            recommendations=recommendations,
+        )
+
+    def _build_family(
+        self,
+        hypothesis_family: str,
+        returns_matrix: np.ndarray,
+        strategy_names: List[str],
+        null_mean: float,
+    ) -> HypothesisFamily:
+        """Construct the named hypothesis family over the strategy returns."""
         if hypothesis_family == "returns_vs_zero":
-            family = HypothesisFamilies.returns_vs_zero(returns_matrix, strategy_names, null_mean)
+            return HypothesisFamilies.returns_vs_zero(returns_matrix, strategy_names, null_mean)
         elif hypothesis_family == "pairwise":
-            family = HypothesisFamilies.pairwise_comparisons(returns_matrix, strategy_names, "all_pairs")
+            return HypothesisFamilies.pairwise_comparisons(returns_matrix, strategy_names, "all_pairs")
         elif hypothesis_family == "best_vs_rest":
-            family = HypothesisFamilies.best_vs_rest(returns_matrix, strategy_names, "mean")
+            return HypothesisFamilies.best_vs_rest(returns_matrix, strategy_names, "mean")
         else:
             raise ValueError(f"Unknown hypothesis family: {hypothesis_family}")
 
+    def _run_correction(self, returns_matrix: np.ndarray, family: HypothesisFamily) -> MultipleTestingResult:
+        """Generate the shared-index null panel and apply the multiple-testing correction to it."""
         # One shared-index null panel for every problem size (D6, registry item
         # 15.1). The former `n_strategies * n_bootstrap > 5000` branch switched to
         # per-column resampling, which silently manufactured independence between
@@ -183,7 +220,17 @@ class StrategyValidator:
         # Published only once the correction it fed has succeeded.
         self.last_null_panel = null_panel
 
-        # Analyze results
+        return result
+
+    def _split_strategies(
+        self,
+        result: MultipleTestingResult,
+        family: HypothesisFamily,
+        hypothesis_family: str,
+        strategy_names: List[str],
+        n_strategies: int,
+    ) -> Tuple[List[str], List[str]]:
+        """Partition strategy names into (significant, insignificant) from the rejected hypotheses."""
         if hypothesis_family == "returns_vs_zero":
             significant_strategies = [strategy_names[i] for i in result.rejected_hypotheses]
             insignificant_strategies = [
@@ -195,22 +242,7 @@ class StrategyValidator:
                 result.rejected_hypotheses, family.descriptions, strategy_names
             )
             insignificant_strategies = [name for name in strategy_names if name not in significant_strategies]
-
-        # Compute summary statistics
-        summary_stats = self._compute_summary_statistics(returns_matrix, strategy_names, result)
-
-        # Generate recommendations
-        recommendations = self._generate_recommendations(
-            result, significant_strategies, insignificant_strategies, summary_stats
-        )
-
-        return StrategyValidationResult(
-            original_result=result,
-            significant_strategies=significant_strategies,
-            insignificant_strategies=insignificant_strategies,
-            summary_statistics=summary_stats,
-            recommendations=recommendations,
-        )
+        return significant_strategies, insignificant_strategies
 
     def auto_optimize_for_problem_size(
         self, n_strategies: int, n_observations: int, available_memory_gb: float = 8.0

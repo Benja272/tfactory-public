@@ -58,6 +58,16 @@ class BootstrapResult:
     computation_device: str = "cpu"
 
 
+@dataclass(frozen=True)
+class _TTestSummary:
+    """Original-sample t-test statistics used by `BootstrapEngine.bootstrap_ttest`."""
+
+    t_statistic: float
+    effect_size: float
+    power: float
+    sample_size_recommendation: int
+
+
 class BootstrapEngine:
     """
     Core bootstrap engine with automatic method selection, SciPy integration,
@@ -329,6 +339,55 @@ class BootstrapEngine:
 
         return new_volatilities
 
+    def _ttest_summary(self, returns: np.ndarray, null_mean: float, desired_power: float) -> _TTestSummary:
+        """Original-sample t-statistic, effect size, power and recommended sample size (SciPy, CPU)."""
+        t_test_result = self.statistical_tests.one_sample_ttest(returns, null_mean)
+        original_t_stat = t_test_result["t_statistic"]
+        original_p_value = t_test_result["p_value"]  # noqa: F841 — latent bug: SciPy p-value computed but bootstrap p-value returned instead
+
+        effect_size = self.statistical_tests.cohens_d(returns, null_mean=null_mean)
+
+        power_result = self.statistical_tests.estimate_power(effect_size, sample_size=len(returns))
+        power = power_result["power"]
+
+        sample_size_result = self.statistical_tests.estimate_power(effect_size, power=desired_power)
+        sample_size_rec = int(sample_size_result["required_sample_size"])
+        return _TTestSummary(
+            t_statistic=original_t_stat,
+            effect_size=effect_size,
+            power=power,
+            sample_size_recommendation=sample_size_rec,
+        )
+
+    def _select_method(self, returns: np.ndarray, method: str, use_financial_mode: bool) -> str:
+        """Resolve the resampling method, running the autocorrelation recommendation for 'auto'."""
+        if method == "auto":
+            if use_financial_mode:
+                return self.autocorr_detector.recommend_method(returns, self.autocorr_threshold, financial_mode=True)
+            return self.autocorr_detector.recommend_method(returns, self.autocorr_threshold, financial_mode=False)
+        return method
+
+    def _mean_confidence_interval(
+        self, mean_bootstrap_dist: np.ndarray, returns: np.ndarray, ci_method: str
+    ) -> Tuple[float, float]:
+        """Confidence interval for the mean from the bootstrap distribution of means."""
+        returns_mean = float(np.mean(returns))
+
+        if ci_method == "bca":
+            return self.confidence_intervals.bca_interval(
+                mean_bootstrap_dist,
+                returns_mean,
+                returns,
+                statistic_func=np.mean,
+                confidence_level=self.confidence_level,
+            )
+        if ci_method == "bc":
+            return self.confidence_intervals.bias_corrected_interval(
+                mean_bootstrap_dist, returns_mean, self.confidence_level
+            )
+        # percentile
+        return self.confidence_intervals.percentile_interval(mean_bootstrap_dist, self.confidence_level)
+
     def bootstrap_ttest(
         self,
         returns: np.ndarray,
@@ -375,34 +434,14 @@ class BootstrapEngine:
         # Use provided financial_mode or fall back to class setting
         use_financial_mode = financial_mode if financial_mode is not None else self.financial_mode
 
-        # Original statistics using SciPy (CPU)
-        t_test_result = self.statistical_tests.one_sample_ttest(returns, null_mean)
-        original_t_stat = t_test_result["t_statistic"]
-        original_p_value = t_test_result["p_value"]  # noqa: F841 — latent bug: SciPy p-value computed but bootstrap p-value returned instead
-
-        effect_size = self.statistical_tests.cohens_d(returns, null_mean=null_mean)
-
-        power_result = self.statistical_tests.estimate_power(effect_size, sample_size=len(returns))
-        power = power_result["power"]
-
-        sample_size_result = self.statistical_tests.estimate_power(effect_size, power=desired_power)
-        sample_size_rec = int(sample_size_result["required_sample_size"])
+        summary = self._ttest_summary(returns, null_mean, desired_power)
+        original_t_stat = summary.t_statistic
+        effect_size = summary.effect_size
 
         # Detect autocorrelation for method selection (CPU)
         autocorr = self.detect_autocorrelation(returns)
 
-        # Determine actual method used
-        if method == "auto":
-            if use_financial_mode:
-                actual_method = self.autocorr_detector.recommend_method(
-                    returns, self.autocorr_threshold, financial_mode=True
-                )
-            else:
-                actual_method = self.autocorr_detector.recommend_method(
-                    returns, self.autocorr_threshold, financial_mode=False
-                )
-        else:
-            actual_method = method
+        actual_method = self._select_method(returns, method, use_financial_mode)
 
         # Generate bootstrap distribution under null hypothesis (CPU)
         centered_data = returns - np.mean(returns) + null_mean
@@ -417,24 +456,7 @@ class BootstrapEngine:
 
         # Confidence interval for the mean (CPU)
         mean_bootstrap_dist = np.mean(bootstrap_samples, axis=1)
-        returns_mean = float(np.mean(returns))
-
-        if ci_method == "bca":
-            ci_lower, ci_upper = self.confidence_intervals.bca_interval(
-                mean_bootstrap_dist,
-                returns_mean,
-                returns,
-                statistic_func=np.mean,
-                confidence_level=self.confidence_level,
-            )
-        elif ci_method == "bc":
-            ci_lower, ci_upper = self.confidence_intervals.bias_corrected_interval(
-                mean_bootstrap_dist, returns_mean, self.confidence_level
-            )
-        else:  # percentile
-            ci_lower, ci_upper = self.confidence_intervals.percentile_interval(
-                mean_bootstrap_dist, self.confidence_level
-            )
+        ci_lower, ci_upper = self._mean_confidence_interval(mean_bootstrap_dist, returns, ci_method)
 
         device_used = "gpu" if use_gpu_for_stats else "cpu"
 
@@ -443,11 +465,11 @@ class BootstrapEngine:
             p_value=bootstrap_p_value,
             confidence_interval=(ci_lower, ci_upper),
             effect_size=effect_size,
-            statistical_power=power,
+            statistical_power=summary.power,
             bootstrap_distribution=bootstrap_t_stats,
             autocorrelation=autocorr,
             method_used=actual_method,
-            sample_size_recommendation=sample_size_rec,
+            sample_size_recommendation=summary.sample_size_recommendation,
             computation_device=device_used,
         )
 

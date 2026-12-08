@@ -178,6 +178,97 @@ def _degenerate_hypotheses(statistics: np.ndarray, nulls: np.ndarray) -> np.ndar
     return ~(orderable & usable_null)
 
 
+@dataclass(frozen=True)
+class _StepWalk:
+    """Per-step output of the step-down walk, before the monotonicity enforcement."""
+
+    in_step_order: np.ndarray
+    critical_values: np.ndarray
+    rejected: np.ndarray
+    steps: Tuple[Tuple[int, float, float, bool], ...]
+
+
+def _reject_malformed_stepdown_input(test_statistics: np.ndarray, null_statistics: np.ndarray) -> None:
+    """Raise unless the statistics are 1-D, the null is 2-D, and their hypothesis counts agree."""
+    if test_statistics.ndim != 1:
+        raise ValueError("test_statistics must be 1-dimensional")
+    if null_statistics.ndim != 2:
+        raise ValueError("null_statistics must be 2-dimensional (B x S)")
+    if null_statistics.shape[1] != test_statistics.size:
+        raise ValueError(
+            f"null_statistics has {null_statistics.shape[1]} columns but there are "
+            f"{test_statistics.size} test statistics; the null must carry one column per hypothesis"
+        )
+
+
+def _reject_family_without_walkable_hypothesis(degenerate: np.ndarray, n_hypotheses: int) -> None:
+    """Raise when every hypothesis is degenerate, so there is no step-down to run."""
+    if degenerate.all():
+        raise ValueError(
+            f"no hypothesis in this family can be walked: all {n_hypotheses} have either a NaN statistic "
+            "(zero variance and zero mean, so there is nothing to order) or a null column with no finite "
+            "draw (nothing to compare against). A degenerate hypothesis costs only itself; a family made "
+            "entirely of them has no step-down to run — check the input series rather than the procedure."
+        )
+
+
+def _walk_steps(
+    statistics: np.ndarray,
+    order: np.ndarray,
+    sorted_nulls: np.ndarray,
+    downward: bool,
+    alpha: float,
+    n_bootstrap: int,
+) -> _StepWalk:
+    """Walk the step order: per-step p-values, critical values and rejections (Algorithms 4.1 and 4.2)."""
+    n_steps = int(order.size)
+    n_hypotheses = statistics.size
+    in_step_order = np.empty(n_steps)
+    critical_values = np.full(n_hypotheses, np.nan)
+    rejected = np.zeros(n_hypotheses, dtype=bool)
+    steps: List[Tuple[int, float, float, bool]] = []
+    still_walking = True
+
+    for step in range(n_steps):
+        observed = float(statistics[order[step]])
+        remaining = sorted_nulls[:, step:]
+        extrema = np.max(remaining, axis=1) if downward else np.min(remaining, axis=1)
+
+        in_step_order[step] = resampling_p_value(
+            observed=observed,
+            null_stats=extrema,
+            alternative=Alternative.GREATER if downward else Alternative.LESS,
+            n_attempted=n_bootstrap,
+        ).p_value
+
+        if not still_walking:
+            continue
+
+        valid = extrema[np.isfinite(extrema)]
+        budget = _rejection_count_budget(int(valid.size), alpha)
+        if budget < 0:
+            critical = np.inf if downward else -np.inf
+        else:
+            ordered = np.sort(valid)[::-1] if downward else np.sort(valid)
+            critical = float(ordered[budget])
+
+        reject = bool(observed > critical) if downward else bool(observed < critical)
+        critical_values[order[step]] = critical
+        steps.append((int(order[step]), observed, critical, reject))
+
+        if reject:
+            rejected[order[step]] = True
+        else:
+            still_walking = False
+
+    return _StepWalk(
+        in_step_order=in_step_order,
+        critical_values=critical_values,
+        rejected=rejected,
+        steps=tuple(steps),
+    )
+
+
 def romano_wolf_stepdown(
     test_statistics: np.ndarray,
     null_statistics: np.ndarray,
@@ -239,27 +330,13 @@ def romano_wolf_stepdown(
     test_statistics = np.asarray(test_statistics, dtype=float)
     null_statistics = np.asarray(null_statistics, dtype=float)
 
-    if test_statistics.ndim != 1:
-        raise ValueError("test_statistics must be 1-dimensional")
-    if null_statistics.ndim != 2:
-        raise ValueError("null_statistics must be 2-dimensional (B x S)")
-    if null_statistics.shape[1] != test_statistics.size:
-        raise ValueError(
-            f"null_statistics has {null_statistics.shape[1]} columns but there are "
-            f"{test_statistics.size} test statistics; the null must carry one column per hypothesis"
-        )
+    _reject_malformed_stepdown_input(test_statistics, null_statistics)
 
     statistics, nulls, downward = _oriented(test_statistics, null_statistics, alternative)
     n_bootstrap, n_hypotheses = nulls.shape
 
     degenerate = _degenerate_hypotheses(statistics, nulls)
-    if degenerate.all():
-        raise ValueError(
-            f"no hypothesis in this family can be walked: all {n_hypotheses} have either a NaN statistic "
-            "(zero variance and zero mean, so there is nothing to order) or a null column with no finite "
-            "draw (nothing to compare against). A degenerate hypothesis costs only itself; a family made "
-            "entirely of them has no step-down to run — check the input series rather than the procedure."
-        )
+    _reject_family_without_walkable_hypothesis(degenerate, n_hypotheses)
 
     # The walk runs over the testable hypotheses ONLY, and the remaining-sets are
     # formed from their columns alone. Excluding a degenerate column here is what
@@ -268,55 +345,18 @@ def romano_wolf_stepdown(
     walked_statistics = statistics[walked]
     order = walked[np.argsort(walked_statistics)[::-1] if downward else np.argsort(walked_statistics)]
     sorted_nulls = nulls[:, order]
-    n_steps = int(order.size)
 
-    in_step_order = np.empty(n_steps)
+    walk = _walk_steps(statistics, order, sorted_nulls, downward, alpha, n_bootstrap)
+
     adjusted_p_values = np.full(n_hypotheses, np.nan)
-    critical_values = np.full(n_hypotheses, np.nan)
-    rejected = np.zeros(n_hypotheses, dtype=bool)
-    steps: List[Tuple[int, float, float, bool]] = []
-    still_walking = True
-
-    for step in range(n_steps):
-        observed = float(statistics[order[step]])
-        remaining = sorted_nulls[:, step:]
-        extrema = np.max(remaining, axis=1) if downward else np.min(remaining, axis=1)
-
-        in_step_order[step] = resampling_p_value(
-            observed=observed,
-            null_stats=extrema,
-            alternative=Alternative.GREATER if downward else Alternative.LESS,
-            n_attempted=n_bootstrap,
-        ).p_value
-
-        if not still_walking:
-            continue
-
-        valid = extrema[np.isfinite(extrema)]
-        budget = _rejection_count_budget(int(valid.size), alpha)
-        if budget < 0:
-            critical = np.inf if downward else -np.inf
-        else:
-            ordered = np.sort(valid)[::-1] if downward else np.sort(valid)
-            critical = float(ordered[budget])
-
-        reject = bool(observed > critical) if downward else bool(observed < critical)
-        critical_values[order[step]] = critical
-        steps.append((int(order[step]), observed, critical, reject))
-
-        if reject:
-            rejected[order[step]] = True
-        else:
-            still_walking = False
-
-    adjusted_p_values[order] = np.maximum.accumulate(in_step_order)
+    adjusted_p_values[order] = np.maximum.accumulate(walk.in_step_order)
 
     return StepdownDecision(
         order=order,
         adjusted_p_values=adjusted_p_values,
-        critical_values=critical_values,
-        rejected=rejected,
-        steps=tuple(steps),
+        critical_values=walk.critical_values,
+        rejected=walk.rejected,
+        steps=walk.steps,
         n_bootstrap=n_bootstrap,
         alpha=alpha,
         degenerate=degenerate,

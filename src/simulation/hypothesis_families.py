@@ -553,6 +553,25 @@ def studentize(estimates: np.ndarray, scales: np.ndarray, centers: np.ndarray) -
     return statistics
 
 
+@dataclass(frozen=True)
+class _ObservedSide:
+    """Observed-sample quantities of a null panel (best-vs-rest index, estimates, scales, Eq. 5 statistics)."""
+
+    best_index: Optional[int]
+    estimates: np.ndarray
+    scales: np.ndarray
+    statistics: np.ndarray
+
+
+@dataclass(frozen=True)
+class _NullReplicates:
+    """Raw replicate output of a null panel before Eq. 5 studentization."""
+
+    shared_row_indices: np.ndarray
+    null_estimates: np.ndarray
+    null_scales: np.ndarray
+
+
 class BootstrapNullGenerator:
     """
     Generate shared-index bootstrap null panels for hypothesis families.
@@ -655,22 +674,7 @@ class BootstrapNullGenerator:
                 test statistics from ``returns_matrix``.
         """
         returns_matrix = self._to_cpu(returns_matrix)
-        if returns_matrix.ndim != 2:
-            raise ValueError("returns_matrix must be 2-dimensional (N x S)")
-        if n_bootstrap < 1:
-            raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
-        if method not in NULL_METHODS:
-            raise ValueError(f"method must be one of {NULL_METHODS}, got {method!r}")
-        if method == "permutation" and hypothesis_family.order_invariant_statistic:
-            raise ValueError(
-                f"method='permutation' is inadmissible for hypothesis family '{hypothesis_family.name}': its "
-                "test statistic is order-invariant. The permutation variant only reorders the rows of a column, "
-                "and neither a mean nor a ddof=1 standard deviation moves under a reordering, so every replicate "
-                "reproduces the observed estimate exactly and the null collapses to a point mass at 0 that "
-                "rejects nothing at any alpha. Use 'residual_bootstrap' (the default), or 'block_bootstrap' when "
-                "the rows are serially dependent, or declare order_invariant_statistic=False on a family whose "
-                "statistic genuinely depends on row order."
-            )
+        self._validate_null_panel_request(returns_matrix, hypothesis_family, n_bootstrap, method)
 
         n_obs, n_strategies = returns_matrix.shape
 
@@ -682,55 +686,17 @@ class BootstrapNullGenerator:
         null_values = self._family_null_values(hypothesis_family, n_strategies)
         n_hypotheses = len(null_values)
 
-        # The best-vs-rest selection is part of the hypothesis being tested, so it
-        # is made ONCE, here, on the observed matrix, and every replicate scores
-        # that same set of contrasts — fixed contrasts, exactly like `pairwise`.
-        best_index = (
-            self._best_vs_rest_index(returns_matrix, hypothesis_family)
-            if "best vs rest" in hypothesis_family.name.lower()
-            else None
+        observed = self._observed_side(returns_matrix, hypothesis_family, null_values)
+
+        replicates = self._draw_null_replicates(
+            returns_matrix, hypothesis_family, n_bootstrap, method, block_size, observed.best_index, n_hypotheses
         )
-
-        observed_series = self._family_hypothesis_series(returns_matrix, hypothesis_family, best_index)
-        self._reject_layout_length_mismatch(hypothesis_family, observed_series, n_strategies, n_hypotheses)
-
-        observed_batch = batch_estimates(observed_series[np.newaxis, ...])
-        observed_estimates, observed_scales = observed_batch[0][0], observed_batch[1][0]
-        observed_statistics = studentize(observed_estimates, observed_scales, null_values)
-        self._reject_inconsistent_input(hypothesis_family, observed_statistics)
-
-        # returns_vs_zero needs no per-hypothesis series construction: the resampled
-        # panel IS the series batch, so the whole chunk is one array-wise reduction.
-        # The other three families build their difference series per replicate
-        # inside the chunk; only that construction is looped, never the statistics.
-        resampled_is_the_series = "returns vs zero" in hypothesis_family.name.lower()
-
-        shared_row_indices = np.empty((n_bootstrap, n_obs), dtype=np.int64)
-        null_estimates = np.empty((n_bootstrap, n_hypotheses))
-        null_scales = np.empty((n_bootstrap, n_hypotheses))
-
-        chunk = null_panel_chunk_size(n_obs, max(n_strategies, n_hypotheses), n_bootstrap)
-        for start in range(0, n_bootstrap, chunk):
-            stop = min(start + chunk, n_bootstrap)
-            for b in range(start, stop):
-                shared_row_indices[b, :] = draw_shared_row_index(
-                    replicate_rng(self.root_seed, b), n_obs, method, block_size
-                )
-
-            # The RAW matrix is what gets resampled, in every variant. Imposing the
-            # null by pre-centering the source here as well would subtract the mean
-            # twice (Eq. 5 subtracts it below) and park the null at -t_observed.
-            resampled = returns_matrix[shared_row_indices[start:stop], :]
-            if resampled_is_the_series:
-                series_batch = resampled
-            else:
-                series_batch = np.stack(
-                    [
-                        self._family_hypothesis_series(replicate, hypothesis_family, best_index)
-                        for replicate in resampled
-                    ]
-                )
-            null_estimates[start:stop], null_scales[start:stop] = batch_estimates(series_batch)
+        shared_row_indices = replicates.shared_row_indices
+        null_estimates = replicates.null_estimates
+        null_scales = replicates.null_scales
+        observed_estimates = observed.estimates
+        observed_scales = observed.scales
+        observed_statistics = observed.statistics
 
         # Eq. 5, computed once. The null distribution of a studentized statistic is
         # free of the value being hypothesised, so this one array is both the raw
@@ -765,6 +731,116 @@ class BootstrapNullGenerator:
             observed_estimates=observed_estimates,
             observed_scales=observed_scales,
             observed_statistics=observed_statistics,
+        )
+
+    def _validate_null_panel_request(
+        self,
+        returns_matrix: np.ndarray,
+        hypothesis_family: HypothesisFamily,
+        n_bootstrap: int,
+        method: str,
+    ) -> None:
+        """Reject a malformed matrix, replicate count, or inadmissible method for the family."""
+        if returns_matrix.ndim != 2:
+            raise ValueError("returns_matrix must be 2-dimensional (N x S)")
+        if n_bootstrap < 1:
+            raise ValueError(f"n_bootstrap must be positive, got {n_bootstrap}")
+        if method not in NULL_METHODS:
+            raise ValueError(f"method must be one of {NULL_METHODS}, got {method!r}")
+        if method == "permutation" and hypothesis_family.order_invariant_statistic:
+            raise ValueError(
+                f"method='permutation' is inadmissible for hypothesis family '{hypothesis_family.name}': its "
+                "test statistic is order-invariant. The permutation variant only reorders the rows of a column, "
+                "and neither a mean nor a ddof=1 standard deviation moves under a reordering, so every replicate "
+                "reproduces the observed estimate exactly and the null collapses to a point mass at 0 that "
+                "rejects nothing at any alpha. Use 'residual_bootstrap' (the default), or 'block_bootstrap' when "
+                "the rows are serially dependent, or declare order_invariant_statistic=False on a family whose "
+                "statistic genuinely depends on row order."
+            )
+
+    def _observed_side(
+        self,
+        returns_matrix: np.ndarray,
+        hypothesis_family: HypothesisFamily,
+        null_values: np.ndarray,
+    ) -> _ObservedSide:
+        """Observed estimates, scales and Eq. 5 statistics, after the layout and consistency checks."""
+        n_strategies = returns_matrix.shape[1]
+        n_hypotheses = len(null_values)
+
+        # The best-vs-rest selection is part of the hypothesis being tested, so it
+        # is made ONCE, here, on the observed matrix, and every replicate scores
+        # that same set of contrasts — fixed contrasts, exactly like `pairwise`.
+        best_index = (
+            self._best_vs_rest_index(returns_matrix, hypothesis_family)
+            if "best vs rest" in hypothesis_family.name.lower()
+            else None
+        )
+
+        observed_series = self._family_hypothesis_series(returns_matrix, hypothesis_family, best_index)
+        self._reject_layout_length_mismatch(hypothesis_family, observed_series, n_strategies, n_hypotheses)
+
+        observed_batch = batch_estimates(observed_series[np.newaxis, ...])
+        observed_estimates, observed_scales = observed_batch[0][0], observed_batch[1][0]
+        observed_statistics = studentize(observed_estimates, observed_scales, null_values)
+        self._reject_inconsistent_input(hypothesis_family, observed_statistics)
+        return _ObservedSide(
+            best_index=best_index,
+            estimates=observed_estimates,
+            scales=observed_scales,
+            statistics=observed_statistics,
+        )
+
+    def _draw_null_replicates(
+        self,
+        returns_matrix: np.ndarray,
+        hypothesis_family: HypothesisFamily,
+        n_bootstrap: int,
+        method: str,
+        block_size: int,
+        best_index: Optional[int],
+        n_hypotheses: int,
+    ) -> _NullReplicates:
+        """Draw the shared row indices chunk by chunk and score every replicate."""
+        n_obs, n_strategies = returns_matrix.shape
+
+        # returns_vs_zero needs no per-hypothesis series construction: the resampled
+        # panel IS the series batch, so the whole chunk is one array-wise reduction.
+        # The other three families build their difference series per replicate
+        # inside the chunk; only that construction is looped, never the statistics.
+        resampled_is_the_series = "returns vs zero" in hypothesis_family.name.lower()
+
+        shared_row_indices = np.empty((n_bootstrap, n_obs), dtype=np.int64)
+        null_estimates = np.empty((n_bootstrap, n_hypotheses))
+        null_scales = np.empty((n_bootstrap, n_hypotheses))
+
+        chunk = null_panel_chunk_size(n_obs, max(n_strategies, n_hypotheses), n_bootstrap)
+        for start in range(0, n_bootstrap, chunk):
+            stop = min(start + chunk, n_bootstrap)
+            for b in range(start, stop):
+                shared_row_indices[b, :] = draw_shared_row_index(
+                    replicate_rng(self.root_seed, b), n_obs, method, block_size
+                )
+
+            # The RAW matrix is what gets resampled, in every variant. Imposing the
+            # null by pre-centering the source here as well would subtract the mean
+            # twice (Eq. 5 subtracts it below) and park the null at -t_observed.
+            resampled = returns_matrix[shared_row_indices[start:stop], :]
+            if resampled_is_the_series:
+                series_batch = resampled
+            else:
+                series_batch = np.stack(
+                    [
+                        self._family_hypothesis_series(replicate, hypothesis_family, best_index)
+                        for replicate in resampled
+                    ]
+                )
+            null_estimates[start:stop], null_scales[start:stop] = batch_estimates(series_batch)
+
+        return _NullReplicates(
+            shared_row_indices=shared_row_indices,
+            null_estimates=null_estimates,
+            null_scales=null_scales,
         )
 
     def _reject_layout_length_mismatch(
@@ -840,7 +916,7 @@ class BootstrapNullGenerator:
                     "p-value), and the rest of the family is tested normally. They are a data problem, not "
                     "a procedure one: check whether these series ever move.",
                     UserWarning,
-                    stacklevel=3,
+                    stacklevel=4,
                 )
             return
 

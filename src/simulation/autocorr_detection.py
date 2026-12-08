@@ -879,76 +879,61 @@ class AutocorrelationGate:
         return min(AutocorrelationGate.MAX_PRESPECIFIED_LAG, series_length // 5)
 
     @staticmethod
-    def evaluate(series: "ReturnSeries", significance_level: float = 0.05) -> AutocorrLadderDecision:
-        """Run the pre-flight ladder on `series` (RS6: MUST be IN_MARKET_BARS)."""
-        from src.core.return_series import ReturnSeriesKind  # lazy: see module docstring note
+    def _too_short_decision(n: int, significance_level: float) -> AutocorrLadderDecision:
+        """NOT_VALIDATABLE decision for a series below the pre-flight testable minimum."""
+        return AutocorrLadderDecision(
+            tier=AutocorrTier.NOT_VALIDATABLE,
+            ljung_box_statistic=None,
+            ljung_box_p_value=None,
+            ljung_box_lag=None,
+            is_significant=None,
+            significance_level=significance_level,
+            series_length=n,
+            block_length=None,
+            n_usable_blocks=None,
+            min_usable_blocks_required=AutocorrelationGate.MIN_USABLE_BLOCKS,
+            warning=None,
+            evidence=(
+                f"Series length {n} is below the pre-flight testable minimum "
+                f"({AutocorrelationGate.MIN_TESTABLE_LENGTH} observations): a "
+                "Ljung-Box test on this few bars has no asymptotic justification "
+                "at any lag, so the check itself cannot run. NOT_VALIDATABLE, no "
+                "p-value reported."
+            ),
+        )
 
-        try:
-            ensure_autocorr_tokens_registered()
-        except ImportError:
-            # Best-effort: a missed token registration only causes an extra cache MISS (see algo_registry).
-            pass
+    @staticmethod
+    def _proceed_decision(
+        lb_stat: float, lb_p: float, lag: int, n: int, significance_level: float
+    ) -> AutocorrLadderDecision:
+        """PROCEED decision: no significant serial correlation at the prespecified lag."""
+        return AutocorrLadderDecision(
+            tier=AutocorrTier.PROCEED,
+            ljung_box_statistic=lb_stat,
+            ljung_box_p_value=lb_p,
+            ljung_box_lag=lag,
+            is_significant=False,
+            significance_level=significance_level,
+            series_length=n,
+            block_length=None,
+            n_usable_blocks=None,
+            min_usable_blocks_required=AutocorrelationGate.MIN_USABLE_BLOCKS,
+            warning=None,
+            evidence=(
+                f"Ljung-Box p-value={lb_p:.4g} at the prespecified lag {lag} "
+                f">= {significance_level}: no significant serial correlation over "
+                "lags 1.."
+                f"{lag}; recorded as POSITIVE evidence the permutation/bootstrap "
+                "plan is legal."
+            ),
+        )
 
-        if series.kind is not ReturnSeriesKind.IN_MARKET_BARS:
-            raise ValueError(f"AutocorrelationGate.evaluate requires IN_MARKET_BARS (RS6): got {series.kind}")
-
-        data = np.asarray(series.values, dtype=np.float64)
+    @staticmethod
+    def _significant_decision(
+        data: np.ndarray, lb_stat: float, lb_p: float, lag: int, significance_level: float
+    ) -> AutocorrLadderDecision:
+        """Escalate to block permutation or declare NOT_VALIDATABLE for a significant Ljung-Box result."""
         n = len(data)
-
-        if n < AutocorrelationGate.MIN_TESTABLE_LENGTH:
-            return AutocorrLadderDecision(
-                tier=AutocorrTier.NOT_VALIDATABLE,
-                ljung_box_statistic=None,
-                ljung_box_p_value=None,
-                ljung_box_lag=None,
-                is_significant=None,
-                significance_level=significance_level,
-                series_length=n,
-                block_length=None,
-                n_usable_blocks=None,
-                min_usable_blocks_required=AutocorrelationGate.MIN_USABLE_BLOCKS,
-                warning=None,
-                evidence=(
-                    f"Series length {n} is below the pre-flight testable minimum "
-                    f"({AutocorrelationGate.MIN_TESTABLE_LENGTH} observations): a "
-                    "Ljung-Box test on this few bars has no asymptotic justification "
-                    "at any lag, so the check itself cannot run. NOT_VALIDATABLE, no "
-                    "p-value reported."
-                ),
-            )
-
-        lag = AutocorrelationGate.prespecified_lag(n)
-        lb = AutocorrelationDetector.ljung_box_test(data, max_lag=lag)
-        # `ljung_box_test` reports the statistic and p-value AT `max_lag` under
-        # these keys; `min_p_value`/`max_statistic` are the selected-over-lags
-        # pair the ladder used to decide on, and 4b.6b is exactly the removal of
-        # that selection.
-        lb_p = lb["p_value"]
-        lb_stat = lb["statistic"]
-        is_significant = lb_p < significance_level
-
-        if not is_significant:
-            return AutocorrLadderDecision(
-                tier=AutocorrTier.PROCEED,
-                ljung_box_statistic=lb_stat,
-                ljung_box_p_value=lb_p,
-                ljung_box_lag=lag,
-                is_significant=False,
-                significance_level=significance_level,
-                series_length=n,
-                block_length=None,
-                n_usable_blocks=None,
-                min_usable_blocks_required=AutocorrelationGate.MIN_USABLE_BLOCKS,
-                warning=None,
-                evidence=(
-                    f"Ljung-Box p-value={lb_p:.4g} at the prespecified lag {lag} "
-                    f">= {significance_level}: no significant serial correlation over "
-                    "lags 1.."
-                    f"{lag}; recorded as POSITIVE evidence the permutation/bootstrap "
-                    "plan is legal."
-                ),
-            )
-
         # The applicability criterion uses the fully UNCLAMPED dependence-
         # horizon estimate, not `optimal_block_length`'s (or
         # `_raw_block_length_estimate`'s) `b_max`-clamped output: the clamp
@@ -1005,3 +990,38 @@ class AutocorrelationGate:
                 "p-value reported."
             ),
         )
+
+    @staticmethod
+    def evaluate(series: "ReturnSeries", significance_level: float = 0.05) -> AutocorrLadderDecision:
+        """Run the pre-flight ladder on `series` (RS6: MUST be IN_MARKET_BARS)."""
+        from src.core.return_series import ReturnSeriesKind  # lazy: see module docstring note
+
+        try:
+            ensure_autocorr_tokens_registered()
+        except ImportError:
+            # Best-effort: a missed token registration only causes an extra cache MISS (see algo_registry).
+            pass
+
+        if series.kind is not ReturnSeriesKind.IN_MARKET_BARS:
+            raise ValueError(f"AutocorrelationGate.evaluate requires IN_MARKET_BARS (RS6): got {series.kind}")
+
+        data = np.asarray(series.values, dtype=np.float64)
+        n = len(data)
+
+        if n < AutocorrelationGate.MIN_TESTABLE_LENGTH:
+            return AutocorrelationGate._too_short_decision(n, significance_level)
+
+        lag = AutocorrelationGate.prespecified_lag(n)
+        lb = AutocorrelationDetector.ljung_box_test(data, max_lag=lag)
+        # `ljung_box_test` reports the statistic and p-value AT `max_lag` under
+        # these keys; `min_p_value`/`max_statistic` are the selected-over-lags
+        # pair the ladder used to decide on, and 4b.6b is exactly the removal of
+        # that selection.
+        lb_p = lb["p_value"]
+        lb_stat = lb["statistic"]
+        is_significant = lb_p < significance_level
+
+        if not is_significant:
+            return AutocorrelationGate._proceed_decision(lb_stat, lb_p, lag, n, significance_level)
+
+        return AutocorrelationGate._significant_decision(data, lb_stat, lb_p, lag, significance_level)
