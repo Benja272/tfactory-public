@@ -661,6 +661,111 @@ class ValidationOrchestrator:
                 )
         return True
 
+    def _initialize_progressive_report(self, layer_numbers: List[int], progressive_report_path: Optional[str]) -> Any:
+        """Create the progressive report generator and initialize its report file."""
+        # Deferred import: breaks the core -> visualization -> core import
+        # cycle at module-import time (same pattern as the layers).
+        from src.visualization.generators.progressive_generator import ProgressiveValidationGenerator
+
+        progressive_generator = ProgressiveValidationGenerator()
+
+        # Create strategy info for the progressive report
+        strategy_info = {
+            "name": self.strategy_class.__name__ if self.strategy_class else "Strategy",
+            "description": f"Validation for {self.data.symbol}",
+            "symbol": self.data.symbol,
+            "data_rows": len(self.data.data),
+            "parameters": getattr(self, "best_params", {}),
+        }
+
+        # Generate report path if not provided
+        if not progressive_report_path:
+            report_filename = f"{strategy_info['symbol']}_progressive_validation.html"
+            report_path = Path("reports") / report_filename
+        else:
+            report_path = Path(progressive_report_path)
+
+        # Initialize the progressive report
+        progressive_generator.initialize_progressive_report(
+            output_path=report_path,
+            strategy_info=strategy_info,
+            layer_numbers=layer_numbers,
+            title=f"{strategy_info['name']} Progressive Validation",
+        )
+        validation_logger.log_progress(f"Progressive report initialized: {report_path}")
+        return progressive_generator
+
+    @staticmethod
+    def _confirm_layer_start(layer_number: int) -> bool:
+        """Ask whether to run a layer after the previous one; False means stop the run."""
+        # Ask for confirmation for subsequent layers
+        while True:
+            response = (
+                input(f"🤔 Layer {layer_number - 1} completed. Continue with Layer {layer_number}? [y/n/q]: ")
+                .lower()
+                .strip()
+            )
+
+            if response in ["y", "yes"]:
+                validation_logger.log_progress(f"Proceeding with Layer {layer_number}...")
+                return True
+            elif response in ["n", "no"]:
+                validation_logger.log_progress(f"⏹ Stopping validation at user request before Layer {layer_number}")
+                return False
+            elif response in ["q", "quit"]:
+                validation_logger.log_progress("Validation cancelled by user")
+                return False
+            else:
+                validation_logger.log_progress("Please enter 'y' (yes), 'n' (no), or 'q' (quit)")
+
+    @staticmethod
+    def _record_layer_result(progressive_generator: Any, layer_number: int, result: Any) -> None:
+        """Update the progressive report with a layer's result and link its detailed phase report."""
+        progressive_generator.update_layer_result(layer_number, result)
+
+        # Link to detailed phase report if available
+        detailed_path = getattr(result, "detailed_report_path", None)
+        if detailed_path:
+            layer_info = progressive_generator.layers[layer_number]
+            layer_info.set_detailed_report(detailed_path)
+
+    @staticmethod
+    def _log_layer_summary(layer_number: int, result: Any) -> None:
+        """Show the brief PASSED / FAILED / NOT VALIDATABLE summary of a layer result."""
+        recommendation = getattr(result, "recommendation", None)
+        if recommendation:
+            if recommendation == "PASS":
+                status = "PASSED"
+            elif recommendation == "NOT_VALIDATABLE":
+                status = "NOT VALIDATABLE"
+            else:
+                status = "FAILED"
+            validation_logger.log_progress(f"Layer {layer_number} Result: {status}")
+        else:
+            validation_logger.log_progress(f"Layer {layer_number} completed successfully")
+
+    @staticmethod
+    def _confirm_continue_after_error() -> bool:
+        """Ask whether to continue with the remaining layers after a layer error."""
+        while True:
+            response = input("⚠️  Continue with remaining layers despite error? [y/n]: ").lower().strip()
+            if response in ["y", "yes"]:
+                return True
+            elif response in ["n", "no"]:
+                validation_logger.log_progress("⏹ Validation stopped due to layer error")
+                return False
+            else:
+                validation_logger.log_progress("Please enter 'y' (yes) or 'n' (no)")
+
+    @staticmethod
+    def _finalize_progressive_report(progressive_generator: Any) -> None:
+        """Finalize the progressive report, logging instead of raising when it fails."""
+        try:
+            final_report_path = progressive_generator.finalize_progressive_report()
+            validation_logger.log_progress(f"Progressive report finalized: {final_report_path}")
+        except Exception as e:
+            validation_logger.log_progress(f" Failed to finalize progressive report: {e}")
+
     def _run_layers_interactive(
         self,
         layer_numbers: List[int],
@@ -697,34 +802,9 @@ class ValidationOrchestrator:
         if progressive_reporting:
             # Deferred import: breaks the core -> visualization -> core import
             # cycle at module-import time (same pattern as the layers).
-            from src.visualization.generators.progressive_generator import LayerState, ProgressiveValidationGenerator
+            from src.visualization.generators.progressive_generator import LayerState
 
-            progressive_generator = ProgressiveValidationGenerator()
-
-            # Create strategy info for the progressive report
-            strategy_info = {
-                "name": self.strategy_class.__name__ if self.strategy_class else "Strategy",
-                "description": f"Validation for {self.data.symbol}",
-                "symbol": self.data.symbol,
-                "data_rows": len(self.data.data),
-                "parameters": getattr(self, "best_params", {}),
-            }
-
-            # Generate report path if not provided
-            if not progressive_report_path:
-                report_filename = f"{strategy_info['symbol']}_progressive_validation.html"
-                report_path = Path("reports") / report_filename
-            else:
-                report_path = Path(progressive_report_path)
-
-            # Initialize the progressive report
-            progressive_generator.initialize_progressive_report(
-                output_path=report_path,
-                strategy_info=strategy_info,
-                layer_numbers=layer_numbers,
-                title=f"{strategy_info['name']} Progressive Validation",
-            )
-            validation_logger.log_progress(f"Progressive report initialized: {report_path}")
+            progressive_generator = self._initialize_progressive_report(layer_numbers, progressive_report_path)
 
         for i, layer_number in enumerate(sorted(layer_numbers)):
             layer_name = layer_names.get(layer_number, f"Layer {layer_number}")
@@ -736,28 +816,8 @@ class ValidationOrchestrator:
             if i == 0:
                 # Always run the first layer
                 validation_logger.log_progress(f"Starting with Layer {layer_number}...")
-            else:
-                # Ask for confirmation for subsequent layers
-                while True:
-                    response = (
-                        input(f"🤔 Layer {layer_number - 1} completed. Continue with Layer {layer_number}? [y/n/q]: ")
-                        .lower()
-                        .strip()
-                    )
-
-                    if response in ["y", "yes"]:
-                        validation_logger.log_progress(f"Proceeding with Layer {layer_number}...")
-                        break
-                    elif response in ["n", "no"]:
-                        validation_logger.log_progress(
-                            f"⏹ Stopping validation at user request before Layer {layer_number}"
-                        )
-                        return results
-                    elif response in ["q", "quit"]:
-                        validation_logger.log_progress("Validation cancelled by user")
-                        return results
-                    else:
-                        validation_logger.log_progress("Please enter 'y' (yes), 'n' (no), or 'q' (quit)")
+            elif not self._confirm_layer_start(layer_number):
+                return results
 
             # Get configuration for this layer
             layer_config_key = f"layer_{layer_number}"
@@ -772,31 +832,13 @@ class ValidationOrchestrator:
                 result = self.run_layer(layer_number, **layer_config_params)
                 results[layer_number] = result
 
-                # Update progressive report with results
                 if progressive_generator:
-                    progressive_generator.update_layer_result(layer_number, result)
-
-                    # Link to detailed phase report if available
-                    detailed_path = getattr(result, "detailed_report_path", None)
-                    if detailed_path:
-                        layer_info = progressive_generator.layers[layer_number]
-                        layer_info.set_detailed_report(detailed_path)
+                    self._record_layer_result(progressive_generator, layer_number, result)
 
                 if self._layer_1_cuts_run(layer_number, result, layer_numbers, progressive_generator):
                     break
 
-                # Show brief result summary
-                recommendation = getattr(result, "recommendation", None)
-                if recommendation:
-                    if recommendation == "PASS":
-                        status = "PASSED"
-                    elif recommendation == "NOT_VALIDATABLE":
-                        status = "NOT VALIDATABLE"
-                    else:
-                        status = "FAILED"
-                    validation_logger.log_progress(f"Layer {layer_number} Result: {status}")
-                else:
-                    validation_logger.log_progress(f"Layer {layer_number} completed successfully")
+                self._log_layer_summary(layer_number, result)
 
             except Exception as e:
                 validation_logger.log_progress(f"Layer {layer_number} failed with error: {e}")
@@ -806,27 +848,16 @@ class ValidationOrchestrator:
                     progressive_generator.update_layer_state(layer_number, LayerState.FAILED, str(e))
 
                 # Ask if user wants to continue despite the error
-                while True:
-                    response = input("⚠️  Continue with remaining layers despite error? [y/n]: ").lower().strip()
-                    if response in ["y", "yes"]:
-                        # Store error result and continue
-                        results[layer_number] = {"error": str(e)}
-                        break
-                    elif response in ["n", "no"]:
-                        validation_logger.log_progress("⏹ Validation stopped due to layer error")
-                        return results
-                    else:
-                        validation_logger.log_progress("Please enter 'y' (yes) or 'n' (no)")
+                if not self._confirm_continue_after_error():
+                    return results
+                # Store error result and continue
+                results[layer_number] = {"error": str(e)}
 
         validation_logger.log_progress(f"\nInteractive validation completed! Executed {len(results)} layers")
 
         # Finalize progressive report if enabled
         if progressive_generator:
-            try:
-                final_report_path = progressive_generator.finalize_progressive_report()
-                validation_logger.log_progress(f"Progressive report finalized: {final_report_path}")
-            except Exception as e:
-                validation_logger.log_progress(f" Failed to finalize progressive report: {e}")
+            self._finalize_progressive_report(progressive_generator)
 
         return results
 

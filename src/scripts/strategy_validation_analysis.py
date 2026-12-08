@@ -905,6 +905,75 @@ def run_panel_cli(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_validation_config(args: argparse.Namespace) -> ValidationConfig:
+    """Build the base ValidationConfig from `--config` or from `--symbol` / `--days`."""
+    if args.config and Path(args.config).exists():
+        with open(args.config, "r") as f:
+            config_data = json.load(f)
+        return ValidationConfig(**config_data)
+    return ValidationConfig(
+        symbol=args.symbol, start_date=date.today() - timedelta(days=args.days), end_date=date.today()
+    )
+
+
+def _resolve_output_dir(args: argparse.Namespace, validation_config: ValidationConfig) -> Optional[Path]:
+    """Create and return the report directory for the run, or None when a custom strategy folder is missing."""
+    # Determine output directory based on strategy type
+    if args.strategy == "custom" and args.custom_strategy:
+        # Output to specific custom strategy folder
+        custom_strategy_dir = Path("strategies") / args.custom_strategy
+        if custom_strategy_dir.exists():
+            output_dir = custom_strategy_dir / "reports"
+            output_dir.mkdir(parents=True, exist_ok=True)
+        else:
+            print(f"❌ Custom strategy folder not found: {args.custom_strategy}")
+            return None
+    else:
+        # Use default test_outputs location
+        output_dir = Path("test_outputs") / f"{validation_config.symbol.lower()}_validation"
+        output_dir.mkdir(parents=True, exist_ok=True)
+    return output_dir
+
+
+def _strategy_validation_config(
+    strategy_config: Dict[str, Any], validation_config: ValidationConfig, days: int
+) -> ValidationConfig:
+    """Merge a strategy's own `validation_config` over the base config (the base itself when it has none)."""
+    # Use strategy-specific validation config if available
+    if "validation_config" in strategy_config and strategy_config["validation_config"]:
+        # Get valid ValidationConfig parameters
+        valid_params = set(inspect.signature(ValidationConfig.__init__).parameters.keys()) - {"self"}
+
+        # Filter strategy validation config to only include valid parameters
+        strategy_val_config = strategy_config["validation_config"]
+        filtered_config = {k: v for k, v in strategy_val_config.items() if k in valid_params}
+
+        # Handle days_history specially to calculate start_date
+        days_to_use = days  # Default to command line argument
+        if "days_history" in strategy_val_config:
+            # Strategy config takes precedence, unless --days was explicitly provided
+            days_to_use = strategy_val_config["days_history"]
+            print(f"   📅 Using days_history from strategy config: {days_to_use} days")
+            # If --days was explicitly provided (not default), use it as override
+            if days != 1095:  # 1095 is the default
+                days_to_use = days
+                print(f"   📅 Overriding with --days argument: {days} days")
+
+        # Merge strategy validation config with default config
+        config_dict = validation_config.__dict__.copy()
+        config_dict.update(filtered_config)
+
+        # Update dates based on days_to_use
+        config_dict["start_date"] = date.today() - timedelta(days=days_to_use)
+        config_dict["end_date"] = date.today()
+
+        strategy_validation_config = ValidationConfig(**config_dict)
+        print(f"   📋 Using custom validation config: n_permutations={strategy_validation_config.permutation_tests}")
+        print(f"   📊 Data period: {strategy_validation_config.start_date} to {strategy_validation_config.end_date}")
+        return strategy_validation_config
+    return validation_config
+
+
 def main():
     """Main function for strategy validation analysis."""
 
@@ -921,33 +990,15 @@ def main():
     print("🚀 Professional Strategy Validation Analysis")
     print("=" * 70)
 
-    if args.config and Path(args.config).exists():
-        with open(args.config, "r") as f:
-            config_data = json.load(f)
-        validation_config = ValidationConfig(**config_data)
-    else:
-        validation_config = ValidationConfig(
-            symbol=args.symbol, start_date=date.today() - timedelta(days=args.days), end_date=date.today()
-        )
+    validation_config = _load_validation_config(args)
 
     # Load custom strategies
     print("🔍 Loading custom strategies...")
     custom_strategies = load_custom_strategies()
 
-    # Determine output directory based on strategy type
-    if args.strategy == "custom" and args.custom_strategy:
-        # Output to specific custom strategy folder
-        custom_strategy_dir = Path("strategies") / args.custom_strategy
-        if custom_strategy_dir.exists():
-            output_dir = custom_strategy_dir / "reports"
-            output_dir.mkdir(parents=True, exist_ok=True)
-        else:
-            print(f"❌ Custom strategy folder not found: {args.custom_strategy}")
-            return 1
-    else:
-        # Use default test_outputs location
-        output_dir = Path("test_outputs") / f"{validation_config.symbol.lower()}_validation"
-        output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = _resolve_output_dir(args, validation_config)
+    if output_dir is None:
+        return 1
 
     print(f"📊 Symbol: {validation_config.symbol}")
     print(f"📅 Period: {validation_config.start_date} to {validation_config.end_date}")
@@ -968,42 +1019,7 @@ def main():
 
     for strategy_config in strategies_to_test:
         try:
-            # Use strategy-specific validation config if available
-            strategy_validation_config = validation_config
-            if "validation_config" in strategy_config and strategy_config["validation_config"]:
-                # Get valid ValidationConfig parameters
-                valid_params = set(inspect.signature(ValidationConfig.__init__).parameters.keys()) - {"self"}
-
-                # Filter strategy validation config to only include valid parameters
-                strategy_val_config = strategy_config["validation_config"]
-                filtered_config = {k: v for k, v in strategy_val_config.items() if k in valid_params}
-
-                # Handle days_history specially to calculate start_date
-                days_to_use = args.days  # Default to command line argument
-                if "days_history" in strategy_val_config:
-                    # Strategy config takes precedence, unless --days was explicitly provided
-                    days_to_use = strategy_val_config["days_history"]
-                    print(f"   📅 Using days_history from strategy config: {days_to_use} days")
-                    # If --days was explicitly provided (not default), use it as override
-                    if args.days != 1095:  # 1095 is the default
-                        days_to_use = args.days
-                        print(f"   📅 Overriding with --days argument: {args.days} days")
-
-                # Merge strategy validation config with default config
-                config_dict = validation_config.__dict__.copy()
-                config_dict.update(filtered_config)
-
-                # Update dates based on days_to_use
-                config_dict["start_date"] = date.today() - timedelta(days=days_to_use)
-                config_dict["end_date"] = date.today()
-
-                strategy_validation_config = ValidationConfig(**config_dict)
-                print(
-                    f"   📋 Using custom validation config: n_permutations={strategy_validation_config.permutation_tests}"
-                )
-                print(
-                    f"   📊 Data period: {strategy_validation_config.start_date} to {strategy_validation_config.end_date}"
-                )
+            strategy_validation_config = _strategy_validation_config(strategy_config, validation_config, args.days)
 
             result = run_strategy_validation(
                 strategy_config=strategy_config,

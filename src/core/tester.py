@@ -338,6 +338,69 @@ def multipletests(pvals, alpha=0.05, method="fdr_bh", is_sorted=False, returnsor
     return rejected, corrected_pvals, alpha, alpha / m
 
 
+def _generate_random_performances(
+    data: pd.DataFrame,
+    n_random_strategies: int,
+    metric: MetricType,
+    random_state: Optional[int],
+    config: SimulationConfig,
+) -> np.ndarray:
+    """Run the random-strategy loop and return the performances of the strategies that succeeded."""
+    random_results = []
+    n_periods = len(data)
+
+    validation_logger.log_progress(
+        f"Generating {n_random_strategies} random strategies using {config.sampling_method}..."
+    )
+
+    for i in range(n_random_strategies):
+        if i > 0 and i % 200 == 0:
+            validation_logger.log_progress(f"Progress: {i}/{n_random_strategies} random strategies completed")
+
+        # Generate enhanced random signals
+        if config.advanced_sampling:
+            random_signals = _generate_advanced_random_signals(
+                n_periods=n_periods,
+                method=config.sampling_method,
+                random_state=random_state + i if random_state else None,
+            )
+        else:
+            # Fallback to simple random signals
+            signal_probs = np.random.dirichlet([1, 3, 1])  # Bias toward hold (0)
+            random_signals = np.random.choice([-1, 0, 1], size=n_periods, p=signal_probs)
+
+        # Create random strategy data
+        random_data = data.copy()
+        random_data["signals"] = random_signals
+
+        try:
+            # Use enhanced performance calculation
+            perf = _calculate_random_strategy_performance(random_data, random_signals, metric)
+            random_results.append(perf)
+        except Exception as e:
+            warnings.warn(f"Random strategy {i} failed: {e}")
+            continue
+
+    return np.array(random_results)
+
+
+def _bootstrap_percentile_ci(random_results: np.ndarray, config: SimulationConfig) -> Optional[Tuple[float, float]]:
+    """Bootstrap confidence interval for the random distribution (None when disabled or it fails)."""
+    if config.n_bootstrap > 0 and len(random_results) > 10:
+        try:
+            bootstrap_engine = BootstrapEngine()
+            bootstrap_result = bootstrap_engine.bootstrap_ttest(
+                returns=random_results,
+                null_mean=float(np.mean(random_results)),
+                n_bootstrap=min(config.n_bootstrap, 1000),  # Limit for monkey test
+                method="simple",
+            )
+            return bootstrap_result.confidence_interval
+        except Exception:
+            return None
+    return None
+
+
 def monkey_test(
     strategy_func: Callable,
     data: pd.DataFrame,
@@ -378,46 +441,10 @@ def monkey_test(
     # Calculate original strategy performance
     original_performance = strategy_func(data)
 
-    # Generate random strategies using enhanced sampling
-    random_results = []
-    n_periods = len(data)
-
     # Initialize statistical tests for enhanced analysis
     stat_tests = StatisticalTests()
 
-    validation_logger.log_progress(
-        f"Generating {n_random_strategies} random strategies using {config.sampling_method}..."
-    )
-
-    for i in range(n_random_strategies):
-        if i > 0 and i % 200 == 0:
-            validation_logger.log_progress(f"Progress: {i}/{n_random_strategies} random strategies completed")
-
-        # Generate enhanced random signals
-        if config.advanced_sampling:
-            random_signals = _generate_advanced_random_signals(
-                n_periods=n_periods,
-                method=config.sampling_method,
-                random_state=random_state + i if random_state else None,
-            )
-        else:
-            # Fallback to simple random signals
-            signal_probs = np.random.dirichlet([1, 3, 1])  # Bias toward hold (0)
-            random_signals = np.random.choice([-1, 0, 1], size=n_periods, p=signal_probs)
-
-        # Create random strategy data
-        random_data = data.copy()
-        random_data["signals"] = random_signals
-
-        try:
-            # Use enhanced performance calculation
-            perf = _calculate_random_strategy_performance(random_data, random_signals, metric)
-            random_results.append(perf)
-        except Exception as e:
-            warnings.warn(f"Random strategy {i} failed: {e}")
-            continue
-
-    random_results = np.array(random_results)
+    random_results = _generate_random_performances(data, n_random_strategies, metric, random_state, config)
 
     # Enhanced statistical analysis using simulation module
     percentile_rank = stats.percentileofscore(random_results, original_performance)
@@ -436,20 +463,7 @@ def monkey_test(
     # Power analysis for sample size adequacy
     power_result = stat_tests.estimate_power(effect_size, sample_size=len(random_results))
 
-    # Bootstrap confidence interval for percentile rank (if enabled)
-    bootstrap_ci = None
-    if config.n_bootstrap > 0 and len(random_results) > 10:
-        try:
-            bootstrap_engine = BootstrapEngine()
-            bootstrap_result = bootstrap_engine.bootstrap_ttest(
-                returns=random_results,
-                null_mean=float(np.mean(random_results)),
-                n_bootstrap=min(config.n_bootstrap, 1000),  # Limit for monkey test
-                method="simple",
-            )
-            bootstrap_ci = bootstrap_result.confidence_interval
-        except Exception:
-            bootstrap_ci = None
+    bootstrap_ci = _bootstrap_percentile_ci(random_results, config)
 
     return {
         "original_performance": original_performance,

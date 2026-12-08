@@ -7,8 +7,9 @@ Extracted from TesterCore.run_comprehensive_validation() lines 1882-1947.
 
 import math
 import traceback
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 import numpy as np
 
@@ -39,7 +40,7 @@ from src.core.validation.base.layer_base import BaseValidationLayer
 from src.core.validation.base.optimizer_compat import resolve_optimizer_kwargs
 from src.core.validation.layers.walk_forward_layer import PanelAdmissionRefusedError
 from src.logger_instance import validation_logger
-from src.preprocessing import MetricType
+from src.preprocessing import MetricType, OHLCData
 
 # 9.11: OptimizationLayerResult now carries min_trades_filter_applied. A
 # persistently cached grid-path result from before this fix would unpickle
@@ -49,6 +50,15 @@ from src.preprocessing import MetricType
 # any optimizer it could run to completion). This token forces recomputation
 # so the field is honest rather than silently wrong for stale caches.
 register_algo_token("l1_optimizer_kwarg_resolution", "v1")
+
+
+@dataclass(frozen=True)
+class _OptimizerRun:
+    """Outcome of the in-sample optimizer call and the min-trades gate it ran under."""
+
+    optimization_result: OptimizationResult
+    adaptive_min_trades: int
+    min_trades_filter_applied: bool
 
 
 class OptimizationLayer(BaseValidationLayer):
@@ -96,25 +106,10 @@ class OptimizationLayer(BaseValidationLayer):
                     f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data) / len(context.data.data) * 100:.1f}% of total)",
                 )
 
-                # Compute adaptive min trades threshold based on data period length
-                adaptive_min_trades = compute_adaptive_min_trades(insample_data)
-                validation_logger.log_operation(
-                    "Adaptive min trades threshold",
-                    f"{adaptive_min_trades} trades (MIN_TRADES_PER_YEAR=10, "
-                    f"data period={len(insample_data.data)} bars)",
-                )
-
-                # 9.11/DG17: only pass min_trades_for_metric to optimizers that
-                # accept it. A grid-search optimizer always does; a
-                # Bayesian-shaped one (optimize(self, data), no extra kwargs)
-                # does not, and passing it unconditionally used to crash Layer 1
-                # outright — the identical defect P9 fixed in Layer 2.
-                optimizer_kwargs = resolve_optimizer_kwargs(context.optimizer, adaptive_min_trades)
-                min_trades_filter_applied = "min_trades_for_metric" in optimizer_kwargs
-                optimization_result = context.optimizer.optimize(insample_data, **optimizer_kwargs)
-
-                if optimization_result.error is not None:
-                    raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
+                run = self._run_optimizer(context, insample_data)
+                optimization_result = run.optimization_result
+                adaptive_min_trades = run.adaptive_min_trades
+                min_trades_filter_applied = run.min_trades_filter_applied
 
                 best_in_sample_params = optimization_result.best_params
                 best_in_sample_performance = optimization_result.best_metric_value
@@ -124,33 +119,15 @@ class OptimizationLayer(BaseValidationLayer):
                     else optimization_result.n_evaluations
                 )
 
-                # Log best strategy trade count
-                best_n_trades = 0
-                if (
-                    optimization_result.all_results is not None
-                    and "n_trades" in optimization_result.all_results.columns
-                ):
-                    best_idx = optimization_result.all_results[optimization_result.objective_metric].idxmax()
-                    best_n_trades = int(optimization_result.all_results.loc[best_idx, "n_trades"])
-                if min_trades_filter_applied:
-                    validation_logger.log_result(
-                        "Best Strategy Trades", f"{best_n_trades} trades (adaptive threshold: {adaptive_min_trades})"
-                    )
-                else:
-                    # 9.11: the configured optimizer's optimize() does not accept
-                    # min_trades_for_metric, so the adaptive threshold below was
-                    # computed but never enforced — say so rather than presenting
-                    # it as an applied filter.
-                    validation_logger.log_result(
-                        "Best Strategy Trades",
-                        f"{best_n_trades} trades (adaptive threshold {adaptive_min_trades} NOT enforced: "
-                        f"{type(context.optimizer).__name__}.optimize() does not accept min_trades_for_metric)",
-                    )
-                if optimization_result.n_filtered_by_min_trades > 0:
-                    validation_logger.log_progress(
-                        f"Phase 1 trade filter: {optimization_result.n_filtered_by_min_trades}/{n_combinations} "
-                        f"param sets filtered (<{adaptive_min_trades} trades)"
-                    )
+                best_n_trades = self._best_n_trades(optimization_result)
+                self._log_trade_filter(
+                    context,
+                    optimization_result,
+                    best_n_trades,
+                    adaptive_min_trades,
+                    min_trades_filter_applied,
+                    n_combinations,
+                )
 
                 # Build result object. A non-finite best metric means no parameter
                 # set was measurable: the optimizer ran fine, but there is no winner
@@ -168,55 +145,149 @@ class OptimizationLayer(BaseValidationLayer):
                     recommendation="PASS" if np.isfinite(best_in_sample_performance) else "NOT_VALIDATABLE",
                 )
 
-                # Generate Phase 1 detailed report if enabled and output directory available
-                if context.enable_phase_reports and context.output_dir:
-                    validation_logger.log_operation("Generating Phase 1 report...")
-                    try:
-                        report_path = self._generate_phase_report(
-                            context,
-                            optimization_result,
-                            # 9.11: a threshold is only "enforced" when it was
-                            # actually passed to the optimizer. Reporting it
-                            # unconditionally would present an unenforced filter
-                            # as applied (mirrors P9's Layer 2 fix).
-                            adaptive_min_trades=adaptive_min_trades if min_trades_filter_applied else None,
-                            best_n_trades=best_n_trades,
-                        )
-                        if report_path:
-                            validation_logger.log_operation(f"Phase 1 report generated: {report_path}")
-                            result.detailed_report_path = str(report_path)
-                        else:
-                            validation_logger.log_operation("Phase 1 report generation returned None")
-                    except Exception as e:
-                        validation_logger.log_operation(f"Phase 1 report generation failed with error: {e}")
-                        validation_logger.log_progress(f"DEBUG: Report generation exception: {e}")
-                        traceback.print_exc()
+                self._attach_phase_report(
+                    context, result, optimization_result, adaptive_min_trades, min_trades_filter_applied, best_n_trades
+                )
 
-                validation_logger.log_result("Best Parameters", best_in_sample_params)
-                if np.isfinite(best_in_sample_performance):
-                    validation_logger.log_result(f"Best {config.metric.value}", best_in_sample_performance, True)
-                elif optimization_result.n_filtered_by_min_trades == n_combinations:
-                    # Only blame the min-trades gate when it actually filtered
-                    # EVERY param set — otherwise this claims a root cause that
-                    # was never verified.
-                    validation_logger.log_result(
-                        f"Best {config.metric.value}",
-                        f"not measurable (all {n_combinations} param sets below "
-                        f"min-trades threshold {adaptive_min_trades})",
-                        warning=True,
-                    )
-                else:
-                    validation_logger.log_result(
-                        f"Best {config.metric.value}",
-                        "not measurable (non-finite optimization metric)",
-                        warning=True,
-                    )
+                self._log_best_performance(
+                    config,
+                    best_in_sample_params,
+                    best_in_sample_performance,
+                    optimization_result,
+                    n_combinations,
+                    adaptive_min_trades,
+                )
 
                 return result
 
             except Exception as e:
                 validation_logger.log_result("Layer 1", str(e), False)
                 raise RuntimeError(f"Layer 1 optimization failed: {str(e)}") from e
+
+    @staticmethod
+    def _run_optimizer(context: LayerExecutionContext, insample_data: OHLCData) -> _OptimizerRun:
+        """Run the configured optimizer on the in-sample data under the adaptive min-trades threshold."""
+        # Compute adaptive min trades threshold based on data period length
+        adaptive_min_trades = compute_adaptive_min_trades(insample_data)
+        validation_logger.log_operation(
+            "Adaptive min trades threshold",
+            f"{adaptive_min_trades} trades (MIN_TRADES_PER_YEAR=10, data period={len(insample_data.data)} bars)",
+        )
+
+        # 9.11/DG17: only pass min_trades_for_metric to optimizers that
+        # accept it. A grid-search optimizer always does; a
+        # Bayesian-shaped one (optimize(self, data), no extra kwargs)
+        # does not, and passing it unconditionally used to crash Layer 1
+        # outright — the identical defect P9 fixed in Layer 2.
+        optimizer_kwargs = resolve_optimizer_kwargs(context.optimizer, adaptive_min_trades)
+        min_trades_filter_applied = "min_trades_for_metric" in optimizer_kwargs
+        optimization_result = context.optimizer.optimize(insample_data, **optimizer_kwargs)
+
+        if optimization_result.error is not None:
+            raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
+        return _OptimizerRun(optimization_result, adaptive_min_trades, min_trades_filter_applied)
+
+    @staticmethod
+    def _best_n_trades(optimization_result: OptimizationResult) -> int:
+        """Trade count of the best-scoring parameter set (0 when the grid table has no counts)."""
+        best_n_trades = 0
+        if optimization_result.all_results is not None and "n_trades" in optimization_result.all_results.columns:
+            best_idx = optimization_result.all_results[optimization_result.objective_metric].idxmax()
+            best_n_trades = int(optimization_result.all_results.loc[best_idx, "n_trades"])
+        return best_n_trades
+
+    @staticmethod
+    def _log_trade_filter(
+        context: LayerExecutionContext,
+        optimization_result: OptimizationResult,
+        best_n_trades: int,
+        adaptive_min_trades: int,
+        min_trades_filter_applied: bool,
+        n_combinations: int,
+    ) -> None:
+        """Log the best strategy's trade count and how many parameter sets the min-trades gate removed."""
+        if min_trades_filter_applied:
+            validation_logger.log_result(
+                "Best Strategy Trades", f"{best_n_trades} trades (adaptive threshold: {adaptive_min_trades})"
+            )
+        else:
+            # 9.11: the configured optimizer's optimize() does not accept
+            # min_trades_for_metric, so the adaptive threshold below was
+            # computed but never enforced — say so rather than presenting
+            # it as an applied filter.
+            validation_logger.log_result(
+                "Best Strategy Trades",
+                f"{best_n_trades} trades (adaptive threshold {adaptive_min_trades} NOT enforced: "
+                f"{type(context.optimizer).__name__}.optimize() does not accept min_trades_for_metric)",
+            )
+        if optimization_result.n_filtered_by_min_trades > 0:
+            validation_logger.log_progress(
+                f"Phase 1 trade filter: {optimization_result.n_filtered_by_min_trades}/{n_combinations} "
+                f"param sets filtered (<{adaptive_min_trades} trades)"
+            )
+
+    def _attach_phase_report(
+        self,
+        context: LayerExecutionContext,
+        result: OptimizationLayerResult,
+        optimization_result: OptimizationResult,
+        adaptive_min_trades: int,
+        min_trades_filter_applied: bool,
+        best_n_trades: int,
+    ) -> None:
+        """Generate the Phase 1 report when enabled and record its path on the result."""
+        # Generate Phase 1 detailed report if enabled and output directory available
+        if context.enable_phase_reports and context.output_dir:
+            validation_logger.log_operation("Generating Phase 1 report...")
+            try:
+                report_path = self._generate_phase_report(
+                    context,
+                    optimization_result,
+                    # 9.11: a threshold is only "enforced" when it was
+                    # actually passed to the optimizer. Reporting it
+                    # unconditionally would present an unenforced filter
+                    # as applied (mirrors P9's Layer 2 fix).
+                    adaptive_min_trades=adaptive_min_trades if min_trades_filter_applied else None,
+                    best_n_trades=best_n_trades,
+                )
+                if report_path:
+                    validation_logger.log_operation(f"Phase 1 report generated: {report_path}")
+                    result.detailed_report_path = str(report_path)
+                else:
+                    validation_logger.log_operation("Phase 1 report generation returned None")
+            except Exception as e:
+                validation_logger.log_operation(f"Phase 1 report generation failed with error: {e}")
+                validation_logger.log_progress(f"DEBUG: Report generation exception: {e}")
+                traceback.print_exc()
+
+    @staticmethod
+    def _log_best_performance(
+        config: OptimizationLayerConfig,
+        best_in_sample_params: Dict,
+        best_in_sample_performance: float,
+        optimization_result: OptimizationResult,
+        n_combinations: int,
+        adaptive_min_trades: int,
+    ) -> None:
+        """Log the winning parameters and the metric, or why no metric was measurable."""
+        validation_logger.log_result("Best Parameters", best_in_sample_params)
+        if np.isfinite(best_in_sample_performance):
+            validation_logger.log_result(f"Best {config.metric.value}", best_in_sample_performance, True)
+        elif optimization_result.n_filtered_by_min_trades == n_combinations:
+            # Only blame the min-trades gate when it actually filtered
+            # EVERY param set — otherwise this claims a root cause that
+            # was never verified.
+            validation_logger.log_result(
+                f"Best {config.metric.value}",
+                f"not measurable (all {n_combinations} param sets below min-trades threshold {adaptive_min_trades})",
+                warning=True,
+            )
+        else:
+            validation_logger.log_result(
+                f"Best {config.metric.value}",
+                "not measurable (non-finite optimization metric)",
+                warning=True,
+            )
 
     def _generate_phase_report(
         self,

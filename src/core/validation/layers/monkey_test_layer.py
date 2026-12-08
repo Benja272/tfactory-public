@@ -86,6 +86,7 @@ and the report still read — is never replaced by the monkey run.
 import math
 import traceback
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -112,8 +113,8 @@ from src.core.validation.results.monkey_test_results import (
 )
 from src.logger_instance import validation_logger
 from src.preprocessing import MetricType
-from src.simulation.calibration.granularity import measure_granularity
-from src.simulation.resampling import Alternative, resampling_p_value
+from src.simulation.calibration.granularity import GranularityResult, measure_granularity
+from src.simulation.resampling import Alternative, ResamplingPValue, resampling_p_value
 
 # D3: P5's cache token. Any persistently-cached monkey statistic invalidates
 # when the placement null changes, because the token folds into config_hash.
@@ -586,6 +587,15 @@ def _empty_distribution() -> RandomDistributionStats:
     return RandomDistributionStats(mean=0.0, std=0.0, min=0.0, max=0.0, p5=0.0, p95=0.0, skewness=0.0, kurtosis=0.0)
 
 
+@dataclass(frozen=True)
+class _EvaluationInputs:
+    """The evaluation window's backtester, log returns and decided positions."""
+
+    backtester: Backtester
+    log_returns: pd.Series
+    decided_positions: NDArray[np.float64]
+
+
 class MonkeyTestLayer(BaseValidationLayer):
     """Optional Monkey Test Layer — exposure-segment placement null (D4).
 
@@ -619,11 +629,7 @@ class MonkeyTestLayer(BaseValidationLayer):
                 statistic cannot be ranked against the null, and reporting it
                 as a verdict would fabricate one.
         """
-        if config is None:
-            config = MonkeyTestLayerConfig()
-        for key, value in layer_params.items():
-            if hasattr(config, key):
-                setattr(config, key, value)
+        config = self._config_with_overrides(config, layer_params)
 
         validation_logger.log_progress(
             "Running monkey test with a structure-preserving exposure-segment re-placement null..."
@@ -634,26 +640,10 @@ class MonkeyTestLayer(BaseValidationLayer):
         series_kind = series_kind_for_metric(config.metric)
         random_seed = self._resolve_seed(context)
 
-        best_params = self._resolve_best_params(context)
-        eval_data = context.get_oos_data() if config.use_oos_only else context.data
-        backtester = self._private_backtester(context, config)
-
-        log_returns = eval_data.compute_log_returns()
-        strategy = context.strategy_class(best_params)
-        resolved = strategy.resolve_positions(eval_data.data, strategy.ALLOW_LONG, strategy.ALLOW_SHORT)
-        decided_positions = resolved.reindex(log_returns.index).to_numpy(dtype=float)
-
-        total_bars = int(decided_positions.size)
-        layout_bars = total_bars - RESERVED_TRAILING_FLAT_BARS
-        if layout_bars < 1:
-            raise ValueError(
-                f"the monkey test needs more than {RESERVED_TRAILING_FLAT_BARS} bars to lay out a null; "
-                f"the {'OOS' if config.use_oos_only else 'full'} window has {total_bars}"
-            )
-        # F3: the trailing decided bars are forced flat for EVERY column, the
-        # observed one included, so no column can hold exposure the engine
-        # discards and no column escapes an exit charge.
-        observed_layout = decided_positions[:layout_bars]
+        inputs = self._evaluation_inputs(context, config)
+        total_bars = int(inputs.decided_positions.size)
+        observed_layout = self._observed_layout(inputs.decided_positions, config)
+        layout_bars = int(observed_layout.size)
         decomposition = extract_exposure_segments(observed_layout)
 
         if decomposition.n_segments < MIN_SEGMENTS_FOR_PLACEMENT:
@@ -670,23 +660,16 @@ class MonkeyTestLayer(BaseValidationLayer):
             algorithm=config.placement,
         )
         scored = score_position_matrix(
-            backtester=backtester,
+            backtester=inputs.backtester,
             positions=build_position_matrix(observed_layout, monkeys, total_bars),
-            index=log_returns.index,
-            log_returns=log_returns,
+            index=inputs.log_returns.index,
+            log_returns=inputs.log_returns,
             metric=config.metric,
             series_kind=series_kind,
         )
 
         observed_statistic = float(scored.criterion_values[0])
-        if not np.isfinite(observed_statistic):
-            # W2: a NaN/Inf observed statistic compares FALSE against every null
-            # draw, which would hand back p = 1/(B+1) — the strongest possible
-            # rejection — from an absent statistic. Fail loudly instead.
-            raise ValueError(
-                f"the observed {config.metric.value} criterion on the {series_kind.value} series is "
-                f"{observed_statistic}, which cannot be ranked against the null; refusing to report a verdict"
-            )
+        self._require_finite_observed(observed_statistic, config, series_kind)
         null_statistics = scored.criterion_values[1:]
         resampling_result = resampling_p_value(
             observed_statistic,
@@ -710,13 +693,92 @@ class MonkeyTestLayer(BaseValidationLayer):
             seed=random_seed,
         )
 
+        result = self._build_result(
+            scored,
+            config,
+            decomposition,
+            resampling_result,
+            granularity,
+            observed_statistic,
+            null_statistics,
+            random_seed,
+        )
+        self._log_completion(result, granularity)
+
+        self._generate_phase_report_if_enabled(context, result)
+        return result
+
+    @staticmethod
+    def _config_with_overrides(config: Optional[MonkeyTestLayerConfig], layer_params: Dict) -> MonkeyTestLayerConfig:
+        """The given config (a default one when None) with every matching ``layer_params`` key applied."""
+        if config is None:
+            config = MonkeyTestLayerConfig()
+        for key, value in layer_params.items():
+            if hasattr(config, key):
+                setattr(config, key, value)
+        return config
+
+    @staticmethod
+    def _require_finite_observed(
+        observed_statistic: float, config: MonkeyTestLayerConfig, series_kind: ReturnSeriesKind
+    ) -> None:
+        """Refuse to rank a non-finite observed criterion against the null."""
+        if not np.isfinite(observed_statistic):
+            # W2: a NaN/Inf observed statistic compares FALSE against every null
+            # draw, which would hand back p = 1/(B+1) — the strongest possible
+            # rejection — from an absent statistic. Fail loudly instead.
+            raise ValueError(
+                f"the observed {config.metric.value} criterion on the {series_kind.value} series is "
+                f"{observed_statistic}, which cannot be ranked against the null; refusing to report a verdict"
+            )
+
+    def _evaluation_inputs(self, context: LayerExecutionContext, config: MonkeyTestLayerConfig) -> _EvaluationInputs:
+        """Resolve the window, backtester and the strategy's decided positions on it."""
+        best_params = self._resolve_best_params(context)
+        eval_data = context.get_oos_data() if config.use_oos_only else context.data
+        backtester = self._private_backtester(context, config)
+
+        log_returns = eval_data.compute_log_returns()
+        strategy = context.strategy_class(best_params)
+        resolved = strategy.resolve_positions(eval_data.data, strategy.ALLOW_LONG, strategy.ALLOW_SHORT)
+        decided_positions = resolved.reindex(log_returns.index).to_numpy(dtype=float)
+        return _EvaluationInputs(backtester=backtester, log_returns=log_returns, decided_positions=decided_positions)
+
+    @staticmethod
+    def _observed_layout(decided_positions: NDArray[np.float64], config: MonkeyTestLayerConfig) -> NDArray[np.float64]:
+        """The decided positions without the reserved trailing flat bars."""
+        total_bars = int(decided_positions.size)
+        layout_bars = total_bars - RESERVED_TRAILING_FLAT_BARS
+        if layout_bars < 1:
+            raise ValueError(
+                f"the monkey test needs more than {RESERVED_TRAILING_FLAT_BARS} bars to lay out a null; "
+                f"the {'OOS' if config.use_oos_only else 'full'} window has {total_bars}"
+            )
+        # F3: the trailing decided bars are forced flat for EVERY column, the
+        # observed one included, so no column can hold exposure the engine
+        # discards and no column escapes an exit charge.
+        return decided_positions[:layout_bars]
+
+    @staticmethod
+    def _build_result(
+        scored: ScoredColumns,
+        config: MonkeyTestLayerConfig,
+        decomposition: SegmentDecomposition,
+        resampling_result: ResamplingPValue,
+        granularity: GranularityResult,
+        observed_statistic: float,
+        null_statistics: NDArray[np.float64],
+        random_seed: int,
+    ) -> MonkeyPlacementResults:
+        """Assemble the typed verdict and its P5 evidence."""
+        valid_null = null_statistics[np.isfinite(null_statistics)]
         is_significant = bool(resampling_result.p_value < config.alpha)
         result = MonkeyPlacementResults(
             original_performance=observed_statistic,
             percentile_rank=float(stats.percentileofscore(valid_null, observed_statistic)),
             p_value=resampling_result.p_value,
             is_significant=is_significant,
-            random_distribution=self._distribution_stats(valid_null),
+            random_distribution=MonkeyTestLayer._distribution_stats(valid_null),
             n_random_strategies=resampling_result.n_valid,
             recommendation="PASS" if is_significant else "FAIL",
             oos_only=config.use_oos_only,
@@ -755,7 +817,11 @@ class MonkeyTestLayer(BaseValidationLayer):
             n_attempted=resampling_result.n_attempted,
             trade_durations_summary=_duration_summary(decomposition),
         )
+        return result
 
+    @staticmethod
+    def _log_completion(result: MonkeyPlacementResults, granularity: GranularityResult) -> None:
+        """Log the verdict, the re-placed structure, the p-value and the null granularity."""
         validation_logger.log_progress(f"Monkey test complete: {result.recommendation}")
         validation_logger.log_progress(
             f"Segments re-placed: {result.n_segments} ({result.n_trades} trades, "
@@ -767,9 +833,6 @@ class MonkeyTestLayer(BaseValidationLayer):
         validation_logger.log_progress(
             f"Null granularity: {granularity.distinct_count} distinct values (recorded, not a gate)"
         )
-
-        self._generate_phase_report_if_enabled(context, result)
-        return result
 
     def _generate_phase_report_if_enabled(self, context: LayerExecutionContext, result: MonkeyPlacementResults) -> None:
         """Generate the Phase 6 monkey-test detailed report, gated exactly like
