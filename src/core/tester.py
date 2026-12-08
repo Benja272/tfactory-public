@@ -72,6 +72,10 @@ from src.simulation.statistical_tests import StatisticalTests
 ensure_autocorr_tokens_registered()
 ensure_gap_permutation_token_registered()
 
+# Minimum random strategies for the monkey-test percentile-rank bootstrap CI; matches the
+# 20-observation floor `BootstrapEngine.resample` enforces.
+MIN_MONKEY_BOOTSTRAP_SAMPLES = 20
+
 # =============================================================================
 # ENUMS AND CONFIGURATION DATACLASSES
 # =============================================================================
@@ -385,23 +389,29 @@ def _generate_random_performances(
     return np.array(random_results)
 
 
-def _bootstrap_percentile_ci(random_results: np.ndarray, config: SimulationConfig) -> Optional[Tuple[float, float]]:
-    """Bootstrap confidence interval for the random distribution (None only when disabled or too few samples)."""
-    if config.n_bootstrap > 0 and len(random_results) > 10:
-        try:
-            bootstrap_result = BootstrapEngine().bootstrap_ttest(
-                returns=random_results,
-                null_mean=float(np.mean(random_results)),
-                n_bootstrap=min(config.n_bootstrap, 1000),  # Limit for monkey test
-                method="simple",
-            )
-        except ValueError:
-            # Intended (documented fallback, behavior unchanged): the t-test summary runs a
-            # power step that rejects effect size 0, and null_mean is the sample's own mean,
-            # so this raises by construction and the interval is reported as unavailable.
-            return None
-        return bootstrap_result.confidence_interval
-    return None
+def _bootstrap_percentile_ci(
+    original_performance: float,
+    random_results: np.ndarray,
+    config: SimulationConfig,
+    random_state: Optional[int],
+) -> Optional[Tuple[float, float]]:
+    """Percentile bootstrap CI for the strategy's percentile rank among the random strategies.
+
+    The random performances are resampled with replacement (``min(config.n_bootstrap, 1000)``
+    times) and the rank of ``original_performance`` is recomputed per resample; the interval
+    is taken at ``config.confidence_level``. None only when the bootstrap is disabled
+    (``n_bootstrap == 0``) or there are fewer random strategies than the engine's minimum sample.
+    """
+    if config.n_bootstrap <= 0 or len(random_results) < MIN_MONKEY_BOOTSTRAP_SAMPLES:
+        return None
+    engine = BootstrapEngine(use_gpu=False, confidence_level=config.confidence_level, random_state=random_state)
+    return engine.confidence_interval(
+        statistic_func=partial(stats.percentileofscore, score=original_performance),
+        data=random_results,
+        n_bootstrap=min(config.n_bootstrap, 1000),  # Limit for monkey test
+        method="percentile",
+        bootstrap_method="simple",
+    )
 
 
 @dataclass(frozen=True)
@@ -492,7 +502,9 @@ def monkey_test(
     # Power analysis for sample size adequacy
     power_result = stat_tests.estimate_power(effect_size, sample_size=len(random_results))
 
-    bootstrap_ci = _bootstrap_percentile_ci(random_results, config)
+    # Continues the per-strategy seed scheme (random_state + i) past the last random strategy.
+    bootstrap_seed = random_state + n_random_strategies if random_state is not None else None
+    bootstrap_ci = _bootstrap_percentile_ci(original_performance, random_results, config, bootstrap_seed)
 
     return MonkeyTestOutcome(
         original_performance=original_performance,
