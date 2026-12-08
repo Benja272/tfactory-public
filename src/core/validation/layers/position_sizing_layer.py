@@ -8,7 +8,7 @@ Extracted from TesterCore.run_position_sizing_validation() lines 1318-1621.
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -92,6 +92,25 @@ class PortfolioPositionSizingResult:
     transition bar, `True` if at least one window fell back to Slice 3a's
     containment. See `transition_bar_exclusion_reason`."""
     transition_bar_exclusion_reason: str = TRANSITION_BAR_EXCLUSION_REASON
+
+
+@dataclass(frozen=True)
+class _PeriodSizing:
+    """Outcome of the optimal-f search for one walk-forward period."""
+
+    optimal_f: float
+    success: bool
+    error: Optional[str]
+
+
+@dataclass(frozen=True)
+class _PeriodsOutcome:
+    """Per-period rows plus the bar span the evaluated periods' train windows cover."""
+
+    enhanced_oos_results: List[Dict]
+    position_sizing_evolution: List[Dict]
+    min_train_start: Optional[int]
+    max_train_end: Optional[int]
 
 
 def _block_bootstrap_paths(
@@ -205,6 +224,31 @@ class PositionSizingLayer(BaseValidationLayer):
         cohort_width = max(int(politis_white_length), int(round(p90_holding)))
 
         rng = np.random.default_rng(context.random_state)
+        diagnostic, diagnostic_refusal_reason = self._panel_path_risk_diagnostic(
+            pooled_bar_returns, cohort_width, config, rng
+        )
+
+        validation_logger.log_progress(
+            f"Portfolio panel position sizing: cohort_width={cohort_width} "
+            f"(politis_white={politis_white_length}, p90_holding={p90_holding:.1f}d)"
+        )
+        return PortfolioPositionSizingResult(
+            diagnostic=diagnostic,
+            politis_white_length=int(politis_white_length),
+            p90_holding_period_days=p90_holding,
+            cohort_width=cohort_width,
+            diagnostic_refusal_reason=diagnostic_refusal_reason,
+            transition_bar_excluded=memory_cache.get("_panel_transition_bar_excluded", True),
+            transition_bar_exclusion_reason=memory_cache.get(
+                "_panel_transition_bar_exclusion_reason", TRANSITION_BAR_EXCLUSION_REASON
+            ),
+        )
+
+    @staticmethod
+    def _panel_path_risk_diagnostic(
+        pooled_bar_returns: np.ndarray, cohort_width: int, config: PositionSizingLayerConfig, rng: np.random.Generator
+    ) -> Tuple[Optional[PathRiskDiagnostic], Optional[str]]:
+        """Bootstrap the pooled portfolio stream into a path-risk diagnostic, or return a refusal reason."""
         n_simulations = 1000
 
         diagnostic: Optional[PathRiskDiagnostic] = None
@@ -273,22 +317,7 @@ class PositionSizingLayer(BaseValidationLayer):
                 max_dd_ci_lower=max_dd_ci_lower,
                 max_dd_ci_upper=max_dd_ci_upper,
             )
-
-        validation_logger.log_progress(
-            f"Portfolio panel position sizing: cohort_width={cohort_width} "
-            f"(politis_white={politis_white_length}, p90_holding={p90_holding:.1f}d)"
-        )
-        return PortfolioPositionSizingResult(
-            diagnostic=diagnostic,
-            politis_white_length=int(politis_white_length),
-            p90_holding_period_days=p90_holding,
-            cohort_width=cohort_width,
-            diagnostic_refusal_reason=diagnostic_refusal_reason,
-            transition_bar_excluded=memory_cache.get("_panel_transition_bar_excluded", True),
-            transition_bar_exclusion_reason=memory_cache.get(
-                "_panel_transition_bar_exclusion_reason", TRANSITION_BAR_EXCLUSION_REASON
-            ),
-        )
+        return diagnostic, diagnostic_refusal_reason
 
     def _execute_layer(
         self, context: LayerExecutionContext, config: Optional[PositionSizingLayerConfig] = None, **layer_params
@@ -344,6 +373,114 @@ class PositionSizingLayer(BaseValidationLayer):
             recommendation="",
         )
 
+        outcome = self._evaluate_all_periods(
+            context, optimization_cache, trade_returns_cache, oos_trade_returns_cache, len(accumulated_returns), config
+        )
+        enhanced_oos_results = outcome.enhanced_oos_results
+        position_sizing_evolution = outcome.position_sizing_evolution
+
+        # Calculate position sizing summary statistics
+        validation_logger.log_progress("Calculating position sizing summary statistics...")
+        position_sizing_summary_dict = self._summarize_periods(enhanced_oos_results, position_sizing_evolution)
+        periods_with_sizing = position_sizing_summary_dict["periods_with_sizing"]
+
+        # Determine overall recommendation
+        mean_benefit = position_sizing_summary_dict["sizing_benefits"]["mean"]
+        recommendation, recommendation_reason = self._recommend(
+            mean_benefit, position_sizing_summary_dict["improvement_rate"]
+        )
+
+        validation_logger.log_progress(f"Position sizing validation complete: {recommendation}")
+        validation_logger.log_progress(f"Periods with sizing: {periods_with_sizing}/{len(enhanced_oos_results)}")
+        validation_logger.log_progress(f"Mean benefit: {mean_benefit:.4f}")
+        validation_logger.log_progress(f"Total accumulated trades: {len(accumulated_returns)}")
+
+        path_risk_diagnostic = self._compute_accumulated_path_risk(
+            config, accumulated_returns, outcome.min_train_start, outcome.max_train_end
+        )
+
+        position_sizing_summary = self._to_typed_summary(position_sizing_summary_dict)
+
+        result = PositionSizingResults(
+            strategy_class=context.strategy_class.__name__,
+            optimizer_id=getattr(context.optimizer, "get_id", lambda: "unknown")(),
+            window_type="incremental",  # Default value
+            min_trades_for_sizing=config.min_trades_for_sizing,
+            position_sizing_config={
+                "n_clusters": config.n_clusters,
+                "max_dd_threshold": config.max_dd_threshold,
+                "use_car": config.use_car,
+                "car_confidence": config.car_confidence,
+                "ruin_threshold": config.ruin_threshold,
+                "f_bounds": config.f_bounds,
+            },
+            base_walk_forward_results=base_wf_results,
+            oos_results=enhanced_oos_results,
+            position_sizing_evolution=position_sizing_evolution,
+            position_sizing_summary=position_sizing_summary,
+            total_accumulated_trades=len(accumulated_returns),
+            final_optimal_f=position_sizing_summary_dict["optimal_f_statistics"]["final_f"],
+            recommendation=recommendation,
+            recommendation_reason=recommendation_reason,
+            path_risk_diagnostic=path_risk_diagnostic,
+        )
+
+        self._attach_phase_report(context, result)
+
+        return result
+
+    @staticmethod
+    def _recommend(mean_benefit: float, improvement_rate: float) -> Tuple[str, str]:
+        """PASS/FAIL verdict and its reason from the mean sizing benefit and improvement rate."""
+        if np.isfinite(mean_benefit) and mean_benefit > 0 and improvement_rate > 0.5:
+            return (
+                "PASS",
+                f"Positive mean benefit ({mean_benefit:.4f}) with {improvement_rate:.1%} improvement rate",
+            )
+        return (
+            "FAIL",
+            f"Poor sizing performance: mean benefit={mean_benefit:.4f}, improvement rate={improvement_rate:.1%}",
+        )
+
+    @staticmethod
+    def _to_typed_summary(position_sizing_summary_dict: Dict) -> PositionSizingSummary:
+        """Create PositionSizingSummary with typed nested objects (not raw dicts)."""
+        summary_fields = dict(position_sizing_summary_dict)
+        summary_fields["unsized_performance"] = PerformanceStatistics(
+            **position_sizing_summary_dict["unsized_performance"]
+        )
+        summary_fields["sized_performance"] = PerformanceStatistics(**position_sizing_summary_dict["sized_performance"])
+        summary_fields["sizing_benefits"] = SizingBenefitStatistics(**position_sizing_summary_dict["sizing_benefits"])
+        summary_fields["optimal_f_statistics"] = OptimalFStatistics(
+            **position_sizing_summary_dict["optimal_f_statistics"]
+        )
+        return PositionSizingSummary(**summary_fields)
+
+    def _attach_phase_report(self, context: LayerExecutionContext, result: PositionSizingResults) -> None:
+        """Generate the Phase 5 detailed report if enabled and an output directory is available."""
+        if context.enable_phase_reports and context.output_dir:
+            validation_logger.log_operation("Generating Phase 5 report...")
+            try:
+                report_path = self._generate_phase_report(context, result)
+                if report_path:
+                    validation_logger.log_operation(f"Phase 5 report generated: {report_path}")
+                    result.detailed_report_path = str(report_path)
+                else:
+                    validation_logger.log_operation("Phase 5 report generation returned None")
+            except Exception as e:
+                validation_logger.log_operation(f"Phase 5 report generation failed with error: {e}")
+                traceback.print_exc()
+
+    def _evaluate_all_periods(
+        self,
+        context: LayerExecutionContext,
+        optimization_cache: Dict,
+        trade_returns_cache: Dict,
+        oos_trade_returns_cache: Dict,
+        n_accumulated_total: int,
+        config: PositionSizingLayerConfig,
+    ) -> _PeriodsOutcome:
+        """Evaluate every cached period in order and track the bar span the periods cover."""
         # Initialize results tracking
         enhanced_oos_results = []
         position_sizing_evolution = []
@@ -364,7 +501,6 @@ class PositionSizingLayer(BaseValidationLayer):
 
         for period_idx in sorted(optimization_cache.keys()):
             cached_opt = optimization_cache[period_idx]
-            cached_trades = trade_returns_cache.get(period_idx, [])
             min_train_start = (
                 cached_opt["train_start"]
                 if min_train_start is None
@@ -374,182 +510,259 @@ class PositionSizingLayer(BaseValidationLayer):
                 cached_opt["train_end"] if max_train_end is None else max(max_train_end, cached_opt["train_end"])
             )
 
+            enhanced_period, evolution_entry = self._evaluate_period(
+                context,
+                period_idx,
+                cached_opt,
+                trade_returns_cache,
+                oos_trade_returns_cache,
+                n_accumulated_total,
+                config,
+            )
+            enhanced_oos_results.append(enhanced_period)
+            position_sizing_evolution.append(evolution_entry)
+
+        return _PeriodsOutcome(
+            enhanced_oos_results=enhanced_oos_results,
+            position_sizing_evolution=position_sizing_evolution,
+            min_train_start=min_train_start,
+            max_train_end=max_train_end,
+        )
+
+    def _evaluate_period(
+        self,
+        context: LayerExecutionContext,
+        period_idx: int,
+        cached_opt: Dict,
+        trade_returns_cache: Dict,
+        oos_trade_returns_cache: Dict,
+        n_accumulated_total: int,
+        config: PositionSizingLayerConfig,
+    ) -> Tuple[Dict, Dict]:
+        """Size and evaluate one cached period; returns its result row and its evolution entry."""
+        cached_trades = trade_returns_cache.get(period_idx, [])
+        validation_logger.log_progress(
+            f"Period {period_idx + 1}: {n_accumulated_total} accumulated trades, {len(cached_trades)} this period"
+        )
+
+        # Get accumulated trades up to this period (PERFORMANCE GAIN: Use cache!)
+        accumulated_up_to_period = []
+        for prev_period in range(period_idx):
+            if prev_period in trade_returns_cache:
+                accumulated_up_to_period.extend(trade_returns_cache[prev_period])
+
+        sizing = self._compute_period_optimal_f(period_idx, accumulated_up_to_period, config)
+
+        # F7-c: this period's OOS window bar span — the honest CAGR horizon
+        # for whatever it takes to place its trades, never their count.
+        period_horizon_bars = cached_opt["oos_end"] - cached_opt["oos_start"]
+
+        oos_trade_returns = self._get_oos_trade_returns(context, period_idx, cached_opt, oos_trade_returns_cache)
+
+        # Calculate unsized performance (f=1, 100% capital)
+        if len(oos_trade_returns) > 0:
+            unsized_performance = calculate_performance_metrics(
+                oos_trade_returns,
+                config.metric,
+                "log",
+                horizon_bars=period_horizon_bars,
+                periods_per_year=365,
+            )
+        else:
+            unsized_performance = np.nan
+
+        sized_performance = self._compute_sized_performance(
+            period_idx,
+            oos_trade_returns,
+            accumulated_up_to_period,
+            sizing,
+            unsized_performance,
+            period_horizon_bars,
+            config,
+        )
+
+        enhanced_period = self._build_enhanced_period(
+            period_idx, cached_opt, accumulated_up_to_period, sizing, unsized_performance, sized_performance
+        )
+        evolution_entry = {
+            "period": period_idx + 1,
+            "accumulated_trades": len(accumulated_up_to_period),
+            "optimal_f": sizing.optimal_f,
+            "position_sizing_success": sizing.success,
+            "sizing_error": sizing.error,
+        }
+        return enhanced_period, evolution_entry
+
+    @staticmethod
+    def _compute_period_optimal_f(
+        period_idx: int, accumulated_up_to_period: List[float], config: PositionSizingLayerConfig
+    ) -> _PeriodSizing:
+        """Calculate optimal f for one period from the trades accumulated before it."""
+        optimal_f = 1.0  # Default to no position sizing
+        position_sizing_success = False
+        sizing_error = None
+
+        if len(accumulated_up_to_period) >= config.min_trades_for_sizing:
+            try:
+                validation_logger.log_progress(
+                    f"Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
+                )
+
+                # Convert to numpy array for position sizing
+                log_returns_array = np.array(accumulated_up_to_period)
+
+                # Apply position sizing using accumulated data only (NO FUTURE DATA LEAKAGE)
+                sizing_result = find_optimal_f(
+                    log_returns_matrix=log_returns_array.reshape(-1, 1),  # Single system
+                    n_clusters=config.n_clusters,
+                    max_dd_threshold=config.max_dd_threshold,
+                    f_bounds=config.f_bounds,
+                    use_car=config.use_car,
+                    car_confidence=config.car_confidence,
+                    ruin_threshold=config.ruin_threshold,
+                    optimization_method="scipy",  # Single system, use scipy
+                )
+
+                if sizing_result.success and sizing_result.constraint_satisfied:
+                    optimal_f = sizing_result.optimal_f_vector[0]
+                    position_sizing_success = True
+                    validation_logger.log_progress(f"Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
+                else:
+                    sizing_error = "Position sizing optimization failed or constraints not satisfied"
+                    validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing failed - using f=1.0")
+
+            except Exception as e:
+                sizing_error = str(e)
+                validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing error: {e}")
+                optimal_f = 1.0
+        else:
             validation_logger.log_progress(
-                f"Period {period_idx + 1}: {len(accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
+                f"Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {config.min_trades_for_sizing} - using f=1.0"
             )
 
-            # Calculate optimal f if we have enough accumulated trades
-            optimal_f = 1.0  # Default to no position sizing
-            position_sizing_success = False
-            sizing_error = None
+        return _PeriodSizing(optimal_f=optimal_f, success=position_sizing_success, error=sizing_error)
 
-            # Get accumulated trades up to this period (PERFORMANCE GAIN: Use cache!)
-            accumulated_up_to_period = []
-            for prev_period in range(period_idx):
-                if prev_period in trade_returns_cache:
-                    accumulated_up_to_period.extend(trade_returns_cache[prev_period])
+    @staticmethod
+    def _get_oos_trade_returns(
+        context: LayerExecutionContext,
+        period_idx: int,
+        cached_opt: Dict,
+        oos_trade_returns_cache: Dict,
+    ) -> np.ndarray:
+        """OOS trade returns for one period, from the cache or by re-running the OOS backtest."""
+        oos_start = cached_opt["oos_start"]
+        oos_end = cached_opt["oos_end"]
+        best_params = cached_opt["best_params"]
 
-            if len(accumulated_up_to_period) >= config.min_trades_for_sizing:
-                try:
-                    validation_logger.log_progress(
-                        f"Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
-                    )
+        # Get OOS trade returns from cache or extract them
+        cached_oos_returns = oos_trade_returns_cache.get(period_idx, None)
+        if cached_oos_returns is not None:
+            oos_trade_returns = np.array(cached_oos_returns) if len(cached_oos_returns) > 0 else np.array([])
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: Using cached OOS trade returns ({len(oos_trade_returns)} trades)"
+            )
+        else:
+            # Fallback: Run OOS backtest and extract trades
+            validation_logger.log_progress(f"Period {period_idx + 1}: Cache miss, running OOS backtest")
+            oos_ohlc = context.data.slice_by_index(oos_start, oos_end)
+            oos_strategy = context.strategy_class(best_params)
+            oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
+            oos_log_returns = oos_ohlc.compute_log_returns()
+            context.backtester_oos.run_backtest(oos_signals, oos_log_returns)
+            # RS2/RS4 (P6, 6.7): obtain the PER_TRADE series from the single
+            # P2 producer instead of reading trade_returns off extract_trades()
+            # directly.
+            oos_series = ReturnSeriesProducer.from_backtest(context.backtester_oos, 0, ReturnSeriesKind.PER_TRADE)
+            oos_trade_returns = oos_series.values
+        return oos_trade_returns
 
-                    # Convert to numpy array for position sizing
-                    log_returns_array = np.array(accumulated_up_to_period)
+    @staticmethod
+    def _compute_sized_performance(
+        period_idx: int,
+        oos_trade_returns: np.ndarray,
+        accumulated_up_to_period: List[float],
+        sizing: _PeriodSizing,
+        unsized_performance: float,
+        period_horizon_bars: int,
+        config: PositionSizingLayerConfig,
+    ) -> float:
+        """Metric of the OOS trades with the period's optimal f applied (unsized when sizing does not apply)."""
+        sized_performance = unsized_performance  # Default to same as unsized
 
-                    # Apply position sizing using accumulated data only (NO FUTURE DATA LEAKAGE)
-                    sizing_result = find_optimal_f(
-                        log_returns_matrix=log_returns_array.reshape(-1, 1),  # Single system
-                        n_clusters=config.n_clusters,
-                        max_dd_threshold=config.max_dd_threshold,
-                        f_bounds=config.f_bounds,
-                        use_car=config.use_car,
-                        car_confidence=config.car_confidence,
-                        ruin_threshold=config.ruin_threshold,
-                        optimization_method="scipy",  # Single system, use scipy
-                    )
-
-                    if sizing_result.success and sizing_result.constraint_satisfied:
-                        optimal_f = sizing_result.optimal_f_vector[0]
-                        position_sizing_success = True
-                        validation_logger.log_progress(f"Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
-                    else:
-                        sizing_error = "Position sizing optimization failed or constraints not satisfied"
-                        validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing failed - using f=1.0")
-
-                except Exception as e:
-                    sizing_error = str(e)
-                    validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing error: {e}")
-                    optimal_f = 1.0
-            else:
-                validation_logger.log_progress(
-                    f"Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {config.min_trades_for_sizing} - using f=1.0"
+        if (
+            np.isfinite(unsized_performance)
+            and len(oos_trade_returns) > 0
+            and sizing.success
+            and sizing.optimal_f != 1.0
+            and len(accumulated_up_to_period) > 0
+        ):
+            try:
+                # Apply position sizing to OOS returns
+                largest_log_loss = (
+                    float(-np.min(accumulated_up_to_period)) if np.min(accumulated_up_to_period) < 0 else 1.0
                 )
 
-            # Calculate dual OOS performance using cached results (PERFORMANCE GAIN!)
-            oos_start = cached_opt["oos_start"]
-            oos_end = cached_opt["oos_end"]
-            best_params = cached_opt["best_params"]
-            # F7-c: this period's OOS window bar span — the honest CAGR horizon
-            # for whatever it takes to place its trades, never their count.
-            period_horizon_bars = oos_end - oos_start
+                # Calculate sized HPRs for OOS trades
+                sized_hprs = compute_hpr(oos_trade_returns, sizing.optimal_f, largest_log_loss)
 
-            # Get OOS trade returns from cache or extract them
-            cached_oos_returns = oos_trade_returns_cache.get(period_idx, None)
-            if cached_oos_returns is not None:
-                oos_trade_returns = np.array(cached_oos_returns) if len(cached_oos_returns) > 0 else np.array([])
-                validation_logger.log_progress(
-                    f"Period {period_idx + 1}: Using cached OOS trade returns ({len(oos_trade_returns)} trades)"
-                )
-            else:
-                # Fallback: Run OOS backtest and extract trades
-                validation_logger.log_progress(f"Period {period_idx + 1}: Cache miss, running OOS backtest")
-                oos_ohlc = context.data.slice_by_index(oos_start, oos_end)
-                oos_strategy = context.strategy_class(best_params)
-                oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
-                oos_log_returns = oos_ohlc.compute_log_returns()
-                context.backtester_oos.run_backtest(oos_signals, oos_log_returns)
-                # RS2/RS4 (P6, 6.7): obtain the PER_TRADE series from the single
-                # P2 producer instead of reading trade_returns off extract_trades()
-                # directly.
-                oos_series = ReturnSeriesProducer.from_backtest(context.backtester_oos, 0, ReturnSeriesKind.PER_TRADE)
-                oos_trade_returns = oos_series.values
-
-            # Calculate unsized performance (f=1, 100% capital)
-            if len(oos_trade_returns) > 0:
-                unsized_performance = calculate_performance_metrics(
-                    oos_trade_returns,
+                # Convert HPRs to simple returns for metric calculation
+                sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
+                sized_performance = calculate_performance_metrics(
+                    sized_simple_returns,
                     config.metric,
-                    "log",
+                    "simple",
                     horizon_bars=period_horizon_bars,
                     periods_per_year=365,
                 )
-            else:
-                unsized_performance = np.nan
 
-            # Calculate sized performance
-            sized_performance = unsized_performance  # Default to same as unsized
+                validation_logger.log_progress(
+                    f"Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
+                )
 
-            if (
-                np.isfinite(unsized_performance)
-                and len(oos_trade_returns) > 0
-                and position_sizing_success
-                and optimal_f != 1.0
-                and len(accumulated_up_to_period) > 0
-            ):
-                try:
-                    # Apply position sizing to OOS returns
-                    largest_log_loss = (
-                        float(-np.min(accumulated_up_to_period)) if np.min(accumulated_up_to_period) < 0 else 1.0
-                    )
+            except Exception as e:
+                validation_logger.log_progress(f"Period {period_idx + 1}: Error applying position sizing to OOS: {e}")
+                sized_performance = unsized_performance
+        return sized_performance
 
-                    # Calculate sized HPRs for OOS trades
-                    sized_hprs = compute_hpr(oos_trade_returns, optimal_f, largest_log_loss)
+    @staticmethod
+    def _build_enhanced_period(
+        period_idx: int,
+        cached_opt: Dict,
+        accumulated_up_to_period: List[float],
+        sizing: _PeriodSizing,
+        unsized_performance: float,
+        sized_performance: float,
+    ) -> Dict:
+        """Per-period result row: cached optimization fields plus the dual (unsized/sized) performance."""
+        return {
+            # Base results from cached optimization
+            "period": period_idx + 1,
+            "train_start": cached_opt["train_start"],
+            "train_end": cached_opt["train_end"],
+            "oos_start": cached_opt["oos_start"],
+            "oos_end": cached_opt["oos_end"],
+            "train_size": cached_opt["train_end"] - cached_opt["train_start"],
+            "oos_size": cached_opt["oos_end"] - cached_opt["oos_start"],
+            "best_params": cached_opt["best_params"],
+            "train_performance": cached_opt["best_metric_value"],
+            # Position sizing specific results
+            "accumulated_trades_count": len(accumulated_up_to_period),
+            "position_sizing_applied": sizing.success,
+            "optimal_f": sizing.optimal_f,
+            "sizing_error": sizing.error,
+            # Dual performance tracking
+            "unsized_performance": unsized_performance,  # Pure returns (f=1, 100% capital)
+            "sized_performance": sized_performance,  # With position sizing applied
+            "sizing_benefit": (
+                sized_performance - unsized_performance
+                if np.isfinite(sized_performance) and np.isfinite(unsized_performance)
+                else np.nan
+            ),
+        }
 
-                    # Convert HPRs to simple returns for metric calculation
-                    sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
-                    sized_performance = calculate_performance_metrics(
-                        sized_simple_returns,
-                        config.metric,
-                        "simple",
-                        horizon_bars=period_horizon_bars,
-                        periods_per_year=365,
-                    )
-
-                    validation_logger.log_progress(
-                        f"Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
-                    )
-
-                except Exception as e:
-                    validation_logger.log_progress(
-                        f"Period {period_idx + 1}: Error applying position sizing to OOS: {e}"
-                    )
-                    sized_performance = unsized_performance
-
-            # Build enhanced period result
-            enhanced_period = {
-                # Base results from cached optimization
-                "period": period_idx + 1,
-                "train_start": cached_opt["train_start"],
-                "train_end": cached_opt["train_end"],
-                "oos_start": cached_opt["oos_start"],
-                "oos_end": cached_opt["oos_end"],
-                "train_size": cached_opt["train_end"] - cached_opt["train_start"],
-                "oos_size": cached_opt["oos_end"] - cached_opt["oos_start"],
-                "best_params": cached_opt["best_params"],
-                "train_performance": cached_opt["best_metric_value"],
-                # Position sizing specific results
-                "accumulated_trades_count": len(accumulated_up_to_period),
-                "position_sizing_applied": position_sizing_success,
-                "optimal_f": optimal_f,
-                "sizing_error": sizing_error,
-                # Dual performance tracking
-                "unsized_performance": unsized_performance,  # Pure returns (f=1, 100% capital)
-                "sized_performance": sized_performance,  # With position sizing applied
-                "sizing_benefit": (
-                    sized_performance - unsized_performance
-                    if np.isfinite(sized_performance) and np.isfinite(unsized_performance)
-                    else np.nan
-                ),
-            }
-
-            enhanced_oos_results.append(enhanced_period)
-
-            # Track position sizing evolution
-            position_sizing_evolution.append(
-                {
-                    "period": period_idx + 1,
-                    "accumulated_trades": len(accumulated_up_to_period),
-                    "optimal_f": optimal_f,
-                    "position_sizing_success": position_sizing_success,
-                    "sizing_error": sizing_error,
-                }
-            )
-
-        # Calculate position sizing summary statistics
-        validation_logger.log_progress("Calculating position sizing summary statistics...")
-
+    @staticmethod
+    def _summarize_periods(enhanced_oos_results: List[Dict], position_sizing_evolution: List[Dict]) -> Dict:
+        """Aggregate the per-period rows into the summary fields of PositionSizingSummary."""
         valid_unsized = [
             r["unsized_performance"] for r in enhanced_oos_results if np.isfinite(r["unsized_performance"])
         ]
@@ -559,7 +772,7 @@ class PositionSizingLayer(BaseValidationLayer):
         periods_with_sizing = sum(1 for r in enhanced_oos_results if r["position_sizing_applied"])
         periods_improved = sum(1 for b in valid_benefits if b > 0)
 
-        position_sizing_summary_dict = {
+        return {
             "total_periods": len(enhanced_oos_results),
             "periods_with_trades": len(valid_unsized),
             "periods_with_sizing": periods_with_sizing,
@@ -601,27 +814,14 @@ class PositionSizingLayer(BaseValidationLayer):
             },
         }
 
-        # Determine overall recommendation
-        mean_benefit = position_sizing_summary_dict["sizing_benefits"]["mean"]
-        improvement_rate = position_sizing_summary_dict["improvement_rate"]
-
-        if np.isfinite(mean_benefit) and mean_benefit > 0 and improvement_rate > 0.5:
-            recommendation = "PASS"
-            recommendation_reason = (
-                f"Positive mean benefit ({mean_benefit:.4f}) with {improvement_rate:.1%} improvement rate"
-            )
-        else:
-            recommendation = "FAIL"
-            recommendation_reason = (
-                f"Poor sizing performance: mean benefit={mean_benefit:.4f}, improvement rate={improvement_rate:.1%}"
-            )
-
-        validation_logger.log_progress(f"Position sizing validation complete: {recommendation}")
-        validation_logger.log_progress(f"Periods with sizing: {periods_with_sizing}/{len(enhanced_oos_results)}")
-        validation_logger.log_progress(f"Mean benefit: {mean_benefit:.4f}")
-        validation_logger.log_progress(f"Total accumulated trades: {len(accumulated_returns)}")
-
-        # Compute path-risk diagnostic from accumulated OOS trade returns
+    @staticmethod
+    def _compute_accumulated_path_risk(
+        config: PositionSizingLayerConfig,
+        accumulated_returns: List[float],
+        min_train_start: Optional[int],
+        max_train_end: Optional[int],
+    ) -> Optional[PathRiskDiagnostic]:
+        """Path-risk diagnostic from the accumulated trade returns (None when disabled, too short, or failed)."""
         path_risk_diagnostic = None
         if config.compute_path_risk_diagnostic and len(accumulated_returns) >= 2:
             try:
@@ -685,58 +885,7 @@ class PositionSizingLayer(BaseValidationLayer):
                     )
             except Exception as e:
                 validation_logger.log_progress(f"Path-risk diagnostic skipped: {e}")
-
-        # Create PositionSizingSummary with typed nested objects (not raw dicts)
-        summary_fields = dict(position_sizing_summary_dict)
-        summary_fields["unsized_performance"] = PerformanceStatistics(
-            **position_sizing_summary_dict["unsized_performance"]
-        )
-        summary_fields["sized_performance"] = PerformanceStatistics(**position_sizing_summary_dict["sized_performance"])
-        summary_fields["sizing_benefits"] = SizingBenefitStatistics(**position_sizing_summary_dict["sizing_benefits"])
-        summary_fields["optimal_f_statistics"] = OptimalFStatistics(
-            **position_sizing_summary_dict["optimal_f_statistics"]
-        )
-        position_sizing_summary = PositionSizingSummary(**summary_fields)
-
-        result = PositionSizingResults(
-            strategy_class=context.strategy_class.__name__,
-            optimizer_id=getattr(context.optimizer, "get_id", lambda: "unknown")(),
-            window_type="incremental",  # Default value
-            min_trades_for_sizing=config.min_trades_for_sizing,
-            position_sizing_config={
-                "n_clusters": config.n_clusters,
-                "max_dd_threshold": config.max_dd_threshold,
-                "use_car": config.use_car,
-                "car_confidence": config.car_confidence,
-                "ruin_threshold": config.ruin_threshold,
-                "f_bounds": config.f_bounds,
-            },
-            base_walk_forward_results=base_wf_results,
-            oos_results=enhanced_oos_results,
-            position_sizing_evolution=position_sizing_evolution,
-            position_sizing_summary=position_sizing_summary,
-            total_accumulated_trades=len(accumulated_returns),
-            final_optimal_f=position_sizing_summary_dict["optimal_f_statistics"]["final_f"],
-            recommendation=recommendation,
-            recommendation_reason=recommendation_reason,
-            path_risk_diagnostic=path_risk_diagnostic,
-        )
-
-        # Generate Phase 5 detailed report if enabled and output directory available
-        if context.enable_phase_reports and context.output_dir:
-            validation_logger.log_operation("Generating Phase 5 report...")
-            try:
-                report_path = self._generate_phase_report(context, result)
-                if report_path:
-                    validation_logger.log_operation(f"Phase 5 report generated: {report_path}")
-                    result.detailed_report_path = str(report_path)
-                else:
-                    validation_logger.log_operation("Phase 5 report generation returned None")
-            except Exception as e:
-                validation_logger.log_operation(f"Phase 5 report generation failed with error: {e}")
-                traceback.print_exc()
-
-        return result
+        return path_risk_diagnostic
 
     def _generate_phase_report(
         self, context: LayerExecutionContext, ps_results: PositionSizingResults
