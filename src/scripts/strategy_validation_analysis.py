@@ -30,9 +30,9 @@ from src.core.backtest import Backtester
 from src.core.data_fetcher import DataFetcher
 from src.core.metrics import compute_lsm_metrics
 from src.core.optimization import StrategyOptimizer
-from src.core.result_types.backtest_results import BacktestResult
+from src.core.result_types.backtest_results import DetailedBacktestResult
 from src.core.result_types.metrics_results import LSMMetricsResult
-from src.core.result_types.strategy_validation_results import CombinedBacktestResult, StrategyValidationOutcome
+from src.core.result_types.strategy_validation_results import StrategyValidationOutcome
 from src.core.result_types.tester_results import LAYERS_PASSED_NOTE, ComprehensiveResults
 from src.core.strategies import BreakoutStrategy, MeanReversionStrategy, MovingAverageCrossStrategy
 from src.core.validation import ValidationOrchestrator
@@ -184,7 +184,9 @@ def fetch_market_data(symbol: str, start_date: date, end_date: date):
         raise
 
 
-def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_config: ValidationConfig):
+def run_optimized_backtest(
+    strategy_class, best_params, ohlc_data, validation_config: ValidationConfig
+) -> DetailedBacktestResult:
     """Run backtest using optimal parameters from validation."""
 
     backtester = Backtester(
@@ -217,7 +219,7 @@ def run_optimized_backtest(strategy_class, best_params, ohlc_data, validation_co
     detailed_trades = backtester.extract_trades([0])  # Extract trades for strategy 0
     trade_analysis = detailed_trades[0]  # Get DetailedTradeAnalysis for strategy 0
 
-    return CombinedBacktestResult(backtest_result, trade_analysis)
+    return DetailedBacktestResult.from_parts(backtest_result, trade_analysis)
 
 
 def calculate_lsm_metrics(backtest_result, comprehensive_results=None) -> Optional[LSMMetricsResult]:
@@ -387,7 +389,7 @@ def _generate_validation_report(
 
 
 def _generate_strategy_report(
-    backtest_result: BacktestResult,
+    backtest_result: DetailedBacktestResult,
     lsm_result: LSMMetricsResult,
     comprehensive_results: ComprehensiveResults,
     price_data: OHLCData,
