@@ -362,7 +362,7 @@ def _generate_random_performances(
             random_signals = _generate_advanced_random_signals(
                 n_periods=n_periods,
                 method=config.sampling_method,
-                random_state=random_state + i if random_state else None,
+                random_state=random_state + i if random_state is not None else None,
             )
         else:
             # Fallback to simple random signals
