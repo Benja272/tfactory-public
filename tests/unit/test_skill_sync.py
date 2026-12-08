@@ -46,7 +46,7 @@ def _write_skill(repo: Path, name: str, metadata: str) -> None:
 
 
 def _auto_invoke_rows(agents_file: Path) -> list[str]:
-    lines = agents_file.read_text().splitlines()
+    lines = agents_file.read_text(encoding="utf-8").splitlines()
     start = lines.index("### Auto-invoke Skills")
     return [line for line in lines[start:] if line.startswith("| ") and line != "| Action | Skill |"]
 
@@ -102,13 +102,13 @@ class TestSkillSync:
         assert "No AGENTS.md found" not in result.stdout
         strategies = repo / "strategies" / "AGENTS.md"
         assert _auto_invoke_rows(strategies) == ["| Creating a strategy | `multi-scope` |"]
-        assert "## Rules" in strategies.read_text()
+        assert "## Rules" in strategies.read_text(encoding="utf-8")
 
     def test_second_run_is_a_no_op(self, repo: Path) -> None:
         _run_sync(repo)
-        first = {p: p.read_text() for p in repo.rglob("AGENTS.md")}
+        first = {p: p.read_text(encoding="utf-8") for p in repo.rglob("AGENTS.md")}
 
         check = _run_sync(repo, "--check")
 
         assert check.returncode == 0, check.stdout
-        assert {p: p.read_text() for p in repo.rglob("AGENTS.md")} == first
+        assert {p: p.read_text(encoding="utf-8") for p in repo.rglob("AGENTS.md")} == first

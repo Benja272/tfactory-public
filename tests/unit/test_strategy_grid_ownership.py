@@ -102,7 +102,7 @@ class TestFailedStrategiesStayInTheSummary:
 
         sva.export_summary_json(results, tmp_path)
 
-        summary = json.loads((tmp_path / "validation_summary.json").read_text())
+        summary = json.loads((tmp_path / "validation_summary.json").read_text(encoding="utf-8"))
         assert summary["total_strategies"] == 2
         assert summary["deployment_ready_count"] == 0
         by_name = {s["name"]: s for s in summary["strategies"]}
@@ -130,5 +130,5 @@ class TestFailedStrategiesStayInTheSummary:
 
         sva.create_summary_report(results, tmp_path, "TEST")
 
-        summary = json.loads((tmp_path / "validation_summary.json").read_text())
+        summary = json.loads((tmp_path / "validation_summary.json").read_text(encoding="utf-8"))
         assert {s["name"] for s in summary["strategies"]} == {"Alpha", "MeanReversion"}

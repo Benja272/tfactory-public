@@ -55,7 +55,7 @@ class TestRecordLive:
         fetch = FakeFetch({_url("arg_bonds"): _body("AL30D")})
         assert main(["--endpoint", "arg_bonds", "--out-dir", str(tmp_path)], fetch) == 0
         assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [f"{_today()}.jsonl"]
-        line = json.loads((tmp_path / f"{_today()}.jsonl").read_text())
+        line = json.loads((tmp_path / f"{_today()}.jsonl").read_text(encoding="utf-8"))
         assert list(line) == ["ts", "rows"] and line["rows"] == [ROW]
 
     def test_several_endpoints_write_one_folder_each(self, tmp_path: Path):
@@ -63,7 +63,7 @@ class TestRecordLive:
         assert main(["--endpoint", *ENDPOINTS, "--out-dir", str(tmp_path)], fetch) == 0
         assert fetch.urls == [_url(e) for e in ENDPOINTS]
         for endpoint in ENDPOINTS:
-            rows = json.loads((tmp_path / endpoint / f"{_today()}.jsonl").read_text())["rows"]
+            rows = json.loads((tmp_path / endpoint / f"{_today()}.jsonl").read_text(encoding="utf-8"))["rows"]
             assert rows[0]["symbol"] == endpoint.upper()
         assert not list(tmp_path.glob("*.jsonl"))
 

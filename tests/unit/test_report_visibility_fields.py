@@ -487,7 +487,7 @@ class TestMonkeyTestReportGenerator:
 
         assert isinstance(returned, Path)
         assert returned.exists()
-        html = returned.read_text()
+        html = returned.read_text(encoding="utf-8")
         assert result.compound_null_declaration in html
 
 

@@ -59,7 +59,7 @@ class TestRunPanelValidation:
         _, _, result = run
         loaded = PanelValidationSummary.from_json(result.json_path)
         assert loaded == result.summary
-        json.loads(result.json_path.read_text())  # strict JSON: no NaN literals
+        json.loads(result.json_path.read_text(encoding="utf-8"))  # strict JSON: no NaN literals
 
     def test_all_five_layers_present_in_order(self, run):
         _, _, result = run
@@ -116,7 +116,7 @@ class TestStatisticalValidityFields:
         markets, _, result = run
         assert result.summary.design_symbols == DESIGN_SYMBOLS
         assert result.summary.symbols == [m.symbol for m in markets]
-        raw = json.loads(result.json_path.read_text())
+        raw = json.loads(result.json_path.read_text(encoding="utf-8"))
         assert raw["design_symbols"] == DESIGN_SYMBOLS
 
     def test_l1_per_asset_trade_counts_and_grid_size(self, run):
@@ -175,7 +175,7 @@ class TestStatisticalValidityFields:
 class TestSignificanceLevel:
     def test_alpha_is_recorded_for_both_gated_layers_in_the_json(self, run):
         _, _, result = run
-        raw = json.loads(result.json_path.read_text())
+        raw = json.loads(result.json_path.read_text(encoding="utf-8"))
         assert raw["l2"]["alpha"] == raw["l4"]["alpha"] == PANEL_ALPHA
         assert result.summary.l2.alpha == result.results.l2.alpha == PANEL_ALPHA
         assert result.summary.l4.alpha == result.results.l4.verdict.alpha == PANEL_ALPHA

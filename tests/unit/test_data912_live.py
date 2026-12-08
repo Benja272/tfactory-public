@@ -95,13 +95,13 @@ class TestAppendSnapshot:
         first = append_snapshot(parse_payload(_text([ROW]), TAKEN), out)
         second = append_snapshot(parse_payload(_text([EMPTY_BOOK]), TAKEN + timedelta(minutes=15)), out)
         assert first == second == out / "2026-12-02.jsonl"
-        lines = [json.loads(line) for line in first.read_text().splitlines()]
+        lines = [json.loads(line) for line in first.read_text(encoding="utf-8").splitlines()]
         assert [line["ts"] for line in lines] == ["2026-12-02T11:00:01-03:00", "2026-12-02T11:15:01-03:00"]
         assert lines[0]["rows"] == [ROW] and lines[1]["rows"] == [EMPTY_BOOK]
 
     def test_format_matches_the_former_recorder(self, tmp_path: Path):
         path = append_snapshot(parse_payload(_text([ROW]), TAKEN), tmp_path)
-        assert path.read_text() == json.dumps({"ts": "2026-12-02T11:00:01-03:00", "rows": [ROW]}) + "\n"
+        assert path.read_text(encoding="utf-8") == json.dumps({"ts": "2026-12-02T11:00:01-03:00", "rows": [ROW]}) + "\n"
 
     def test_day_file_follows_the_snapshot_offset_not_utc(self, tmp_path: Path):
         late = datetime(2026, 12, 2, 22, 30, tzinfo=ART)  # 2026-12-03 01:30 UTC

@@ -86,7 +86,7 @@ class TestPooledReportWithARefusedWindow:
         )
 
         assert generated.exists(), "no Phase 4 HTML was produced for a pooled run with a refused window"
-        html = generated.read_text()
+        html = generated.read_text(encoding="utf-8")
         assert len(html) > 0
         assert REFUSED_LABEL in html, (
             "the refused window was dropped silently — it must be rendered as its own labelled category"
@@ -101,7 +101,7 @@ class TestPooledReportWithARefusedWindow:
             output_path=tmp_path / "legend.html",
             strategy_info={"name": "TestStrategy", "description": "", "parameters": {}},
         )
-        html = generated.read_text()
+        html = generated.read_text(encoding="utf-8")
 
         assert "One test, one verdict" in html
         assert "no per-window p-values" in html

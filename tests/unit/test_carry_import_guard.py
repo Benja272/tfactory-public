@@ -22,7 +22,7 @@ def _carry_files() -> List[Path]:
 
 
 def _imported_modules(path: Path) -> List[str]:
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     modules: List[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -47,7 +47,7 @@ def test_carry_package_exists_with_errors_module():
 
 
 def test_carry_init_is_docstring_only():
-    tree = ast.parse((CARRY_DIR / "__init__.py").read_text())
+    tree = ast.parse((CARRY_DIR / "__init__.py").read_text(encoding="utf-8"))
     assert len(tree.body) == 1
     assert isinstance(tree.body[0], ast.Expr)
 

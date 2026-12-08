@@ -99,7 +99,7 @@ class TestSaveVintage:
         other = save_vintage(parse_history("GD30D", RAW, FETCHED + timedelta(seconds=1)), tmp_path)
         assert path == tmp_path / "2026-12-02" / "AL30D.json" and other.parent == path.parent
         assert path.read_bytes() == RAW
-        assert (path.parent / FETCHED_AT_FILE).read_text() == (
+        assert (path.parent / FETCHED_AT_FILE).read_text(encoding="utf-8") == (
             "AL30D 2026-12-02T16:35:02-03:00\nGD30D 2026-12-02T16:35:03-03:00\n"
         )
         assert sorted(p.name for p in path.parent.iterdir()) == ["AL30D.json", "GD30D.json", FETCHED_AT_FILE]
@@ -113,7 +113,7 @@ class TestSaveVintage:
         with pytest.raises(VintageExistsError):
             save_vintage(parse_history("AL30D", b"[" + RAW[1:], FETCHED + timedelta(hours=1)), tmp_path)
         assert path.read_bytes() == RAW
-        assert len((path.parent / FETCHED_AT_FILE).read_text().splitlines()) == 1
+        assert len((path.parent / FETCHED_AT_FILE).read_text(encoding="utf-8").splitlines()) == 1
 
 
 class TestRecordHistory:

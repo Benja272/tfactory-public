@@ -51,7 +51,7 @@ def _trending_walk(n: int, seed: int, drift: float = 0.0004, vol: float = 0.015)
 
 
 def _declared_grid_combos():
-    grid = json.loads(CONFIG_PATH.read_text())["optimization_grid"]
+    grid = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["optimization_grid"]
     return [dict(zip(grid.keys(), values)) for values in product(*grid.values())]
 
 
@@ -218,7 +218,10 @@ class TestParameterValidation:
 
     def test_defaults_are_the_documented_mid_grid_combo(self):
         assert TrendRSIReversalStrategy({}).parameters == {"rsi_period": 3, "oversold_level": 15}
-        assert json.loads(CONFIG_PATH.read_text())["parameters"] == {"rsi_period": 3, "oversold_level": 15}
+        assert json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["parameters"] == {
+            "rsi_period": 3,
+            "oversold_level": 15,
+        }
 
     @pytest.mark.parametrize("bad", [{"sma_length": 100}, {"rsi_period": 1}, {"oversold_level": 60}])
     def test_batch_raises_parameter_combination_error_naming_the_bad_combo(self, bad):
@@ -230,7 +233,7 @@ class TestParameterValidation:
         assert exc_info.value.params == combos[1]
 
     def test_declared_grid_is_the_approved_16_combo_grid(self):
-        grid = json.loads(CONFIG_PATH.read_text())["optimization_grid"]
+        grid = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["optimization_grid"]
         assert grid == {"rsi_period": [2, 3, 4, 5], "oversold_level": [10, 15, 20, 25]}
 
     def test_sma_length_is_a_fixed_class_constant(self):

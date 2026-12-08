@@ -90,7 +90,7 @@ def _reference_events(rsi: np.ndarray, params: dict, allow_long: bool, allow_sho
 
 
 def _declared_grid_combos():
-    grid = json.loads(CONFIG_PATH.read_text())["optimization_grid"]
+    grid = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["optimization_grid"]
     return [dict(zip(grid.keys(), values)) for values in product(*grid.values())]
 
 
@@ -226,7 +226,7 @@ class TestParameterValidation:
         assert exc_info.value.params == combos[1]
 
     def test_declared_grid_is_a_flat_scalar_grid_without_max_frequency(self):
-        grid = json.loads(CONFIG_PATH.read_text())["optimization_grid"]
+        grid = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))["optimization_grid"]
         assert set(grid) == {"rsi_period", "openness", "frequency_lookback", "min_frequency"}
         assert all(isinstance(v, (int, float)) and not isinstance(v, bool) for values in grid.values() for v in values)
         assert len(_declared_grid_combos()) >= 48

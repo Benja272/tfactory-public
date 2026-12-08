@@ -40,7 +40,7 @@ OPTIONAL_ACCELERATORS = {"cupy"}
 
 def _declared_import_names() -> Set[str]:
     names = set()
-    for line in (ROOT / "requirements.txt").read_text().splitlines():
+    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
         match = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", line)
         if not match:
             continue
@@ -101,7 +101,7 @@ def test_every_top_level_import_is_stdlib_first_party_or_declared():
     allowed = set(sys.stdlib_module_names) | FIRST_PARTY | _declared_import_names()
     offenders = []
     for path in _python_files():
-        tree = ast.parse(path.read_text(), filename=str(path))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for name, guarded in _module_level_imports(tree.body):
             if name in allowed or (guarded and name in OPTIONAL_ACCELERATORS):
                 continue
@@ -114,7 +114,7 @@ def test_every_top_level_import_is_stdlib_first_party_or_declared():
 def test_optional_accelerators_are_never_imported_unguarded():
     unguarded = []
     for path in _python_files():
-        tree = ast.parse(path.read_text(), filename=str(path))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for name, guarded in _module_level_imports(tree.body):
             if name in OPTIONAL_ACCELERATORS and not guarded:
                 unguarded.append(f"{path.relative_to(ROOT)}: {name}")

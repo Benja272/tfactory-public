@@ -1010,7 +1010,7 @@ class TestPhase4ReportSurvivesARefusedWindow:
         )
 
         assert generated.exists(), "no Phase 4 HTML was produced for a run containing a refused window"
-        html = generated.read_text()
+        html = generated.read_text(encoding="utf-8")
         assert len(html) > 0
         assert REFUSED_LABEL in html, (
             "the refused window was dropped silently — it must be rendered as its own labelled category"
