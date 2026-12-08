@@ -36,3 +36,25 @@ def test_each_random_strategy_gets_seed_plus_index(seed):
         )
     seeds = [call.kwargs["random_state"] for call in spy.call_args_list]
     assert seeds == [seed + i for i in range(N_STRATEGIES)]
+
+
+def _constant_performance(data: pd.DataFrame) -> float:
+    return 0.1
+
+
+def test_default_quasi_monte_carlo_sampling_is_reproducible_for_a_fixed_seed():
+    runs = [
+        monkey_test(
+            strategy_func=_constant_performance,
+            data=_prices(),
+            n_random_strategies=30,
+            metric=MetricType.TOTAL_RETURN,
+            random_state=11,
+        )
+        for _ in range(2)
+    ]
+
+    assert runs[0].enhanced_analysis.sampling_method == "quasi_monte_carlo"
+    assert runs[0].percentile_rank == runs[1].percentile_rank
+    assert runs[0].p_value == runs[1].p_value
+    assert runs[0].random_distribution == runs[1].random_distribution

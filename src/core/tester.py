@@ -72,6 +72,10 @@ from src.simulation.statistical_tests import StatisticalTests
 ensure_autocorr_tokens_registered()
 ensure_gap_permutation_token_registered()
 
+# Minimum random strategies for the monkey-test percentile-rank bootstrap CI; matches the
+# 20-observation floor `BootstrapEngine.resample` enforces.
+MIN_MONKEY_BOOTSTRAP_SAMPLES = 20
+
 # =============================================================================
 # ENUMS AND CONFIGURATION DATACLASSES
 # =============================================================================
@@ -256,7 +260,7 @@ def _generate_advanced_random_signals(
 
     if method == "quasi_monte_carlo":
         # Use quasi-Monte Carlo for better space coverage
-        sampler = qmc.LatinHypercube(d=1)
+        sampler = qmc.LatinHypercube(d=1, rng=random_state)
         # Generate uniform samples and map to signal space
         uniform_samples = sampler.random(n_periods).flatten()
         # Map to signal probabilities with bias toward hold (0)
@@ -385,23 +389,41 @@ def _generate_random_performances(
     return np.array(random_results)
 
 
-def _bootstrap_percentile_ci(random_results: np.ndarray, config: SimulationConfig) -> Optional[Tuple[float, float]]:
-    """Bootstrap confidence interval for the random distribution (None only when disabled or too few samples)."""
-    if config.n_bootstrap > 0 and len(random_results) > 10:
-        try:
-            bootstrap_result = BootstrapEngine().bootstrap_ttest(
-                returns=random_results,
-                null_mean=float(np.mean(random_results)),
-                n_bootstrap=min(config.n_bootstrap, 1000),  # Limit for monkey test
-                method="simple",
-            )
-        except ValueError:
-            # Intended (documented fallback, behavior unchanged): the t-test summary runs a
-            # power step that rejects effect size 0, and null_mean is the sample's own mean,
-            # so this raises by construction and the interval is reported as unavailable.
-            return None
-        return bootstrap_result.confidence_interval
-    return None
+def _monkey_effect_size(original_performance: float, random_results: np.ndarray) -> float:
+    """Distance of the strategy from the random null in null standard deviations.
+
+    Uses np.std (ddof=0), the same convention as ``RandomDistributionStats.std``. NaN when the
+    null is degenerate (std < 1e-12, the permutation test's threshold).
+    """
+    null_std = float(np.std(random_results))
+    if null_std < 1e-12:
+        return float("nan")
+    return float((original_performance - np.mean(random_results)) / null_std)
+
+
+def _bootstrap_percentile_ci(
+    original_performance: float,
+    random_results: np.ndarray,
+    config: SimulationConfig,
+    random_state: Optional[int],
+) -> Optional[Tuple[float, float]]:
+    """Percentile bootstrap CI for the strategy's percentile rank among the random strategies.
+
+    The random performances are resampled with replacement (``min(config.n_bootstrap, 1000)``
+    times) and the rank of ``original_performance`` is recomputed per resample; the interval
+    is taken at ``config.confidence_level``. None only when the bootstrap is disabled
+    (``n_bootstrap == 0``) or there are fewer random strategies than the engine's minimum sample.
+    """
+    if config.n_bootstrap <= 0 or len(random_results) < MIN_MONKEY_BOOTSTRAP_SAMPLES:
+        return None
+    engine = BootstrapEngine(use_gpu=False, confidence_level=config.confidence_level, random_state=random_state)
+    return engine.confidence_interval(
+        statistic_func=partial(stats.percentileofscore, score=original_performance),
+        data=random_results,
+        n_bootstrap=min(config.n_bootstrap, 1000),  # Limit for monkey test
+        method="percentile",
+        bootstrap_method="simple",
+    )
 
 
 @dataclass(frozen=True)
@@ -486,21 +508,32 @@ def monkey_test(
     )
     p_value = resampling_result.p_value
 
-    # Enhanced effect size calculation
-    effect_size = stat_tests.cohens_d(np.array([original_performance]), null_mean=float(np.mean(random_results)))
+    effect_size = _monkey_effect_size(original_performance, random_results)
+    if np.isfinite(effect_size):
+        statistical_power = stat_tests.estimate_power(effect_size, alpha=alpha, sample_size=len(random_results)).power
+        recommendation = "PASS" if percentile_rank > 95 and statistical_power >= 0.8 else "FAIL"
+    else:
+        # Degenerate-null guard, as in the permutation test: a zero-variance random
+        # distribution carries no information, so no PASS/FAIL is reported.
+        warnings.warn(
+            f"Degenerate monkey-test null (std={np.std(random_results):.3g}): recommendation forced to NOT_VALIDATABLE.",
+            UserWarning,
+            stacklevel=2,
+        )
+        statistical_power = float("nan")
+        recommendation = "NOT_VALIDATABLE"
 
-    # Power analysis for sample size adequacy
-    power_result = stat_tests.estimate_power(effect_size, sample_size=len(random_results))
-
-    bootstrap_ci = _bootstrap_percentile_ci(random_results, config)
+    # Continues the per-strategy seed scheme (random_state + i) past the last random strategy.
+    bootstrap_seed = random_state + n_random_strategies if random_state is not None else None
+    bootstrap_ci = _bootstrap_percentile_ci(original_performance, random_results, config, bootstrap_seed)
 
     return MonkeyTestOutcome(
         original_performance=original_performance,
         percentile_rank=percentile_rank,
         p_value=p_value,
         is_significant=bool(p_value < alpha),
-        effect_size=float(effect_size),
-        statistical_power=power_result.power,
+        effect_size=effect_size,
+        statistical_power=statistical_power,
         random_distribution=RandomDistributionStats(
             mean=float(np.mean(random_results)),
             std=float(np.std(random_results)),
@@ -514,11 +547,11 @@ def monkey_test(
         enhanced_analysis=EnhancedMonkeyAnalysis(
             sampling_method=config.sampling_method,
             bootstrap_ci_percentile=bootstrap_ci,
-            sample_size_adequate=bool(power_result.power >= config.min_statistical_power),
+            sample_size_adequate=bool(statistical_power >= config.min_statistical_power),
             effect_size_adequate=bool(abs(effect_size) >= config.min_effect_size),
         ),
         n_random_strategies=len(random_results),
-        recommendation="PASS" if percentile_rank > 95 and power_result.power >= 0.8 else "FAIL",
+        recommendation=recommendation,
     )
 
 
