@@ -260,7 +260,7 @@ def _generate_advanced_random_signals(
 
     if method == "quasi_monte_carlo":
         # Use quasi-Monte Carlo for better space coverage
-        sampler = qmc.LatinHypercube(d=1)
+        sampler = qmc.LatinHypercube(d=1, rng=random_state)
         # Generate uniform samples and map to signal space
         uniform_samples = sampler.random(n_periods).flatten()
         # Map to signal probabilities with bias toward hold (0)
