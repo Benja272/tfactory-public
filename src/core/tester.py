@@ -30,6 +30,7 @@ from src.core.cache import StrategyCache, generate_strategy_fingerprint
 from src.core.metrics import calculate_performance_metrics, compute_hpr
 from src.core.optimization import StrategyOptimizer
 from src.core.position_sizing import find_optimal_f
+from src.core.result_types.backtest_results import BacktestResult
 from src.core.result_types.optimization_results import OptimizationLayerResult, OptimizationResult
 from src.core.result_types.tester_results import (
     AggregateAnalysis,
@@ -483,6 +484,34 @@ def monkey_test(
 # =============================================================================
 
 
+@dataclass(frozen=True)
+class PermutationNull:
+    """Null distribution of a bar permutation test and its failure accounting."""
+
+    values: np.ndarray
+    failed_count: int
+    n_optimizations: int
+    invalid_fraction: float
+
+
+@dataclass(frozen=True)
+class PeriodSizing:
+    """Optimal-f outcome of one walk-forward period."""
+
+    optimal_f: float
+    success: bool
+    error: Optional[str]
+
+
+@dataclass(frozen=True)
+class InSampleOutcome:
+    """Result of validation layer 1: parameters, their performance and whether to halt."""
+
+    best_params: Dict[str, Any]
+    performance: float
+    halt: bool
+
+
 class TesterCore:
     """
     Comprehensive testing framework with intelligent caching and advanced statistical analysis.
@@ -698,170 +727,126 @@ class TesterCore:
 
         return period_results
 
-    def run_walk_forward_test(self) -> WalkForwardResults:
-        """
-        Core walk-forward testing with intelligent caching for subsequent tests.
+    def _run_walk_forward_period(
+        self, oos_data_full: OHLCData, data_df: pd.DataFrame, period_idx: int, current_pos: int
+    ) -> OOSPeriodResult:
+        """Optimize on the training window, test on the OOS window and fill the caches for one period."""
+        # Define training window
+        if self.config.window_type == WindowType.FIXED:
+            train_start = current_pos - self.config.train_size
+            train_end = current_pos
+        else:  # INCREMENTAL
+            train_start = 0
+            train_end = current_pos
 
-        This method performs the actual walk-forward optimization and backtesting
-        while populating all caches for efficient reuse in other validation layers.
+        # Define OOS window
+        oos_start = current_pos
+        oos_end = min(current_pos + self.config.step_size, len(data_df))
 
-        Returns:
-            WalkForwardResults with complete walk-forward analysis
-        """
-        validation_logger.log_progress("Running walk-forward test with intelligent caching...")
+        # Split data
+        oos_data = data_df.iloc[oos_start:oos_end].copy()
 
-        # Work with OOS portion of data only (respecting temporal separation)
-        boundaries = self._data_boundaries
-        oos_data_full = self._get_oos_data()
-        data_df = oos_data_full.data  # Use only OOS portion
-        n_data = len(data_df)
-
-        validation_logger.log_operation(
-            "Walk-forward using OOS data segment",
-            f"Using rows [{boundaries['oos_start']}:{boundaries['oos_end']}] ({n_data} rows, {n_data / boundaries['total_rows'] * 100:.1f}% of total)",
+        validation_logger.log_progress(
+            f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]"
         )
 
-        oos_results = []
-        parameter_stability = []
-        current_pos = self.config.train_size  # Position within OOS data segment
-        period_idx = 0
+        # STEP 1: Optimize parameters on training data (CACHE THIS)
+        train_ohlc = oos_data_full.slice_by_index(train_start, train_end)
+        optimization_result = self.optimizer.optimize(train_ohlc)
 
-        # Walk-forward loop with caching
-        while current_pos + self.config.min_oos_size <= n_data:
-            # Define training window
-            if self.config.window_type == WindowType.FIXED:
-                train_start = current_pos - self.config.train_size
-                train_end = current_pos
-            else:  # INCREMENTAL
-                train_start = 0
-                train_end = current_pos
+        if optimization_result.error is not None:
+            raise RuntimeError(f"Optimization failed at period {period_idx + 1}: {optimization_result.error}")
 
-            # Define OOS window
-            oos_start = current_pos
-            oos_end = min(current_pos + self.config.step_size, n_data)
+        best_params = optimization_result.best_params
+        train_performance = optimization_result.best_metric_value
 
-            # Split data
-            oos_data = data_df.iloc[oos_start:oos_end].copy()
+        # CACHE: Store optimization result
+        self._optimization_cache[period_idx] = {
+            "best_params": best_params,
+            "best_metric_value": train_performance,
+            "train_start": train_start,
+            "train_end": train_end,
+            "oos_start": oos_start,
+            "oos_end": oos_end,
+            "optimization_result": optimization_result,
+        }
 
-            validation_logger.log_progress(
-                f"Period {period_idx + 1}: Train [{train_start}:{train_end}], OOS [{oos_start}:{oos_end}]"
-            )
+        # STEP 2: Use cached signals and backtest results from optimization (OPTIMIZATION!)
+        train_signals = optimization_result.best_signals
+        train_backtest = optimization_result.best_backtest_result
 
-            # STEP 1: Optimize parameters on training data (CACHE THIS)
-            train_ohlc = oos_data_full.slice_by_index(train_start, train_end)
-            optimization_result = self.optimizer.optimize(train_ohlc)
+        validation_logger.log_progress(
+            f"Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)"
+        )
 
-            if optimization_result.error is not None:
-                raise RuntimeError(f"Optimization failed at period {period_idx + 1}: {optimization_result.error}")
+        # CACHE: Store trade returns for position sizing
+        # Note: BacktestResult doesn't have trade_returns; that's on DetailedTradeAnalysis
+        # For train results from optimization, we skip trade extraction (not needed for walk-forward)
+        self._trade_returns_cache[period_idx] = []
 
-            best_params = optimization_result.best_params
-            train_performance = optimization_result.best_metric_value
+        # Cache backtest result
+        cache_key = (period_idx, "train", str(best_params))
+        self._backtest_cache[cache_key] = train_backtest
 
-            # CACHE: Store optimization result
-            self._optimization_cache[period_idx] = {
-                "best_params": best_params,
-                "best_metric_value": train_performance,
-                "train_start": train_start,
-                "train_end": train_end,
-                "oos_start": oos_start,
-                "oos_end": oos_end,
-                "optimization_result": optimization_result,
-            }
+        # Cache signals for reuse
+        signals_key = (period_idx, "train", str(best_params))
+        self._signals_cache[signals_key] = train_signals
 
-            # STEP 2: Use cached signals and backtest results from optimization (OPTIMIZATION!)
-            train_signals = optimization_result.best_signals
-            train_backtest = optimization_result.best_backtest_result
+        # STEP 3: Test on OOS data (CACHE THIS)
+        oos_strategy = self.strategy_class(best_params)
+        oos_signals = oos_strategy.generate_signals(oos_data)
+        # Create OHLCData object from OOS slice to properly compute log returns
+        oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
+        oos_log_returns = oos_ohlc.compute_log_returns()
+        oos_backtest_results = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
+        oos_backtest = oos_backtest_results[0]
 
-            validation_logger.log_progress(
-                f"Period {period_idx + 1}: Using cached optimization results (PERFORMANCE BOOST)"
-            )
+        oos_performance = self._compute_oos_period_performance(period_idx)
 
-            # CACHE: Store trade returns for position sizing
-            # Note: BacktestResult doesn't have trade_returns; that's on DetailedTradeAnalysis
-            # For train results from optimization, we skip trade extraction (not needed for walk-forward)
-            self._trade_returns_cache[period_idx] = []
+        # CACHE: Store OOS results
+        cache_key = (period_idx, "oos", str(best_params))
+        self._backtest_cache[cache_key] = oos_backtest
 
-            # Cache backtest result
-            cache_key = (period_idx, "train", str(best_params))
-            self._backtest_cache[cache_key] = train_backtest
+        signals_key = (period_idx, "oos", str(best_params))
+        self._signals_cache[signals_key] = oos_signals
 
-            # Cache signals for reuse
-            signals_key = (period_idx, "train", str(best_params))
-            self._signals_cache[signals_key] = train_signals
+        # Store results
+        return OOSPeriodResult(
+            period=period_idx + 1,
+            train_start=train_start,
+            train_end=train_end,
+            oos_start=oos_start,
+            oos_end=oos_end,
+            train_size=train_end - train_start,
+            oos_size=oos_end - oos_start,
+            best_params=best_params,
+            oos_performance=oos_performance,
+            train_performance=train_performance,
+        )
 
-            # STEP 3: Test on OOS data (CACHE THIS)
-            oos_strategy = self.strategy_class(best_params)
-            oos_signals = oos_strategy.generate_signals(oos_data)
-            # Create OHLCData object from OOS slice to properly compute log returns
-            oos_ohlc = oos_data_full.slice_by_index(oos_start, oos_end)
-            oos_log_returns = oos_ohlc.compute_log_returns()
-            oos_backtest_results = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
-            oos_backtest = oos_backtest_results[0]
-
-            # Extract trade returns for performance calculation
-            try:
-                oos_trades_dict = self._backtester_oos.extract_trades([0])
-                oos_trade_analysis = oos_trades_dict[0]
-                if len(oos_trade_analysis.trade_returns) > 0:
-                    trade_returns = oos_trade_analysis.trade_returns
-                    oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, "log")
-                    self._accumulated_returns.extend(list(trade_returns))
-                    self._oos_trade_returns_cache[period_idx] = list(trade_returns)
-                else:
-                    warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
-                    oos_performance = np.nan
-                    self._oos_trade_returns_cache[period_idx] = []
-            except Exception:
+    def _compute_oos_period_performance(self, period_idx: int) -> float:
+        """Extract the OOS trades of one period and score them (NaN when there are no trades)."""
+        # Extract trade returns for performance calculation
+        try:
+            oos_trades_dict = self._backtester_oos.extract_trades([0])
+            oos_trade_analysis = oos_trades_dict[0]
+            if len(oos_trade_analysis.trade_returns) > 0:
+                trade_returns = oos_trade_analysis.trade_returns
+                oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, "log")
+                self._accumulated_returns.extend(list(trade_returns))
+                self._oos_trade_returns_cache[period_idx] = list(trade_returns)
+            else:
                 warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
                 oos_performance = np.nan
                 self._oos_trade_returns_cache[period_idx] = []
+        except Exception:
+            warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
+            oos_performance = np.nan
+            self._oos_trade_returns_cache[period_idx] = []
+        return oos_performance
 
-            # CACHE: Store OOS results
-            cache_key = (period_idx, "oos", str(best_params))
-            self._backtest_cache[cache_key] = oos_backtest
-
-            signals_key = (period_idx, "oos", str(best_params))
-            self._signals_cache[signals_key] = oos_signals
-
-            # Store results
-            oos_results.append(
-                OOSPeriodResult(
-                    period=period_idx + 1,
-                    train_start=train_start,
-                    train_end=train_end,
-                    oos_start=oos_start,
-                    oos_end=oos_end,
-                    train_size=train_end - train_start,
-                    oos_size=oos_end - oos_start,
-                    best_params=best_params,
-                    oos_performance=oos_performance,
-                    train_performance=train_performance,
-                )
-            )
-
-            parameter_stability.append(best_params)
-            current_pos += self.config.step_size
-            period_idx += 1
-
-        # Mark caching as complete
-        self._base_walk_forward_complete = True
-
-        # Calculate summary statistics
-        oos_performances = [r.oos_performance for r in oos_results]
-        valid_performances = [x for x in oos_performances if np.isfinite(x)]
-
-        summary_stats = WalkForwardSummaryStats(
-            mean_oos_performance=float(np.mean(valid_performances)) if valid_performances else np.nan,
-            std_oos_performance=float(np.std(valid_performances)) if len(valid_performances) > 1 else np.nan,
-            min_oos_performance=float(np.min(valid_performances)) if valid_performances else np.nan,
-            max_oos_performance=float(np.max(valid_performances)) if valid_performances else np.nan,
-            positive_periods=sum(1 for x in valid_performances if x > 0),
-            total_periods=len(oos_results),
-            valid_periods=len(valid_performances),
-            nan_periods=len(oos_performances) - len(valid_performances),
-        )
-
-        # Statistical tests
+    def _walk_forward_statistical_tests(self, valid_performances: List[float]) -> WalkForwardStatisticalTests:
+        """Run the consistency, stability and trend tests over the valid OOS performances."""
         consistency_test = None
         stability_test = None
         trend_test = None
@@ -907,12 +892,70 @@ class TesterCore:
                     else "No significant trend",
                 )
 
-        statistical_tests = WalkForwardStatisticalTests(
+        return WalkForwardStatisticalTests(
             consistency_test=consistency_test, stability_test=stability_test, trend_test=trend_test
         )
 
+    def run_walk_forward_test(self) -> WalkForwardResults:
+        """
+        Core walk-forward testing with intelligent caching for subsequent tests.
+
+        This method performs the actual walk-forward optimization and backtesting
+        while populating all caches for efficient reuse in other validation layers.
+
+        Returns:
+            WalkForwardResults with complete walk-forward analysis
+        """
+        validation_logger.log_progress("Running walk-forward test with intelligent caching...")
+
+        # Work with OOS portion of data only (respecting temporal separation)
+        boundaries = self._data_boundaries
+        oos_data_full = self._get_oos_data()
+        data_df = oos_data_full.data  # Use only OOS portion
+        n_data = len(data_df)
+
+        validation_logger.log_operation(
+            "Walk-forward using OOS data segment",
+            f"Using rows [{boundaries['oos_start']}:{boundaries['oos_end']}] ({n_data} rows, {n_data / boundaries['total_rows'] * 100:.1f}% of total)",
+        )
+
+        oos_results = []
+        parameter_stability = []
+        current_pos = self.config.train_size  # Position within OOS data segment
+        period_idx = 0
+
+        # Walk-forward loop with caching
+        while current_pos + self.config.min_oos_size <= n_data:
+            oos_result = self._run_walk_forward_period(oos_data_full, data_df, period_idx, current_pos)
+            oos_results.append(oos_result)
+            parameter_stability.append(oos_result.best_params)
+            current_pos += self.config.step_size
+            period_idx += 1
+
+        # Mark caching as complete
+        self._base_walk_forward_complete = True
+
+        # Calculate summary statistics
+        oos_performances = [r.oos_performance for r in oos_results]
+        valid_performances = [x for x in oos_performances if np.isfinite(x)]
+
+        summary_stats = WalkForwardSummaryStats(
+            mean_oos_performance=float(np.mean(valid_performances)) if valid_performances else np.nan,
+            std_oos_performance=float(np.std(valid_performances)) if len(valid_performances) > 1 else np.nan,
+            min_oos_performance=float(np.min(valid_performances)) if valid_performances else np.nan,
+            max_oos_performance=float(np.max(valid_performances)) if valid_performances else np.nan,
+            positive_periods=sum(1 for x in valid_performances if x > 0),
+            total_periods=len(oos_results),
+            valid_periods=len(valid_performances),
+            nan_periods=len(oos_performances) - len(valid_performances),
+        )
+
+        statistical_tests = self._walk_forward_statistical_tests(valid_performances)
+
         # Overall recommendation
-        consistency_significant = consistency_test.is_significant if consistency_test else False
+        consistency_significant = (
+            statistical_tests.consistency_test.is_significant if statistical_tests.consistency_test else False
+        )
         recommendation = "PASS" if consistency_significant else "FAIL"
 
         validation_logger.log_progress(
@@ -931,54 +974,8 @@ class TesterCore:
             recommendation=recommendation,
         )
 
-    def run_bar_permutation_test(self, in_sample_performance: float, **overrides) -> PermutationResults:
-        """
-        Bar permutation test to detect overfitting in in-sample optimization.
-
-        Purpose: Test if in-sample optimization performance is due to curve-fitting by
-        comparing it against optimization results on permuted (pattern-broken) data.
-
-        Statistical Hypothesis:
-        H₀: In-sample optimization performance is due to overfitting/random chance
-        H₁: In-sample optimization found genuine patterns in the data
-
-        Method:
-        1. Use provided in-sample optimization results as baseline
-        2. Run same optimization on permuted datasets → get null distribution
-        3. Compare baseline vs null distribution to assess overfitting
-
-        Args:
-            in_sample_performance: Performance from already-completed in-sample optimization
-            **overrides: Override test configuration parameters
-
-        Returns:
-            PermutationResults with overfitting analysis
-        """
-        validation_logger.log_progress("Running bar permutation test for overfitting detection...")
-
-        # Check persistent cache first
-        if self._persistent_cache and self._strategy_fingerprint:
-            cached_result = self._persistent_cache.load_phase_result(self._strategy_fingerprint, "phase_2_permutation")
-            if cached_result is not None:
-                validation_logger.log_progress("Loaded from persistent cache")
-                return cached_result
-
-        # Get permutation metric (should match the metric used for in-sample optimization)
-        permutation_metric = overrides.get("permutation_metric", self.config.permutation_metric)
-        validation_logger.log_progress(f"Using in-sample baseline: {in_sample_performance:.4f} ({permutation_metric})")
-
-        # Use the provided in-sample results as baseline (assumes same metric)
-        original_performance = in_sample_performance
-
-        # Set random seed for reproducibility
-        if self.random_state is not None:
-            np.random.seed(self.random_state)
-
-        # Step 2: Generate null distribution by optimizing on permuted data
-        validation_logger.log_progress(
-            f"Step 2: Running {self.config.n_permutations} permutations for null distribution..."
-        )
-
+    def _generate_permutation_null(self) -> PermutationNull:
+        """Optimize the strategy on in-sample permutations and collect the null distribution."""
         # Use in-sample data only for permutation testing (same as Layer 1 optimization)
         insample_ohlc = self._get_insample_data()
         validation_logger.log_operation(
@@ -1039,7 +1036,20 @@ class TesterCore:
             validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
             raise RuntimeError("Multiple optimization failed")
 
-        permuted_results = np.array(permuted_results)
+        return PermutationNull(
+            values=np.array(permuted_results),
+            failed_count=failed_permutations,
+            n_optimizations=len(optimization_results),
+            invalid_fraction=invalid_fraction,
+        )
+
+    def _build_permutation_results(
+        self, original_performance: float, null: PermutationNull, permutation_metric: Union[MetricType, str]
+    ) -> PermutationResults:
+        """Turn the null distribution into p-value, effect size, CI and recommendation."""
+        permuted_results = null.values
+        failed_permutations = null.failed_count
+        invalid_fraction = null.invalid_fraction
 
         # Single resampling p-value primitive (DG1); failed replicates (nan above)
         # are excluded from n_valid, never counted as "better" (DG2).
@@ -1080,7 +1090,7 @@ class TesterCore:
             recommendation = "NOT_VALIDATABLE"
             interpretation = (
                 f"NOT VALIDATABLE: Permutation null distribution is degenerate "
-                f"(permuted_std={permuted_std:.6f}, {failed_permutations}/{len(optimization_results)} iterations "
+                f"(permuted_std={permuted_std:.6f}, {failed_permutations}/{null.n_optimizations} iterations "
                 f"invalid = {invalid_fraction:.1%}). Cannot assess overfitting from this null distribution."
             )
         else:
@@ -1105,7 +1115,7 @@ class TesterCore:
         )
         validation_logger.log_progress(f"{interpretation}")
 
-        result = PermutationResults(
+        return PermutationResults(
             test_statistic=original_performance,
             p_value=p_value,
             confidence_interval=(ci_lower, ci_upper),
@@ -1125,6 +1135,58 @@ class TesterCore:
             n_permutations_attempted=resampling_result.n_attempted,
         )
 
+    def run_bar_permutation_test(self, in_sample_performance: float, **overrides) -> PermutationResults:
+        """
+        Bar permutation test to detect overfitting in in-sample optimization.
+
+        Purpose: Test if in-sample optimization performance is due to curve-fitting by
+        comparing it against optimization results on permuted (pattern-broken) data.
+
+        Statistical Hypothesis:
+        H₀: In-sample optimization performance is due to overfitting/random chance
+        H₁: In-sample optimization found genuine patterns in the data
+
+        Method:
+        1. Use provided in-sample optimization results as baseline
+        2. Run same optimization on permuted datasets → get null distribution
+        3. Compare baseline vs null distribution to assess overfitting
+
+        Args:
+            in_sample_performance: Performance from already-completed in-sample optimization
+            **overrides: Override test configuration parameters
+
+        Returns:
+            PermutationResults with overfitting analysis
+        """
+        validation_logger.log_progress("Running bar permutation test for overfitting detection...")
+
+        # Check persistent cache first
+        if self._persistent_cache and self._strategy_fingerprint:
+            cached_result = self._persistent_cache.load_phase_result(self._strategy_fingerprint, "phase_2_permutation")
+            if cached_result is not None:
+                validation_logger.log_progress("Loaded from persistent cache")
+                return cached_result
+
+        # Get permutation metric (should match the metric used for in-sample optimization)
+        permutation_metric = overrides.get("permutation_metric", self.config.permutation_metric)
+        validation_logger.log_progress(f"Using in-sample baseline: {in_sample_performance:.4f} ({permutation_metric})")
+
+        # Use the provided in-sample results as baseline (assumes same metric)
+        original_performance = in_sample_performance
+
+        # Set random seed for reproducibility
+        if self.random_state is not None:
+            np.random.seed(self.random_state)
+
+        # Step 2: Generate null distribution by optimizing on permuted data
+        validation_logger.log_progress(
+            f"Step 2: Running {self.config.n_permutations} permutations for null distribution..."
+        )
+
+        null = self._generate_permutation_null()
+
+        result = self._build_permutation_results(original_performance, null, permutation_metric)
+
         # Save to persistent cache
         if self._persistent_cache and self._strategy_fingerprint:
             # Calculate approximate computation time (this is a rough estimate)
@@ -1135,34 +1197,8 @@ class TesterCore:
 
         return result
 
-    def run_walk_forward_permutation(self, **overrides) -> WalkForwardPermutationResults:
-        """
-        Walk-forward permutation test using cached OOS data for massive speedup.
-
-        This method achieves ~40% performance improvement by:
-        1. Using cached walk-forward results as baseline
-        2. Only permuting OOS data, not re-running full walk-forward
-        3. Leveraging cached optimal parameters per period
-        4. Using OHLCData for efficient permutation operations
-
-        Args:
-            **overrides: Override test configuration parameters
-
-        Returns:
-            WalkForwardPermutationResults with comprehensive permutation analysis
-        """
-
-        validation_logger.log_progress("Running walk-forward permutation test with cached data...")
-
-        # Check persistent cache first
-        if self._persistent_cache and self._strategy_fingerprint:
-            cached_result = self._persistent_cache.load_phase_result(
-                self._strategy_fingerprint, "phase_4_wf_permutation"
-            )
-            if cached_result is not None:
-                validation_logger.log_progress("Loaded from persistent cache")
-                return cached_result
-
+    def _original_walk_forward_for_permutation(self) -> WalkForwardResults:
+        """Return the base walk-forward results, rebuilding them from the caches when already populated."""
         # Ensure base walk-forward has been run to populate caches
         if not self._base_walk_forward_complete:
             validation_logger.log_progress("Cache not populated, running walk-forward test first...")
@@ -1205,141 +1241,79 @@ class TesterCore:
                 parameter_stability=[],
                 recommendation="",
             )
+        return original_walk_forward
 
-        # Override configuration with provided overrides
-        n_permutations = overrides.get("n_permutations", self.config.n_permutations)
-        preserve_trend = overrides.get("preserve_trend", self.config.preserve_trend)
-        alpha = overrides.get("alpha", self.config.alpha)
-        metric = overrides.get("metric", self.config.metric)
+    def _permute_oos_period(
+        self,
+        oos_ohlc_data: OHLCData,
+        best_params: Dict[str, Any],
+        period_idx: int,
+        n_permutations: int,
+        preserve_trend: bool,
+        metric: MetricType,
+    ) -> Tuple[List[float], int]:
+        """Score permuted copies of one OOS window with the cached parameters; returns (performances, n_failed)."""
+        # Generate permutation distribution for this OOS period
+        permuted_performances = []
+        failed_permutations = 0
 
-        # Process each OOS period for permutation testing using original results
-        validation_logger.log_progress(f"Running {n_permutations} permutations per OOS period...")
+        if self.random_state is not None:
+            np.random.seed(self.random_state + period_idx)
 
-        permutation_results = []
-        all_p_values = []
+        for perm_idx in range(n_permutations):
+            try:
+                # Use the already sliced OHLCData for permutation (no need to recreate)
+                # oos_ohlc_data already available from above
 
-        for oos_result in original_walk_forward.oos_results:
-            period_idx = oos_result.period - 1  # Convert back to 0-based index
-            validation_logger.log_progress(f"Processing period {oos_result.period}...")
-
-            # Use OOS performance from original walk-forward results (SIMPLE!)
-            original_oos_performance = oos_result.oos_performance
-
-            if not np.isfinite(original_oos_performance):
-                validation_logger.log_progress(
-                    f"Period {oos_result.period}: No valid original performance, skipping..."
+                # Use simplified MonteCarloEngine API
+                mc_engine = MonteCarloEngine(use_gpu=False)
+                permuted_datasets = mc_engine.generate_permutation_batch(
+                    ohlc_data=oos_ohlc_data,
+                    n_permutations=1,
+                    preserve_trend=preserve_trend,
+                    seed=perm_idx if self.random_state is None else self.random_state + perm_idx,
                 )
-                continue
 
-            # Get OOS data for permutation
-            oos_start = oos_result.oos_start
-            oos_end = oos_result.oos_end
-            oos_ohlc_data = self.data.slice_by_index(oos_start, oos_end)
-            best_params = oos_result.best_params
+                if not permuted_datasets:
+                    raise RuntimeError("Permutation generation failed")
 
-            # Generate permutation distribution for this OOS period
-            permuted_performances = []
-            failed_permutations = 0
+                # Get the first (and only) permuted dataset and convert to DataFrame
+                permuted_df = permuted_datasets[0].to_price_space().data
 
-            if self.random_state is not None:
-                np.random.seed(self.random_state + period_idx)
+                # Test strategy on permuted OOS data using cached optimal parameters (PERFORMANCE GAIN!)
+                strategy = self.strategy_class(best_params)
+                permuted_signals = strategy.generate_signals(permuted_df)
+                # Create OHLCData object from permuted data to properly compute log returns
+                permuted_ohlc = OHLCData(permuted_df, self.data.symbol, self.data.timeframe, is_log_space=False)
+                permuted_log_returns = permuted_ohlc.compute_log_returns()
+                self._backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
+                permuted_detailed = self._backtester_oos.extract_trades([0])[0]
 
-            for perm_idx in range(n_permutations):
-                try:
-                    # Use the already sliced OHLCData for permutation (no need to recreate)
-                    # oos_ohlc_data already available from above
+                # Calculate permuted performance
+                if permuted_detailed.trade_returns is not None and len(permuted_detailed.trade_returns) > 0:
+                    permuted_performance = calculate_performance_metrics(permuted_detailed.trade_returns, metric, "log")
+                else:
+                    permuted_performance = np.nan
 
-                    # Use simplified MonteCarloEngine API
-                    mc_engine = MonteCarloEngine(use_gpu=False)
-                    permuted_datasets = mc_engine.generate_permutation_batch(
-                        ohlc_data=oos_ohlc_data,
-                        n_permutations=1,
-                        preserve_trend=preserve_trend,
-                        seed=perm_idx if self.random_state is None else self.random_state + perm_idx,
-                    )
-
-                    if not permuted_datasets:
-                        raise RuntimeError("Permutation generation failed")
-
-                    # Get the first (and only) permuted dataset and convert to DataFrame
-                    permuted_df = permuted_datasets[0].to_price_space().data
-
-                    # Test strategy on permuted OOS data using cached optimal parameters (PERFORMANCE GAIN!)
-                    strategy = self.strategy_class(best_params)
-                    permuted_signals = strategy.generate_signals(permuted_df)
-                    # Create OHLCData object from permuted data to properly compute log returns
-                    permuted_ohlc = OHLCData(permuted_df, self.data.symbol, self.data.timeframe, is_log_space=False)
-                    permuted_log_returns = permuted_ohlc.compute_log_returns()
-                    self._backtester_oos.run_backtest(permuted_signals, permuted_log_returns)
-                    permuted_detailed = self._backtester_oos.extract_trades([0])[0]
-
-                    # Calculate permuted performance
-                    if permuted_detailed.trade_returns is not None and len(permuted_detailed.trade_returns) > 0:
-                        permuted_performance = calculate_performance_metrics(
-                            permuted_detailed.trade_returns, metric, "log"
-                        )
-                    else:
-                        permuted_performance = np.nan
-
-                    if np.isfinite(permuted_performance):
-                        permuted_performances.append(permuted_performance)
-                    else:
-                        # Failed replicate: excluded, never filled with 0.0 (DG2).
-                        permuted_performances.append(np.nan)
-                        failed_permutations += 1
-
-                except Exception as e:
+                if np.isfinite(permuted_performance):
+                    permuted_performances.append(permuted_performance)
+                else:
+                    # Failed replicate: excluded, never filled with 0.0 (DG2).
                     permuted_performances.append(np.nan)
                     failed_permutations += 1
-                    if perm_idx < 5:  # Only warn for first few failures
-                        warnings.warn(f"Permutation {perm_idx} failed for period {period_idx + 1}: {e}")
-                    continue
 
-            # Calculate statistics for this period
-            if permuted_performances:
-                permuted_array = np.array(permuted_performances)
-                resampling_result = resampling_p_value(
-                    original_oos_performance,
-                    permuted_array,
-                    Alternative.GREATER,
-                    n_attempted=len(permuted_array),
-                )
-                p_value = resampling_result.p_value
+            except Exception as e:
+                permuted_performances.append(np.nan)
+                failed_permutations += 1
+                if perm_idx < 5:  # Only warn for first few failures
+                    warnings.warn(f"Permutation {perm_idx} failed for period {period_idx + 1}: {e}")
+                continue
+        return permuted_performances, failed_permutations
 
-                # Effect size (Cohen's d) — nan-aware: failed replicates excluded.
-                permuted_std = np.nanstd(permuted_array)
-                if permuted_std > 0:
-                    effect_size = float((original_oos_performance - np.nanmean(permuted_array)) / permuted_std)
-                else:
-                    effect_size = 0.0
-
-                period_result = {
-                    "period": oos_result.period,
-                    "original_oos_performance": original_oos_performance,
-                    "permuted_performances": permuted_performances,
-                    "permuted_mean": float(np.nanmean(permuted_array)),
-                    "permuted_std": float(np.nanstd(permuted_array)),
-                    "p_value": p_value,
-                    "effect_size": effect_size,
-                    "is_significant": p_value < alpha,
-                    # n_permutations stores the VALID count (matches the nan-aware
-                    # mean/std/effect-size basis above); n_permutations_attempted
-                    # is the separate, explicitly-named total-attempted count
-                    # (never ambiguous — DG2/item 16).
-                    "n_permutations": resampling_result.n_valid,
-                    "n_permutations_attempted": len(permuted_performances),
-                    "failed_permutations": failed_permutations,
-                }
-
-                permutation_results.append(period_result)
-                all_p_values.append(p_value)
-
-                validation_logger.log_progress(
-                    f"Period {oos_result.period}: p-value = {p_value:.4f}, effect size = {effect_size:.4f}"
-                )
-            else:
-                validation_logger.log_progress(f"Period {oos_result.period}: No valid permutation results")
-
+    def _summarize_wf_permutation(
+        self, total_periods: int, all_p_values: List[float], alpha: float, n_permutations: int
+    ) -> Tuple[AggregateAnalysis, PermutationInterpretation]:
+        """Apply the FDR correction and derive the aggregate analysis and interpretation."""
         # Aggregate analysis across all periods
         validation_logger.log_progress("Calculating aggregate permutation statistics...")
 
@@ -1358,7 +1332,6 @@ class TesterCore:
             mean_p_value = 1.0
 
         # Overall interpretation
-        total_periods = len(permutation_results)
         significance_rate = n_significant_periods / total_periods if total_periods > 0 else 0.0
 
         if significance_rate > 0.5 and mean_p_value < alpha:
@@ -1393,6 +1366,141 @@ class TesterCore:
         validation_logger.log_progress(f"Walk-forward permutation test complete: {overall_recommendation}")
         validation_logger.log_progress(f"Significant periods: {n_significant_periods}/{total_periods}")
         validation_logger.log_progress(f"Mean p-value: {mean_p_value:.4f}")
+        return aggregate_analysis, interpretation
+
+    def _record_period_permutation(
+        self,
+        oos_result: OOSPeriodResult,
+        permuted_performances: List[float],
+        failed_permutations: int,
+        alpha: float,
+        permutation_results: List[dict],
+        all_p_values: List[float],
+    ) -> None:
+        """Compute the p-value and effect size of one period and append them to the result lists."""
+        original_oos_performance = oos_result.oos_performance
+        # Calculate statistics for this period
+        if permuted_performances:
+            permuted_array = np.array(permuted_performances)
+            resampling_result = resampling_p_value(
+                original_oos_performance,
+                permuted_array,
+                Alternative.GREATER,
+                n_attempted=len(permuted_array),
+            )
+            p_value = resampling_result.p_value
+
+            # Effect size (Cohen's d) — nan-aware: failed replicates excluded.
+            permuted_std = np.nanstd(permuted_array)
+            if permuted_std > 0:
+                effect_size = float((original_oos_performance - np.nanmean(permuted_array)) / permuted_std)
+            else:
+                effect_size = 0.0
+
+            period_result = {
+                "period": oos_result.period,
+                "original_oos_performance": original_oos_performance,
+                "permuted_performances": permuted_performances,
+                "permuted_mean": float(np.nanmean(permuted_array)),
+                "permuted_std": float(np.nanstd(permuted_array)),
+                "p_value": p_value,
+                "effect_size": effect_size,
+                "is_significant": p_value < alpha,
+                # n_permutations stores the VALID count (matches the nan-aware
+                # mean/std/effect-size basis above); n_permutations_attempted
+                # is the separate, explicitly-named total-attempted count
+                # (never ambiguous — DG2/item 16).
+                "n_permutations": resampling_result.n_valid,
+                "n_permutations_attempted": len(permuted_performances),
+                "failed_permutations": failed_permutations,
+            }
+
+            permutation_results.append(period_result)
+            all_p_values.append(p_value)
+
+            validation_logger.log_progress(
+                f"Period {oos_result.period}: p-value = {p_value:.4f}, effect size = {effect_size:.4f}"
+            )
+        else:
+            validation_logger.log_progress(f"Period {oos_result.period}: No valid permutation results")
+
+    def run_walk_forward_permutation(self, **overrides) -> WalkForwardPermutationResults:
+        """
+        Walk-forward permutation test using cached OOS data for massive speedup.
+
+        This method achieves ~40% performance improvement by:
+        1. Using cached walk-forward results as baseline
+        2. Only permuting OOS data, not re-running full walk-forward
+        3. Leveraging cached optimal parameters per period
+        4. Using OHLCData for efficient permutation operations
+
+        Args:
+            **overrides: Override test configuration parameters
+
+        Returns:
+            WalkForwardPermutationResults with comprehensive permutation analysis
+        """
+
+        validation_logger.log_progress("Running walk-forward permutation test with cached data...")
+
+        # Check persistent cache first
+        if self._persistent_cache and self._strategy_fingerprint:
+            cached_result = self._persistent_cache.load_phase_result(
+                self._strategy_fingerprint, "phase_4_wf_permutation"
+            )
+            if cached_result is not None:
+                validation_logger.log_progress("Loaded from persistent cache")
+                return cached_result
+
+        original_walk_forward = self._original_walk_forward_for_permutation()
+
+        # Override configuration with provided overrides
+        n_permutations = overrides.get("n_permutations", self.config.n_permutations)
+        preserve_trend = overrides.get("preserve_trend", self.config.preserve_trend)
+        alpha = overrides.get("alpha", self.config.alpha)
+        metric = overrides.get("metric", self.config.metric)
+
+        # Process each OOS period for permutation testing using original results
+        validation_logger.log_progress(f"Running {n_permutations} permutations per OOS period...")
+
+        permutation_results = []
+        all_p_values = []
+
+        for oos_result in original_walk_forward.oos_results:
+            period_idx = oos_result.period - 1  # Convert back to 0-based index
+            validation_logger.log_progress(f"Processing period {oos_result.period}...")
+
+            # Use OOS performance from original walk-forward results (SIMPLE!)
+            original_oos_performance = oos_result.oos_performance
+
+            if not np.isfinite(original_oos_performance):
+                validation_logger.log_progress(
+                    f"Period {oos_result.period}: No valid original performance, skipping..."
+                )
+                continue
+
+            # Get OOS data for permutation
+            oos_start = oos_result.oos_start
+            oos_end = oos_result.oos_end
+            oos_ohlc_data = self.data.slice_by_index(oos_start, oos_end)
+            best_params = oos_result.best_params
+
+            permuted_performances, failed_permutations = self._permute_oos_period(
+                oos_ohlc_data, best_params, period_idx, n_permutations, preserve_trend, metric
+            )
+
+            self._record_period_permutation(
+                oos_result,
+                permuted_performances,
+                failed_permutations,
+                alpha,
+                permutation_results,
+                all_p_values,
+            )
+
+        aggregate_analysis, interpretation = self._summarize_wf_permutation(
+            len(permutation_results), all_p_values, alpha, n_permutations
+        )
 
         result = WalkForwardPermutationResults(
             original_walk_forward=original_walk_forward,
@@ -1417,32 +1525,8 @@ class TesterCore:
 
         return result
 
-    def run_position_sizing_validation(self, **overrides) -> PositionSizingResults:
-        """
-        Position sizing validation using cached trade returns for massive speedup.
-
-        This method achieves ~30% performance improvement by:
-        1. Using cached trade returns from walk-forward test
-        2. Using cached optimization results
-        3. Avoiding redundant backtesting computations
-
-        Args:
-            **overrides: Override position sizing configuration parameters
-
-        Returns:
-            PositionSizingResults with comprehensive position sizing analysis
-        """
-        validation_logger.log_progress("Running position sizing validation with cached trade returns...")
-
-        # Check persistent cache first
-        if self._persistent_cache and self._strategy_fingerprint:
-            cached_result = self._persistent_cache.load_phase_result(
-                self._strategy_fingerprint, "phase_5_position_sizing"
-            )
-            if cached_result is not None:
-                validation_logger.log_progress("Loaded from persistent cache")
-                return cached_result
-
+    def _base_walk_forward_for_sizing(self) -> WalkForwardResults:
+        """Return the base walk-forward results, or a minimal stand-in built from the caches."""
         # Ensure base walk-forward has been run to populate caches
         if not self._base_walk_forward_complete:
             validation_logger.log_progress("Cache not populated, running walk-forward test first...")
@@ -1459,192 +1543,197 @@ class TesterCore:
                 parameter_stability=[],
                 recommendation="",
             )
+        return base_wf_results
 
-        # Override sizing config with any provided overrides
-        sizing_config = PositionSizingConfig(
-            min_trades_for_sizing=overrides.get("min_trades_for_sizing", self.sizing_config.min_trades_for_sizing),
-            n_clusters=overrides.get("n_clusters", self.sizing_config.n_clusters),
-            max_dd_threshold=overrides.get("max_dd_threshold", self.sizing_config.max_dd_threshold),
-            use_car=overrides.get("use_car", self.sizing_config.use_car),
-            car_confidence=overrides.get("car_confidence", self.sizing_config.car_confidence),
-            ruin_threshold=overrides.get("ruin_threshold", self.sizing_config.ruin_threshold),
-            f_bounds=overrides.get("f_bounds", self.sizing_config.f_bounds),
-            optimization_method=overrides.get("optimization_method", self.sizing_config.optimization_method),
-        )
-
-        # Initialize results tracking
-        enhanced_oos_results = []
-        position_sizing_evolution = []
-
-        # Process each cached period for position sizing
-        validation_logger.log_progress(f"Processing {len(self._optimization_cache)} cached periods...")
-
-        for period_idx in sorted(self._optimization_cache.keys()):
-            cached_opt = self._optimization_cache[period_idx]
-            cached_trades = self._trade_returns_cache.get(period_idx, [])
-
-            validation_logger.log_progress(
-                f"Period {period_idx + 1}: {len(self._accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
-            )
-
-            # Calculate optimal f if we have enough accumulated trades
-            optimal_f = 1.0  # Default to no position sizing
-            position_sizing_success = False
-            sizing_error = None
-
-            # Get accumulated trades up to this period (PERFORMANCE GAIN: Use cache!)
-            accumulated_up_to_period = []
-            for prev_period in range(period_idx):
-                if prev_period in self._trade_returns_cache:
-                    accumulated_up_to_period.extend(self._trade_returns_cache[prev_period])
-
-            if len(accumulated_up_to_period) >= sizing_config.min_trades_for_sizing:
-                try:
-                    validation_logger.log_progress(
-                        f"Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
-                    )
-
-                    # Convert to numpy array for position sizing
-                    log_returns_array = np.array(accumulated_up_to_period)
-
-                    # Apply position sizing using accumulated data only (NO FUTURE DATA LEAKAGE)
-                    sizing_result = find_optimal_f(
-                        log_returns_matrix=log_returns_array.reshape(-1, 1),  # Single system
-                        n_clusters=sizing_config.n_clusters,
-                        max_dd_threshold=sizing_config.max_dd_threshold,
-                        f_bounds=sizing_config.f_bounds,
-                        use_car=sizing_config.use_car,
-                        car_confidence=sizing_config.car_confidence,
-                        ruin_threshold=sizing_config.ruin_threshold,
-                        optimization_method="scipy",  # Single system, use scipy
-                    )
-
-                    if sizing_result.success and sizing_result.constraint_satisfied:
-                        optimal_f = sizing_result.optimal_f_vector[0]
-                        position_sizing_success = True
-                        validation_logger.log_progress(f"Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
-                    else:
-                        sizing_error = "Position sizing optimization failed or constraints not satisfied"
-                        validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing failed - using f=1.0")
-
-                except Exception as e:
-                    sizing_error = str(e)
-                    validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing error: {e}")
-                    optimal_f = 1.0
-            else:
+    def _size_period(
+        self, period_idx: int, accumulated_up_to_period: List[float], sizing_config: PositionSizingConfig
+    ) -> PeriodSizing:
+        """Find the optimal f from the trades accumulated before this period (no future data)."""
+        # Calculate optimal f if we have enough accumulated trades
+        optimal_f = 1.0  # Default to no position sizing
+        position_sizing_success = False
+        sizing_error = None
+        if len(accumulated_up_to_period) >= sizing_config.min_trades_for_sizing:
+            try:
                 validation_logger.log_progress(
-                    f"Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {sizing_config.min_trades_for_sizing} - using f=1.0"
+                    f"Period {period_idx + 1}: Calculating optimal f from {len(accumulated_up_to_period)} accumulated trades..."
                 )
 
-            # Calculate dual OOS performance using cached results (PERFORMANCE GAIN!)
-            oos_start = cached_opt["oos_start"]
-            oos_end = cached_opt["oos_end"]
-            best_params = cached_opt["best_params"]
+                # Convert to numpy array for position sizing
+                log_returns_array = np.array(accumulated_up_to_period)
 
-            # Check if we have cached OOS backtest result
-            cache_key = (period_idx, "oos", str(best_params))
+                # Apply position sizing using accumulated data only (NO FUTURE DATA LEAKAGE)
+                sizing_result = find_optimal_f(
+                    log_returns_matrix=log_returns_array.reshape(-1, 1),  # Single system
+                    n_clusters=sizing_config.n_clusters,
+                    max_dd_threshold=sizing_config.max_dd_threshold,
+                    f_bounds=sizing_config.f_bounds,
+                    use_car=sizing_config.use_car,
+                    car_confidence=sizing_config.car_confidence,
+                    ruin_threshold=sizing_config.ruin_threshold,
+                    optimization_method="scipy",  # Single system, use scipy
+                )
 
-            if cache_key in self._backtest_cache:
-                # Use cached OOS backtest (PERFORMANCE GAIN!)
-                oos_backtest = self._backtest_cache[cache_key]
-                validation_logger.log_progress(f"Period {period_idx + 1}: Using cached OOS backtest result")
-            else:
-                # Fallback: Run OOS backtest
-                validation_logger.log_progress(f"Period {period_idx + 1}: Cache miss, running OOS backtest")
-                oos_ohlc = self.data.slice_by_index(oos_start, oos_end)
-                oos_strategy = self.strategy_class(best_params)
-                oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
-                oos_log_returns = oos_ohlc.compute_log_returns()
-                oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
+                if sizing_result.success and sizing_result.constraint_satisfied:
+                    optimal_f = sizing_result.optimal_f_vector[0]
+                    position_sizing_success = True
+                    validation_logger.log_progress(f"Period {period_idx + 1}: Optimal f = {optimal_f:.4f}")
+                else:
+                    sizing_error = "Position sizing optimization failed or constraints not satisfied"
+                    validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing failed - using f=1.0")
 
-                # Cache for future use
-                self._backtest_cache[cache_key] = oos_backtest
-
-            # Calculate unsized performance (f=1, 100% capital)
-            if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
-                oos_trade_returns = oos_backtest.trade_returns
-                unsized_performance = calculate_performance_metrics(oos_trade_returns, self.config.metric, "log")
-            else:
-                unsized_performance = np.nan
-
-            # Calculate sized performance
-            sized_performance = unsized_performance  # Default to same as unsized
-
-            if (
-                np.isfinite(unsized_performance)
-                and len(oos_trade_returns) > 0
-                and position_sizing_success
-                and optimal_f != 1.0
-                and len(accumulated_up_to_period) > 0
-            ):
-                try:
-                    # Apply position sizing to OOS returns
-                    largest_log_loss = (
-                        float(-np.min(accumulated_up_to_period)) if np.min(accumulated_up_to_period) < 0 else 1.0
-                    )
-
-                    # Calculate sized HPRs for OOS trades
-                    sized_hprs = compute_hpr(oos_trade_returns, optimal_f, largest_log_loss)
-
-                    # Convert HPRs to simple returns for metric calculation
-                    sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
-                    sized_performance = calculate_performance_metrics(
-                        sized_simple_returns, self.config.metric, "simple"
-                    )
-
-                    validation_logger.log_progress(
-                        f"Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
-                    )
-
-                except Exception as e:
-                    validation_logger.log_progress(
-                        f"Period {period_idx + 1}: Error applying position sizing to OOS: {e}"
-                    )
-                    sized_performance = unsized_performance
-
-            # Build enhanced period result
-            enhanced_period = {
-                # Base results from cached optimization
-                "period": period_idx + 1,
-                "train_start": cached_opt["train_start"],
-                "train_end": cached_opt["train_end"],
-                "oos_start": cached_opt["oos_start"],
-                "oos_end": cached_opt["oos_end"],
-                "train_size": cached_opt["train_end"] - cached_opt["train_start"],
-                "oos_size": cached_opt["oos_end"] - cached_opt["oos_start"],
-                "best_params": cached_opt["best_params"],
-                "train_performance": cached_opt["best_metric_value"],
-                # Position sizing specific results
-                "accumulated_trades_count": len(accumulated_up_to_period),
-                "position_sizing_applied": position_sizing_success,
-                "optimal_f": optimal_f,
-                "sizing_error": sizing_error,
-                # Dual performance tracking
-                "unsized_performance": unsized_performance,  # Pure returns (f=1, 100% capital)
-                "sized_performance": sized_performance,  # With position sizing applied
-                "sizing_benefit": (
-                    sized_performance - unsized_performance
-                    if np.isfinite(sized_performance) and np.isfinite(unsized_performance)
-                    else np.nan
-                ),
-            }
-
-            enhanced_oos_results.append(enhanced_period)
-
-            # Track position sizing evolution
-            position_sizing_evolution.append(
-                {
-                    "period": period_idx + 1,
-                    "accumulated_trades": len(accumulated_up_to_period),
-                    "optimal_f": optimal_f,
-                    "position_sizing_success": position_sizing_success,
-                    "sizing_error": sizing_error,
-                }
+            except Exception as e:
+                sizing_error = str(e)
+                validation_logger.log_progress(f"Period {period_idx + 1}: Position sizing error: {e}")
+                optimal_f = 1.0
+        else:
+            validation_logger.log_progress(
+                f"Period {period_idx + 1}: Only {len(accumulated_up_to_period)} trades, need {sizing_config.min_trades_for_sizing} - using f=1.0"
             )
 
-        # Calculate position sizing summary statistics
-        validation_logger.log_progress("Calculating position sizing summary statistics...")
+        return PeriodSizing(optimal_f=optimal_f, success=position_sizing_success, error=sizing_error)
 
+    def _cached_oos_backtest(self, period_idx: int, cached_opt: Dict[str, Any]) -> BacktestResult:
+        """Return the cached OOS backtest of a period, running and caching it on a miss."""
+        # Calculate dual OOS performance using cached results (PERFORMANCE GAIN!)
+        oos_start = cached_opt["oos_start"]
+        oos_end = cached_opt["oos_end"]
+        best_params = cached_opt["best_params"]
+
+        # Check if we have cached OOS backtest result
+        cache_key = (period_idx, "oos", str(best_params))
+
+        if cache_key in self._backtest_cache:
+            # Use cached OOS backtest (PERFORMANCE GAIN!)
+            oos_backtest = self._backtest_cache[cache_key]
+            validation_logger.log_progress(f"Period {period_idx + 1}: Using cached OOS backtest result")
+        else:
+            # Fallback: Run OOS backtest
+            validation_logger.log_progress(f"Period {period_idx + 1}: Cache miss, running OOS backtest")
+            oos_ohlc = self.data.slice_by_index(oos_start, oos_end)
+            oos_strategy = self.strategy_class(best_params)
+            oos_signals = oos_strategy.generate_signals(oos_ohlc.data)
+            oos_log_returns = oos_ohlc.compute_log_returns()
+            oos_backtest = self._backtester_oos.run_backtest(oos_signals, oos_log_returns)
+
+            # Cache for future use
+            self._backtest_cache[cache_key] = oos_backtest
+        return oos_backtest
+
+    def _sized_oos_performance(
+        self, period_idx: int, oos_backtest: BacktestResult, sizing: PeriodSizing, accumulated_up_to_period: List[float]
+    ) -> Tuple[float, float]:
+        """Score the OOS trades unsized (f=1) and sized with the period optimal f; returns (unsized, sized)."""
+        optimal_f = sizing.optimal_f
+        position_sizing_success = sizing.success
+        # Calculate unsized performance (f=1, 100% capital)
+        if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
+            oos_trade_returns = oos_backtest.trade_returns
+            unsized_performance = calculate_performance_metrics(oos_trade_returns, self.config.metric, "log")
+        else:
+            unsized_performance = np.nan
+
+        # Calculate sized performance
+        sized_performance = unsized_performance  # Default to same as unsized
+
+        if (
+            np.isfinite(unsized_performance)
+            and len(oos_trade_returns) > 0
+            and position_sizing_success
+            and optimal_f != 1.0
+            and len(accumulated_up_to_period) > 0
+        ):
+            try:
+                # Apply position sizing to OOS returns
+                largest_log_loss = (
+                    float(-np.min(accumulated_up_to_period)) if np.min(accumulated_up_to_period) < 0 else 1.0
+                )
+
+                # Calculate sized HPRs for OOS trades
+                sized_hprs = compute_hpr(oos_trade_returns, optimal_f, largest_log_loss)
+
+                # Convert HPRs to simple returns for metric calculation
+                sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
+                sized_performance = calculate_performance_metrics(sized_simple_returns, self.config.metric, "simple")
+
+                validation_logger.log_progress(
+                    f"Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
+                )
+
+            except Exception as e:
+                validation_logger.log_progress(f"Period {period_idx + 1}: Error applying position sizing to OOS: {e}")
+                sized_performance = unsized_performance
+        return unsized_performance, sized_performance
+
+    def _run_sizing_period(
+        self,
+        period_idx: int,
+        sizing_config: PositionSizingConfig,
+        enhanced_oos_results: List[dict],
+        position_sizing_evolution: List[dict],
+    ) -> None:
+        """Evaluate one cached period and append its results to the two result lists."""
+        cached_opt = self._optimization_cache[period_idx]
+        cached_trades = self._trade_returns_cache.get(period_idx, [])
+
+        validation_logger.log_progress(
+            f"Period {period_idx + 1}: {len(self._accumulated_returns)} accumulated trades, {len(cached_trades)} this period"
+        )
+
+        # Get accumulated trades up to this period (PERFORMANCE GAIN: Use cache!)
+        accumulated_up_to_period = []
+        for prev_period in range(period_idx):
+            if prev_period in self._trade_returns_cache:
+                accumulated_up_to_period.extend(self._trade_returns_cache[prev_period])
+
+        sizing = self._size_period(period_idx, accumulated_up_to_period, sizing_config)
+        oos_backtest = self._cached_oos_backtest(period_idx, cached_opt)
+        unsized_performance, sized_performance = self._sized_oos_performance(
+            period_idx, oos_backtest, sizing, accumulated_up_to_period
+        )
+
+        # Build enhanced period result
+        enhanced_period = {
+            # Base results from cached optimization
+            "period": period_idx + 1,
+            "train_start": cached_opt["train_start"],
+            "train_end": cached_opt["train_end"],
+            "oos_start": cached_opt["oos_start"],
+            "oos_end": cached_opt["oos_end"],
+            "train_size": cached_opt["train_end"] - cached_opt["train_start"],
+            "oos_size": cached_opt["oos_end"] - cached_opt["oos_start"],
+            "best_params": cached_opt["best_params"],
+            "train_performance": cached_opt["best_metric_value"],
+            # Position sizing specific results
+            "accumulated_trades_count": len(accumulated_up_to_period),
+            "position_sizing_applied": sizing.success,
+            "optimal_f": sizing.optimal_f,
+            "sizing_error": sizing.error,
+            # Dual performance tracking
+            "unsized_performance": unsized_performance,  # Pure returns (f=1, 100% capital)
+            "sized_performance": sized_performance,  # With position sizing applied
+            "sizing_benefit": (
+                sized_performance - unsized_performance
+                if np.isfinite(sized_performance) and np.isfinite(unsized_performance)
+                else np.nan
+            ),
+        }
+
+        enhanced_oos_results.append(enhanced_period)
+
+        # Track position sizing evolution
+        position_sizing_evolution.append(
+            {
+                "period": period_idx + 1,
+                "accumulated_trades": len(accumulated_up_to_period),
+                "optimal_f": sizing.optimal_f,
+                "position_sizing_success": sizing.success,
+                "sizing_error": sizing.error,
+            }
+        )
+
+    def _position_sizing_summary(self, enhanced_oos_results: List[dict], position_sizing_evolution: List[dict]) -> dict:
+        """Aggregate the per-period sizing results into the summary fields."""
         valid_unsized = [
             r["unsized_performance"] for r in enhanced_oos_results if np.isfinite(r["unsized_performance"])
         ]
@@ -1693,8 +1782,10 @@ class TesterCore:
                 "final_f": position_sizing_evolution[-1]["optimal_f"] if position_sizing_evolution else 1.0,
             },
         }
+        return position_sizing_summary
 
-        # Determine overall recommendation
+    def _position_sizing_recommendation(self, position_sizing_summary: dict) -> Tuple[str, str]:
+        """Return the PASS/FAIL recommendation and its reason from the summary."""
         mean_benefit = position_sizing_summary["sizing_benefits"]["mean"]
         improvement_rate = position_sizing_summary["improvement_rate"]
 
@@ -1708,6 +1799,67 @@ class TesterCore:
             recommendation_reason = (
                 f"Poor sizing performance: mean benefit={mean_benefit:.4f}, improvement rate={improvement_rate:.1%}"
             )
+        return recommendation, recommendation_reason
+
+    def run_position_sizing_validation(self, **overrides) -> PositionSizingResults:
+        """
+        Position sizing validation using cached trade returns for massive speedup.
+
+        This method achieves ~30% performance improvement by:
+        1. Using cached trade returns from walk-forward test
+        2. Using cached optimization results
+        3. Avoiding redundant backtesting computations
+
+        Args:
+            **overrides: Override position sizing configuration parameters
+
+        Returns:
+            PositionSizingResults with comprehensive position sizing analysis
+        """
+        validation_logger.log_progress("Running position sizing validation with cached trade returns...")
+
+        # Check persistent cache first
+        if self._persistent_cache and self._strategy_fingerprint:
+            cached_result = self._persistent_cache.load_phase_result(
+                self._strategy_fingerprint, "phase_5_position_sizing"
+            )
+            if cached_result is not None:
+                validation_logger.log_progress("Loaded from persistent cache")
+                return cached_result
+
+        base_wf_results = self._base_walk_forward_for_sizing()
+
+        # Override sizing config with any provided overrides
+        sizing_config = PositionSizingConfig(
+            min_trades_for_sizing=overrides.get("min_trades_for_sizing", self.sizing_config.min_trades_for_sizing),
+            n_clusters=overrides.get("n_clusters", self.sizing_config.n_clusters),
+            max_dd_threshold=overrides.get("max_dd_threshold", self.sizing_config.max_dd_threshold),
+            use_car=overrides.get("use_car", self.sizing_config.use_car),
+            car_confidence=overrides.get("car_confidence", self.sizing_config.car_confidence),
+            ruin_threshold=overrides.get("ruin_threshold", self.sizing_config.ruin_threshold),
+            f_bounds=overrides.get("f_bounds", self.sizing_config.f_bounds),
+            optimization_method=overrides.get("optimization_method", self.sizing_config.optimization_method),
+        )
+
+        # Initialize results tracking
+        enhanced_oos_results = []
+        position_sizing_evolution = []
+
+        # Process each cached period for position sizing
+        validation_logger.log_progress(f"Processing {len(self._optimization_cache)} cached periods...")
+
+        for period_idx in sorted(self._optimization_cache.keys()):
+            self._run_sizing_period(period_idx, sizing_config, enhanced_oos_results, position_sizing_evolution)
+
+        # Calculate position sizing summary statistics
+        validation_logger.log_progress("Calculating position sizing summary statistics...")
+
+        position_sizing_summary = self._position_sizing_summary(enhanced_oos_results, position_sizing_evolution)
+
+        # Determine overall recommendation
+        mean_benefit = position_sizing_summary["sizing_benefits"]["mean"]
+        recommendation, recommendation_reason = self._position_sizing_recommendation(position_sizing_summary)
+        periods_with_sizing = position_sizing_summary["periods_with_sizing"]
 
         validation_logger.log_progress(f"Position sizing validation complete: {recommendation}")
         validation_logger.log_progress(f"Periods with sizing: {periods_with_sizing}/{len(enhanced_oos_results)}")
@@ -1949,6 +2101,342 @@ class TesterCore:
 
         return self._finalize_results(results, layer_passes, run_monkey_test, monkey_test_passed)
 
+    def _run_layer_1(
+        self, results: ComprehensiveResults, layer_passes: List[bool], start_from_layer: int, halt_on_failure: bool
+    ) -> InSampleOutcome:
+        """Layer 1: in-sample optimization, or the cache-based stand-in when the layer is skipped."""
+        best_in_sample_performance = float("nan")
+        if start_from_layer <= 1:
+            with validation_logger.phase(1, "In-Sample Optimization") as _phase:
+                try:
+                    # Note: Parameter combination count no longer logged to maintain modular design
+
+                    # Use in-sample data only (first 10% of dataset - oldest data)
+                    insample_data = self._get_insample_data()
+                    validation_logger.log_operation(
+                        f"Optimizing {self.strategy_class.__name__} with configured optimizer",
+                        f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data) / len(self.data.data) * 100:.1f}% of total)",
+                    )
+
+                    # Use existing optimizer for in-sample optimization
+                    optimization_result = self.optimizer.optimize(insample_data)
+
+                    if optimization_result.error is not None:
+                        raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
+
+                    best_in_sample_params = optimization_result.best_params
+                    best_in_sample_performance = optimization_result.best_metric_value
+
+                    n_combinations = (
+                        len(optimization_result.all_results)
+                        if optimization_result.all_results is not None
+                        else optimization_result.n_evaluations
+                    )
+                    results.in_sample_optimization = OptimizationLayerResult(
+                        best_params=best_in_sample_params,
+                        best_performance=best_in_sample_performance,
+                        optimization_success=True,
+                        n_parameter_combinations=n_combinations,
+                        metric_used=self.config.permutation_metric.value,
+                        optimization_result=optimization_result,
+                    )
+
+                    results.best_parameters_used = best_in_sample_params
+                    layer_passes.append(True)
+                    validation_logger.log_result("Best Parameters", best_in_sample_params)
+                    validation_logger.log_result(
+                        f"Best {self.config.permutation_metric.value}", best_in_sample_performance, True
+                    )
+
+                except Exception as e:
+                    validation_logger.log_result("Layer 1", str(e), False)
+                    results.in_sample_optimization = None
+                    layer_passes.append(False)
+                    best_in_sample_params = {}  # No meaningful fallback available
+
+                    if halt_on_failure:
+                        validation_logger.log_operation("HALTING: Layer 1 failed - no viable parameters found")
+                        return InSampleOutcome(
+                            best_params=best_in_sample_params, performance=best_in_sample_performance, halt=True
+                        )
+        else:
+            # Layer 1 skipped due to cache - load from cached Layer 2 results
+            validation_logger.log_operation("SKIPPED Layer 1: Using cached optimization parameters")
+            layer_passes.append(True)
+            if self._persistent_cache and self._strategy_fingerprint:
+                cached_perm = self._persistent_cache.load_phase_result(
+                    self._strategy_fingerprint, "phase_2_permutation"
+                )
+                if cached_perm and hasattr(cached_perm, "best_params_used") and cached_perm.best_params_used:
+                    best_in_sample_params = cached_perm.best_params_used
+                    results.best_parameters_used = best_in_sample_params
+                else:
+                    best_in_sample_params = {}  # No meaningful fallback available
+            else:
+                best_in_sample_params = {}  # No meaningful fallback available
+
+            results.in_sample_optimization = OptimizationLayerResult(
+                best_params=best_in_sample_params,
+                best_performance=0.0,
+                optimization_success=True,
+                n_parameter_combinations=1,
+                metric_used=self.config.permutation_metric.value,
+                optimization_result=OptimizationResult(
+                    best_params=best_in_sample_params,
+                    best_metric_value=0.0,
+                    best_signals=None,
+                    best_backtest_result=None,
+                    best_strategy_returns=None,
+                    optimization_success=True,
+                    n_evaluations=1,
+                    objective_metric=self.config.permutation_metric.value,
+                ),
+            )
+            results.best_parameters_used = best_in_sample_params
+        return InSampleOutcome(best_params=best_in_sample_params, performance=best_in_sample_performance, halt=False)
+
+    def _run_layer_2(
+        self,
+        results: ComprehensiveResults,
+        layer_passes: List[bool],
+        in_sample: InSampleOutcome,
+        run_permutation_tests: bool,
+        start_from_layer: int,
+        halt_on_failure: bool,
+        test_overrides: Dict[str, object],
+    ) -> bool:
+        """Layer 2: in-sample permutation test; returns True when the run must halt."""
+        best_in_sample_params = in_sample.best_params
+        best_in_sample_performance = in_sample.performance
+        if run_permutation_tests and start_from_layer <= 2:
+            with validation_logger.phase(2, "In-Sample Permutation Test") as _phase:
+                try:
+                    if not best_in_sample_params:
+                        raise RuntimeError("Cannot run permutation test without optimized parameters from Layer 1")
+
+                    n_permutations = test_overrides.get("n_permutations", self.config.n_permutations)
+                    validation_logger.log_operation(f"Running {n_permutations} permutation tests")
+
+                    perm_result = self.run_bar_permutation_test(
+                        in_sample_performance=best_in_sample_performance,
+                        in_sample_params=best_in_sample_params,
+                        **test_overrides,
+                    )
+                    results.in_sample_permutation_test = perm_result
+                    layer_2_pass = perm_result.is_significant
+                    layer_passes.append(layer_2_pass)
+
+                    validation_logger.log_result("p-value", perm_result.p_value)
+                    validation_logger.log_result("Significance", "Statistical significance vs random", layer_2_pass)
+
+                    if not layer_2_pass and halt_on_failure:
+                        validation_logger.log_operation(
+                            "HALTING: Strategy failed permutation test - likely curve-fitted"
+                        )
+                        return True
+
+                except Exception as e:
+                    validation_logger.log_result("Layer 2", str(e), False)
+                    results.in_sample_permutation_test = None
+                    layer_2_pass = False
+                    layer_passes.append(False)
+
+                    if halt_on_failure:
+                        validation_logger.log_operation("HALTING: Layer 2 permutation test failed with error")
+                        return True
+        elif run_permutation_tests and start_from_layer > 2:
+            # Layer 2 skipped due to cache
+            validation_logger.log_operation("SKIPPED Layer 2: Using cached permutation test results")
+            layer_2_pass = True
+            layer_passes.append(True)
+            # Load cached layer 2 results
+            if self._persistent_cache and self._strategy_fingerprint:
+                cached_perm = self._persistent_cache.load_phase_result(
+                    self._strategy_fingerprint, "phase_2_permutation"
+                )
+                if cached_perm:
+                    results.in_sample_permutation_test = cached_perm
+        else:
+            layer_2_pass = True  # Skip layer
+            layer_passes.append(True)
+            validation_logger.log_operation("Layer 2 SKIPPED: Permutation test disabled")
+        return False
+
+    def _run_layer_3(
+        self, results: ComprehensiveResults, layer_passes: List[bool], start_from_layer: int, halt_on_failure: bool
+    ) -> bool:
+        """Layer 3: walk-forward test; returns True when the run must halt."""
+        if start_from_layer <= 3:
+            validation_logger.log_progress("Running Layer 3: Walk-Forward Testing...")
+            try:
+                wf_result = self.run_walk_forward_test()
+                results.walk_forward_test = wf_result
+
+                # Check if walk-forward test passed
+                layer_3_pass = wf_result.recommendation == "PASS"
+                layer_passes.append(layer_3_pass)
+
+                if layer_3_pass:
+                    validation_logger.log_progress("Layer 3 PASSED: Strategy maintains performance out-of-sample")
+                else:
+                    validation_logger.log_progress("Layer 3 FAILED: Strategy fails out-of-sample validation")
+                    if halt_on_failure:
+                        validation_logger.log_progress("HALTING: Strategy fails out-of-sample - not robust")
+                        return True
+
+            except Exception as e:
+                validation_logger.log_progress(f"Layer 3 FAILED: {e}")
+                results.walk_forward_test = None
+                layer_3_pass = False
+                layer_passes.append(False)
+
+                if halt_on_failure:
+                    validation_logger.log_progress("HALTING: Layer 3 walk-forward test failed with error")
+                    return True
+        else:
+            # Layer 3 skipped due to cache
+            validation_logger.log_operation("SKIPPED Layer 3: Walk-forward already validated in cached higher layers")
+            layer_3_pass = True
+            layer_passes.append(True)
+        return False
+
+    def _run_layer_4(
+        self,
+        results: ComprehensiveResults,
+        layer_passes: List[bool],
+        run_permutation_tests: bool,
+        start_from_layer: int,
+        halt_on_failure: bool,
+        test_overrides: Dict[str, object],
+    ) -> bool:
+        """Layer 4: walk-forward permutation test; returns True when the run must halt."""
+        if run_permutation_tests and start_from_layer <= 4:
+            validation_logger.log_progress("Running Layer 4: Walk-Forward Permutation Test...")
+            try:
+                wf_perm_result = self.run_walk_forward_permutation(**test_overrides)
+                results.walk_forward_permutation_test = wf_perm_result
+
+                layer_4_pass = wf_perm_result.interpretation.recommendation == "PASS"
+                layer_passes.append(layer_4_pass)
+
+                if layer_4_pass:
+                    validation_logger.log_progress(
+                        "Layer 4 PASSED: Out-of-sample performance statistically significant"
+                    )
+                else:
+                    validation_logger.log_progress(
+                        "Layer 4 FAILED: Out-of-sample performance not statistically significant"
+                    )
+                    if halt_on_failure:
+                        validation_logger.log_progress("HALTING: Strategy fails out-of-sample permutation test")
+                        return True
+
+            except Exception as e:
+                validation_logger.log_progress(f"Layer 4 FAILED: {e}")
+                results.walk_forward_permutation_test = None
+                layer_4_pass = False
+                layer_passes.append(False)
+
+                if halt_on_failure:
+                    validation_logger.log_progress("HALTING: Layer 4 walk-forward permutation test failed with error")
+                    return True
+        elif run_permutation_tests and start_from_layer > 4:
+            # Layer 4 skipped due to cache
+            validation_logger.log_operation("SKIPPED Layer 4: Using cached walk-forward permutation results")
+            layer_4_pass = True
+            layer_passes.append(True)
+            # Load cached layer 4 results
+            if self._persistent_cache and self._strategy_fingerprint:
+                cached_wf_perm = self._persistent_cache.load_phase_result(
+                    self._strategy_fingerprint, "phase_4_wf_permutation"
+                )
+                if cached_wf_perm:
+                    results.walk_forward_permutation_test = cached_wf_perm
+        else:
+            layer_4_pass = True  # Skip layer
+            layer_passes.append(True)
+            validation_logger.log_progress("⏭Layer 4 SKIPPED: Walk-forward permutation test disabled")
+        return False
+
+    def _run_layer_5(
+        self,
+        results: ComprehensiveResults,
+        layer_passes: List[bool],
+        apply_position_sizing: bool,
+        start_from_layer: int,
+        halt_on_failure: bool,
+        test_overrides: Dict[str, object],
+    ) -> None:
+        """Layer 5: walk-forward position sizing (never halts the run)."""
+        if apply_position_sizing and start_from_layer <= 5:
+            validation_logger.log_progress("Running Layer 5: Walk-Forward Position Sizing Validation...")
+            try:
+                sizing_result = self.run_position_sizing_validation(**test_overrides)
+                results.position_sizing_results = sizing_result
+
+                layer_5_pass = sizing_result.recommendation == "PASS"
+                layer_passes.append(layer_5_pass)
+
+                if layer_5_pass:
+                    validation_logger.log_progress("Layer 5 PASSED: Position sizing improves performance")
+                else:
+                    validation_logger.log_progress("Layer 5 FAILED: Position sizing does not improve performance")
+                    # Position sizing failure is not critical - strategy can still be deployed with f=1
+                    if halt_on_failure:
+                        validation_logger.log_progress(
+                            "WARNING: Position sizing failed, but strategy may still be viable with fixed sizing"
+                        )
+
+            except Exception as e:
+                validation_logger.log_progress(f"Layer 5 FAILED: {e}")
+                results.position_sizing_results = None
+                layer_5_pass = False
+                layer_passes.append(False)
+                # Don't halt on position sizing failures - not critical for deployment
+                validation_logger.log_progress("WARNING: Position sizing failed, continuing with fixed sizing")
+        elif apply_position_sizing and start_from_layer > 5:
+            # This shouldn't happen since Layer 5 is the highest regular layer
+            validation_logger.log_operation("SKIPPED Layer 5: Using cached position sizing results")
+            layer_5_pass = True
+            layer_passes.append(True)
+            # Load cached layer 5 results
+            if self._persistent_cache and self._strategy_fingerprint:
+                cached_pos_sizing = self._persistent_cache.load_phase_result(
+                    self._strategy_fingerprint, "phase_5_position_sizing"
+                )
+                if cached_pos_sizing:
+                    results.position_sizing_results = cached_pos_sizing
+        else:
+            layer_5_pass = True  # Skip layer
+            layer_passes.append(True)
+            validation_logger.log_progress("⏭Layer 5 SKIPPED: Position sizing validation disabled")
+
+    def _run_optional_monkey_test(
+        self, results: ComprehensiveResults, run_monkey_test: bool, test_overrides: Dict[str, object]
+    ) -> bool:
+        """Optional monkey test; returns whether it passed."""
+        if run_monkey_test:
+            validation_logger.log_progress("Running Optional: Monkey Test...")
+            try:
+                monkey_result = self.run_monkey_test(**test_overrides)
+                results.monkey_test = monkey_result
+                monkey_test_pass = monkey_result.percentile_rank > 95
+
+                if monkey_test_pass:
+                    validation_logger.log_progress("Monkey Test PASSED: Strategy outperforms random strategies")
+                else:
+                    validation_logger.log_progress(
+                        "Monkey Test FAILED: Strategy does not significantly outperform random"
+                    )
+
+            except Exception as e:
+                validation_logger.log_progress(f"Optional monkey test failed: {e}")
+                results.monkey_test = None
+                monkey_test_pass = False
+        else:
+            monkey_test_pass = False
+        return monkey_test_pass
+
     def run_comprehensive_validation(
         self,
         apply_position_sizing: bool = True,
@@ -2008,7 +2496,6 @@ class TesterCore:
             optimizer_id=self.optimizer.get_id(),
         )
 
-        best_in_sample_params = None
         layer_passes = []
 
         # Determine starting layer based on cache
@@ -2019,305 +2506,25 @@ class TesterCore:
             start_from_layer = 3
 
         # =========================================================================
-        # LAYER 1: IN-SAMPLE OPTIMIZATION
+        # LAYERS 1-5 AND OPTIONAL MONKEY TEST
         # =========================================================================
-        if start_from_layer <= 1:
-            with validation_logger.phase(1, "In-Sample Optimization") as _phase:
-                try:
-                    # Note: Parameter combination count no longer logged to maintain modular design
-
-                    # Use in-sample data only (first 10% of dataset - oldest data)
-                    insample_data = self._get_insample_data()
-                    validation_logger.log_operation(
-                        f"Optimizing {self.strategy_class.__name__} with configured optimizer",
-                        f"Using in-sample data: {len(insample_data.data)} rows ({len(insample_data.data) / len(self.data.data) * 100:.1f}% of total)",
-                    )
-
-                    # Use existing optimizer for in-sample optimization
-                    optimization_result = self.optimizer.optimize(insample_data)
-
-                    if optimization_result.error is not None:
-                        raise RuntimeError(f"In-sample optimization failed: {optimization_result.error}")
-
-                    best_in_sample_params = optimization_result.best_params
-                    best_in_sample_performance = optimization_result.best_metric_value
-
-                    n_combinations = (
-                        len(optimization_result.all_results)
-                        if optimization_result.all_results is not None
-                        else optimization_result.n_evaluations
-                    )
-                    results.in_sample_optimization = OptimizationLayerResult(
-                        best_params=best_in_sample_params,
-                        best_performance=best_in_sample_performance,
-                        optimization_success=True,
-                        n_parameter_combinations=n_combinations,
-                        metric_used=self.config.permutation_metric.value,
-                        optimization_result=optimization_result,
-                    )
-
-                    results.best_parameters_used = best_in_sample_params
-                    layer_passes.append(True)
-                    validation_logger.log_result("Best Parameters", best_in_sample_params)
-                    validation_logger.log_result(
-                        f"Best {self.config.permutation_metric.value}", best_in_sample_performance, True
-                    )
-
-                except Exception as e:
-                    validation_logger.log_result("Layer 1", str(e), False)
-                    results.in_sample_optimization = None
-                    layer_passes.append(False)
-                    best_in_sample_params = {}  # No meaningful fallback available
-
-                    if halt_on_failure:
-                        validation_logger.log_operation("HALTING: Layer 1 failed - no viable parameters found")
-                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        else:
-            # Layer 1 skipped due to cache - load from cached Layer 2 results
-            validation_logger.log_operation("SKIPPED Layer 1: Using cached optimization parameters")
-            layer_passes.append(True)
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_2_permutation"
-                )
-                if cached_perm and hasattr(cached_perm, "best_params_used") and cached_perm.best_params_used:
-                    best_in_sample_params = cached_perm.best_params_used
-                    results.best_parameters_used = best_in_sample_params
-                else:
-                    best_in_sample_params = {}  # No meaningful fallback available
-            else:
-                best_in_sample_params = {}  # No meaningful fallback available
-
-            results.in_sample_optimization = OptimizationLayerResult(
-                best_params=best_in_sample_params,
-                best_performance=0.0,
-                optimization_success=True,
-                n_parameter_combinations=1,
-                metric_used=self.config.permutation_metric.value,
-                optimization_result=OptimizationResult(
-                    best_params=best_in_sample_params,
-                    best_metric_value=0.0,
-                    best_signals=None,
-                    best_backtest_result=None,
-                    best_strategy_returns=None,
-                    optimization_success=True,
-                    n_evaluations=1,
-                    objective_metric=self.config.permutation_metric.value,
-                ),
-            )
-            results.best_parameters_used = best_in_sample_params
-
-        # =========================================================================
-        # LAYER 2: IN-SAMPLE PERMUTATION TEST
-        # =========================================================================
-        if run_permutation_tests and start_from_layer <= 2:
-            with validation_logger.phase(2, "In-Sample Permutation Test") as _phase:
-                try:
-                    if not best_in_sample_params:
-                        raise RuntimeError("Cannot run permutation test without optimized parameters from Layer 1")
-
-                    n_permutations = test_overrides.get("n_permutations", self.config.n_permutations)
-                    validation_logger.log_operation(f"Running {n_permutations} permutation tests")
-
-                    perm_result = self.run_bar_permutation_test(
-                        in_sample_performance=best_in_sample_performance,
-                        in_sample_params=best_in_sample_params,
-                        **test_overrides,
-                    )
-                    results.in_sample_permutation_test = perm_result
-                    layer_2_pass = perm_result.is_significant
-                    layer_passes.append(layer_2_pass)
-
-                    validation_logger.log_result("p-value", perm_result.p_value)
-                    validation_logger.log_result("Significance", "Statistical significance vs random", layer_2_pass)
-
-                    if not layer_2_pass and halt_on_failure:
-                        validation_logger.log_operation(
-                            "HALTING: Strategy failed permutation test - likely curve-fitted"
-                        )
-                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
-
-                except Exception as e:
-                    validation_logger.log_result("Layer 2", str(e), False)
-                    results.in_sample_permutation_test = None
-                    layer_2_pass = False
-                    layer_passes.append(False)
-
-                    if halt_on_failure:
-                        validation_logger.log_operation("HALTING: Layer 2 permutation test failed with error")
-                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        elif run_permutation_tests and start_from_layer > 2:
-            # Layer 2 skipped due to cache
-            validation_logger.log_operation("SKIPPED Layer 2: Using cached permutation test results")
-            layer_2_pass = True
-            layer_passes.append(True)
-            # Load cached layer 2 results
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_2_permutation"
-                )
-                if cached_perm:
-                    results.in_sample_permutation_test = cached_perm
-        else:
-            layer_2_pass = True  # Skip layer
-            layer_passes.append(True)
-            validation_logger.log_operation("Layer 2 SKIPPED: Permutation test disabled")
-
-        # =========================================================================
-        # LAYER 3: WALK-FORWARD TESTING
-        # =========================================================================
-        if start_from_layer <= 3:
-            validation_logger.log_progress("Running Layer 3: Walk-Forward Testing...")
-            try:
-                wf_result = self.run_walk_forward_test()
-                results.walk_forward_test = wf_result
-
-                # Check if walk-forward test passed
-                layer_3_pass = wf_result.recommendation == "PASS"
-                layer_passes.append(layer_3_pass)
-
-                if layer_3_pass:
-                    validation_logger.log_progress("Layer 3 PASSED: Strategy maintains performance out-of-sample")
-                else:
-                    validation_logger.log_progress("Layer 3 FAILED: Strategy fails out-of-sample validation")
-                    if halt_on_failure:
-                        validation_logger.log_progress("HALTING: Strategy fails out-of-sample - not robust")
-                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
-
-            except Exception as e:
-                validation_logger.log_progress(f"Layer 3 FAILED: {e}")
-                results.walk_forward_test = None
-                layer_3_pass = False
-                layer_passes.append(False)
-
-                if halt_on_failure:
-                    validation_logger.log_progress("HALTING: Layer 3 walk-forward test failed with error")
-                    return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        else:
-            # Layer 3 skipped due to cache
-            validation_logger.log_operation("SKIPPED Layer 3: Walk-forward already validated in cached higher layers")
-            layer_3_pass = True
-            layer_passes.append(True)
-
-        # =========================================================================
-        # LAYER 4: WALK-FORWARD PERMUTATION TEST
-        # =========================================================================
-        if run_permutation_tests and start_from_layer <= 4:
-            validation_logger.log_progress("Running Layer 4: Walk-Forward Permutation Test...")
-            try:
-                wf_perm_result = self.run_walk_forward_permutation(**test_overrides)
-                results.walk_forward_permutation_test = wf_perm_result
-
-                layer_4_pass = wf_perm_result.interpretation.recommendation == "PASS"
-                layer_passes.append(layer_4_pass)
-
-                if layer_4_pass:
-                    validation_logger.log_progress(
-                        "Layer 4 PASSED: Out-of-sample performance statistically significant"
-                    )
-                else:
-                    validation_logger.log_progress(
-                        "Layer 4 FAILED: Out-of-sample performance not statistically significant"
-                    )
-                    if halt_on_failure:
-                        validation_logger.log_progress("HALTING: Strategy fails out-of-sample permutation test")
-                        return self._finalize_results(results, layer_passes, run_monkey_test, False)
-
-            except Exception as e:
-                validation_logger.log_progress(f"Layer 4 FAILED: {e}")
-                results.walk_forward_permutation_test = None
-                layer_4_pass = False
-                layer_passes.append(False)
-
-                if halt_on_failure:
-                    validation_logger.log_progress("HALTING: Layer 4 walk-forward permutation test failed with error")
-                    return self._finalize_results(results, layer_passes, run_monkey_test, False)
-        elif run_permutation_tests and start_from_layer > 4:
-            # Layer 4 skipped due to cache
-            validation_logger.log_operation("SKIPPED Layer 4: Using cached walk-forward permutation results")
-            layer_4_pass = True
-            layer_passes.append(True)
-            # Load cached layer 4 results
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_wf_perm = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_4_wf_permutation"
-                )
-                if cached_wf_perm:
-                    results.walk_forward_permutation_test = cached_wf_perm
-        else:
-            layer_4_pass = True  # Skip layer
-            layer_passes.append(True)
-            validation_logger.log_progress("⏭Layer 4 SKIPPED: Walk-forward permutation test disabled")
-
-        # =========================================================================
-        # LAYER 5: WALK-FORWARD POSITION SIZING
-        # =========================================================================
-        if apply_position_sizing and start_from_layer <= 5:
-            validation_logger.log_progress("Running Layer 5: Walk-Forward Position Sizing Validation...")
-            try:
-                sizing_result = self.run_position_sizing_validation(**test_overrides)
-                results.position_sizing_results = sizing_result
-
-                layer_5_pass = sizing_result.recommendation == "PASS"
-                layer_passes.append(layer_5_pass)
-
-                if layer_5_pass:
-                    validation_logger.log_progress("Layer 5 PASSED: Position sizing improves performance")
-                else:
-                    validation_logger.log_progress("Layer 5 FAILED: Position sizing does not improve performance")
-                    # Position sizing failure is not critical - strategy can still be deployed with f=1
-                    if halt_on_failure:
-                        validation_logger.log_progress(
-                            "WARNING: Position sizing failed, but strategy may still be viable with fixed sizing"
-                        )
-
-            except Exception as e:
-                validation_logger.log_progress(f"Layer 5 FAILED: {e}")
-                results.position_sizing_results = None
-                layer_5_pass = False
-                layer_passes.append(False)
-                # Don't halt on position sizing failures - not critical for deployment
-                validation_logger.log_progress("WARNING: Position sizing failed, continuing with fixed sizing")
-        elif apply_position_sizing and start_from_layer > 5:
-            # This shouldn't happen since Layer 5 is the highest regular layer
-            validation_logger.log_operation("SKIPPED Layer 5: Using cached position sizing results")
-            layer_5_pass = True
-            layer_passes.append(True)
-            # Load cached layer 5 results
-            if self._persistent_cache and self._strategy_fingerprint:
-                cached_pos_sizing = self._persistent_cache.load_phase_result(
-                    self._strategy_fingerprint, "phase_5_position_sizing"
-                )
-                if cached_pos_sizing:
-                    results.position_sizing_results = cached_pos_sizing
-        else:
-            layer_5_pass = True  # Skip layer
-            layer_passes.append(True)
-            validation_logger.log_progress("⏭Layer 5 SKIPPED: Position sizing validation disabled")
-
-        # =========================================================================
-        # OPTIONAL: MONKEY TEST
-        # =========================================================================
-        if run_monkey_test:
-            validation_logger.log_progress("Running Optional: Monkey Test...")
-            try:
-                monkey_result = self.run_monkey_test(**test_overrides)
-                results.monkey_test = monkey_result
-                monkey_test_pass = monkey_result.percentile_rank > 95
-
-                if monkey_test_pass:
-                    validation_logger.log_progress("Monkey Test PASSED: Strategy outperforms random strategies")
-                else:
-                    validation_logger.log_progress(
-                        "Monkey Test FAILED: Strategy does not significantly outperform random"
-                    )
-
-            except Exception as e:
-                validation_logger.log_progress(f"Optional monkey test failed: {e}")
-                results.monkey_test = None
-                monkey_test_pass = False
-        else:
-            monkey_test_pass = False
+        in_sample = self._run_layer_1(results, layer_passes, start_from_layer, halt_on_failure)
+        if in_sample.halt:
+            return self._finalize_results(results, layer_passes, run_monkey_test, False)
+        if self._run_layer_2(
+            results, layer_passes, in_sample, run_permutation_tests, start_from_layer, halt_on_failure, test_overrides
+        ):
+            return self._finalize_results(results, layer_passes, run_monkey_test, False)
+        if self._run_layer_3(results, layer_passes, start_from_layer, halt_on_failure):
+            return self._finalize_results(results, layer_passes, run_monkey_test, False)
+        if self._run_layer_4(
+            results, layer_passes, run_permutation_tests, start_from_layer, halt_on_failure, test_overrides
+        ):
+            return self._finalize_results(results, layer_passes, run_monkey_test, False)
+        self._run_layer_5(
+            results, layer_passes, apply_position_sizing, start_from_layer, halt_on_failure, test_overrides
+        )
+        monkey_test_pass = self._run_optional_monkey_test(results, run_monkey_test, test_overrides)
 
         return self._finalize_results(results, layer_passes, run_monkey_test, monkey_test_pass)
 
