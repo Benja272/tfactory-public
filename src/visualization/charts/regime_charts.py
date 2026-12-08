@@ -165,7 +165,7 @@ class RegimeCharts:
         regime_stats = regime_result.get_regime_statistics()
         stats_text = []
         for regime, stats in regime_stats.items():
-            stats_text.append(f"{regime.title()}: {stats['percentage']:.1f}%")
+            stats_text.append(f"{regime.title()}: {stats.percentage:.1f}%")
 
         if title is None:
             title = f"Market Regime Timeline ({regime_result.asset_symbol})"

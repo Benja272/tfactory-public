@@ -101,11 +101,11 @@ class TestCurrentCell:
         matrix = _matrix()
         states = _states(matrix.index[:-3], state=2)
         cell = current_cell(matrix, states)
-        assert cell["as_of"] == str(matrix.index[-4].date())
-        assert cell["global_state"] == 2
-        assert cell["days_in_current_state"] == len(states)
-        assert cell["riesgo_pais_bucket"] == "RP<800"
-        assert cell["brecha_bucket"] == "BR<10%"
+        assert cell.as_of == str(matrix.index[-4].date())
+        assert cell.global_state == 2
+        assert cell.days_in_current_state == len(states)
+        assert cell.riesgo_pais_bucket == "RP<800"
+        assert cell.brecha_bucket == "BR<10%"
 
     def test_states_that_do_not_overlap_the_matrix_raise(self):
         matrix = _matrix()
@@ -120,25 +120,25 @@ class TestObservedCorrelations:
         as_of = str(matrix.index[-1].date())
         result = observed_correlations(matrix, (SPX,), as_of=as_of, window=252)
         entry = result[SPX]
-        assert entry["window_end"] == as_of
-        assert entry["window_start"] == str(matrix.index[-252].date())
-        assert entry["n_rows"] == 252
+        assert entry.window_end == as_of
+        assert entry.window_start == str(matrix.index[-252].date())
+        assert entry.n_rows == 252
         expected = matrix[list(SPX)].iloc[-252:].corr().iloc[0, 1]
-        assert entry["observed_value"] == pytest.approx(expected)
+        assert entry.observed_value == pytest.approx(expected)
 
     def test_rows_after_as_of_are_excluded(self):
         matrix = _matrix()
         as_of = str(matrix.index[-5].date())
         entry = observed_correlations(matrix, (SPX,), as_of=as_of, window=252)[SPX]
-        assert entry["window_end"] == as_of
+        assert entry.window_end == as_of
         expected = matrix[list(SPX)].iloc[-256:-4].corr().iloc[0, 1]
-        assert entry["observed_value"] == pytest.approx(expected)
+        assert entry.observed_value == pytest.approx(expected)
 
     def test_nan_rows_are_reported_and_not_silently_replaced(self):
         matrix = _matrix()
         matrix.loc[matrix.index[-3], "dtwexbgs_logchg21"] = float("nan")
         entry = observed_correlations(matrix, (USD_EEM,), as_of=str(matrix.index[-1].date()), window=252)[USD_EEM]
-        assert entry["n_rows"] == 251
+        assert entry.n_rows == 251
 
     def test_a_window_longer_than_the_available_history_raises(self):
         matrix = _matrix(n=100)

@@ -161,7 +161,7 @@ def export_observation(
 ) -> None:
     """Write the regime observation contract from the already-loaded matrix and states."""
     cell = current_cell(matrix, states)
-    observations = observed_correlations(matrix, observed_pairs(), as_of=cell["as_of"], window=window)
+    observations = observed_correlations(matrix, observed_pairs(), as_of=cell.as_of, window=window)
     document = build_observation_document(
         cell,
         observations,

@@ -17,7 +17,8 @@ part that must stay unit-testable without pandas, lives in
 :mod:`src.analysis.regime_observation`.
 """
 
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -32,6 +33,8 @@ __all__ = [
     "PERSIST",
     "RIESGO_EDGES",
     "RIESGO_LABELS",
+    "MacroRegimeCell",
+    "ObservedCorrelation",
     "bucketize",
     "current_cell",
     "days_in_state",
@@ -52,6 +55,32 @@ BRECHA_LEVEL_COLUMN = "brecha_level"
 # priors catalog's, so the two exported documents cannot disagree on what "G2" means.
 GLOBAL_STATE_KEYS: Tuple[str, ...] = ("G0", "G1", "G2", "G3")
 GLOBAL_NAMES: Dict[int, str] = {index: f"{key} {CELL_LABELS[key]}" for index, key in enumerate(GLOBAL_STATE_KEYS)}
+
+
+@dataclass(frozen=True)
+class MacroRegimeCell:
+    """The current macro-regime cell as plain values.
+
+    ``global_state`` is Optional and the buckets may be None only so a caller can hand an
+    unscored cell to the document builder, which rejects it; :func:`current_cell` always
+    fills them.
+    """
+
+    as_of: str
+    global_state: Optional[int]
+    days_in_current_state: int
+    riesgo_pais_bucket: Optional[str]
+    brecha_bucket: Optional[str]
+
+
+@dataclass(frozen=True)
+class ObservedCorrelation:
+    """One pair's trailing-window Pearson correlation and the window it rests on."""
+
+    observed_value: float
+    window_start: str
+    window_end: str
+    n_rows: int
 
 
 def bucketize(level: pd.Series, edges: list, labels: list, persist: int = PERSIST) -> pd.Series:
@@ -93,7 +122,7 @@ def days_in_state(states: pd.Series) -> int:
     return len(states) - last_change_pos
 
 
-def current_cell(matrix: pd.DataFrame, states: pd.Series, persist: int = PERSIST) -> Dict[str, Any]:
+def current_cell(matrix: pd.DataFrame, states: pd.Series, persist: int = PERSIST) -> MacroRegimeCell:
     """Derive the current macro-regime cell as plain values.
 
     ``as_of`` is the last matrix row that carries a global state; a matrix tail the HMM has
@@ -107,13 +136,13 @@ def current_cell(matrix: pd.DataFrame, states: pd.Series, persist: int = PERSIST
 
     as_of = scored.index[-1]
     riesgo, brecha = local_buckets(matrix.loc[:as_of], persist)
-    return {
-        "as_of": str(as_of.date()),
-        "global_state": int(scored.iloc[-1]),
-        "days_in_current_state": days_in_state(scored),
-        "riesgo_pais_bucket": riesgo.iloc[-1],
-        "brecha_bucket": brecha.iloc[-1],
-    }
+    return MacroRegimeCell(
+        as_of=str(as_of.date()),
+        global_state=int(scored.iloc[-1]),
+        days_in_current_state=days_in_state(scored),
+        riesgo_pais_bucket=riesgo.iloc[-1],
+        brecha_bucket=brecha.iloc[-1],
+    )
 
 
 def observed_correlations(
@@ -122,7 +151,7 @@ def observed_correlations(
     *,
     as_of: str,
     window: int,
-) -> Dict[Tuple[str, str], Mapping[str, Any]]:
+) -> Dict[Tuple[str, str], ObservedCorrelation]:
     """Pearson correlation of each pair over the trailing ``window`` business days up to ``as_of``.
 
     The window is a row count on the matrix index, not a calendar span, and it is the same
@@ -137,17 +166,17 @@ def observed_correlations(
     frame = history.iloc[-window:]
     window_start, window_end = str(frame.index[0].date()), str(frame.index[-1].date())
 
-    observations: Dict[Tuple[str, str], Mapping[str, Any]] = {}
+    observations: Dict[Tuple[str, str], ObservedCorrelation] = {}
     for pair in pairs:
         x, y = pair
         missing = [column for column in pair if column not in frame.columns]
         if missing:
             raise ValueError(f"matrix is missing columns {missing} needed for pair {x}~{y}")
         paired = frame[[x, y]].dropna()
-        observations[pair] = {
-            "observed_value": paired[x].corr(paired[y]) if len(paired) >= 2 else float("nan"),
-            "window_start": window_start,
-            "window_end": window_end,
-            "n_rows": len(paired),
-        }
+        observations[pair] = ObservedCorrelation(
+            observed_value=paired[x].corr(paired[y]) if len(paired) >= 2 else float("nan"),
+            window_start=window_start,
+            window_end=window_end,
+            n_rows=len(paired),
+        )
     return observations

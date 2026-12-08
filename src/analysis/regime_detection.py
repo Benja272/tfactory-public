@@ -19,6 +19,15 @@ from src.logger_instance import validation_logger
 from src.preprocessing import OHLCData
 
 
+@dataclass(frozen=True)
+class RegimeStateStatistics:
+    """Summary statistics of one regime state."""
+
+    periods: float
+    percentage: float
+    avg_duration: float
+
+
 @dataclass
 class RegimeAnalysisResult:
     """HMM regime analysis results"""
@@ -56,24 +65,24 @@ class RegimeAnalysisResult:
             state_labels = [self.state_labels[state] for state in self.hidden_states]
             return pd.Series(state_labels, name="regime_state")
 
-    def get_regime_statistics(self) -> Dict[str, Dict[str, float]]:
+    def get_regime_statistics(self) -> Dict[str, RegimeStateStatistics]:
         """Get summary statistics per regime state."""
         if self.timestamps is None:
             return {}
 
         regime_series = self.to_series()
-        stats = {}
+        stats: Dict[str, RegimeStateStatistics] = {}
 
         for state_label in self.state_labels.values():
             state_mask = regime_series == state_label
             state_count = state_mask.sum()
             total_periods = len(regime_series)
 
-            stats[state_label] = {
-                "periods": float(state_count),
-                "percentage": float(state_count / total_periods * 100),
-                "avg_duration": float(self._calculate_avg_duration(state_mask)),
-            }
+            stats[state_label] = RegimeStateStatistics(
+                periods=float(state_count),
+                percentage=float(state_count / total_periods * 100),
+                avg_duration=float(self._calculate_avg_duration(state_mask)),
+            )
 
         return stats
 
@@ -291,8 +300,10 @@ class RegimeDetector:
                     best_bic = bic
                     best_model = model
 
-            except Exception:
-                # Skip this configuration if fitting fails
+            except (ValueError, np.linalg.LinAlgError):
+                # hmmlearn signals a degenerate fit (singular covariance, invalid start/transition
+                # probabilities) with ValueError/LinAlgError. That configuration is skipped on
+                # purpose; if every configuration fails, the ValueError below is raised.
                 continue
 
         if best_model is None:
@@ -412,8 +423,9 @@ class RegimeDetector:
 
                 results[n_states] = {"log_likelihood": log_likelihood, "bic": bic, "aic": aic, "n_parameters": n_params}
 
-            except Exception:
-                # Skip if fitting fails
+            except (ValueError, np.linalg.LinAlgError):
+                # Same degenerate-fit failures as above: the state count is left out of the
+                # results on purpose, so callers see which n_states could not be fitted.
                 continue
 
         return results

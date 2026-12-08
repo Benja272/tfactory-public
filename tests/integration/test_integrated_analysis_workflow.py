@@ -21,6 +21,7 @@ Follows general rules:
 - Filter simple tests to unit tests, focus on complex integration
 """
 
+from dataclasses import fields
 from typing import Dict, List, Tuple
 
 import numpy as np
@@ -191,14 +192,14 @@ class TestIntegratedAnalysisWorkflow:
         )
 
         # Validate comprehensive analysis structure
-        assert "regime_result" in comprehensive_analysis, "Should include regime result"
-        assert "asset_symbol" in comprehensive_analysis, "Should include asset symbol"
-        assert "timeframe" in comprehensive_analysis, "Should include timeframe"
-        assert "analysis_timestamp" in comprehensive_analysis, "Should include timestamp"
+        assert comprehensive_analysis.regime_result is not None, "Should include regime result"
+        assert comprehensive_analysis.asset_symbol is not None, "Should include asset symbol"
+        assert comprehensive_analysis.timeframe is not None, "Should include timeframe"
+        assert comprehensive_analysis.analysis_timestamp is not None, "Should include timestamp"
 
         # Test transition analysis integration
-        if "transition_analysis" in comprehensive_analysis:
-            trans = comprehensive_analysis["transition_analysis"]
+        if comprehensive_analysis.transition_analysis is not None:
+            trans = comprehensive_analysis.transition_analysis
             assert hasattr(trans, "transition_matrix"), "Should have transition matrix"
             assert hasattr(trans, "current_duration"), "Should have current duration"
             assert hasattr(trans, "expected_duration"), "Should have expected duration"
@@ -214,13 +215,13 @@ class TestIntegratedAnalysisWorkflow:
             assert 0.0 <= trans.persistence_p_value <= 1.0, "P-value should be in [0,1]"
 
         # Test seasonality analysis integration
-        if "seasonality_analysis" in comprehensive_analysis:
-            seasonal = comprehensive_analysis["seasonality_analysis"]
+        if comprehensive_analysis.seasonality_analysis is not None:
+            seasonal = comprehensive_analysis.seasonality_analysis
             assert isinstance(seasonal, dict), "Seasonality analysis should be a dictionary"
 
         # Test statistical validation integration
-        if "statistical_validation" in comprehensive_analysis:
-            validation = comprehensive_analysis["statistical_validation"]
+        if comprehensive_analysis.statistical_validation is not None:
+            validation = comprehensive_analysis.statistical_validation
             assert hasattr(validation, "risk_level"), "Should have risk level"
             assert hasattr(validation, "significant_indicators"), "Should have significant indicators"
             assert validation.risk_level in ["LOW", "MEDIUM", "HIGH"], "Risk level should be valid"
@@ -258,14 +259,14 @@ class TestIntegratedAnalysisWorkflow:
         )
 
         # Validate configuration handling - check if transition analysis succeeded or has error
-        transition_success = "transition_analysis" in minimal_analysis
-        transition_error = "transition_analysis_error" in minimal_analysis
+        transition_success = minimal_analysis.transition_analysis is not None
+        transition_error = minimal_analysis.transition_analysis_error is not None
         assert transition_success or transition_error, "Should include transitions or transition error when requested"
         # Note: seasonality and validation may still have error entries if components fail
 
         # Test error handling in convenience functions
-        assert "analysis_timestamp" in full_analysis, "Should have timestamp even with errors"
-        assert "regime_result" in full_analysis, "Should preserve regime result"
+        assert full_analysis.analysis_timestamp is not None, "Should have timestamp even with errors"
+        assert full_analysis.regime_result is not None, "Should preserve regime result"
 
         print("✅ Convenience functions integration validated")
 
@@ -522,11 +523,13 @@ class TestIntegratedAnalysisWorkflow:
             )
 
             # Should handle errors gracefully
-            assert "regime_result" in analysis, "Should preserve regime result even with errors"
-            assert "analysis_timestamp" in analysis, "Should have timestamp"
+            assert analysis.regime_result is not None, "Should preserve regime result even with errors"
+            assert analysis.analysis_timestamp is not None, "Should have timestamp"
 
             # Check for error handling in components
-            error_keys = [k for k in analysis.keys() if k.endswith("_error")]
+            error_keys = [
+                f.name for f in fields(analysis) if f.name.endswith("_error") and getattr(analysis, f.name) is not None
+            ]
             if error_keys:
                 print(f"Expected errors with minimal data: {error_keys}")
 
@@ -584,8 +587,8 @@ class TestIntegratedAnalysisWorkflow:
         analysis2 = analyze_regime_comprehensive(regime_result2, ohlc_data)
 
         # Check consistency in core results
-        assert analysis1["asset_symbol"] == analysis2["asset_symbol"], "Asset symbol should be consistent"
-        assert analysis1["timeframe"] == analysis2["timeframe"], "Timeframe should be consistent"
+        assert analysis1.asset_symbol == analysis2.asset_symbol, "Asset symbol should be consistent"
+        assert analysis1.timeframe == analysis2.timeframe, "Timeframe should be consistent"
 
         # Test convenience function consistency
         summary1 = quick_regime_analysis(regime_result1, ohlc_data)
