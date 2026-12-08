@@ -11,6 +11,7 @@ Usage:
 
 import argparse
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Add src to path for imports
@@ -19,6 +20,7 @@ project_root = script_dir.parent.parent  # cache/tools/ -> cache/ -> tfactory/
 sys.path.insert(0, str(project_root))
 
 from src.core.cache import CacheManager
+from src.core.result_types.cache_results import CacheCleanupResult
 
 
 def print_separator(title: str = ""):
@@ -49,16 +51,14 @@ def age_based_cleanup(cache_manager: CacheManager, max_age_days: int, dry_run: b
     # Get cleanup statistics
     if dry_run:
         # For dry run, we need to simulate the cleanup
-        from datetime import datetime, timedelta
-
         cutoff_date = datetime.now() - timedelta(days=max_age_days)
 
         strategies_to_clean = []
         total_size_to_free = 0
 
         for strategy_info in cache_manager.strategy_cache.list_all_strategies():
-            strategy_key = strategy_info["fingerprint"]
-            last_updated = strategy_info.get("last_updated", strategy_info.get("first_cached"))
+            strategy_key = strategy_info.fingerprint
+            last_updated = strategy_info.last_activity
 
             if last_updated:
                 try:
@@ -74,29 +74,29 @@ def age_based_cleanup(cache_manager: CacheManager, max_age_days: int, dry_run: b
                 except (ValueError, TypeError):
                     continue
 
-        result = {
-            "cleaned_strategies": len(strategies_to_clean),
-            "strategy_keys": strategies_to_clean,
-            "size_freed_bytes": total_size_to_free,
-            "size_freed_mb": round(total_size_to_free / (1024 * 1024), 2),
-        }
+        result = CacheCleanupResult(
+            cleaned_strategies=len(strategies_to_clean),
+            strategy_keys=strategies_to_clean,
+            size_freed_bytes=total_size_to_free,
+            size_freed_mb=round(total_size_to_free / (1024 * 1024), 2),
+        )
 
         print("🔍 Dry run results:")
     else:
         # Actual cleanup
         result = cache_manager.cleanup_old_cache(max_age_days)
 
-    print(f"Strategies to clean: {result['cleaned_strategies']}")
-    print(f"Space to free: {result['size_freed_mb']} MB ({result['size_freed_bytes']:,} bytes)")
+    print(f"Strategies to clean: {result.cleaned_strategies}")
+    print(f"Space to free: {result.size_freed_mb} MB ({result.size_freed_bytes:,} bytes)")
 
-    if result["strategy_keys"]:
+    if result.strategy_keys:
         print("\nStrategy fingerprints:")
-        for key in result["strategy_keys"]:
+        for key in result.strategy_keys:
             print(f"  • {key}")
 
-    if not dry_run and result["cleaned_strategies"] > 0:
+    if not dry_run and result.cleaned_strategies > 0:
         print("\n✅ Cleanup completed successfully!")
-    elif dry_run and result["cleaned_strategies"] > 0:
+    elif dry_run and result.cleaned_strategies > 0:
         print("\n🔍 Dry run completed - use without --dry-run to apply changes")
     else:
         print(f"\n✅ No strategies older than {max_age_days} days found")
@@ -114,31 +114,31 @@ def full_cleanup(cache_manager: CacheManager, dry_run: bool = False):
     strategies = cache_manager.strategy_cache.list_all_strategies()
 
     print("Current cache status:")
-    print(f"  Total strategies: {stats['total_strategies']}")
-    print(f"  Total size: {stats['total_size_mb']} MB ({stats['total_size_bytes']:,} bytes)")
-    print(f"  Cache directory: {stats['cache_directory']}")
+    print(f"  Total strategies: {stats.total_strategies}")
+    print(f"  Total size: {stats.total_size_mb} MB ({stats.total_size_bytes:,} bytes)")
+    print(f"  Cache directory: {stats.cache_directory}")
 
-    if stats["total_strategies"] == 0:
+    if stats.total_strategies == 0:
         print("\n✅ Cache is already empty")
         return
 
     # Show what will be cleaned
     print("\nStrategies to remove:")
     for strategy in strategies:
-        fingerprint = strategy["fingerprint"]
-        strategy_class = strategy.get("strategy_class", "Unknown")
-        phases = len(strategy.get("phases", {}))
+        fingerprint = strategy.fingerprint
+        strategy_class = strategy.strategy_class
+        phases = len(strategy.phases)
         print(f"  • {strategy_class} ({fingerprint[:16]}...) - {phases} phases")
 
     if dry_run:
         print(f"\n🔍 Dry run completed - would remove {len(strategies)} strategies")
-        print(f"🔍 Total space that would be freed: {stats['total_size_mb']} MB")
+        print(f"🔍 Total space that would be freed: {stats.total_size_mb} MB")
         return
 
     # Confirm full cleanup
     print("\n⚠️  WARNING: This will permanently delete ALL cached strategies!")
-    print(f"⚠️  {stats['total_strategies']} strategies will be removed")
-    print(f"⚠️  {stats['total_size_mb']} MB will be freed")
+    print(f"⚠️  {stats.total_strategies} strategies will be removed")
+    print(f"⚠️  {stats.total_size_mb} MB will be freed")
 
     if not confirm_action("Are you sure you want to proceed?", False):
         print("❌ Full cleanup cancelled")
@@ -156,25 +156,14 @@ def full_cleanup(cache_manager: CacheManager, dry_run: bool = False):
     total_freed = 0
 
     for strategy in strategies:
-        from src.core.cache.fingerprint import StrategyFingerprint
-
-        # Create dummy fingerprint for cleanup
-        dummy_fingerprint = StrategyFingerprint(
-            fingerprint=strategy["fingerprint"],
-            strategy_class=strategy.get("strategy_class", "Unknown"),
-            param_grid={},
-            data_metadata={},
-            config_hash="",
-        )
-
         # Calculate size before deletion
-        strategy_dir = cache_manager.strategy_cache.get_strategy_dir(dummy_fingerprint)
+        strategy_dir = cache_manager.strategy_cache.strategies_dir / strategy.fingerprint
         if strategy_dir.exists():
             size = sum(f.stat().st_size for f in strategy_dir.rglob("*") if f.is_file())
             total_freed += size
 
         # Remove strategy
-        if cache_manager.strategy_cache.clear_strategy_cache(dummy_fingerprint):
+        if cache_manager.strategy_cache.clear_strategy_cache(strategy.fingerprint):
             cleaned_count += 1
 
     print("\n✅ Full cleanup completed!")
@@ -193,25 +182,25 @@ def repair_cache(cache_manager: CacheManager, dry_run: bool = False):
     validation = cache_manager.validate_cache_integrity()
 
     print("Cache Health Check:")
-    print(f"  Total strategies: {validation['total_strategies']}")
-    print(f"  Valid strategies: {validation['valid_strategies']}")
-    print(f"  Invalid strategies: {validation['invalid_strategies']}")
-    print(f"  Issues found: {len(validation['issues'])}")
+    print(f"  Total strategies: {validation.total_strategies}")
+    print(f"  Valid strategies: {validation.valid_strategies}")
+    print(f"  Invalid strategies: {validation.invalid_strategies}")
+    print(f"  Issues found: {len(validation.issues)}")
 
-    if validation["is_healthy"]:
+    if validation.is_healthy:
         print("\n✅ Cache is healthy - no repairs needed")
         return
 
     print("\n⚠️  Issues found:")
-    for issue in validation["issues"]:
+    for issue in validation.issues:
         print(f"    • {issue}")
 
     if dry_run:
-        print(f"\n🔍 Dry run completed - would attempt to repair {validation['invalid_strategies']} strategies")
+        print(f"\n🔍 Dry run completed - would attempt to repair {validation.invalid_strategies} strategies")
         return
 
     # Confirm repair
-    if not confirm_action(f"Attempt to repair {validation['invalid_strategies']} invalid strategies?", True):
+    if not confirm_action(f"Attempt to repair {validation.invalid_strategies} invalid strategies?", True):
         print("❌ Cache repair cancelled")
         return
 
@@ -220,17 +209,17 @@ def repair_cache(cache_manager: CacheManager, dry_run: bool = False):
     repair_result = cache_manager.repair_cache()
 
     print("\n✅ Repair completed!")
-    print(f"✅ Repaired strategies: {repair_result['repaired_strategies']}")
-    print(f"✅ Removed strategies: {repair_result['removed_strategies']}")
+    print(f"✅ Repaired strategies: {repair_result.repaired_strategies}")
+    print(f"✅ Removed strategies: {repair_result.removed_strategies}")
 
-    if repair_result["repaired_keys"]:
+    if repair_result.repaired_keys:
         print("\nRepaired strategy keys:")
-        for key in repair_result["repaired_keys"]:
+        for key in repair_result.repaired_keys:
             print(f"  • {key}")
 
-    if repair_result["removed_keys"]:
+    if repair_result.removed_keys:
         print("\nRemoved strategy keys:")
-        for key in repair_result["removed_keys"]:
+        for key in repair_result.removed_keys:
             print(f"  • {key}")
 
 

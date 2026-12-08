@@ -8,7 +8,7 @@ import json
 import pickle
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -17,7 +17,7 @@ class CacheSerializer:
     """Handles serialization/deserialization for cache system."""
 
     @staticmethod
-    def save_result(result_object: Any, base_path: Path, metadata: Dict[str, Any] = None) -> None:
+    def save_result(result_object: Any, base_path: Path, metadata: Optional[Dict[str, Any]] = None) -> None:
         """
         Save result object using hybrid pickle + JSON approach.
 
@@ -74,7 +74,8 @@ class CacheSerializer:
             base_path: Base path without extension
 
         Returns:
-            JSON summary dictionary
+            Parsed JSON summary. Kept as a mapping: its keys depend on the cached
+            object's attributes and are persisted on disk.
 
         Raises:
             FileNotFoundError: If JSON file doesn't exist
@@ -108,7 +109,7 @@ class CacheSerializer:
         return pickle_path.exists() and json_path.exists()
 
     @staticmethod
-    def _create_json_summary(result_object: Any, metadata: Dict[str, Any] = None) -> Dict[str, Any]:
+    def _create_json_summary(result_object: Any, metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Create human-readable JSON summary from result object.
 
@@ -230,5 +231,7 @@ class CacheSerializer:
                 "max": float(np.max(arr_array)),
                 "median": float(np.median(arr_array)),
             }
-        except Exception:
+        except (ValueError, TypeError):
+            # Intended fallback: the stats only decorate a human-readable summary of a
+            # list that is not purely numeric (ragged/mixed); mark them as unavailable.
             return {"error": "Could not calculate statistics"}

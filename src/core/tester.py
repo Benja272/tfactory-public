@@ -41,6 +41,7 @@ from src.core.result_types.tester_results import (
     PermutationResults,
     PositionSizingResults,
     PositionSizingSummary,
+    RandomDistributionStats,
     StatisticalTestResult,
     WalkForwardPermutationResults,
     WalkForwardResults,
@@ -385,20 +386,48 @@ def _generate_random_performances(
 
 
 def _bootstrap_percentile_ci(random_results: np.ndarray, config: SimulationConfig) -> Optional[Tuple[float, float]]:
-    """Bootstrap confidence interval for the random distribution (None when disabled or it fails)."""
+    """Bootstrap confidence interval for the random distribution (None only when disabled or too few samples)."""
     if config.n_bootstrap > 0 and len(random_results) > 10:
         try:
-            bootstrap_engine = BootstrapEngine()
-            bootstrap_result = bootstrap_engine.bootstrap_ttest(
+            bootstrap_result = BootstrapEngine().bootstrap_ttest(
                 returns=random_results,
                 null_mean=float(np.mean(random_results)),
                 n_bootstrap=min(config.n_bootstrap, 1000),  # Limit for monkey test
                 method="simple",
             )
-            return bootstrap_result.confidence_interval
-        except Exception:
+        except ValueError:
+            # Intended (documented fallback, behavior unchanged): the t-test summary runs a
+            # power step that rejects effect size 0, and null_mean is the sample's own mean,
+            # so this raises by construction and the interval is reported as unavailable.
             return None
+        return bootstrap_result.confidence_interval
     return None
+
+
+@dataclass(frozen=True)
+class EnhancedMonkeyAnalysis:
+    """Sampling method, bootstrap interval and adequacy flags behind a monkey test."""
+
+    sampling_method: str
+    bootstrap_ci_percentile: Optional[Tuple[float, float]]
+    sample_size_adequate: bool
+    effect_size_adequate: bool
+
+
+@dataclass(frozen=True)
+class MonkeyTestOutcome:
+    """Outcome of ``monkey_test``: the strategy against its random-strategy distribution."""
+
+    original_performance: float
+    percentile_rank: float
+    p_value: float
+    is_significant: bool
+    effect_size: float
+    statistical_power: float
+    random_distribution: RandomDistributionStats
+    enhanced_analysis: EnhancedMonkeyAnalysis
+    n_random_strategies: int
+    recommendation: str
 
 
 def monkey_test(
@@ -409,7 +438,7 @@ def monkey_test(
     alpha: float = 0.05,
     random_state: Optional[int] = None,
     config: Optional[SimulationConfig] = None,
-) -> Dict[str, Any]:
+) -> MonkeyTestOutcome:
     """
     Enhanced monkey test using simulation module's advanced sampling.
 
@@ -429,7 +458,7 @@ def monkey_test(
         config: SimulationConfig for enhanced settings
 
     Returns:
-        Dictionary with percentile rank, p-value, and enhanced distribution stats
+        MonkeyTestOutcome with percentile rank, p-value, and enhanced distribution stats
     """
     if random_state is not None:
         np.random.seed(random_state)
@@ -465,37 +494,83 @@ def monkey_test(
 
     bootstrap_ci = _bootstrap_percentile_ci(random_results, config)
 
-    return {
-        "original_performance": original_performance,
-        "percentile_rank": percentile_rank,
-        "p_value": p_value,
-        "is_significant": p_value < alpha,
-        "effect_size": effect_size,
-        "statistical_power": power_result["power"],
-        "random_distribution": {
-            "mean": np.mean(random_results),
-            "std": np.std(random_results),
-            "min": np.min(random_results),
-            "max": np.max(random_results),
-            "p5": np.percentile(random_results, 5),
-            "p95": np.percentile(random_results, 95),
-            "skewness": stats.skew(random_results),
-            "kurtosis": stats.kurtosis(random_results),
-        },
-        "enhanced_analysis": {
-            "sampling_method": config.sampling_method,
-            "bootstrap_ci_percentile": bootstrap_ci,
-            "sample_size_adequate": power_result["power"] >= config.min_statistical_power,
-            "effect_size_adequate": abs(effect_size) >= config.min_effect_size,
-        },
-        "n_random_strategies": len(random_results),
-        "recommendation": "PASS" if percentile_rank > 95 and power_result["power"] >= 0.8 else "FAIL",
-    }
+    return MonkeyTestOutcome(
+        original_performance=original_performance,
+        percentile_rank=percentile_rank,
+        p_value=p_value,
+        is_significant=bool(p_value < alpha),
+        effect_size=float(effect_size),
+        statistical_power=power_result["power"],
+        random_distribution=RandomDistributionStats(
+            mean=float(np.mean(random_results)),
+            std=float(np.std(random_results)),
+            min=float(np.min(random_results)),
+            max=float(np.max(random_results)),
+            p5=float(np.percentile(random_results, 5)),
+            p95=float(np.percentile(random_results, 95)),
+            skewness=float(stats.skew(random_results)),
+            kurtosis=float(stats.kurtosis(random_results)),
+        ),
+        enhanced_analysis=EnhancedMonkeyAnalysis(
+            sampling_method=config.sampling_method,
+            bootstrap_ci_percentile=bootstrap_ci,
+            sample_size_adequate=bool(power_result["power"] >= config.min_statistical_power),
+            effect_size_adequate=bool(abs(effect_size) >= config.min_effect_size),
+        ),
+        n_random_strategies=len(random_results),
+        recommendation="PASS" if percentile_rank > 95 and power_result["power"] >= 0.8 else "FAIL",
+    )
 
 
 # =============================================================================
 # MAIN TESTER CLASS
 # =============================================================================
+
+
+@dataclass(frozen=True)
+class TesterCacheStats:
+    """Utilization of the TesterCore in-memory caches."""
+
+    caching_enabled: bool
+    optimization_cache_size: int
+    backtest_cache_size: int
+    trade_returns_cache_size: int
+    accumulated_returns_count: int
+    signals_cache_size: int
+    base_walk_forward_complete: bool
+
+
+@dataclass(frozen=True)
+class DataBoundaries:
+    """Row indices separating the in-sample and out-of-sample portions of the data."""
+
+    total_rows: int
+    insample_start: int
+    insample_end: int
+    oos_start: int
+    oos_end: int
+
+
+@dataclass(frozen=True)
+class SplitConfigInfo:
+    """Splitting parameters of the tester configuration that produced a DataSplitInfo."""
+
+    insample_ratio: float
+    oos_start_ratio: float
+    minimum_oos_periods: int
+
+
+@dataclass(frozen=True)
+class DataSplitInfo:
+    """Transparency report on how the data was split between validation layers."""
+
+    total_rows: int
+    insample_rows: int
+    insample_percentage: float
+    oos_rows: int
+    oos_percentage: float
+    data_boundaries: DataBoundaries
+    config: SplitConfigInfo
 
 
 @dataclass(frozen=True)
@@ -619,24 +694,24 @@ class TesterCore:
         self._signals_cache.clear()
         self._base_walk_forward_complete = False
 
-    def get_cache_stats(self) -> Dict[str, Any]:
+    def get_cache_stats(self) -> TesterCacheStats:
         """Return cache utilization statistics."""
-        return {
-            "caching_enabled": True,
-            "optimization_cache_size": len(self._optimization_cache),
-            "backtest_cache_size": len(self._backtest_cache),
-            "trade_returns_cache_size": len(self._trade_returns_cache),
-            "accumulated_returns_count": len(self._accumulated_returns),
-            "signals_cache_size": len(self._signals_cache),
-            "base_walk_forward_complete": self._base_walk_forward_complete,
-        }
+        return TesterCacheStats(
+            caching_enabled=True,
+            optimization_cache_size=len(self._optimization_cache),
+            backtest_cache_size=len(self._backtest_cache),
+            trade_returns_cache_size=len(self._trade_returns_cache),
+            accumulated_returns_count=len(self._accumulated_returns),
+            signals_cache_size=len(self._signals_cache),
+            base_walk_forward_complete=self._base_walk_forward_complete,
+        )
 
-    def _calculate_data_boundaries(self) -> Dict[str, int]:
+    def _calculate_data_boundaries(self) -> DataBoundaries:
         """
         Calculate data boundaries for proper temporal separation between validation layers.
 
         Returns:
-            Dict with boundary indices for in-sample and OOS data
+            DataBoundaries with the indices for in-sample and OOS data
         """
         total_rows = len(self.data.data)
 
@@ -660,13 +735,13 @@ class TesterCore:
             f"In-sample [0:{insample_end}] ({insample_end / total_rows * 100:.1f}%), OOS [{oos_start}:{total_rows}] ({(total_rows - oos_start) / total_rows * 100:.1f}%)",
         )
 
-        return {
-            "total_rows": total_rows,
-            "insample_start": 0,
-            "insample_end": insample_end,
-            "oos_start": oos_start,
-            "oos_end": total_rows,
-        }
+        return DataBoundaries(
+            total_rows=total_rows,
+            insample_start=0,
+            insample_end=insample_end,
+            oos_start=oos_start,
+            oos_end=total_rows,
+        )
 
     def _get_insample_data(self) -> "OHLCData":
         """
@@ -676,7 +751,7 @@ class TesterCore:
             OHLCData object containing only the in-sample portion (oldest data)
         """
         boundaries = self._data_boundaries
-        return self.data.slice_by_index(boundaries["insample_start"], boundaries["insample_end"])
+        return self.data.slice_by_index(boundaries.insample_start, boundaries.insample_end)
 
     def _get_oos_data(self) -> "OHLCData":
         """
@@ -686,32 +761,32 @@ class TesterCore:
             OHLCData object containing only the OOS portion (newer data)
         """
         boundaries = self._data_boundaries
-        return self.data.slice_by_index(boundaries["oos_start"], boundaries["oos_end"])
+        return self.data.slice_by_index(boundaries.oos_start, boundaries.oos_end)
 
-    def get_data_split_info(self) -> Dict[str, Any]:
+    def get_data_split_info(self) -> DataSplitInfo:
         """
         Get information about the data splitting for transparency.
 
         Returns:
-            Dictionary with data splitting statistics
+            DataSplitInfo with data splitting statistics
         """
         boundaries = self._data_boundaries
+        insample_rows = boundaries.insample_end - boundaries.insample_start
+        oos_rows = boundaries.oos_end - boundaries.oos_start
 
-        return {
-            "total_rows": boundaries["total_rows"],
-            "insample_rows": boundaries["insample_end"] - boundaries["insample_start"],
-            "insample_percentage": (boundaries["insample_end"] - boundaries["insample_start"])
-            / boundaries["total_rows"]
-            * 100,
-            "oos_rows": boundaries["oos_end"] - boundaries["oos_start"],
-            "oos_percentage": (boundaries["oos_end"] - boundaries["oos_start"]) / boundaries["total_rows"] * 100,
-            "data_boundaries": boundaries,
-            "config": {
-                "insample_ratio": self.config.insample_ratio,
-                "oos_start_ratio": self.config.oos_start_ratio,
-                "minimum_oos_periods": self.config.minimum_oos_periods,
-            },
-        }
+        return DataSplitInfo(
+            total_rows=boundaries.total_rows,
+            insample_rows=insample_rows,
+            insample_percentage=insample_rows / boundaries.total_rows * 100,
+            oos_rows=oos_rows,
+            oos_percentage=oos_rows / boundaries.total_rows * 100,
+            data_boundaries=boundaries,
+            config=SplitConfigInfo(
+                insample_ratio=self.config.insample_ratio,
+                oos_start_ratio=self.config.oos_start_ratio,
+                minimum_oos_periods=self.config.minimum_oos_periods,
+            ),
+        )
 
     @property
     def accumulated_trade_returns(self) -> List[float]:
@@ -840,20 +915,16 @@ class TesterCore:
 
     def _compute_oos_period_performance(self, period_idx: int) -> float:
         """Extract the OOS trades of one period and score them (NaN when there are no trades)."""
-        # Extract trade returns for performance calculation
-        try:
-            oos_trades_dict = self._backtester_oos.extract_trades([0])
-            oos_trade_analysis = oos_trades_dict[0]
-            if len(oos_trade_analysis.trade_returns) > 0:
-                trade_returns = oos_trade_analysis.trade_returns
-                oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, "log")
-                self._accumulated_returns.extend(list(trade_returns))
-                self._oos_trade_returns_cache[period_idx] = list(trade_returns)
-            else:
-                warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
-                oos_performance = np.nan
-                self._oos_trade_returns_cache[period_idx] = []
-        except Exception:
+        # Extract trade returns for performance calculation; extraction or scoring errors
+        # propagate (they are bugs, not "no trades").
+        oos_trades_dict = self._backtester_oos.extract_trades([0])
+        oos_trade_analysis = oos_trades_dict[0]
+        if len(oos_trade_analysis.trade_returns) > 0:
+            trade_returns = oos_trade_analysis.trade_returns
+            oos_performance = calculate_performance_metrics(trade_returns, self.config.metric, "log")
+            self._accumulated_returns.extend(list(trade_returns))
+            self._oos_trade_returns_cache[period_idx] = list(trade_returns)
+        else:
             warnings.warn(f"No trades generated in OOS period {period_idx + 1}")
             oos_performance = np.nan
             self._oos_trade_returns_cache[period_idx] = []
@@ -930,7 +1001,7 @@ class TesterCore:
 
         validation_logger.log_operation(
             "Walk-forward using OOS data segment",
-            f"Using rows [{boundaries['oos_start']}:{boundaries['oos_end']}] ({n_data} rows, {n_data / boundaries['total_rows'] * 100:.1f}% of total)",
+            f"Using rows [{boundaries.oos_start}:{boundaries.oos_end}] ({n_data} rows, {n_data / boundaries.total_rows * 100:.1f}% of total)",
         )
 
         oos_results = []
@@ -1046,7 +1117,7 @@ class TesterCore:
 
         except Exception as e:
             validation_logger.log_operation("Batch optimization failed", f"falling back to sequential: {e}")
-            raise RuntimeError("Multiple optimization failed")
+            raise RuntimeError("Multiple optimization failed") from e
 
         return PermutationNull(
             values=np.array(permuted_results),
@@ -1679,7 +1750,9 @@ class TesterCore:
                     f"Period {period_idx + 1}: Sized performance = {sized_performance:.4f} vs unsized = {unsized_performance:.4f}"
                 )
 
-            except Exception as e:
+            except (ValueError, FloatingPointError) as e:
+                # Intended: sizing that is undefined for this period's returns leaves the
+                # period at its unsized performance (logged); programming errors propagate.
                 validation_logger.log_progress(f"Period {period_idx + 1}: Error applying position sizing to OOS: {e}")
                 sized_performance = unsized_performance
         return unsized_performance, sized_performance
@@ -1978,13 +2051,13 @@ class TesterCore:
         )
 
         result = MonkeyTestResults(
-            original_performance=monkey_results["original_performance"],
-            percentile_rank=monkey_results["percentile_rank"],
-            p_value=monkey_results["p_value"],
-            is_significant=monkey_results["is_significant"],
-            random_distribution=monkey_results["random_distribution"],
-            n_random_strategies=monkey_results["n_random_strategies"],
-            recommendation=monkey_results["recommendation"],
+            original_performance=monkey_results.original_performance,
+            percentile_rank=monkey_results.percentile_rank,
+            p_value=monkey_results.p_value,
+            is_significant=monkey_results.is_significant,
+            random_distribution=monkey_results.random_distribution,
+            n_random_strategies=monkey_results.n_random_strategies,
+            recommendation=monkey_results.recommendation,
             # RS3/RS4/RS5: monkey_strategy_func scores trade_returns — PER_TRADE.
             series_kind=ReturnSeriesKind.PER_TRADE,
             series_label=f"per-trade {getattr(self.config.metric, 'value', self.config.metric)}",

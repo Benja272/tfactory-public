@@ -186,8 +186,8 @@ def main():
         
         # Show cache statistics
         cache_stats = tester.get_cache_stats()
-        print(f"     Cache efficiency: {cache_stats['optimization_cache_size']} optimizations cached")
-        print(f"     Trade returns cached: {cache_stats['trade_returns_cache_size']} periods")
+        print(f"     Cache efficiency: {cache_stats.optimization_cache_size} optimizations cached")
+        print(f"     Trade returns cached: {cache_stats.trade_returns_cache_size} periods")
         
     except Exception as e:
         print(f"   Walk-forward position sizing failed: {e}")
@@ -240,9 +240,9 @@ def main():
         # Show cache efficiency statistics
         final_cache_stats = tester.get_cache_stats()
         print(f"\n   Cache Efficiency Statistics:")
-        print(f"     Optimization cache hits: {final_cache_stats['optimization_cache_size']}")
-        print(f"     Backtest cache hits: {final_cache_stats['backtest_cache_size']}")
-        print(f"     Signals cache hits: {final_cache_stats['signals_cache_size']}")
+        print(f"     Optimization cache hits: {final_cache_stats.optimization_cache_size}")
+        print(f"     Backtest cache hits: {final_cache_stats.backtest_cache_size}")
+        print(f"     Signals cache hits: {final_cache_stats.signals_cache_size}")
         print(f"     Performance boost: ~50% faster due to intelligent caching")
         
     except Exception as e:
@@ -305,7 +305,7 @@ def main():
     if comprehensive_results is not None:
         print(f"🔹 Validation Layers: {comprehensive_results.layers_passed}/{comprehensive_results.total_layers} passed ({comprehensive_results.robustness_rating} rating)")
         final_cache_stats = tester.get_cache_stats()
-        print(f"🔹 Caching Efficiency: {final_cache_stats['optimization_cache_size']} optimizations cached (~50% performance boost)")
+        print(f"🔹 Caching Efficiency: {final_cache_stats.optimization_cache_size} optimizations cached (~50% performance boost)")
     else:
         print("🔹 Validation Layers: FAILED - see error details above")
     

@@ -9,6 +9,7 @@ Usage:
     python cache_inspector.py [cache_directory]
 """
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -33,27 +34,27 @@ def print_cache_overview(cache_manager: CacheManager):
     print_separator("CACHE OVERVIEW")
 
     overview = cache_manager.get_cache_overview()
-    stats = overview["statistics"]
-    health = overview["health"]
+    stats = overview.statistics
+    health = overview.health
 
-    print(f"Cache Directory: {stats['cache_directory']}")
-    print(f"Total Strategies: {stats['total_strategies']}")
-    print(f"Total Size: {stats['total_size_mb']} MB ({stats['total_size_bytes']:,} bytes)")
-    print(f"Index Version: {stats['index_version']}")
+    print(f"Cache Directory: {stats.cache_directory}")
+    print(f"Total Strategies: {stats.total_strategies}")
+    print(f"Total Size: {stats.total_size_mb} MB ({stats.total_size_bytes:,} bytes)")
+    print(f"Index Version: {stats.index_version}")
 
-    print(f"\nHealth Status: {'✅ HEALTHY' if health['is_healthy'] else '⚠️  ISSUES FOUND'}")
-    if not health["is_healthy"]:
-        print(f"Total Issues: {health['total_issues']}")
-        print(f"Invalid Strategies: {health['invalid_strategies']}")
+    print(f"\nHealth Status: {'✅ HEALTHY' if health.is_healthy else '⚠️  ISSUES FOUND'}")
+    if not health.is_healthy:
+        print(f"Total Issues: {health.total_issues}")
+        print(f"Invalid Strategies: {health.invalid_strategies}")
 
     # Phase distribution
-    if stats["phase_distribution"]:
+    if stats.phase_distribution:
         print("\nPhase Distribution:")
-        for phase, count in stats["phase_distribution"].items():
+        for phase, count in stats.phase_distribution.items():
             print(f"  {phase}: {count}")
 
     # Age distribution
-    age_dist = overview["age_distribution"]
+    age_dist = overview.age_distribution
     if any(count > 0 for count in age_dist.values()):
         print("\nAge Distribution:")
         for age_range, count in age_dist.items():
@@ -61,10 +62,10 @@ def print_cache_overview(cache_manager: CacheManager):
                 print(f"  {age_range}: {count}")
 
     # Recent activity
-    recent = overview["recent_activity"]
-    if recent["active_strategies"] > 0:
-        print(f"\nRecent Activity (last {recent['period_days']} days):")
-        print(f"  Active Strategies: {recent['active_strategies']}")
+    recent = overview.recent_activity
+    if recent.active_strategies > 0:
+        print(f"\nRecent Activity (last {recent.period_days} days):")
+        print(f"  Active Strategies: {recent.active_strategies}")
 
 
 def print_strategy_list(cache_manager: CacheManager):
@@ -81,22 +82,22 @@ def print_strategy_list(cache_manager: CacheManager):
     print()
 
     for i, strategy in enumerate(strategies, 1):
-        fingerprint = strategy["fingerprint"]
-        strategy_class = strategy.get("strategy_class", "Unknown")
-        symbol = strategy.get("data_symbol", "Unknown")
-        timeframe = strategy.get("data_timeframe", "Unknown")
-        rows = strategy.get("data_rows", 0)
-        phases = strategy.get("phases", {})
+        fingerprint = strategy.fingerprint
+        strategy_class = strategy.strategy_class
+        symbol = strategy.data_symbol
+        timeframe = strategy.data_timeframe
+        rows = strategy.data_rows
+        phases = strategy.phases
 
         print(f"{i:2d}. {strategy_class}")
         print(f"    Fingerprint: {fingerprint}")
         print(f"    Data: {symbol} ({timeframe}) - {rows} rows")
         print(f"    Phases: {len(phases)} ({', '.join(phases.keys()) if phases else 'none'})")
 
-        if "first_cached" in strategy:
-            print(f"    First Cached: {strategy['first_cached']}")
-        if "last_updated" in strategy:
-            print(f"    Last Updated: {strategy['last_updated']}")
+        if strategy.first_cached is not None:
+            print(f"    First Cached: {strategy.first_cached}")
+        if strategy.last_updated is not None:
+            print(f"    Last Updated: {strategy.last_updated}")
         print()
 
 
@@ -104,48 +105,41 @@ def inspect_strategy_details(cache_manager: CacheManager, fingerprint: str):
     """Print detailed information about a specific strategy."""
     print_separator(f"STRATEGY DETAILS: {fingerprint[:16]}...")
 
-    # Get strategy summary
-    from src.core.cache.fingerprint import StrategyFingerprint
-
-    # Create dummy fingerprint object for the lookup
-    dummy_fingerprint = StrategyFingerprint(
-        fingerprint=fingerprint, strategy_class="", param_grid={}, data_metadata={}, config_hash=""
-    )
-
-    summary = cache_manager.strategy_cache.get_strategy_summary(dummy_fingerprint)
+    summary = cache_manager.strategy_cache.get_strategy_summary(fingerprint)
 
     if not summary:
         print(f"Strategy with fingerprint '{fingerprint}' not found.")
         return
 
-    print(f"Strategy Class: {summary.get('strategy_class', 'Unknown')}")
+    entry = summary.entry
+    print(f"Strategy Class: {entry.strategy_class}")
     print(f"Full Fingerprint: {fingerprint}")
 
     # Data information
     print("\nData Information:")
-    print(f"  Symbol: {summary.get('data_symbol', 'Unknown')}")
-    print(f"  Timeframe: {summary.get('data_timeframe', 'Unknown')}")
-    print(f"  Rows: {summary.get('data_rows', 0):,}")
+    print(f"  Symbol: {entry.data_symbol}")
+    print(f"  Timeframe: {entry.data_timeframe}")
+    print(f"  Rows: {entry.data_rows:,}")
 
     # Timing information
-    if "first_cached" in summary:
+    if entry.first_cached is not None:
         print("\nTiming:")
-        print(f"  First Cached: {summary['first_cached']}")
-        if "last_updated" in summary:
-            print(f"  Last Updated: {summary['last_updated']}")
+        print(f"  First Cached: {entry.first_cached}")
+        if entry.last_updated is not None:
+            print(f"  Last Updated: {entry.last_updated}")
 
     # Phase details
-    phases = summary.get("phases", {})
+    phases = entry.phases
     if phases:
         print(f"\nCached Phases ({len(phases)}):")
         for phase, phase_info in phases.items():
             print(f"  {phase}:")
-            print(f"    Cached At: {phase_info.get('cached_at', 'Unknown')}")
-            if "computation_time" in phase_info and phase_info["computation_time"]:
-                print(f"    Computation Time: {phase_info['computation_time']:.2f}s")
+            print(f"    Cached At: {phase_info.cached_at}")
+            if phase_info.computation_time:
+                print(f"    Computation Time: {phase_info.computation_time:.2f}s")
 
     # File system details
-    strategy_dir = cache_manager.strategy_cache.get_strategy_dir(dummy_fingerprint)
+    strategy_dir = cache_manager.strategy_cache.strategies_dir / fingerprint
     if strategy_dir.exists():
         print("\nFile System:")
         print(f"  Directory: {strategy_dir}")
@@ -169,18 +163,18 @@ def validate_cache_health(cache_manager: CacheManager):
 
     validation = cache_manager.validate_cache_integrity()
 
-    print(f"Total Strategies: {validation['total_strategies']}")
-    print(f"Valid Strategies: {validation['valid_strategies']}")
-    print(f"Invalid Strategies: {validation['invalid_strategies']}")
-    print(f"Overall Health: {'✅ HEALTHY' if validation['is_healthy'] else '⚠️  ISSUES FOUND'}")
+    print(f"Total Strategies: {validation.total_strategies}")
+    print(f"Valid Strategies: {validation.valid_strategies}")
+    print(f"Invalid Strategies: {validation.invalid_strategies}")
+    print(f"Overall Health: {'✅ HEALTHY' if validation.is_healthy else '⚠️  ISSUES FOUND'}")
 
-    if validation["issues"]:
-        print(f"\nIssues Found ({len(validation['issues'])}):")
-        for issue in validation["issues"]:
+    if validation.issues:
+        print(f"\nIssues Found ({len(validation.issues)}):")
+        for issue in validation.issues:
             print(f"  ⚠️  {issue}")
 
         print("\nInvalid Strategy Keys:")
-        for key in validation["invalid_strategy_keys"]:
+        for key in validation.invalid_strategy_keys:
             print(f"  • {key}")
 
 
@@ -214,18 +208,18 @@ def interactive_menu(cache_manager: CacheManager):
                 if fingerprint:
                     # Try to find matching fingerprint
                     strategies = cache_manager.strategy_cache.list_all_strategies()
-                    matches = [s for s in strategies if fingerprint in s["fingerprint"]]
+                    matches = [s for s in strategies if fingerprint in s.fingerprint]
 
                     if len(matches) == 1:
-                        inspect_strategy_details(cache_manager, matches[0]["fingerprint"])
+                        inspect_strategy_details(cache_manager, matches[0].fingerprint)
                     elif len(matches) > 1:
                         print(f"\nMultiple matches found ({len(matches)}):")
                         for i, match in enumerate(matches, 1):
-                            print(f"  {i}. {match['fingerprint']}")
+                            print(f"  {i}. {match.fingerprint}")
                         try:
                             idx = int(input(f"Select match (1-{len(matches)}): ")) - 1
                             if 0 <= idx < len(matches):
-                                inspect_strategy_details(cache_manager, matches[idx]["fingerprint"])
+                                inspect_strategy_details(cache_manager, matches[idx].fingerprint)
                         except (ValueError, IndexError):
                             print("Invalid selection.")
                     else:
@@ -255,10 +249,9 @@ def interactive_menu(cache_manager: CacheManager):
 
 def main():
     """Main entry point."""
-    # Parse command line arguments
-    cache_dir = "cache"  # Default
-    if len(sys.argv) > 1:
-        cache_dir = sys.argv[1]
+    parser = argparse.ArgumentParser(description="Interactive inspector for the persistent strategy cache")
+    parser.add_argument("cache_dir", nargs="?", default="cache", help="cache directory (default: cache)")
+    cache_dir = parser.parse_args().cache_dir
 
     # Initialize cache manager
     try:

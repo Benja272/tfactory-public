@@ -459,15 +459,15 @@ class TestUniverseFingerprintCacheLock:
         single_metadata = extract_data_metadata(self.single_asset)
         universe_metadata = extract_data_metadata(self.universe)
 
-        assert universe_metadata["symbol"].startswith("UNIVERSE:")
-        assert universe_metadata["symbol"] != single_metadata["symbol"]
+        assert universe_metadata.symbol.startswith("UNIVERSE:")
+        assert universe_metadata.symbol != single_metadata.symbol
 
     def test_generate_config_hash_changes_with_scheme_and_universe_token(self):
         from src.core.cache.fingerprint import extract_data_metadata, generate_config_hash
         from src.simulation.permutation_scheme import PermutationScheme
 
         universe_metadata = extract_data_metadata(self.universe)
-        universe_token = universe_metadata["symbol"]
+        universe_token = universe_metadata.symbol
 
         baseline_hash = generate_config_hash(self.wf_config, self.sizing_config)
         portfolio_hash = generate_config_hash(

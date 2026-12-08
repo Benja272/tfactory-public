@@ -526,23 +526,23 @@ class TestComprehensiveRobustnessPipeline:
         )
 
         # Validate monkey test result
-        assert "original_performance" in monkey_result, "Should have original performance"
-        assert "percentile_rank" in monkey_result, "Should have percentile rank"
-        assert "p_value" in monkey_result, "Should have p-value"
-        assert "random_distribution" in monkey_result, "Should have random distribution"
-        assert "recommendation" in monkey_result, "Should have recommendation"
+        assert hasattr(monkey_result, "original_performance"), "Should have original performance"
+        assert hasattr(monkey_result, "percentile_rank"), "Should have percentile rank"
+        assert hasattr(monkey_result, "p_value"), "Should have p-value"
+        assert hasattr(monkey_result, "random_distribution"), "Should have random distribution"
+        assert hasattr(monkey_result, "recommendation"), "Should have recommendation"
 
         # Validate statistical properties
-        assert 0.0 <= monkey_result["percentile_rank"] <= 100.0, "Percentile rank should be between 0 and 100"
-        assert 0.0 <= monkey_result["p_value"] <= 1.0, "P-value should be between 0 and 1"
-        assert not np.isnan(monkey_result["original_performance"]), "Original performance should not be NaN"
+        assert 0.0 <= monkey_result.percentile_rank <= 100.0, "Percentile rank should be between 0 and 100"
+        assert 0.0 <= monkey_result.p_value <= 1.0, "P-value should be between 0 and 1"
+        assert not np.isnan(monkey_result.original_performance), "Original performance should not be NaN"
 
         # Validate random distribution
-        rand_dist = monkey_result["random_distribution"]
-        assert "mean" in rand_dist, "Random distribution should have mean"
-        assert "std" in rand_dist, "Random distribution should have std"
-        assert "p95" in rand_dist, "Random distribution should have p95"
-        assert not np.isnan(rand_dist["mean"]), "Random distribution mean should not be NaN"
+        rand_dist = monkey_result.random_distribution
+        assert hasattr(rand_dist, "mean"), "Random distribution should have mean"
+        assert hasattr(rand_dist, "std"), "Random distribution should have std"
+        assert hasattr(rand_dist, "p95"), "Random distribution should have p95"
+        assert not np.isnan(rand_dist.mean), "Random distribution mean should not be NaN"
 
     def test_position_sizing_framework_integration(self):
         """Test position sizing integration within the framework."""

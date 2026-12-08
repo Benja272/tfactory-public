@@ -6,12 +6,19 @@ Main caching engine for strategy validation results.
 
 import json
 import shutil
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from src.core.cache.fingerprint import StrategyFingerprint
 from src.core.cache.serialization import CacheSerializer
+from src.core.result_types.cache_results import (
+    CachedStrategyEntry,
+    CachedStrategySummary,
+    CacheStats,
+    PhaseCacheEntry,
+)
 from src.logger_instance import validation_logger
 
 
@@ -57,9 +64,10 @@ class StrategyCache:
             try:
                 with open(self.index_file, "r") as f:
                     return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                # If index is corrupted, create new one
-                pass
+            except (json.JSONDecodeError, IOError) as e:
+                # Intended fallback: the index is a rebuildable listing, so an unreadable
+                # one is replaced by an empty index (logged, never silent).
+                validation_logger.log_progress(f"Cache index unreadable, starting a new one: {e}")
 
         return {"version": "1.0.0", "created_at": datetime.now().isoformat(), "strategies": {}}
 
@@ -163,8 +171,11 @@ class StrategyCache:
         Returns:
             List of phase identifiers that are cached
         """
-        strategy_dir = self.get_strategy_dir(fingerprint)
+        return self._cached_phases_in(self.get_strategy_dir(fingerprint))
 
+    @staticmethod
+    def _cached_phases_in(strategy_dir: Path) -> List[str]:
+        """Phases whose pickle + JSON files both exist in a strategy directory."""
         if not strategy_dir.exists():
             return []
 
@@ -176,37 +187,35 @@ class StrategyCache:
 
         return cached_phases
 
-    def get_strategy_summary(self, fingerprint: StrategyFingerprint) -> Optional[Dict[str, Any]]:
+    def get_strategy_summary(self, strategy_key: str) -> Optional[CachedStrategySummary]:
         """
         Get summary of cached strategy results.
 
         Args:
-            fingerprint: Strategy fingerprint
+            strategy_key: Fingerprint string of the cached strategy
 
         Returns:
-            Summary dictionary or None if strategy not cached
+            Summary or None if strategy not cached
         """
-        strategy_key = fingerprint.fingerprint
-
         if strategy_key not in self._index["strategies"]:
             return None
 
-        strategy_info = self._index["strategies"][strategy_key].copy()
-        strategy_info["cached_phases"] = self.get_cached_phases(fingerprint)
+        entry = self._entry_from_index(strategy_key, self._index["strategies"][strategy_key])
+        return CachedStrategySummary(
+            entry=entry, cached_phases=self._cached_phases_in(self.strategies_dir / strategy_key)
+        )
 
-        return strategy_info
-
-    def clear_strategy_cache(self, fingerprint: StrategyFingerprint) -> bool:
+    def clear_strategy_cache(self, strategy_key: str) -> bool:
         """
         Clear all cached results for a strategy.
 
         Args:
-            fingerprint: Strategy fingerprint
+            strategy_key: Fingerprint string of the cached strategy
 
         Returns:
             True if cache was cleared
         """
-        strategy_dir = self.get_strategy_dir(fingerprint)
+        strategy_dir = self.strategies_dir / strategy_key
 
         if not strategy_dir.exists():
             return False
@@ -215,36 +224,50 @@ class StrategyCache:
         shutil.rmtree(strategy_dir)
 
         # Remove from index
-        strategy_key = fingerprint.fingerprint
         if strategy_key in self._index["strategies"]:
             del self._index["strategies"][strategy_key]
             self._save_index()
 
-        validation_logger.log_progress(f"Cleared cache for {fingerprint.fingerprint}")
+        validation_logger.log_progress(f"Cleared cache for {strategy_key}")
         return True
 
-    def list_all_strategies(self) -> List[Dict[str, Any]]:
+    def list_all_strategies(self) -> List[CachedStrategyEntry]:
         """
         List all cached strategies.
 
         Returns:
-            List of strategy summaries
+            List of index entries
         """
-        strategies = []
+        return [self._entry_from_index(key, info) for key, info in self._index["strategies"].items()]
 
-        for strategy_key, strategy_info in self._index["strategies"].items():
-            summary = strategy_info.copy()
-            summary["fingerprint"] = strategy_key
-            strategies.append(summary)
+    @staticmethod
+    def _entry_from_index(strategy_key: str, info: Dict[str, Any]) -> CachedStrategyEntry:
+        """Build a typed entry from its raw index.json record (an on-disk format that stays a dict)."""
+        phases = {
+            phase: PhaseCacheEntry(
+                phase=phase_info.get("phase", phase),
+                computation_time=phase_info.get("computation_time"),
+                cached_at=phase_info.get("cached_at", "Unknown"),
+            )
+            for phase, phase_info in info.get("phases", {}).items()
+        }
+        return CachedStrategyEntry(
+            fingerprint=strategy_key,
+            strategy_class=info.get("strategy_class", "Unknown"),
+            data_symbol=info.get("data_symbol", "Unknown"),
+            data_timeframe=info.get("data_timeframe", "Unknown"),
+            data_rows=info.get("data_rows", 0),
+            first_cached=info.get("first_cached"),
+            last_updated=info.get("last_updated"),
+            phases=phases,
+        )
 
-        return strategies
-
-    def get_cache_stats(self) -> Dict[str, Any]:
+    def get_cache_stats(self) -> CacheStats:
         """
         Get cache statistics.
 
         Returns:
-            Dictionary with cache statistics
+            Cache statistics
         """
         total_strategies = len(self._index["strategies"])
         total_size = 0
@@ -262,14 +285,14 @@ class StrategyCache:
                                 phase = file_path.stem
                                 phase_counts[phase] = phase_counts.get(phase, 0) + 1
 
-        return {
-            "total_strategies": total_strategies,
-            "total_size_bytes": total_size,
-            "total_size_mb": round(total_size / (1024 * 1024), 2),
-            "phase_distribution": phase_counts,
-            "cache_directory": str(self.cache_dir),
-            "index_version": self._index.get("version", "unknown"),
-        }
+        return CacheStats(
+            total_strategies=total_strategies,
+            total_size_bytes=total_size,
+            total_size_mb=round(total_size / (1024 * 1024), 2),
+            phase_distribution=phase_counts,
+            cache_directory=str(self.cache_dir),
+            index_version=self._index.get("version", "unknown"),
+        )
 
     def _save_strategy_metadata(self, fingerprint: StrategyFingerprint, strategy_dir: Path) -> None:
         """Save strategy metadata files."""
@@ -284,7 +307,7 @@ class StrategyCache:
             "fingerprint": fingerprint.fingerprint,
             "strategy_class": fingerprint.strategy_class,
             "optimizer_id": fingerprint.optimizer_id,
-            "data_metadata": fingerprint.data_metadata,
+            "data_metadata": asdict(fingerprint.data_metadata),
             "config_hash": fingerprint.config_hash,
             "created_at": datetime.now().isoformat(),
         }
@@ -299,9 +322,9 @@ class StrategyCache:
         if strategy_key not in self._index["strategies"]:
             self._index["strategies"][strategy_key] = {
                 "strategy_class": fingerprint.strategy_class,
-                "data_symbol": fingerprint.data_metadata["symbol"],
-                "data_timeframe": fingerprint.data_metadata["timeframe"],
-                "data_rows": fingerprint.data_metadata["n_rows"],
+                "data_symbol": fingerprint.data_metadata.symbol,
+                "data_timeframe": fingerprint.data_metadata.timeframe,
+                "data_rows": fingerprint.data_metadata.n_rows,
                 "first_cached": datetime.now().isoformat(),
                 "phases": {},
             }

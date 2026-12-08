@@ -9,10 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from jinja2 import TemplateError
+
 from src.core.cache import StrategyCache, StrategyFingerprint
 from src.core.optimization import BaseOptimizer
 from src.core.validation.base.config_classes import PortfolioValidationConfig, WalkForwardLayerConfig
 from src.preprocessing import MultiMarketOHLC, OHLCData
+
+# Failures of rendering/writing one HTML report: a missing or broken template, a bad
+# value reaching it, or an unwritable path. Programming errors are not in this set, so a
+# report handler built on it never hides a bug while still sparing the finished result.
+REPORT_RENDER_ERRORS = (OSError, TemplateError, ValueError, KeyError)
 
 
 @dataclass

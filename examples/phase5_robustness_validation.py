@@ -269,12 +269,12 @@ def main():
             n_random_strategies=200,  # Reduced for faster testing
             random_state=42
         )
-        print(f"   Strategy performance: {monkey_result['original_performance']:.4f}")
-        print(f"   Percentile rank vs random: {monkey_result['percentile_rank']:.1f}%")
-        print(f"   P-value: {monkey_result['p_value']:.4f}")
-        print(f"   Random distribution mean: {monkey_result['random_distribution']['mean']:.4f}")
-        print(f"   Random distribution 95th percentile: {monkey_result['random_distribution']['p95']:.4f}")
-        print(f"   Recommendation: {monkey_result['recommendation']}")
+        print(f"   Strategy performance: {monkey_result.original_performance:.4f}")
+        print(f"   Percentile rank vs random: {monkey_result.percentile_rank:.1f}%")
+        print(f"   P-value: {monkey_result.p_value:.4f}")
+        print(f"   Random distribution mean: {monkey_result.random_distribution.mean:.4f}")
+        print(f"   Random distribution 95th percentile: {monkey_result.random_distribution.p95:.4f}")
+        print(f"   Recommendation: {monkey_result.recommendation}")
     except Exception as e:
         print(f"   Monkey test failed: {e}")
         monkey_result = None

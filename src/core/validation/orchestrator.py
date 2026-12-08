@@ -5,6 +5,7 @@ This module provides the new orchestrator that replaces the monolithic TesterCor
 Enables dependency-aware execution of individual validation layers with custom parameters.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -22,7 +23,7 @@ from src.core.validation.base.config_classes import (
     WalkForwardLayerConfig,
     WFPermutationLayerConfig,
 )
-from src.core.validation.base.execution_context import LayerExecutionContext
+from src.core.validation.base.execution_context import REPORT_RENDER_ERRORS, LayerExecutionContext
 from src.core.validation.layers import (
     MonkeyTestLayer,
     OptimizationLayer,
@@ -45,6 +46,16 @@ Layer 3 describes how the edge is spread across the walk-forward windows and
 decides nothing. The monkey test stays an optional diagnostic outside the
 count.
 """
+
+
+@dataclass(frozen=True)
+class OrchestratorCacheStats:
+    """Utilization of the orchestrator's memory and persistent caches."""
+
+    memory_cache_entries: int
+    cached_layers: List[int]
+    persistent_cache_enabled: bool
+    strategy_fingerprint: Optional[str]
 
 
 class ValidationOrchestrator:
@@ -407,7 +418,7 @@ class ValidationOrchestrator:
             **layer_configs: Configuration dictionaries keyed by 'layer_N'
 
         Returns:
-            Dictionary mapping layer numbers to their results
+            Mapping of layer number to its result (a mapping keyed by data value, kept as a dict)
 
         Example:
             # Run layers 3, 4, 5 with custom configs
@@ -763,7 +774,8 @@ class ValidationOrchestrator:
         try:
             final_report_path = progressive_generator.finalize_progressive_report()
             validation_logger.log_progress(f"Progressive report finalized: {final_report_path}")
-        except Exception as e:
+        except REPORT_RENDER_ERRORS as e:
+            # Intended: the progressive HTML is a by-product; layer results are already final.
             validation_logger.log_progress(f" Failed to finalize progressive report: {e}")
 
     def _run_layers_interactive(
@@ -783,7 +795,7 @@ class ValidationOrchestrator:
             **layer_configs: Layer-specific configuration overrides
 
         Returns:
-            Dictionary mapping layer numbers to their results
+            Mapping of layer number to its result (a mapping keyed by data value, kept as a dict)
         """
         results = {}
         layer_names = {
@@ -884,7 +896,7 @@ class ValidationOrchestrator:
             **layer_configs: Layer-specific configuration overrides
 
         Returns:
-            Dictionary mapping layer numbers to their results
+            Mapping of layer number to its result (a mapping keyed by data value, kept as a dict)
         """
         results: Dict[int, Any] = {}
 
@@ -954,7 +966,8 @@ class ValidationOrchestrator:
                     progressive_generator.update_layer_state(layer_number, LayerState.FAILED, str(e))
                     try:
                         progressive_generator.finalize_progressive_report()
-                    except Exception as finalize_error:
+                    except REPORT_RENDER_ERRORS as finalize_error:
+                        # Intended: the original layer error is re-raised right below.
                         validation_logger.log_progress(f" Failed to finalize progressive report: {finalize_error}")
                 # Do not swallow — surface the error loudly
                 raise
@@ -966,7 +979,8 @@ class ValidationOrchestrator:
             try:
                 final_report_path = progressive_generator.finalize_progressive_report()
                 validation_logger.log_progress(f"Progressive report finalized: {final_report_path}")
-            except Exception as e:
+            except REPORT_RENDER_ERRORS as e:
+                # Intended: the progressive HTML is a by-product; layer results are already final.
                 validation_logger.log_progress(f" Failed to finalize progressive report: {e}")
 
         return results
@@ -1067,12 +1081,12 @@ class ValidationOrchestrator:
             self.context.memory_cache.clear()
         validation_logger.log_progress("Memory cache cleared")
 
-    def get_cache_stats(self) -> Dict[str, Any]:
+    def get_cache_stats(self) -> OrchestratorCacheStats:
         """
         Get cache utilization statistics.
 
         Returns:
-            Dictionary with cache statistics
+            Cache statistics
         """
         memory_cache_size = len(self.context.memory_cache) if self.context.memory_cache is not None else 0
         cached_layers = []
@@ -1083,12 +1097,12 @@ class ValidationOrchestrator:
                 if cache_key in self.context.memory_cache:
                     cached_layers.append(layer_num)
 
-        return {
-            "memory_cache_entries": memory_cache_size,
-            "cached_layers": cached_layers,
-            "persistent_cache_enabled": self.persistent_cache is not None,
-            "strategy_fingerprint": str(self.strategy_fingerprint) if self.strategy_fingerprint else None,
-        }
+        return OrchestratorCacheStats(
+            memory_cache_entries=memory_cache_size,
+            cached_layers=cached_layers,
+            persistent_cache_enabled=self.persistent_cache is not None,
+            strategy_fingerprint=str(self.strategy_fingerprint) if self.strategy_fingerprint else None,
+        )
 
     def __repr__(self) -> str:
         """String representation of the orchestrator."""

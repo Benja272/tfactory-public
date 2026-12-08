@@ -8,10 +8,18 @@ import json
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
-from src.core.cache.fingerprint import StrategyFingerprint
 from src.core.cache.strategy_cache import StrategyCache
+from src.core.result_types.cache_results import (
+    CacheCleanupResult,
+    CacheHealthSummary,
+    CacheIntegrityReport,
+    CacheOverview,
+    CacheRepairResult,
+    RecentCacheActivity,
+    RecentStrategyActivity,
+)
 from src.logger_instance import validation_logger
 
 
@@ -28,7 +36,7 @@ class CacheManager:
         self.cache_dir = Path(cache_dir)
         self.strategy_cache = StrategyCache(cache_dir)
 
-    def cleanup_old_cache(self, max_age_days: int = 30) -> Dict[str, Any]:
+    def cleanup_old_cache(self, max_age_days: int = 30) -> CacheCleanupResult:
         """
         Clean up cache entries older than specified age.
 
@@ -36,7 +44,7 @@ class CacheManager:
             max_age_days: Maximum age in days for cache entries
 
         Returns:
-            Dictionary with cleanup statistics
+            Cleanup statistics
         """
         cutoff_date = datetime.now() - timedelta(days=max_age_days)
         cleaned_strategies = []
@@ -45,10 +53,10 @@ class CacheManager:
         validation_logger.log_progress(f"Cleaning cache entries older than {max_age_days} days...")
 
         for strategy_info in self.strategy_cache.list_all_strategies():
-            strategy_key = strategy_info["fingerprint"]
+            strategy_key = strategy_info.fingerprint
 
             # Check if strategy is old enough to clean
-            last_updated = strategy_info.get("last_updated", strategy_info.get("first_cached"))
+            last_updated = strategy_info.last_activity
             if last_updated:
                 try:
                     last_updated_date = datetime.fromisoformat(last_updated.replace("Z", "+00:00"))
@@ -59,35 +67,26 @@ class CacheManager:
                             size = sum(f.stat().st_size for f in strategy_dir.rglob("*") if f.is_file())
                             total_size_freed += size
 
-                        # Create dummy fingerprint for deletion
-                        dummy_fingerprint = StrategyFingerprint(
-                            fingerprint=strategy_key,
-                            strategy_class=strategy_info.get("strategy_class", "Unknown"),
-                            param_grid={},
-                            data_metadata={},
-                            config_hash="",
-                        )
-
-                        self.strategy_cache.clear_strategy_cache(dummy_fingerprint)
+                        self.strategy_cache.clear_strategy_cache(strategy_key)
                         cleaned_strategies.append(strategy_key)
 
-                except (ValueError, TypeError):
-                    # Skip entries with invalid dates
+                except ValueError:
+                    # Intended: never delete an entry whose age cannot be determined.
                     continue
 
-        return {
-            "cleaned_strategies": len(cleaned_strategies),
-            "strategy_keys": cleaned_strategies,
-            "size_freed_bytes": total_size_freed,
-            "size_freed_mb": round(total_size_freed / (1024 * 1024), 2),
-        }
+        return CacheCleanupResult(
+            cleaned_strategies=len(cleaned_strategies),
+            strategy_keys=cleaned_strategies,
+            size_freed_bytes=total_size_freed,
+            size_freed_mb=round(total_size_freed / (1024 * 1024), 2),
+        )
 
-    def validate_cache_integrity(self) -> Dict[str, Any]:
+    def validate_cache_integrity(self) -> CacheIntegrityReport:
         """
         Validate cache integrity and identify issues.
 
         Returns:
-            Dictionary with validation results
+            Validation report
         """
         validation_logger.log_progress("Validating cache integrity...")
 
@@ -96,7 +95,7 @@ class CacheManager:
         invalid_strategies = []
 
         for strategy_info in self.strategy_cache.list_all_strategies():
-            strategy_key = strategy_info["fingerprint"]
+            strategy_key = strategy_info.fingerprint
             strategy_dir = self.cache_dir / "strategies" / strategy_key
 
             # Check if directory exists
@@ -121,7 +120,7 @@ class CacheManager:
 
             # Check phase files
             phase_issues = []
-            for phase in strategy_info.get("phases", {}):
+            for phase in strategy_info.phases:
                 pkl_file = strategy_dir / f"{phase}.pkl"
                 json_file = strategy_dir / f"{phase}.json"
 
@@ -137,33 +136,34 @@ class CacheManager:
             else:
                 valid_strategies += 1
 
-        return {
-            "total_strategies": len(self.strategy_cache.list_all_strategies()),
-            "valid_strategies": valid_strategies,
-            "invalid_strategies": len(invalid_strategies),
-            "invalid_strategy_keys": invalid_strategies,
-            "issues": issues,
-            "is_healthy": len(issues) == 0,
-        }
+        return CacheIntegrityReport(
+            total_strategies=len(self.strategy_cache.list_all_strategies()),
+            valid_strategies=valid_strategies,
+            invalid_strategies=len(invalid_strategies),
+            invalid_strategy_keys=invalid_strategies,
+            issues=issues,
+            is_healthy=len(issues) == 0,
+        )
 
-    def repair_cache(self) -> Dict[str, Any]:
+    def repair_cache(self) -> CacheRepairResult:
         """
         Attempt to repair cache issues.
 
         Returns:
-            Dictionary with repair results
+            Repair result (all-zero when the cache was already healthy)
         """
         validation_result = self.validate_cache_integrity()
 
-        if validation_result["is_healthy"]:
-            return {"message": "Cache is healthy, no repairs needed"}
+        if validation_result.is_healthy:
+            validation_logger.log_progress("Cache is healthy, no repairs needed")
+            return CacheRepairResult(repaired_strategies=0, removed_strategies=0, repaired_keys=[], removed_keys=[])
 
         validation_logger.log_progress("Attempting cache repairs...")
 
         repaired_strategies = []
         removed_strategies = []
 
-        for strategy_key in validation_result["invalid_strategy_keys"]:
+        for strategy_key in validation_result.invalid_strategy_keys:
             strategy_dir = self.cache_dir / "strategies" / strategy_key
 
             # If directory doesn't exist, just remove from index
@@ -177,7 +177,9 @@ class CacheManager:
             try:
                 self._repair_strategy_metadata(strategy_key, strategy_dir)
                 repaired_strategies.append(strategy_key)
-            except Exception as e:
+            except OSError as e:
+                # Intended fallback: an entry whose metadata files cannot be rewritten is
+                # unusable, so it is logged and removed (the cache is a rebuildable store).
                 validation_logger.log_progress(f"Could not repair {strategy_key}: {e}")
                 # Remove completely corrupted entries
                 shutil.rmtree(strategy_dir, ignore_errors=True)
@@ -188,36 +190,33 @@ class CacheManager:
         # Save updated index
         self.strategy_cache._save_index()
 
-        return {
-            "repaired_strategies": len(repaired_strategies),
-            "removed_strategies": len(removed_strategies),
-            "repaired_keys": repaired_strategies,
-            "removed_keys": removed_strategies,
-        }
+        return CacheRepairResult(
+            repaired_strategies=len(repaired_strategies),
+            removed_strategies=len(removed_strategies),
+            repaired_keys=repaired_strategies,
+            removed_keys=removed_strategies,
+        )
 
-    def get_cache_overview(self) -> Dict[str, Any]:
+    def get_cache_overview(self) -> CacheOverview:
         """
         Get comprehensive cache overview.
 
         Returns:
-            Dictionary with cache overview
+            Cache overview
         """
         stats = self.strategy_cache.get_cache_stats()
         validation = self.validate_cache_integrity()
 
-        # Calculate age distribution
-        age_distribution = self._calculate_age_distribution()
-
-        return {
-            "statistics": stats,
-            "health": {
-                "is_healthy": validation["is_healthy"],
-                "total_issues": len(validation["issues"]),
-                "invalid_strategies": validation["invalid_strategies"],
-            },
-            "age_distribution": age_distribution,
-            "recent_activity": self._get_recent_activity(),
-        }
+        return CacheOverview(
+            statistics=stats,
+            health=CacheHealthSummary(
+                is_healthy=validation.is_healthy,
+                total_issues=len(validation.issues),
+                invalid_strategies=validation.invalid_strategies,
+            ),
+            age_distribution=self._calculate_age_distribution(),
+            recent_activity=self._get_recent_activity(),
+        )
 
     def export_cache_report(self, output_file: Optional[str] = None) -> str:
         """
@@ -236,24 +235,24 @@ class CacheManager:
             f"Generated: {datetime.now().isoformat()}",
             "",
             "## Statistics",
-            f"Total Strategies: {overview['statistics']['total_strategies']}",
-            f"Total Size: {overview['statistics']['total_size_mb']} MB",
-            f"Cache Directory: {overview['statistics']['cache_directory']}",
+            f"Total Strategies: {overview.statistics.total_strategies}",
+            f"Total Size: {overview.statistics.total_size_mb} MB",
+            f"Cache Directory: {overview.statistics.cache_directory}",
             "",
             "## Health Status",
-            f"Healthy: {'Yes' if overview['health']['is_healthy'] else 'No'}",
-            f"Issues: {overview['health']['total_issues']}",
-            f"Invalid Strategies: {overview['health']['invalid_strategies']}",
+            f"Healthy: {'Yes' if overview.health.is_healthy else 'No'}",
+            f"Issues: {overview.health.total_issues}",
+            f"Invalid Strategies: {overview.health.invalid_strategies}",
             "",
             "## Phase Distribution",
         ]
 
-        for phase, count in overview["statistics"]["phase_distribution"].items():
+        for phase, count in overview.statistics.phase_distribution.items():
             report_lines.append(f"{phase}: {count}")
 
         report_lines.extend(["", "## Age Distribution"])
 
-        for age_bucket, count in overview["age_distribution"].items():
+        for age_bucket, count in overview.age_distribution.items():
             report_lines.append(f"{age_bucket}: {count}")
 
         report_content = "\n".join(report_lines)
@@ -294,7 +293,7 @@ class CacheManager:
         age_buckets = {"< 1 day": 0, "1-7 days": 0, "1-4 weeks": 0, "1-6 months": 0, "> 6 months": 0}
 
         for strategy_info in self.strategy_cache.list_all_strategies():
-            last_updated = strategy_info.get("last_updated", strategy_info.get("first_cached"))
+            last_updated = strategy_info.last_activity
             if last_updated:
                 try:
                     updated_date = datetime.fromisoformat(last_updated.replace("Z", "+00:00"))
@@ -311,31 +310,33 @@ class CacheManager:
                     else:
                         age_buckets["> 6 months"] += 1
 
-                except (ValueError, TypeError):
-                    continue
+                except ValueError:
+                    continue  # Intended: an entry with an unparseable timestamp is left out of the statistic.
 
         return age_buckets
 
-    def _get_recent_activity(self, days: int = 7) -> Dict[str, Any]:
+    def _get_recent_activity(self, days: int = 7) -> RecentCacheActivity:
         """Get recent cache activity."""
         cutoff_date = datetime.now() - timedelta(days=days)
         recent_strategies = []
 
         for strategy_info in self.strategy_cache.list_all_strategies():
-            last_updated = strategy_info.get("last_updated", strategy_info.get("first_cached"))
+            last_updated = strategy_info.last_activity
             if last_updated:
                 try:
                     updated_date = datetime.fromisoformat(last_updated.replace("Z", "+00:00"))
                     if updated_date >= cutoff_date:
                         recent_strategies.append(
-                            {
-                                "fingerprint": strategy_info["fingerprint"],
-                                "strategy_class": strategy_info.get("strategy_class", "Unknown"),
-                                "last_updated": last_updated,
-                                "phases": list(strategy_info.get("phases", {}).keys()),
-                            }
+                            RecentStrategyActivity(
+                                fingerprint=strategy_info.fingerprint,
+                                strategy_class=strategy_info.strategy_class,
+                                last_updated=last_updated,
+                                phases=list(strategy_info.phases),
+                            )
                         )
-                except (ValueError, TypeError):
-                    continue
+                except ValueError:
+                    continue  # Intended: an entry with an unparseable timestamp is left out of the statistic.
 
-        return {"period_days": days, "active_strategies": len(recent_strategies), "strategies": recent_strategies}
+        return RecentCacheActivity(
+            period_days=days, active_strategies=len(recent_strategies), strategies=recent_strategies
+        )
