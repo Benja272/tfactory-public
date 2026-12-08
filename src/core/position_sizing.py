@@ -1417,6 +1417,9 @@ def _portfolio_ghpr_objective(
     Objective: maximize empirical GHPR = ∏ₖ HPRₖ^probₖ
     Returns negative value for minimization algorithms
 
+    A candidate f_vector summing above 1.0 is divided by its sum before scoring
+    (total allocation capped at 1), so an element can be scored below the lower f_bound.
+
     No try/except here (F7-c): the sizing configuration was already validated
     once above, so anything raised inside this loop is a genuine error, not an
     admissibility question, and must propagate rather than be scored as a 1e6
@@ -1600,7 +1603,12 @@ def _build_optimal_f_result(
     use_car: bool,
     max_dd_threshold: float,
 ) -> OptimalFResult:
-    """Normalize the solution, evaluate its final constraint, and package the result."""
+    """Normalize the solution, evaluate its final constraint, and package the result.
+
+    A raw f vector summing above 1.0 is divided by its sum (total allocation capped at 1),
+    so a returned element can fall below the lower f_bounds value: f_bounds bounds the
+    search, not the returned allocation.
+    """
     n_systems = log_returns_matrix.shape[1]
     # Calculate final metrics
     try:
@@ -1704,6 +1712,11 @@ def find_optimal_f(
 
     Returns:
         OptimalFResult with optimization results
+
+    Note:
+        ``f_bounds`` bounds the search, not the returned allocation. When the raw f
+        vector sums above 1.0 it is divided by its sum (total allocation capped at 1),
+        so a returned f can fall below the lower ``f_bounds`` value.
     """
     # Set default genetic config if none provided
     if genetic_config is None:

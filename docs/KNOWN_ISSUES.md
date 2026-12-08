@@ -51,3 +51,4 @@ the reported sample std, or document the population-vs-sample choice explicitly.
   `calculate_romad_from_returns` divides by different drawdowns on its historical and permutation
   paths. Pinned by `tests/unit/test_drawdown_conventions.py`; unifying them is an owner decision
   because it changes ROMAD values.
+- `find_optimal_f`: `f_bounds` bounds the search, not the returned allocation; a raw f vector summing above 1.0 is divided by its sum, so returned f can fall below the lower bound (pinned by `tests/unit/test_position_sizing_genetic_seed.py`).

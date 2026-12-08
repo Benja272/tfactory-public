@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from src.core import position_sizing
 from src.core.position_sizing import GeneticConfig, find_optimal_f
 
 
@@ -37,3 +38,35 @@ class TestGeneticSeedReproducibility:
 
     def test_constructor_accepts_seed(self):
         assert GeneticConfig(random_seed=7).random_seed == 7
+
+
+class _RawSolutionRecorder:
+    """Wraps the genetic optimizer and keeps the raw (pre-normalization) f vector."""
+
+    def __init__(self, original):
+        self.original = original
+        self.raw = None
+
+    def __call__(self, *args, **kwargs):
+        solution, success = self.original(*args, **kwargs)
+        self.raw = np.array(solution)
+        return solution, success
+
+
+class TestFBoundsBoundSearchOnly:
+    def test_sum_above_one_is_divided_by_sum(self, monkeypatch):
+        recorder = _RawSolutionRecorder(position_sizing._optimize_f_genetic)
+        monkeypatch.setattr(position_sizing, "_optimize_f_genetic", recorder)
+
+        result = _run(0)
+        raw = recorder.raw
+        final = np.asarray(result.optimal_f_vector)
+
+        assert raw.sum() > 1.0, "seed 0 must exercise the normalization branch"
+        assert abs(final.sum() - 1.0) < 1e-12
+        assert np.all(final > 0) and np.all(final <= 1.0)
+        np.testing.assert_allclose(final, raw / raw.sum(), rtol=0, atol=1e-12)
+        floor_idx = int(np.argmin(raw))
+        assert raw[floor_idx] == 0.01
+        assert final[floor_idx] < 0.01
+        assert abs(final[floor_idx] - 0.01 / raw.sum()) < 1e-12

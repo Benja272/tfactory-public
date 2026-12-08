@@ -800,6 +800,7 @@ class TestEdgeCasesAndErrorHandling:
             # Check that both methods find solutions in reasonable ranges
             # (Allow for different optima due to different search strategies)
             assert all(0.01 <= f <= 1.0 for f in f_scipy), "Scipy f-values should be in valid range"
+            # 0.005 holds for this seed only: sum>1 normalization can push a floor-level f below it.
             assert all(0.005 <= f <= 1.0 for f in f_genetic), (
                 "Genetic f-values should be in valid range (allowing small allocations)"
             )
