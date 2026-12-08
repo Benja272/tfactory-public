@@ -389,6 +389,18 @@ def _generate_random_performances(
     return np.array(random_results)
 
 
+def _monkey_effect_size(original_performance: float, random_results: np.ndarray) -> float:
+    """Distance of the strategy from the random null in null standard deviations.
+
+    Uses np.std (ddof=0), the same convention as ``RandomDistributionStats.std``. NaN when the
+    null is degenerate (std < 1e-12, the permutation test's threshold).
+    """
+    null_std = float(np.std(random_results))
+    if null_std < 1e-12:
+        return float("nan")
+    return float((original_performance - np.mean(random_results)) / null_std)
+
+
 def _bootstrap_percentile_ci(
     original_performance: float,
     random_results: np.ndarray,
@@ -496,11 +508,20 @@ def monkey_test(
     )
     p_value = resampling_result.p_value
 
-    # Enhanced effect size calculation
-    effect_size = stat_tests.cohens_d(np.array([original_performance]), null_mean=float(np.mean(random_results)))
-
-    # Power analysis for sample size adequacy
-    power_result = stat_tests.estimate_power(effect_size, sample_size=len(random_results))
+    effect_size = _monkey_effect_size(original_performance, random_results)
+    if np.isfinite(effect_size):
+        statistical_power = stat_tests.estimate_power(effect_size, alpha=alpha, sample_size=len(random_results)).power
+        recommendation = "PASS" if percentile_rank > 95 and statistical_power >= 0.8 else "FAIL"
+    else:
+        # Degenerate-null guard, as in the permutation test: a zero-variance random
+        # distribution carries no information, so no PASS/FAIL is reported.
+        warnings.warn(
+            f"Degenerate monkey-test null (std={np.std(random_results):.3g}): recommendation forced to NOT_VALIDATABLE.",
+            UserWarning,
+            stacklevel=2,
+        )
+        statistical_power = float("nan")
+        recommendation = "NOT_VALIDATABLE"
 
     # Continues the per-strategy seed scheme (random_state + i) past the last random strategy.
     bootstrap_seed = random_state + n_random_strategies if random_state is not None else None
@@ -511,8 +532,8 @@ def monkey_test(
         percentile_rank=percentile_rank,
         p_value=p_value,
         is_significant=bool(p_value < alpha),
-        effect_size=float(effect_size),
-        statistical_power=power_result.power,
+        effect_size=effect_size,
+        statistical_power=statistical_power,
         random_distribution=RandomDistributionStats(
             mean=float(np.mean(random_results)),
             std=float(np.std(random_results)),
@@ -526,11 +547,11 @@ def monkey_test(
         enhanced_analysis=EnhancedMonkeyAnalysis(
             sampling_method=config.sampling_method,
             bootstrap_ci_percentile=bootstrap_ci,
-            sample_size_adequate=bool(power_result.power >= config.min_statistical_power),
+            sample_size_adequate=bool(statistical_power >= config.min_statistical_power),
             effect_size_adequate=bool(abs(effect_size) >= config.min_effect_size),
         ),
         n_random_strategies=len(random_results),
-        recommendation="PASS" if percentile_rank > 95 and power_result.power >= 0.8 else "FAIL",
+        recommendation=recommendation,
     )
 
 
