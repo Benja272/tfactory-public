@@ -10,8 +10,9 @@ import os
 import time
 from abc import ABC, abstractmethod
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
 from itertools import product
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, Dict, List, Optional, Tuple, Type
 
 import numpy as np
 import pandas as pd
@@ -29,7 +30,9 @@ from src.core.metrics import (
     skewness,
 )
 from src.core.position_sizing import vince_drawdown_risk  # Phase 1 integration
+from src.core.result_types.metrics_results import DeflatedSharpeResult, MinBtlResult, ParticipationRatioResult
 from src.core.result_types.optimization_results import OptimizationResult, OptimizationTimings
+from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
 from src.core.strategies import Strategy
 from src.logger_instance import validation_logger
 from src.preprocessing import MetricType, OHLCData
@@ -47,6 +50,16 @@ MIN_TRADES_FOR_SHARPE = 5
 # Adaptive scaling: minimum trades per year of data. For a 2-year in-sample
 # period this yields 20 trades minimum (~1 trade per 26 trading days).
 MIN_TRADES_PER_YEAR = 10
+
+
+@dataclass(frozen=True)
+class _BatchAssembly:
+    """Per-parameter-set rows plus bookkeeping gathered while assembling a batch run."""
+
+    results: List[Dict[str, Any]]
+    best_signals: Optional[pd.Series]
+    no_trades_count: int
+    insufficient_trades_count: int
 
 
 def compute_adaptive_min_trades(data: OHLCData) -> int:
@@ -331,6 +344,395 @@ class StrategyOptimizer(BaseOptimizer):
 
         return trade_returns_list
 
+    def _compute_batch_vince_results(
+        self,
+        all_trade_returns: List[np.ndarray],
+        use_permutations: bool,
+        confidence: float,
+        error: float,
+        periods_per_year: int,
+        ruin_threshold: float,
+        data: OHLCData,
+    ) -> List[VinceDrawdownRiskResult]:
+        """Run vectorized position sizing over every non-empty trade-return array."""
+        vince_results: List[VinceDrawdownRiskResult] = []
+        if use_permutations and any(len(tr) > 0 for tr in all_trade_returns):
+            # Use vectorized vince_drawdown_risk for massive speedup
+            non_empty_returns = [tr for tr in all_trade_returns if len(tr) > 0]
+            if non_empty_returns:
+                if self.verbose:
+                    validation_logger.log_progress(
+                        f"Using GPU-accelerated position sizing for {len(non_empty_returns)} valid strategy results..."
+                    )
+                vince_results = vince_drawdown_risk(
+                    non_empty_returns,
+                    confidence=confidence,
+                    error=error,
+                    # F7-c: the window is THIS optimization run's OHLC data — its
+                    # bar count, never the trade count of any individual result.
+                    horizon_bars=len(data.data),
+                    periods_per_year=periods_per_year,
+                    ruin_threshold=ruin_threshold,
+                    gpu_batch_size=self.gpu_batch_size,
+                    gpu_memory_gb=self.gpu_memory_gb,
+                )
+        return vince_results
+
+    @staticmethod
+    def _permutation_metrics(
+        trade_returns_array: np.ndarray,
+        vince_result: VinceDrawdownRiskResult,
+        min_trades_for_metric: int,
+    ) -> Tuple[Dict[str, float], bool]:
+        """Build the metrics of one parameter set from its vectorized position-sizing result.
+
+        Returns the metrics and whether the Sharpe minimum-trades filter applied.
+        """
+        # Calculate additional metrics for compatibility
+        f_optimization = 1.0
+        largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
+
+        # Sharpe ratio: require minimum trades to avoid inflated values
+        # from low-trade-count permutations (e.g., 1-3 trades producing Sharpe > 100)
+        n_trades = len(trade_returns_array)
+        sharpe_filtered = False
+        if n_trades >= max(2, min_trades_for_metric):
+            std = np.std(trade_returns_array, ddof=1)
+            sharpe = float(np.mean(trade_returns_array) / std) if std > 0 else 0.0
+        else:
+            sharpe_filtered = True
+            sharpe = -np.inf
+
+        # Build metrics dictionary using vince results.
+        # KEY SEPARATION: analytic EGM/MaxDD ROMAD goes under "romad";
+        # permutation CAGR/CAR ratio (vince rrr) goes under "romad_car".
+        # Keeping them distinct prevents ambiguous metric selection.
+        analytic_total_return = float(np.sum(trade_returns_array))
+        analytic_romad = (
+            analytic_total_return / vince_result.max_dd
+            if vince_result.max_dd > 0
+            else (-np.inf if analytic_total_return < 0 else 0.0)
+        )
+        metrics_dict = {
+            "f_fraction": f_optimization,
+            "largest_log_loss": largest_log_loss,
+            "n_trades": n_trades,
+            "max_drawdown": vince_result.max_dd,
+            "romad": analytic_romad,
+            "romad_car": vince_result.rrr if not np.isnan(vince_result.rrr) else -np.inf,
+            "car": vince_result.car,
+            "total_return": np.exp(analytic_total_return) - 1,
+            "sharpe_ratio": sharpe,
+        }
+        return metrics_dict, sharpe_filtered
+
+    def _calculate_batch_metric(
+        self,
+        param_index: int,
+        trade_returns_array: np.ndarray,
+        metric_type: MetricType,
+        periods_per_year: int,
+        data: OHLCData,
+    ) -> float:
+        """Calculate one metric for one parameter set; failures and NaN become -inf."""
+        try:
+            # F7-c: this branch's `calculate_performance_metrics`
+            # call defaults to use_permutations=True internally
+            # (not forwarded from the outer `use_permutations` flag
+            # here — a pre-existing, separate issue, not fixed by
+            # this change), so ROMAD/ROMAD_CAR/MAX_DRAWDOWN can
+            # still reach vince_drawdown_risk; supply the window so
+            # that path stays correct rather than raising.
+            metric_value = calculate_performance_metrics(
+                trade_returns_array,
+                metric_type,
+                "log",
+                periods_per_year=periods_per_year,
+                horizon_bars=len(data.data),
+            )
+            # Debug logging for all metric values (especially Sharpe ratios)
+            if self.verbose and metric_type.value == "sharpe_ratio":
+                validation_logger.log_progress(
+                    f"Param {param_index + 1}: Sharpe = {metric_value:.6f}, trades = {len(trade_returns_array)}"
+                )
+                validation_logger.log_progress(
+                    f"Returns: mean={np.mean(trade_returns_array):.6f}, std={np.std(trade_returns_array):.6f}"
+                )
+                if len(trade_returns_array) <= 5:  # Show actual returns for small arrays
+                    validation_logger.log_progress(f"Actual returns: {trade_returns_array}")
+
+            # Replace NaN with -inf for consistency with no-trades case
+            if np.isnan(metric_value):
+                if self.verbose:
+                    validation_logger.log_progress(f"DEBUG: NaN detected for {metric_type.value}, replacing with -inf")
+                    validation_logger.log_progress(f"Trade returns: {trade_returns_array}")
+                    validation_logger.log_progress(
+                        f"Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}"
+                    )
+                    validation_logger.log_progress(f"Length: {len(trade_returns_array)}")
+                validation_logger.log_operation(
+                    f"NaN metric {metric_type.value} replaced with -inf for param set {param_index}"
+                )
+                metric_value = -np.inf
+            return metric_value
+        except Exception as e:
+            if self.verbose:
+                validation_logger.log_progress(f"Warning: Failed to calculate {metric_type.value}: {e}")
+            return -np.inf
+
+    def _non_permutation_metrics(
+        self,
+        param_index: int,
+        trade_returns_array: np.ndarray,
+        metrics_to_calculate: List[MetricType],
+        periods_per_year: int,
+        min_trades_for_metric: int,
+        data: OHLCData,
+    ) -> Tuple[Dict[str, float], bool]:
+        """Calculate only the requested metrics for one parameter set.
+
+        Returns the metrics and whether the minimum-trades filter rejected the set.
+        """
+        n_trades = len(trade_returns_array)
+        if n_trades < max(2, min_trades_for_metric):
+            base_metrics = {mt.value: -np.inf for mt in metrics_to_calculate}
+            base_metrics["n_trades"] = n_trades
+            return base_metrics, True
+
+        base_metrics = {}
+        for metric_type in metrics_to_calculate:
+            base_metrics[metric_type.value] = self._calculate_batch_metric(
+                param_index, trade_returns_array, metric_type, periods_per_year, data
+            )
+
+        base_metrics["n_trades"] = len(trade_returns_array)
+        return base_metrics, False
+
+    def _assemble_batch_results(
+        self,
+        param_combinations: List[Dict[str, Any]],
+        all_signals: pd.DataFrame,
+        all_trade_returns: List[np.ndarray],
+        vince_results: List[VinceDrawdownRiskResult],
+        metrics_to_calculate: List[MetricType],
+        objective_metric: MetricType,
+        use_permutations: bool,
+        periods_per_year: int,
+        min_trades_for_metric: int,
+        data: OHLCData,
+    ) -> _BatchAssembly:
+        """Compute per-parameter-set metrics and track the best signals."""
+        results = []
+        best_signals = None
+        best_metric = -np.inf
+        vince_idx = 0  # Index for vince_results
+
+        # Statistics tracking
+        no_trades_count = 0
+        insufficient_trades_count = 0
+
+        for i, params in enumerate(param_combinations):
+            trade_returns_array = all_trade_returns[i]
+
+            if len(trade_returns_array) == 0:
+                # No trades generated
+                no_trades_count += 1
+                if self.verbose:
+                    validation_logger.log_progress(f" Parameter set {i + 1}: No trades generated with params {params}")
+                metrics_dict = {
+                    "romad": -np.inf,
+                    "romad_car": -np.inf,
+                    "total_return": -np.inf,
+                    "sharpe_ratio": -np.inf,
+                    "n_trades": 0,
+                }
+            elif use_permutations:
+                # Use results from vectorized position sizing
+                vince_result = vince_results[vince_idx]
+                vince_idx += 1
+                metrics_dict, sharpe_filtered = self._permutation_metrics(
+                    trade_returns_array, vince_result, min_trades_for_metric
+                )
+                if sharpe_filtered:
+                    insufficient_trades_count += 1
+            else:
+                # Calculate only specified metrics (non-permutation mode)
+                metrics_dict, filtered = self._non_permutation_metrics(
+                    i, trade_returns_array, metrics_to_calculate, periods_per_year, min_trades_for_metric, data
+                )
+                if filtered:
+                    insufficient_trades_count += 1
+                    results.append({"params": params, **metrics_dict})
+                    continue
+
+            # Store results for this parameter set
+            results.append({"params": params, **metrics_dict})
+
+            # Track best result for caching
+            current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
+            if current_metric_value > best_metric:
+                best_metric = current_metric_value
+                # Extract the column as a Series for the best signals
+                best_signals = all_signals.iloc[:, i].copy()
+                # Note: best_backtest_result would need to be reconstructed for full compatibility
+
+        return _BatchAssembly(
+            results=results,
+            best_signals=best_signals,
+            no_trades_count=no_trades_count,
+            insufficient_trades_count=insufficient_trades_count,
+        )
+
+    def _log_batch_statistics(
+        self,
+        assembly: _BatchAssembly,
+        total_params: int,
+        min_trades_for_metric: int,
+    ) -> None:
+        """Log the statistical summary of generated and filtered parameter sets."""
+        no_trades_count = assembly.no_trades_count
+        insufficient_trades_count = assembly.insufficient_trades_count
+        successful_params = total_params - no_trades_count
+        success_rate = (successful_params / total_params) * 100 if total_params > 0 else 0
+
+        validation_logger.log_progress(
+            f"Parameter stats: {successful_params}/{total_params} generated trades ({success_rate:.1f}%), "
+            f"{no_trades_count} no trades ({100 - success_rate:.1f}%)"
+        )
+        if insufficient_trades_count > 0:
+            validation_logger.log_progress(
+                f"Sharpe filter: {insufficient_trades_count}/{total_params} param sets had fewer than "
+                f"{min_trades_for_metric} trades (min_trades_for_metric) — metric set to -inf"
+            )
+        if self.verbose:
+            validation_logger.log_progress("\nParameter Set Statistics:")
+            validation_logger.log_progress(f"Total parameter combinations tested: {total_params}")
+            validation_logger.log_progress(f"Generated trades: {successful_params} ({success_rate:.1f}%)")
+            validation_logger.log_progress(f" No trades generated: {no_trades_count} ({100 - success_rate:.1f}%)")
+            if insufficient_trades_count > 0:
+                validation_logger.log_progress(
+                    f"Insufficient trades for Sharpe (<{min_trades_for_metric}): {insufficient_trades_count}"
+                )
+
+    @staticmethod
+    def _compute_deflation_diagnostics(
+        results_df: pd.DataFrame,
+        all_trade_returns: List[np.ndarray],
+        objective_metric: MetricType,
+        n_results: int,
+    ) -> Tuple[Optional[DeflatedSharpeResult], Optional[MinBtlResult]]:
+        """Deflated Sharpe and minimum backtest length at the L1 reporting point.
+
+        P10 (D9/D5): REPORTING ONLY -- never a gate, never read by is_significant anywhere.
+        """
+        deflated_sharpe = None
+        min_btl = None
+
+        best_idx = int(results_df[objective_metric.value].idxmax())
+        best_trade_returns = all_trade_returns[best_idx]
+        if len(best_trade_returns) >= 2 and n_results > 1:
+            sr_hat_nonannualized = sharpe_ratio(best_trade_returns, annualize=False)
+            best_skew = skewness(best_trade_returns)
+            best_kurtosis_raw = kurtosis_raw(best_trade_returns)
+            if sharpe_variance_factor(sr_hat_nonannualized, best_skew, best_kurtosis_raw) > 0:
+                deflated_sharpe = deflated_sharpe_ratio(
+                    sr_hat=sr_hat_nonannualized,
+                    skew=best_skew,
+                    kurtosis_raw_value=best_kurtosis_raw,
+                    n_periods=len(best_trade_returns),
+                    n_trials=n_results,
+                )
+
+        if n_results > 1:
+            min_btl = minimum_backtest_length(n_trials=n_results)
+        return deflated_sharpe, min_btl
+
+    def _select_best_result(self, results_df: pd.DataFrame, objective_metric: MetricType) -> pd.Series:
+        """Pick the row with the best objective value and debug-log it when verbose."""
+        best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
+        if self.verbose:
+            validation_logger.log_progress("DEBUG: Best result analysis:")
+            validation_logger.log_progress(
+                f"Objective metric ({objective_metric.value}): {best_result[objective_metric.value]}"
+            )
+            if "sharpe_ratio" in best_result:
+                validation_logger.log_progress(f"Best Sharpe ratio: {best_result['sharpe_ratio']}")
+            validation_logger.log_progress(f"Best params: {best_result['params']}")
+        return best_result
+
+    def _build_timings(
+        self,
+        t_start: float,
+        t_signals: float,
+        t_backtest: float,
+        t_position: float,
+        t_metrics: float,
+        total_params: int,
+        n_bars: int,
+    ) -> OptimizationTimings:
+        """Build the timing breakdown and log its summary."""
+        timings = OptimizationTimings(
+            signal_generation_s=t_signals - t_start,
+            backtesting_s=t_backtest - t_signals,
+            trade_extraction_s=0.0,  # Included in backtesting time
+            metrics_calculation_s=t_metrics - t_position,
+            position_sizing_s=t_position - t_backtest,
+            total_s=t_metrics - t_start,
+        )
+        validation_logger.log_progress(
+            f"Optimization completed in {timings.total_s:.2f}s — "
+            f"bottleneck: {timings.bottleneck} ({timings.bottleneck_pct:.0f}%)"
+        )
+        if self.verbose:
+            validation_logger.log_progress(f"\n{timings.summary(n_params=total_params, n_bars=n_bars)}")
+        return timings
+
+    @staticmethod
+    def _empty_batch_result(objective_metric: MetricType) -> OptimizationResult:
+        """Failure result for a batch run that produced no rows."""
+        return OptimizationResult(
+            best_params={},
+            best_metric_value=-np.inf,
+            best_signals=None,
+            best_backtest_result=None,
+            best_strategy_returns=None,
+            optimization_success=False,
+            n_evaluations=0,
+            objective_metric=objective_metric.value,
+            error="No valid results generated in batch processing",
+        )
+
+    @staticmethod
+    def _build_batch_result(
+        objective_metric: MetricType,
+        results_df: pd.DataFrame,
+        best_result: pd.Series,
+        assembly: _BatchAssembly,
+        best_strategy_returns: Optional[pd.Series],
+        timings: OptimizationTimings,
+        deflated_sharpe: Optional[DeflatedSharpeResult],
+        min_btl: Optional[MinBtlResult],
+        participation_ratio_result: Optional[ParticipationRatioResult],
+    ) -> OptimizationResult:
+        """Package the successful batch run into an OptimizationResult."""
+        return OptimizationResult(
+            best_params=best_result["params"],
+            best_metric_value=float(best_result[objective_metric.value]),
+            best_signals=assembly.best_signals,
+            best_backtest_result=None,  # Would need reconstruction for full compatibility
+            best_strategy_returns=best_strategy_returns,
+            optimization_success=True,
+            n_evaluations=len(results_df),
+            objective_metric=objective_metric.value,
+            error=None,
+            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
+            timings=timings,
+            n_filtered_by_min_trades=assembly.insufficient_trades_count,
+            deflated_sharpe=deflated_sharpe,
+            min_btl=min_btl,
+            participation_ratio=participation_ratio_result,
+        )
+
     def _run_batch_optimization(
         self,
         param_combinations: List[Dict[str, Any]],
@@ -375,249 +777,41 @@ class StrategyOptimizer(BaseOptimizer):
         t_backtest = time.perf_counter()
 
         # Step 3: Batch position sizing and metrics (the big speedup from Phase 1!)
-        if use_permutations and any(len(tr) > 0 for tr in all_trade_returns):
-            # Use vectorized vince_drawdown_risk for massive speedup
-            non_empty_returns = [tr for tr in all_trade_returns if len(tr) > 0]
-            if non_empty_returns:
-                if self.verbose:
-                    validation_logger.log_progress(
-                        f"Using GPU-accelerated position sizing for {len(non_empty_returns)} valid strategy results..."
-                    )
-                vince_results = vince_drawdown_risk(
-                    non_empty_returns,
-                    confidence=confidence,
-                    error=error,
-                    # F7-c: the window is THIS optimization run's OHLC data — its
-                    # bar count, never the trade count of any individual result.
-                    horizon_bars=len(data.data),
-                    periods_per_year=periods_per_year,
-                    ruin_threshold=ruin_threshold,
-                    gpu_batch_size=self.gpu_batch_size,
-                    gpu_memory_gb=self.gpu_memory_gb,
-                )
+        vince_results = self._compute_batch_vince_results(
+            all_trade_returns, use_permutations, confidence, error, periods_per_year, ruin_threshold, data
+        )
         t_position = time.perf_counter()
 
         # Step 4: Assemble results
-        results = []
-        best_signals = None
-        best_metric = -np.inf
-        vince_idx = 0  # Index for vince_results
-
-        # Statistics tracking
-        no_trades_count = 0
-        insufficient_trades_count = 0
         total_params = len(param_combinations)
-
-        for i, params in enumerate(param_combinations):
-            trade_returns_array = all_trade_returns[i]
-
-            if len(trade_returns_array) == 0:
-                # No trades generated
-                no_trades_count += 1
-                if self.verbose:
-                    validation_logger.log_progress(f" Parameter set {i + 1}: No trades generated with params {params}")
-                metrics_dict = {
-                    "romad": -np.inf,
-                    "romad_car": -np.inf,
-                    "total_return": -np.inf,
-                    "sharpe_ratio": -np.inf,
-                    "n_trades": 0,
-                }
-            else:
-                if use_permutations:
-                    # Use results from vectorized position sizing
-                    vince_result = vince_results[vince_idx]
-                    vince_idx += 1
-                    # Calculate additional metrics for compatibility
-                    f_optimization = 1.0
-                    largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
-
-                    # Sharpe ratio: require minimum trades to avoid inflated values
-                    # from low-trade-count permutations (e.g., 1-3 trades producing Sharpe > 100)
-                    n_trades = len(trade_returns_array)
-                    if n_trades >= max(2, min_trades_for_metric):
-                        std = np.std(trade_returns_array, ddof=1)
-                        sharpe = float(np.mean(trade_returns_array) / std) if std > 0 else 0.0
-                    else:
-                        insufficient_trades_count += 1
-                        sharpe = -np.inf
-
-                    # Build metrics dictionary using vince results.
-                    # KEY SEPARATION: analytic EGM/MaxDD ROMAD goes under "romad";
-                    # permutation CAGR/CAR ratio (vince rrr) goes under "romad_car".
-                    # Keeping them distinct prevents ambiguous metric selection.
-                    analytic_total_return = float(np.sum(trade_returns_array))
-                    analytic_romad = (
-                        analytic_total_return / vince_result.max_dd
-                        if vince_result.max_dd > 0
-                        else (-np.inf if analytic_total_return < 0 else 0.0)
-                    )
-                    metrics_dict = {
-                        "f_fraction": f_optimization,
-                        "largest_log_loss": largest_log_loss,
-                        "n_trades": n_trades,
-                        "max_drawdown": vince_result.max_dd,
-                        "romad": analytic_romad,
-                        "romad_car": vince_result.rrr if not np.isnan(vince_result.rrr) else -np.inf,
-                        "car": vince_result.car,
-                        "total_return": np.exp(analytic_total_return) - 1,
-                        "sharpe_ratio": sharpe,
-                    }
-                else:
-                    # Calculate only specified metrics (non-permutation mode)
-                    n_trades = len(trade_returns_array)
-                    if n_trades < max(2, min_trades_for_metric):
-                        insufficient_trades_count += 1
-                        base_metrics = {mt.value: -np.inf for mt in metrics_to_calculate}
-                        base_metrics["n_trades"] = n_trades
-                        metrics_dict = base_metrics
-                        results.append({"params": params, **metrics_dict})
-                        continue
-
-                    base_metrics = {}
-                    for metric_type in metrics_to_calculate:
-                        try:
-                            # F7-c: this branch's `calculate_performance_metrics`
-                            # call defaults to use_permutations=True internally
-                            # (not forwarded from the outer `use_permutations` flag
-                            # here — a pre-existing, separate issue, not fixed by
-                            # this change), so ROMAD/ROMAD_CAR/MAX_DRAWDOWN can
-                            # still reach vince_drawdown_risk; supply the window so
-                            # that path stays correct rather than raising.
-                            metric_value = calculate_performance_metrics(
-                                trade_returns_array,
-                                metric_type,
-                                "log",
-                                periods_per_year=periods_per_year,
-                                horizon_bars=len(data.data),
-                            )
-                            # Debug logging for all metric values (especially Sharpe ratios)
-                            if self.verbose and metric_type.value == "sharpe_ratio":
-                                validation_logger.log_progress(
-                                    f"Param {i + 1}: Sharpe = {metric_value:.6f}, trades = {len(trade_returns_array)}"
-                                )
-                                validation_logger.log_progress(
-                                    f"Returns: mean={np.mean(trade_returns_array):.6f}, std={np.std(trade_returns_array):.6f}"
-                                )
-                                if len(trade_returns_array) <= 5:  # Show actual returns for small arrays
-                                    validation_logger.log_progress(f"Actual returns: {trade_returns_array}")
-
-                            # Replace NaN with -inf for consistency with no-trades case
-                            if np.isnan(metric_value):
-                                if self.verbose:
-                                    validation_logger.log_progress(
-                                        f"DEBUG: NaN detected for {metric_type.value}, replacing with -inf"
-                                    )
-                                    validation_logger.log_progress(f"Trade returns: {trade_returns_array}")
-                                    validation_logger.log_progress(
-                                        f"Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}"
-                                    )
-                                    validation_logger.log_progress(f"Length: {len(trade_returns_array)}")
-                                validation_logger.log_operation(
-                                    f"NaN metric {metric_type.value} replaced with -inf for param set {i}"
-                                )
-                                metric_value = -np.inf
-                            base_metrics[metric_type.value] = metric_value
-                        except Exception as e:
-                            if self.verbose:
-                                validation_logger.log_progress(f"Warning: Failed to calculate {metric_type.value}: {e}")
-                            base_metrics[metric_type.value] = -np.inf
-
-                    base_metrics["n_trades"] = len(trade_returns_array)
-                    metrics_dict = base_metrics
-
-            # Store results for this parameter set
-            results.append({"params": params, **metrics_dict})
-
-            # Track best result for caching
-            current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
-            if current_metric_value > best_metric:
-                best_metric = current_metric_value
-                # Extract the column as a Series for the best signals
-                best_signals = all_signals.iloc[:, i].copy()
-                # Note: best_backtest_result would need to be reconstructed for full compatibility
-
-        # Log statistical summary
-        successful_params = total_params - no_trades_count
-        success_rate = (successful_params / total_params) * 100 if total_params > 0 else 0
-
-        validation_logger.log_progress(
-            f"Parameter stats: {successful_params}/{total_params} generated trades ({success_rate:.1f}%), "
-            f"{no_trades_count} no trades ({100 - success_rate:.1f}%)"
+        assembly = self._assemble_batch_results(
+            param_combinations,
+            all_signals,
+            all_trade_returns,
+            vince_results,
+            metrics_to_calculate,
+            objective_metric,
+            use_permutations,
+            periods_per_year,
+            min_trades_for_metric,
+            data,
         )
-        if insufficient_trades_count > 0:
-            validation_logger.log_progress(
-                f"Sharpe filter: {insufficient_trades_count}/{total_params} param sets had fewer than "
-                f"{min_trades_for_metric} trades (min_trades_for_metric) — metric set to -inf"
-            )
-        if self.verbose:
-            validation_logger.log_progress("\nParameter Set Statistics:")
-            validation_logger.log_progress(f"Total parameter combinations tested: {total_params}")
-            validation_logger.log_progress(f"Generated trades: {successful_params} ({success_rate:.1f}%)")
-            validation_logger.log_progress(f" No trades generated: {no_trades_count} ({100 - success_rate:.1f}%)")
-            if insufficient_trades_count > 0:
-                validation_logger.log_progress(
-                    f"Insufficient trades for Sharpe (<{min_trades_for_metric}): {insufficient_trades_count}"
-                )
+        self._log_batch_statistics(assembly, total_params, min_trades_for_metric)
+        if not assembly.results:
+            return self._empty_batch_result(objective_metric)
 
-        # Assemble final result
-        if not results:
-            return OptimizationResult(
-                best_params={},
-                best_metric_value=-np.inf,
-                best_signals=None,
-                best_backtest_result=None,
-                best_strategy_returns=None,
-                optimization_success=False,
-                n_evaluations=0,
-                objective_metric=objective_metric.value,
-                error="No valid results generated in batch processing",
-            )
-
-        results_df = pd.DataFrame(results)
-        best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
-
-        # Debug logging for final best result
-        if self.verbose:
-            validation_logger.log_progress("DEBUG: Best result analysis:")
-            validation_logger.log_progress(
-                f"Objective metric ({objective_metric.value}): {best_result[objective_metric.value]}"
-            )
-            if "sharpe_ratio" in best_result:
-                validation_logger.log_progress(f"Best Sharpe ratio: {best_result['sharpe_ratio']}")
-            validation_logger.log_progress(f"Best params: {best_result['params']}")
+        results_df = pd.DataFrame(assembly.results)
+        best_result = self._select_best_result(results_df, objective_metric)
 
         # Get strategy returns directly from the best backtest (reuse calculated returns)
         log_returns = data.compute_log_returns()
-        if best_signals is not None:
-            best_strategy_returns = best_signals * log_returns
-        else:
-            best_strategy_returns = None
+        best_signals = assembly.best_signals
+        best_strategy_returns = best_signals * log_returns if best_signals is not None else None
 
-        # P10 (D9/D5): deflation diagnostics at the L1 reporting point. REPORTING
-        # ONLY -- never a gate, never read by is_significant anywhere.
-        deflated_sharpe = None
-        min_btl = None
+        deflated_sharpe, min_btl = self._compute_deflation_diagnostics(
+            results_df, all_trade_returns, objective_metric, len(assembly.results)
+        )
         participation_ratio_result = None
-
-        best_idx = int(results_df[objective_metric.value].idxmax())
-        best_trade_returns = all_trade_returns[best_idx]
-        if len(best_trade_returns) >= 2 and len(results) > 1:
-            sr_hat_nonannualized = sharpe_ratio(best_trade_returns, annualize=False)
-            best_skew = skewness(best_trade_returns)
-            best_kurtosis_raw = kurtosis_raw(best_trade_returns)
-            if sharpe_variance_factor(sr_hat_nonannualized, best_skew, best_kurtosis_raw) > 0:
-                deflated_sharpe = deflated_sharpe_ratio(
-                    sr_hat=sr_hat_nonannualized,
-                    skew=best_skew,
-                    kurtosis_raw_value=best_kurtosis_raw,
-                    n_periods=len(best_trade_returns),
-                    n_trials=len(results),
-                )
-
-        if len(results) > 1:
-            min_btl = minimum_backtest_length(n_trials=len(results))
-
         # N_eff (D5): participation ratio of the grid's per-bar returns matrix
         # (all_signals is T_bars x N_trials; multiplying by log_returns gives the
         # per-bar strategy return of every trial). log_returns.diff().dropna()
@@ -646,38 +840,19 @@ class StrategyOptimizer(BaseOptimizer):
 
         t_metrics = time.perf_counter()
 
-        # Build timing breakdown
-        timings = OptimizationTimings(
-            signal_generation_s=t_signals - t_start,
-            backtesting_s=t_backtest - t_signals,
-            trade_extraction_s=0.0,  # Included in backtesting time
-            metrics_calculation_s=t_metrics - t_position,
-            position_sizing_s=t_position - t_backtest,
-            total_s=t_metrics - t_start,
+        timings = self._build_timings(
+            t_start, t_signals, t_backtest, t_position, t_metrics, total_params, len(data.data)
         )
-        validation_logger.log_progress(
-            f"Optimization completed in {timings.total_s:.2f}s — "
-            f"bottleneck: {timings.bottleneck} ({timings.bottleneck_pct:.0f}%)"
-        )
-        if self.verbose:
-            validation_logger.log_progress(f"\n{timings.summary(n_params=total_params, n_bars=len(data.data))}")
-
-        return OptimizationResult(
-            best_params=best_result["params"],
-            best_metric_value=float(best_result[objective_metric.value]),
-            best_signals=best_signals,
-            best_backtest_result=None,  # Would need reconstruction for full compatibility
-            best_strategy_returns=best_strategy_returns,
-            optimization_success=True,
-            n_evaluations=len(results),
-            objective_metric=objective_metric.value,
-            error=None,
-            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
-            timings=timings,
-            n_filtered_by_min_trades=insufficient_trades_count,
-            deflated_sharpe=deflated_sharpe,
-            min_btl=min_btl,
-            participation_ratio=participation_ratio_result,
+        return self._build_batch_result(
+            objective_metric,
+            results_df,
+            best_result,
+            assembly,
+            best_strategy_returns,
+            timings,
+            deflated_sharpe,
+            min_btl,
+            participation_ratio_result,
         )
 
     def optimize(

@@ -1280,40 +1280,8 @@ def _portfolio_ghpr_objective(
     return -(ghpr - 1.0)
 
 
-def find_optimal_f(
-    log_returns_matrix: np.ndarray,
-    n_clusters: int = 10,
-    max_dd_threshold: float = 0.2,
-    f_bounds: Tuple[float, float] = (0.01, 1.0),
-    use_car: bool = False,
-    car_confidence: float = 0.95,
-    ruin_threshold: float = 0.5,
-    optimization_method: str = "genetic",
-    random_state: int = 42,
-    genetic_config: Optional[GeneticConfig] = None,
-) -> OptimalFResult:
-    """
-    Unified position sizing function for single or multi-asset optimization using log returns
-
-    Args:
-        log_returns_matrix: 2D array where columns = systems, rows = trades (log returns)
-        n_clusters: K-means clusters per system
-        max_dd_threshold: Risk constraint (MaxDD or CAR)
-        f_bounds: (min_f, max_f) bounds for individual position sizes (max can be 1.0 = 100% capital)
-        use_car: Use CAR instead of MaxDD constraint
-        car_confidence: Confidence level for CAR calculation
-        ruin_threshold: Fraction of initial capital defining ruin
-        optimization_method: 'genetic' or 'scipy'
-        random_state: Random state for K-means clustering
-        genetic_config: Configuration for genetic algorithm (if None, uses default)
-
-    Returns:
-        OptimalFResult with optimization results
-    """
-    # Set default genetic config if none provided
-    if genetic_config is None:
-        genetic_config = GeneticConfig.for_production()
-    # Input validation
+def _validate_optimal_f_arguments(n_clusters: int, f_bounds: Tuple[float, float]) -> None:
+    """Reject invalid cluster counts and position-size bounds."""
     if n_clusters < 1:
         raise ValueError(f"n_clusters must be at least 1, got {n_clusters}")
 
@@ -1324,12 +1292,9 @@ def find_optimal_f(
     if f_bounds[0] < 0 or f_bounds[1] < 0:
         raise ValueError(f"f_bounds values must be non-negative, got {f_bounds}")
 
-    # Ensure 2D matrix
-    if log_returns_matrix.ndim == 1:
-        log_returns_matrix = log_returns_matrix.reshape(-1, 1)
 
-    n_trades, n_systems = log_returns_matrix.shape
-
+def _validate_optimal_f_sample_size(n_trades: int) -> None:
+    """Reject empty matrices and samples too small for reliable position sizing."""
     if n_trades == 0:
         raise ValueError("Log returns matrix cannot be empty")
 
@@ -1340,16 +1305,10 @@ def find_optimal_f(
             f"got {n_trades}. Fewer trades lead to severe overfitting to noise rather than signal."
         )
 
-    if n_trades < 50:
-        warnings.warn(
-            f"Position sizing with {n_trades} trades may overfit to sample characteristics. "
-            f"Recommended minimum: 50-100 trades for stable position size estimates.",
-            UserWarning,
-            stacklevel=2,
-        )
 
-    # Check for negative expectancy - reject systems with no profit potential
-    for k in range(n_systems):
+def _reject_negative_expectancy(log_returns_matrix: np.ndarray) -> None:
+    """Reject systems with no profit potential."""
+    for k in range(log_returns_matrix.shape[1]):
         system_log_returns = log_returns_matrix[:, k]
         mean_log_return = np.mean(system_log_returns)
         max_log_return = np.max(system_log_returns)
@@ -1360,31 +1319,9 @@ def find_optimal_f(
                 f"System {k + 1} has negative expectancy (mean={mean_log_return:.4f}, max={max_log_return:.4f}). No optimization possible."
             )
 
-    # Calculate largest log loss vector (largest loss per system)
-    largest_log_loss_vector = np.array(
-        [
-            float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
-            for k in range(n_systems)
-        ]
-    )
 
-    # Create empirical distributions for each system
-    validation_logger.log_progress(f"Creating empirical distributions with {n_clusters} clusters per system...")
-
-    # Create empirical distributions for each system
-    empirical_distributions = []
-    for k, log_returns_series in enumerate(log_returns_matrix.T):
-        dist = create_empirical_distribution(log_returns_series, n_clusters=n_clusters, random_state=random_state)
-        empirical_distributions.append(dist)
-        # Only show details for first system to reduce logging
-        if k == 0:
-            validation_logger.log_progress(f"System {k + 1}: {len(np.nonzero(dist.probabilities)[0])} active clusters")
-
-    # Generate scenario combinations
-    validation_logger.log_progress("Generating scenario combinations...")
-    scenario_combinations = generate_scenario_combinations(empirical_distributions, max_combinations=10000)
-    validation_logger.log_progress(f"Generated {len(scenario_combinations)} scenario combinations")
-
+def _validate_sizing_configuration(car_confidence: float, n_trades: int) -> None:
+    """Validate once the sizing configuration derived from ``car_confidence``."""
     # F7-c batch item c: the sizing configuration derived from car_confidence
     # (quantile_level/ci_level/error/n_simulations) is INVARIANT across every
     # candidate f_vector the optimizer tries -- only the DATA (portfolio_log_returns)
@@ -1411,79 +1348,87 @@ def find_optimal_f(
     # over-cell configuration must raise upfront too, as promised above.
     _check_cell_bound(_resolved_n_sims, n_trades)
 
-    # Positional arguments of _portfolio_ghpr_objective after the f_vector
-    objective_args = (
-        scenario_combinations,
-        largest_log_loss_vector,
-        log_returns_matrix,
-        car_confidence,
-        ruin_threshold,
-        random_state,
-        use_car,
-        max_dd_threshold,
+
+def _optimize_f_genetic(
+    n_systems: int,
+    f_bounds: Tuple[float, float],
+    genetic_config: GeneticConfig,
+    objective_args: Tuple,
+) -> Tuple[np.ndarray, bool]:
+    """Optimize the f vector with the PyGAD genetic algorithm (multi-asset)."""
+    # Use genetic algorithm for multi-asset
+    validation_logger.log_progress("Using genetic algorithm optimization...")
+
+    # Define parameter bounds
+    gene_space = [{"low": f_bounds[0], "high": f_bounds[1]} for _ in range(n_systems)]
+
+    ga_instance = pygad.GA(
+        num_generations=genetic_config.num_generations,
+        num_parents_mating=genetic_config.num_parents_mating,
+        fitness_func=lambda ga_instance, solution, solution_idx: -_portfolio_ghpr_objective(solution, *objective_args),
+        sol_per_pop=genetic_config.sol_per_pop,
+        num_genes=n_systems,
+        gene_space=gene_space,
+        parent_selection_type=genetic_config.parent_selection_type,
+        keep_parents=genetic_config.keep_parents,
+        crossover_type=genetic_config.crossover_type,
+        mutation_type=genetic_config.mutation_type,
+        mutation_percent_genes=genetic_config.mutation_percent_genes,
+        suppress_warnings=genetic_config.suppress_warnings,
     )
 
-    # Optimization
-    success = False
-    optimal_f_vector = np.zeros(n_systems)
+    ga_instance.run()
+    solution, solution_fitness, _ = ga_instance.best_solution()
+    return solution, ga_instance.run_completed
 
-    if optimization_method == "genetic" and n_systems > 1:
-        # Use genetic algorithm for multi-asset
-        validation_logger.log_progress("Using genetic algorithm optimization...")
 
-        # Define parameter bounds
-        gene_space = [{"low": f_bounds[0], "high": f_bounds[1]} for _ in range(n_systems)]
+def _optimize_f_scipy(
+    n_systems: int,
+    f_bounds: Tuple[float, float],
+    objective_args: Tuple,
+) -> Tuple[np.ndarray, bool]:
+    """Optimize the f vector with SciPy SLSQP."""
+    # Use scipy optimization
+    validation_logger.log_progress("Using scipy optimization...")
 
-        ga_instance = pygad.GA(
-            num_generations=genetic_config.num_generations,
-            num_parents_mating=genetic_config.num_parents_mating,
-            fitness_func=lambda ga_instance, solution, solution_idx: (
-                -_portfolio_ghpr_objective(solution, *objective_args)
-            ),
-            sol_per_pop=genetic_config.sol_per_pop,
-            num_genes=n_systems,
-            gene_space=gene_space,
-            parent_selection_type=genetic_config.parent_selection_type,
-            keep_parents=genetic_config.keep_parents,
-            crossover_type=genetic_config.crossover_type,
-            mutation_type=genetic_config.mutation_type,
-            mutation_percent_genes=genetic_config.mutation_percent_genes,
-            suppress_warnings=genetic_config.suppress_warnings,
-        )
+    # Initial guess
+    x0 = np.ones(n_systems) / n_systems * 0.1
 
-        ga_instance.run()
-        solution, solution_fitness, _ = ga_instance.best_solution()
-        optimal_f_vector = solution
-        success = ga_instance.run_completed
-        optimization_method_used = "Genetic Algorithm (PyGAD)"
+    # Constraints: sum of f <= 1, each f >= 0
+    constraints = [
+        {"type": "ineq", "fun": lambda x: 1.0 - np.sum(x)},  # sum <= 1
+    ]
+    bounds = [f_bounds for _ in range(n_systems)]
 
-    else:
-        # Use scipy optimization
-        validation_logger.log_progress("Using scipy optimization...")
+    result = minimize(
+        _portfolio_ghpr_objective,
+        x0,
+        args=objective_args,
+        method="SLSQP",
+        bounds=bounds,
+        constraints=constraints,
+        options={"maxiter": 1000},
+    )
 
-        # Initial guess
-        x0 = np.ones(n_systems) / n_systems * 0.1
+    return result.x, result.success
 
-        # Constraints: sum of f <= 1, each f >= 0
-        constraints = [
-            {"type": "ineq", "fun": lambda x: 1.0 - np.sum(x)},  # sum <= 1
-        ]
-        bounds = [f_bounds for _ in range(n_systems)]
 
-        result = minimize(
-            _portfolio_ghpr_objective,
-            x0,
-            args=objective_args,
-            method="SLSQP",
-            bounds=bounds,
-            constraints=constraints,
-            options={"maxiter": 1000},
-        )
-
-        optimal_f_vector = result.x
-        success = result.success
-        optimization_method_used = "SciPy SLSQP"
-
+def _build_optimal_f_result(
+    optimal_f_vector: np.ndarray,
+    success: bool,
+    optimization_method_used: str,
+    log_returns_matrix: np.ndarray,
+    scenario_combinations: List[ScenarioCombination],
+    largest_log_loss_vector: np.ndarray,
+    empirical_distributions: List[EmpiricalDistributionResult],
+    car_confidence: float,
+    ruin_threshold: float,
+    random_state: int,
+    use_car: bool,
+    max_dd_threshold: float,
+) -> OptimalFResult:
+    """Normalize the solution, evaluate its final constraint, and package the result."""
+    n_systems = log_returns_matrix.shape[1]
     # Calculate final metrics
     try:
         # Normalize final solution
@@ -1555,6 +1500,124 @@ def find_optimal_f(
             optimization_method=optimization_method_used,
             error=str(e),
         )
+
+
+def find_optimal_f(
+    log_returns_matrix: np.ndarray,
+    n_clusters: int = 10,
+    max_dd_threshold: float = 0.2,
+    f_bounds: Tuple[float, float] = (0.01, 1.0),
+    use_car: bool = False,
+    car_confidence: float = 0.95,
+    ruin_threshold: float = 0.5,
+    optimization_method: str = "genetic",
+    random_state: int = 42,
+    genetic_config: Optional[GeneticConfig] = None,
+) -> OptimalFResult:
+    """
+    Unified position sizing function for single or multi-asset optimization using log returns
+
+    Args:
+        log_returns_matrix: 2D array where columns = systems, rows = trades (log returns)
+        n_clusters: K-means clusters per system
+        max_dd_threshold: Risk constraint (MaxDD or CAR)
+        f_bounds: (min_f, max_f) bounds for individual position sizes (max can be 1.0 = 100% capital)
+        use_car: Use CAR instead of MaxDD constraint
+        car_confidence: Confidence level for CAR calculation
+        ruin_threshold: Fraction of initial capital defining ruin
+        optimization_method: 'genetic' or 'scipy'
+        random_state: Random state for K-means clustering
+        genetic_config: Configuration for genetic algorithm (if None, uses default)
+
+    Returns:
+        OptimalFResult with optimization results
+    """
+    # Set default genetic config if none provided
+    if genetic_config is None:
+        genetic_config = GeneticConfig.for_production()
+    # Input validation
+    _validate_optimal_f_arguments(n_clusters, f_bounds)
+
+    # Ensure 2D matrix
+    if log_returns_matrix.ndim == 1:
+        log_returns_matrix = log_returns_matrix.reshape(-1, 1)
+
+    n_trades, n_systems = log_returns_matrix.shape
+
+    _validate_optimal_f_sample_size(n_trades)
+
+    if n_trades < 50:
+        warnings.warn(
+            f"Position sizing with {n_trades} trades may overfit to sample characteristics. "
+            f"Recommended minimum: 50-100 trades for stable position size estimates.",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    # Check for negative expectancy - reject systems with no profit potential
+    _reject_negative_expectancy(log_returns_matrix)
+
+    # Calculate largest log loss vector (largest loss per system)
+    largest_log_loss_vector = np.array(
+        [
+            float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
+            for k in range(n_systems)
+        ]
+    )
+
+    # Create empirical distributions for each system
+    validation_logger.log_progress(f"Creating empirical distributions with {n_clusters} clusters per system...")
+
+    # Create empirical distributions for each system
+    empirical_distributions = []
+    for k, log_returns_series in enumerate(log_returns_matrix.T):
+        dist = create_empirical_distribution(log_returns_series, n_clusters=n_clusters, random_state=random_state)
+        empirical_distributions.append(dist)
+        # Only show details for first system to reduce logging
+        if k == 0:
+            validation_logger.log_progress(f"System {k + 1}: {len(np.nonzero(dist.probabilities)[0])} active clusters")
+
+    # Generate scenario combinations
+    validation_logger.log_progress("Generating scenario combinations...")
+    scenario_combinations = generate_scenario_combinations(empirical_distributions, max_combinations=10000)
+    validation_logger.log_progress(f"Generated {len(scenario_combinations)} scenario combinations")
+
+    _validate_sizing_configuration(car_confidence, n_trades)
+
+    # Positional arguments of _portfolio_ghpr_objective after the f_vector
+    objective_args = (
+        scenario_combinations,
+        largest_log_loss_vector,
+        log_returns_matrix,
+        car_confidence,
+        ruin_threshold,
+        random_state,
+        use_car,
+        max_dd_threshold,
+    )
+
+    # Optimization
+    if optimization_method == "genetic" and n_systems > 1:
+        optimal_f_vector, success = _optimize_f_genetic(n_systems, f_bounds, genetic_config, objective_args)
+        optimization_method_used = "Genetic Algorithm (PyGAD)"
+    else:
+        optimal_f_vector, success = _optimize_f_scipy(n_systems, f_bounds, objective_args)
+        optimization_method_used = "SciPy SLSQP"
+
+    return _build_optimal_f_result(
+        optimal_f_vector,
+        success,
+        optimization_method_used,
+        log_returns_matrix,
+        scenario_combinations,
+        largest_log_loss_vector,
+        empirical_distributions,
+        car_confidence,
+        ruin_threshold,
+        random_state,
+        use_car,
+        max_dd_threshold,
+    )
 
 
 # Simple helper functions for backward compatibility (no dict returns)
