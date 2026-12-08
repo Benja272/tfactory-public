@@ -17,7 +17,7 @@ from plotly.subplots import make_subplots
 
 from src.core.backtest import Backtester
 from src.core.data_fetcher import DataFetcher
-from src.core.result_types.backtest_results import BacktestResult
+from src.core.result_types.backtest_results import DetailedBacktestResult
 from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
 from src.logger_instance import validation_logger
 from src.preprocessing import OHLCData
@@ -57,7 +57,7 @@ class StrategyResult:
         name: str,
         strategy_class: type,
         parameters: Dict[str, Any],
-        backtest_result: BacktestResult,
+        backtest_result: DetailedBacktestResult,
         lsm_result: Optional[VinceDrawdownRiskResult] = None,
     ):
         self.name = name
@@ -248,7 +248,8 @@ class ComparisonReportGenerator(BaseGenerator):
             validation_logger.log_progress(f"Generated {total_signals} total signals")
 
             # Run backtest
-            backtest_result = backtester.run_backtest(signals, log_returns)
+            [matrix_result] = backtester.run_backtest(signals.to_frame(name=strategy_config["name"]), log_returns)
+            backtest_result = DetailedBacktestResult.from_parts(matrix_result, backtester.extract_trades([0])[0])
 
             # F7-c batch item d: this block called vince_drawdown_risk with
             # non-existent kwargs (trade_returns=, max_f=) and was permanently
@@ -346,7 +347,7 @@ class ComparisonReportGenerator(BaseGenerator):
 
         return metrics
 
-    def _calculate_annual_return(self, backtest_result: BacktestResult, daily_returns: pd.Series) -> float:
+    def _calculate_annual_return(self, backtest_result: DetailedBacktestResult, daily_returns: pd.Series) -> float:
         """Calculate annualized return from log return total.
 
         backtest_result.total_return is a sum of log returns.
