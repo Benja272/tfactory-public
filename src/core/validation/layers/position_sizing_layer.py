@@ -134,8 +134,18 @@ def _block_bootstrap_paths(
 
 
 def _max_drawdown_and_tuw(log_returns: np.ndarray) -> "tuple[float, int]":
-    """Max drawdown (simple-return scale, per CLAUDE.md's log-space formula)
-    and time-under-water (bars) for one path."""
+    """Max drawdown and time-under-water (bars) for one log-return path.
+
+    Convention (deliberately different from ``metrics.max_drawdown``; the owner keeps
+    them separate): reference point is the FIRST OBSERVED BAR (``log_drawdown_path``
+    as-is, so a first-bar loss is NOT a drawdown), returned as a SIMPLE fraction
+    ``1 - exp(-max_log_dd)``. ``[-0.1, 0.05, 0.02]`` -> (0.0, 0);
+    ``[0.1, -0.05, 0.02]`` -> (0.0488, 2). Time-under-water counts bars with a log
+    drawdown above 1e-12.
+
+    Only caller: the panel Layer 5 path, for both the bootstrap paths and the realized
+    pooled stream, so the realized-vs-simulated percentile is internally consistent.
+    """
     drawdown = log_drawdown_path(log_returns)
     max_dd = float(1.0 - np.exp(-np.max(drawdown))) if len(drawdown) else 0.0
     tuw = int(np.sum(drawdown > 1e-12))
@@ -286,6 +296,8 @@ class PositionSizingLayer(BaseValidationLayer):
             tuws = np.empty(n_simulations, dtype=np.int64)
             for i in range(n_simulations):
                 max_dds[i], tuws[i] = _max_drawdown_and_tuw(paths[i])
+            # Panel convention: first observed bar as reference (a first-bar loss is not a
+            # drawdown). The single-asset path uses max_drawdown (starting equity) instead.
             realized_max_dd, _ = _max_drawdown_and_tuw(pooled_bar_returns)
             path_risk_percentile = float(np.mean(max_dds <= realized_max_dd))
             # Block 3.1: car and max_dd are DIFFERENT quantile levels of the
@@ -705,6 +717,9 @@ class PositionSizingLayer(BaseValidationLayer):
 
                 # Convert HPRs to simple returns for metric calculation
                 sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
+                # Mixed conventions vs the unsized score above: for ROMAD the numerator here is
+                # a compounded SIMPLE total return, there a LOG total return (the permutation
+                # drawdown denominator is a simple fraction in both).
                 sized_performance = calculate_performance_metrics(
                     sized_simple_returns,
                     config.metric,
@@ -851,6 +866,9 @@ class PositionSizingLayer(BaseValidationLayer):
                     random_state=42,
                 )
                 vr = vince_results[0]
+                # Single-asset convention: starting equity as reference, matching Vince's
+                # anchored per-path distribution. The panel path uses _max_drawdown_and_tuw
+                # (first observed bar) instead.
                 realized_max_dd = max_drawdown(accumulated_oos_array, use_permutations=False)
 
                 if vr.path_max_dds_distribution is not None and vr.n_simulations > 0:
