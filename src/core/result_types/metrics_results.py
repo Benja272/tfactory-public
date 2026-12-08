@@ -6,10 +6,35 @@ from metrics functions, providing type safety and clear interfaces.
 """
 
 from dataclasses import dataclass
-from typing import Dict
 
 import numpy as np
 import pandas as pd
+
+
+@dataclass(frozen=True)
+class LSMPerformanceSummary:
+    """Key performance metrics of a single-system LSM result."""
+
+    ghpr: float
+    total_return: float
+    max_drawdown: float
+    romad: float
+    sharpe_ratio: float
+    profit_factor: float
+
+
+@dataclass(frozen=True)
+class PortfolioPerformanceSummary:
+    """Key performance metrics of a portfolio LSM result."""
+
+    weighted_ghpr: float
+    total_return: float
+    max_drawdown: float
+    romad: float
+    utilization_ratio: float
+    ruin_risk: float
+    risk_metric_name: str
+    risk_metric_value: float
 
 
 @dataclass
@@ -58,16 +83,16 @@ class LSMMetricsResult:
         return self.total_return > 0 and self.ghpr > 1.0
 
     @property
-    def performance_summary(self) -> Dict[str, float]:
+    def performance_summary(self) -> LSMPerformanceSummary:
         """Summary of key performance metrics."""
-        return {
-            "ghpr": self.ghpr,
-            "total_return": self.total_return,
-            "max_drawdown": self.max_drawdown,
-            "romad": self.romad,
-            "sharpe_ratio": self.sharpe_ratio,
-            "profit_factor": self.profit_factor,
-        }
+        return LSMPerformanceSummary(
+            ghpr=self.ghpr,
+            total_return=self.total_return,
+            max_drawdown=self.max_drawdown,
+            romad=self.romad,
+            sharpe_ratio=self.sharpe_ratio,
+            profit_factor=self.profit_factor,
+        )
 
     def to_dataframe(self) -> pd.DataFrame:
         """Convert LSM metrics to DataFrame for visualization."""
@@ -227,14 +252,15 @@ class PortfolioLSMMetricsResult:
         return float(np.sum(self.f_vector))
 
     @property
-    def performance_summary(self) -> Dict[str, float]:
+    def performance_summary(self) -> PortfolioPerformanceSummary:
         """Summary of key performance metrics."""
-        return {
-            "weighted_ghpr": self.weighted_ghpr,
-            "total_return": self.total_return,
-            "max_drawdown": self.max_drawdown,
-            "romad": self.romad,
-            "utilization_ratio": self.utilization_ratio,
-            "ruin_risk": self.ruin_risk,
-            f"{self.risk_metric_name}": self.risk_metric_value,
-        }
+        return PortfolioPerformanceSummary(
+            weighted_ghpr=self.weighted_ghpr,
+            total_return=self.total_return,
+            max_drawdown=self.max_drawdown,
+            romad=self.romad,
+            utilization_ratio=self.utilization_ratio,
+            ruin_risk=self.ruin_risk,
+            risk_metric_name=self.risk_metric_name,
+            risk_metric_value=self.risk_metric_value,
+        )

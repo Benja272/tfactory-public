@@ -87,6 +87,18 @@ class OptimizationTimings:
         return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class OptimizationSummary:
+    """Summary of an optimization run; only `error` is set when the run failed."""
+
+    best_metric_value: Optional[float] = None
+    best_params: Optional[Dict[str, Any]] = None
+    n_evaluations: Optional[int] = None
+    objective_metric: Optional[str] = None
+    optimization_success: Optional[bool] = None
+    error: Optional[str] = None
+
+
 @dataclass
 class OptimizationResult:
     """
@@ -133,18 +145,18 @@ class OptimizationResult:
         return self.optimization_success and self.error is None
 
     @property
-    def performance_summary(self) -> Dict[str, Any]:
-        """Summary of optimization results."""
+    def performance_summary(self) -> OptimizationSummary:
+        """Summary of optimization results (only `error` is set when unsuccessful)."""
         if not self.is_successful:
-            return {"error": self.error}
+            return OptimizationSummary(error=self.error)
 
-        return {
-            "best_metric_value": self.best_metric_value,
-            "best_params": self.best_params,
-            "n_evaluations": self.n_evaluations,
-            "objective_metric": self.objective_metric,
-            "optimization_success": self.optimization_success,
-        }
+        return OptimizationSummary(
+            best_metric_value=self.best_metric_value,
+            best_params=self.best_params,
+            n_evaluations=self.n_evaluations,
+            objective_metric=self.objective_metric,
+            optimization_success=self.optimization_success,
+        )
 
     def copy(self):
         """Create a copy of the optimization result."""

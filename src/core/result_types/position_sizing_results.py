@@ -7,7 +7,7 @@ from position sizing functions, providing type safety and clear interfaces.
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 import numpy as np
 
@@ -194,6 +194,17 @@ class EmpiricalDistributionResult:
             raise ValueError("All probabilities must be positive")
 
 
+@dataclass(frozen=True)
+class OptimalFPerformanceSummary:
+    """Key performance metrics of an optimal-f result."""
+
+    optimal_ghpr: float
+    total_return: float
+    constraint_value: float
+    utilization_ratio: float
+    ruin_risk: float
+
+
 @dataclass
 class OptimalFResult:
     """Results from optimal f position sizing optimization."""
@@ -271,15 +282,15 @@ class OptimalFResult:
         return self.f_sum
 
     @property
-    def performance_summary(self) -> Dict[str, float]:
+    def performance_summary(self) -> OptimalFPerformanceSummary:
         """Summary of key performance metrics."""
-        return {
-            "optimal_ghpr": self.optimal_ghpr,
-            "total_return": self.total_return,
-            "constraint_value": self.constraint_value,
-            "utilization_ratio": self.utilization_ratio,
-            "ruin_risk": self.ruin_risk or np.nan,
-        }
+        return OptimalFPerformanceSummary(
+            optimal_ghpr=self.optimal_ghpr,
+            total_return=self.total_return,
+            constraint_value=self.constraint_value,
+            utilization_ratio=self.utilization_ratio,
+            ruin_risk=self.ruin_risk or np.nan,
+        )
 
 
 @dataclass
