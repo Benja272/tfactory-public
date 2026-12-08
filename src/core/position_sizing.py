@@ -853,17 +853,14 @@ def _gpu_simulate_equity_curves(
     # losing trade must be reachable within one path; a permutation of a
     # fixed multiset (the prior argsort-based draw) can never repeat an
     # outcome and always sums to the same terminal equity.
-    perm_indices = cp.random.randint(0, max_trades, size=(n_permutations, max_trades))
+    perm_indices = _gpu_draw_trade_indices(valid_counts, n_permutations, max_trades)
 
     # MASSIVE VECTORIZATION: All strategies × all permutations at once
     # Shape: (n_strategies, n_permutations, max_trades)
-    all_permuted = gpu_matrix[:, None, :][
-        cp.arange(len(gpu_matrix))[:, None, None],
-        cp.zeros((len(gpu_matrix), n_permutations, 1), dtype=int),
-        perm_indices[None, :, :],
-    ]
+    all_permuted = gpu_matrix[cp.arange(len(gpu_matrix))[:, None, None], perm_indices]
 
-    # Apply validity mask to ignore padded values
+    # Positions beyond valid_count get a zero return, so the equity stays flat
+    # there and leaves the running max, drawdowns and terminal equity untouched.
     all_permuted = cp.where(valid_mask[:, None, :], all_permuted, 0)
 
     # Vectorized equity curves for ALL strategies and permutations
@@ -878,6 +875,30 @@ def _gpu_simulate_equity_curves(
     # invisible.
     start_column = cp.full((equity_curves.shape[0], equity_curves.shape[1], 1), initial_capital)
     return cp.concatenate([start_column, equity_curves], axis=2)
+
+
+def _gpu_draw_trade_indices(valid_counts: "cp.ndarray", n_permutations: int, max_trades: int) -> "cp.ndarray":
+    """Draw with-replacement trade indices (n_strategies, n_permutations, max_trades).
+
+    Every strategy samples uniformly within ITS OWN ``valid_count`` trades: an
+    index drawn from the batch-wide ``max_trades`` would reach a shorter
+    strategy's zero padding and replay it as a fake flat trade. Full-length
+    strategies keep the single shared draw ``randint(0, max_trades)``, so a
+    batch of equal-length strategies consumes the RNG exactly as before; only
+    the short ones get a second, per-strategy draw.
+    """
+    shared = cp.random.randint(0, max_trades, size=(n_permutations, max_trades))
+    n_strategies = len(valid_counts)
+    indices = cp.broadcast_to(shared, (n_strategies, n_permutations, max_trades)).copy()
+    short_rows = cp.flatnonzero(valid_counts < max_trades)
+    if short_rows.size > 0:
+        short_counts = valid_counts[short_rows][:, None, None]
+        uniform = cp.random.random_sample((int(short_rows.size), n_permutations, max_trades))
+        # floor(u * n) lies in [0, n - 1] for u in [0, 1); the minimum only guards
+        # a float rounding of u * n up to n.
+        own = cp.minimum(cp.floor(uniform * short_counts).astype(indices.dtype), short_counts - 1)
+        indices[short_rows] = own
+    return indices
 
 
 def _gpu_running_max_and_drawdowns(equity_curves: "cp.ndarray") -> Tuple["cp.ndarray", "cp.ndarray", "cp.ndarray"]:

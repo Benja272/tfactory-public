@@ -24,10 +24,11 @@ import pytest
 from src.core.position_sizing import (
     _convert_to_batch_structure,
     _gpu_matrix_optimized,
+    _gpu_simulate_equity_curves,
     vince_drawdown_risk,
 )
 from src.core.result_types.position_sizing_results import VinceDrawdownRiskResult
-from src.simulation.gpu_backend import gpu_device_available
+from src.simulation.gpu_backend import cp, gpu_device_available
 
 INITIAL_CAPITAL = 10000.0
 _UP = np.log(1.5)
@@ -114,3 +115,44 @@ class TestGpuWorstPathContract:
 
         for result, arr in zip(_run_gpu(arrays, seed=5), arrays):
             _assert_worst_path_contract(result, len(arr))
+
+
+class TestGpuResamplesOwnTrades:
+    """Each strategy in a padded GPU batch must resample ONLY its own trades.
+
+    Indices drawn from the batch-wide ``max_trades`` reach the zero padding of
+    shorter strategies, which then enter their paths as fake flat trades and
+    bias max_dd/car/ruin_risk. Deterministic check on the simulated equity:
+    every step over the valid columns 1..valid_count is ``exp(own trade)``, and
+    the padding columns beyond valid_count stay flat (no effect on the running
+    max or the drawdowns).
+    """
+
+    def test_short_strategy_never_samples_padding(self):
+        pytest.importorskip("cupy")
+        if not gpu_device_available():
+            pytest.skip("cupy installed but no usable CUDA device")
+
+        rng = np.random.default_rng(13)
+        # Non-zero, distinct trades, so a padded 0.0 step can never pass as one of them.
+        short = np.array([np.log(1.2), np.log(0.8)])
+        mid = np.array([np.log(1.1), np.log(0.9), np.log(1.3), np.log(0.7), np.log(1.05)])
+        long = np.log(1.0 + rng.choice([-1.0, 1.0], size=20) * rng.uniform(0.01, 0.2, size=20))
+        arrays = [short, mid, long]
+        batch = _convert_to_batch_structure(arrays)
+
+        cp.random.seed(21)
+        equity = cp.asnumpy(
+            _gpu_simulate_equity_curves(
+                cp.asarray(batch.returns_matrix), cp.asarray(batch.valid_counts), 2000, INITIAL_CAPITAL, True
+            )
+        )
+
+        for s, arr in enumerate(arrays):
+            n_valid = len(arr)
+            steps = np.diff(np.log(equity[s, :, : n_valid + 1]), axis=1)
+            distance_to_own_trade = np.min(np.abs(steps[..., None] - arr[None, None, :]), axis=-1)
+            assert distance_to_own_trade.max() < 1e-9, f"strategy {s} resampled values outside its own trades"
+            # Padding columns beyond valid_count are flat: equity frozen at the last valid trade.
+            padding = equity[s, :, n_valid + 1 :]
+            np.testing.assert_array_equal(padding, np.broadcast_to(equity[s, :, n_valid : n_valid + 1], padding.shape))
