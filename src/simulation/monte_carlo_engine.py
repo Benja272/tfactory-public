@@ -12,7 +12,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from src.logger_instance import validation_logger
-from src.preprocessing import MultiMarketOHLC, OHLCData
+from src.preprocessing import MultiMarketOHLC, OHLCData, RelativeMovements
 from src.simulation.autocorr_detection import AutocorrelationDetector, AutocorrLadderDecision, AutocorrTier
 
 # Import simulation module components
@@ -314,7 +314,7 @@ class MonteCarloEngine:
 
         # Step 1: Calculate relative movements once (MAJOR OPTIMIZATION!)
         movements = ohlc_data.compute_relative_movements(start_index=start_index)
-        n_movements = len(movements["high"])
+        n_movements = len(movements.high)
 
         if n_movements == 0:
             raise ValueError("No movements available for permutation")
@@ -339,7 +339,7 @@ class MonteCarloEngine:
                 # open movement is the primary reconstructed price series (the
                 # gap and intrabar movements are independently shuffled around
                 # it), so it is the representative series passed here.
-                block_size = AutocorrelationDetector.optimal_block_length(movements["close"])
+                block_size = AutocorrelationDetector.optimal_block_length(movements.close)
 
             intrabar_indices = self._generate_block_permutation_indices(
                 n_movements, n_permutations, block_size, use_gpu
@@ -424,11 +424,11 @@ class MonteCarloEngine:
         per replicate and apply BOTH to every asset — one draw shared across
         assets, applied via two still-independent Fisher-Yates passes (DG10).
         """
-        n_movements = len(movements_per_asset[0]["close"])
+        n_movements = len(movements_per_asset[0].close)
         per_asset_block_lengths = None
         if preserve_trend:
             per_asset_block_lengths = tuple(
-                AutocorrelationDetector.optimal_block_length(mv["close"]) for mv in movements_per_asset
+                AutocorrelationDetector.optimal_block_length(mv.close) for mv in movements_per_asset
             )
             if block_size is None:
                 block_size = max(per_asset_block_lengths)
@@ -472,10 +472,10 @@ class MonteCarloEngine:
         per_asset_replicates = []
         per_asset_block_lengths = [] if preserve_trend else None
         for i, market in enumerate(markets):
-            n_movements_i = len(movements_per_asset[i]["close"])
+            n_movements_i = len(movements_per_asset[i].close)
             if preserve_trend:
                 asset_block_size = block_size or AutocorrelationDetector.optimal_block_length(
-                    movements_per_asset[i]["close"]
+                    movements_per_asset[i].close
                 )
                 per_asset_block_lengths.append(asset_block_size)
                 intrabar_i = draw_block_permutation_indices(n_movements_i, n_permutations, asset_block_size, rng)
@@ -534,7 +534,7 @@ class MonteCarloEngine:
     def _apply_permutation_batch(
         self,
         ohlc_data: "OHLCData",
-        movements: dict,
+        movements: RelativeMovements,
         intrabar_indices: np.ndarray,
         gap_indices: np.ndarray,
         start_index: int,
@@ -579,7 +579,12 @@ class MonteCarloEngine:
         # Move to GPU if beneficial
         if use_gpu:
             original_bars = cp.asarray(original_bars)
-            movements_gpu = {k: cp.asarray(v) for k, v in movements.items()}
+            movements_gpu = RelativeMovements(
+                gap=cp.asarray(movements.gap),
+                high=cp.asarray(movements.high),
+                low=cp.asarray(movements.low),
+                close=cp.asarray(movements.close),
+            )
             intrabar_indices_gpu = cp.asarray(intrabar_indices)
             gap_indices_gpu = cp.asarray(gap_indices)
         else:
@@ -613,10 +618,10 @@ class MonteCarloEngine:
                         gap_movement_idx = gap_perm_indices[movement_idx]
 
                         # Reconstruct bar using permuted movements
-                        new_bars[bar_idx, 0] = new_bars[bar_idx - 1, 3] + movements_gpu["gap"][gap_movement_idx]  # Open
-                        new_bars[bar_idx, 1] = new_bars[bar_idx, 0] + movements_gpu["high"][perm_movement_idx]  # High
-                        new_bars[bar_idx, 2] = new_bars[bar_idx, 0] + movements_gpu["low"][perm_movement_idx]  # Low
-                        new_bars[bar_idx, 3] = new_bars[bar_idx, 0] + movements_gpu["close"][perm_movement_idx]  # Close
+                        new_bars[bar_idx, 0] = new_bars[bar_idx - 1, 3] + movements_gpu.gap[gap_movement_idx]  # Open
+                        new_bars[bar_idx, 1] = new_bars[bar_idx, 0] + movements_gpu.high[perm_movement_idx]  # High
+                        new_bars[bar_idx, 2] = new_bars[bar_idx, 0] + movements_gpu.low[perm_movement_idx]  # Low
+                        new_bars[bar_idx, 3] = new_bars[bar_idx, 0] + movements_gpu.close[perm_movement_idx]  # Close
 
                 # Convert back to CPU if needed
                 if use_gpu:

@@ -145,7 +145,7 @@ class BlockBootstrapAggregator:
         # Detect autocorrelation (works on n >= 10; BootstrapEngine guards n < 20)
         try:
             acf_results = self._detector.detect_autocorrelation(series)
-            autocorrelation = float(acf_results["first_order_acf"])
+            autocorrelation = float(acf_results.first_order_acf)
         except ValueError:
             # Series too short for autocorrelation — BootstrapEngine.resample will
             # raise its own ValueError below with a clear message

@@ -125,8 +125,8 @@ def calculate_test_statistics_and_pvalues(
     for strategy_name, returns in strategy_returns.items():
         # Use our statistical tests module
         t_test_result = StatisticalTests.one_sample_ttest(returns, null_mean=0.0)
-        test_statistics.append(t_test_result['t_statistic'])
-        p_values.append(t_test_result['p_value'])
+        test_statistics.append(t_test_result.t_statistic)
+        p_values.append(t_test_result.p_value)
     
     return np.array(test_statistics), np.array(p_values)
 

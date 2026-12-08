@@ -85,10 +85,10 @@ def _pre_change_ohlc(observed: OHLCData, intrabar: np.ndarray, gap: np.ndarray, 
     perm_index = start_index + 1
     for bar in range(perm_index, len(bars)):
         movement = bar - perm_index
-        bars[bar, 0] = bars[bar - 1, 3] + movements["gap"][gap[movement]]
-        bars[bar, 1] = bars[bar, 0] + movements["high"][intrabar[movement]]
-        bars[bar, 2] = bars[bar, 0] + movements["low"][intrabar[movement]]
-        bars[bar, 3] = bars[bar, 0] + movements["close"][intrabar[movement]]
+        bars[bar, 0] = bars[bar - 1, 3] + movements.gap[gap[movement]]
+        bars[bar, 1] = bars[bar, 0] + movements.high[intrabar[movement]]
+        bars[bar, 2] = bars[bar, 0] + movements.low[intrabar[movement]]
+        bars[bar, 3] = bars[bar, 0] + movements.close[intrabar[movement]]
     return bars
 
 

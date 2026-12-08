@@ -131,7 +131,7 @@ def _close_rel_open_source_indices(replicate_market, original_movements) -> np.n
     opens = replicate_market.data["Open"].values
     closes = replicate_market.data["Close"].values
     permuted_close_rel_open = closes[1:] - opens[1:]
-    original_close = original_movements["close"]
+    original_close = original_movements.close
     return np.array([np.argmin(np.abs(original_close - v)) for v in permuted_close_rel_open])
 
 
@@ -187,8 +187,8 @@ class TestTimeAlignedJointSharedDraw:
             # exact source index for every permuted bar.
             return np.array([np.argmin(np.abs(original_values - v)) for v in permuted_values])
 
-        close_source_idx = _source_indices(permuted_close_rel_open, original_movements["close"])
-        gap_source_idx = _source_indices(permuted_gap, original_movements["gap"])
+        close_source_idx = _source_indices(permuted_close_rel_open, original_movements.close)
+        gap_source_idx = _source_indices(permuted_gap, original_movements.gap)
         assert not np.array_equal(close_source_idx, gap_source_idx)
 
 
@@ -234,7 +234,7 @@ class TestSharedPreserveTrendBlocks:
         from src.simulation.autocorr_detection import AutocorrelationDetector
 
         expected_per_asset = [
-            AutocorrelationDetector.optimal_block_length(market.compute_relative_movements(start_index=0)["close"])
+            AutocorrelationDetector.optimal_block_length(market.compute_relative_movements(start_index=0).close)
             for market in universe.markets
         ]
 
@@ -269,7 +269,7 @@ class TestIndependentPerAssetPreserveTrendEvidence:
         from src.simulation.autocorr_detection import AutocorrelationDetector
 
         expected_per_asset = tuple(
-            AutocorrelationDetector.optimal_block_length(market.compute_relative_movements(start_index=0)["close"])
+            AutocorrelationDetector.optimal_block_length(market.compute_relative_movements(start_index=0).close)
             for market in universe.markets
         )
 

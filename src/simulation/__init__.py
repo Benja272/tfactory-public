@@ -23,7 +23,8 @@ Phase 6.3: Advanced Simulation Methods
 - Streaming algorithms and GPU acceleration
 """
 
-from typing import Dict, List
+from dataclasses import dataclass
+from typing import List
 
 from src.simulation.advanced_optimization import (
     GPUAcceleration,
@@ -133,16 +134,28 @@ def get_version() -> str:
     return __version__
 
 
-def list_available_methods() -> Dict[str, List[str]]:
+@dataclass(frozen=True)
+class AvailableMethods:
+    """Statistical methods offered by this package, by category."""
+
+    bootstrap_methods: List[str]
+    multiple_testing: List[str]
+    adaptive_fdr: List[str]
+    bayesian_methods: List[str]
+    streaming_methods: List[str]
+    optimization: List[str]
+
+
+def list_available_methods() -> AvailableMethods:
     """List all available statistical methods by category."""
-    return {
-        "bootstrap_methods": ["simple", "block", "stationary", "moving_block"],
-        "multiple_testing": ["romano_wolf", "fdr_bh", "westfall_young"],
-        "adaptive_fdr": ["storey", "bootstrap", "two_stage"],
-        "bayesian_methods": ["beta_uniform", "spike_slab", "normal_mixture"],
-        "streaming_methods": ["alpha_investing", "lord", "addis"],
-        "optimization": ["parallel", "gpu", "streaming", "approximation"],
-    }
+    return AvailableMethods(
+        bootstrap_methods=["simple", "block", "stationary", "moving_block"],
+        multiple_testing=["romano_wolf", "fdr_bh", "westfall_young"],
+        adaptive_fdr=["storey", "bootstrap", "two_stage"],
+        bayesian_methods=["beta_uniform", "spike_slab", "normal_mixture"],
+        streaming_methods=["alpha_investing", "lord", "addis"],
+        optimization=["parallel", "gpu", "streaming", "approximation"],
+    )
 
 
 def create_default_validator(alpha: float = 0.05, method: str = "auto", **kwargs) -> StrategyValidator:

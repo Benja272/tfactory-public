@@ -62,7 +62,7 @@ class TestBootstrapAutocorrelationDetection:
 
         for name, (data, expected_rho) in self.test_data.items():
             autocorr_result = self.detector.detect_autocorrelation(data)
-            detected_rho = autocorr_result["first_order_acf"]
+            detected_rho = autocorr_result.first_order_acf
 
             # Critical statistical validation
             error = abs(detected_rho - expected_rho)
@@ -123,8 +123,8 @@ class TestBootstrapStatisticalProperties:
 
         # Traditional t-test
         traditional_result = self.stat_tests.one_sample_ttest(returns, null_mean=0.0)
-        traditional_t = traditional_result["t_statistic"]
-        traditional_p = traditional_result["p_value"]
+        traditional_t = traditional_result.t_statistic
+        traditional_p = traditional_result.p_value
         traditional_effect_size = self.stat_tests.cohens_d(returns, null_mean=0.0)
 
         # Bootstrap t-test

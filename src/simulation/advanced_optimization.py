@@ -230,9 +230,19 @@ class MemoryEfficientCache:
         self.current_size_mb = 0.0
 
 
+@dataclass(frozen=True)
+class ComplexityEstimate:
+    """Rough time, memory and operation-count estimate of a multiple-testing run."""
+
+    estimated_time_seconds: float
+    estimated_memory_mb: float
+    complexity_factor: float
+    base_operations: int
+
+
 def estimate_computational_complexity(
     n_hypotheses: int, n_bootstrap: int, method: str = "romano_wolf"
-) -> Dict[str, float]:
+) -> ComplexityEstimate:
     """
     Estimate computational complexity for different methods.
 
@@ -242,7 +252,7 @@ def estimate_computational_complexity(
         method: Testing method
 
     Returns:
-        Dictionary with complexity estimates
+        ComplexityEstimate
     """
     # Base computational cost (operations)
     base_cost = n_hypotheses * n_bootstrap
@@ -262,12 +272,12 @@ def estimate_computational_complexity(
     estimated_time_seconds = (base_cost * complexity_factor) / 1e6  # Rough estimate
     estimated_memory_mb = (n_hypotheses * n_bootstrap * 8 * memory_factor) / (1024**2)
 
-    return {
-        "estimated_time_seconds": estimated_time_seconds,
-        "estimated_memory_mb": estimated_memory_mb,
-        "complexity_factor": complexity_factor,
-        "base_operations": base_cost,
-    }
+    return ComplexityEstimate(
+        estimated_time_seconds=estimated_time_seconds,
+        estimated_memory_mb=estimated_memory_mb,
+        complexity_factor=complexity_factor,
+        base_operations=base_cost,
+    )
 
 
 def auto_optimize_config(n_hypotheses: int, n_bootstrap: int, available_memory_gb: float = 8.0) -> OptimizationConfig:

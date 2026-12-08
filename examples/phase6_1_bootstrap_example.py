@@ -85,7 +85,7 @@ def main():
     detector = AutocorrelationDetector()
     
     for name, returns in strategies.items():
-        autocorr = detector.detect_autocorrelation(returns)
+        autocorr = detector.detect_autocorrelation(returns).first_order_acf
         recommended_method = detector.recommend_method(returns)
         
         print(f"{name}:")
@@ -180,7 +180,7 @@ def main():
     test_data['AR(1) ρ=0.8'] = ar1_08
     
     for name, data in test_data.items():
-        autocorr = detector.detect_autocorrelation(data)
+        autocorr = detector.detect_autocorrelation(data).first_order_acf
         method = detector.recommend_method(data, threshold=0.1)
         
         print(f"{name}:")
@@ -199,7 +199,8 @@ def main():
     
     # Traditional t-test
     stat_tests = StatisticalTests()
-    traditional_t, traditional_p = stat_tests.one_sample_ttest(test_strategy, null_mean=0.0)
+    traditional_result = stat_tests.one_sample_ttest(test_strategy, null_mean=0.0)
+    traditional_t, traditional_p = traditional_result.t_statistic, traditional_result.p_value
     effect_size = stat_tests.cohens_d(test_strategy, null_mean=0.0)
     
     # Bootstrap test

@@ -109,6 +109,19 @@ class AdaptiveFDRResult:
     stopping_time: Optional[int]
 
 
+@dataclass
+class BayesianFDRResult:
+    """Results from Bayesian FDR control on posterior null probabilities."""
+
+    rejected_hypotheses: List[int]
+    posterior_null_probabilities: np.ndarray
+    adjusted_p_values: np.ndarray
+    bayesian_fdr: float
+    num_hypotheses: int
+    alpha: float
+    method_used: str
+
+
 class WestfallYoungProcedure:
     """
     Westfall-Young maxT procedures for FWER control over a resampled null.
@@ -567,7 +580,7 @@ class BayesianMultipleTesting:
         effect_sizes: Optional[np.ndarray] = None,
         n_mcmc: int = 5000,
         burnin: int = 1000,
-    ) -> Dict[str, Any]:
+    ) -> BayesianFDRResult:
         """
         Bayesian FDR control using posterior probabilities.
 
@@ -578,7 +591,7 @@ class BayesianMultipleTesting:
             burnin: Burnin period for MCMC
 
         Returns:
-            Dictionary with Bayesian FDR results
+            BayesianFDRResult with the rejections, posterior null probabilities and achieved FDR
         """
         m = len(test_statistics)
 
@@ -609,15 +622,15 @@ class BayesianMultipleTesting:
         # Compute Bayesian adjusted p-values (posterior probabilities)
         adjusted_p_values = posterior_null_probs.copy()
 
-        return {
-            "rejected_hypotheses": rejected_indices,
-            "posterior_null_probabilities": posterior_null_probs,
-            "adjusted_p_values": adjusted_p_values,
-            "bayesian_fdr": cumulative_fdr,
-            "num_hypotheses": m,
-            "alpha": self.alpha,
-            "method_used": f"bayesian_{self.prior_type}",
-        }
+        return BayesianFDRResult(
+            rejected_hypotheses=rejected_indices,
+            posterior_null_probabilities=posterior_null_probs,
+            adjusted_p_values=adjusted_p_values,
+            bayesian_fdr=cumulative_fdr,
+            num_hypotheses=m,
+            alpha=self.alpha,
+            method_used=f"bayesian_{self.prior_type}",
+        )
 
     def _compute_posterior_null_probabilities(
         self, test_statistics: np.ndarray, effect_sizes: Optional[np.ndarray], n_mcmc: int, burnin: int
