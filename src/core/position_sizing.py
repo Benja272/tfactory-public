@@ -229,6 +229,37 @@ def vince_drawdown_risk(
     # F7-c: the CAGR horizon is likewise resolved once, here, from the caller's
     # inputs only — never from n_trades or n_sims (see _resolve_cagr_horizon).
     cagr_horizon_bars, cagr_horizon_years = _resolve_cagr_horizon(horizon_bars, periods_per_year, horizon_years)
+    return _dispatch_by_batch_size(
+        log_returns_array,
+        quantile_level,
+        ci_level,
+        error,
+        cagr_horizon_bars,
+        cagr_horizon_years,
+        initial_capital,
+        is_log_returns,
+        ruin_threshold,
+        random_state,
+        gpu_batch_size,
+        gpu_memory_gb,
+    )
+
+
+def _dispatch_by_batch_size(
+    log_returns_array: List[np.ndarray],
+    quantile_level: float,
+    ci_level: float,
+    error: float,
+    cagr_horizon_bars: Optional[int],
+    cagr_horizon_years: Optional[float],
+    initial_capital: float,
+    is_log_returns: bool,
+    ruin_threshold: float,
+    random_state: Optional[int],
+    gpu_batch_size: int,
+    gpu_memory_gb: float,
+) -> List[VinceDrawdownRiskResult]:
+    """Pick the GPU, CPU-batch or sequential engine from the number of arrays."""
     n_combinations = len(log_returns_array)
 
     if n_combinations > 1000 and gpu_device_available():
@@ -697,6 +728,35 @@ def _cpu_batch_processing(
     return results
 
 
+@dataclass(frozen=True)
+class _GpuBatchSimulation:
+    """Device-side arrays of one GPU batch simulation (cupy arrays)."""
+
+    equity_curves: "cp.ndarray"  # (n_strategies, n_permutations, max_trades + 1)
+    running_max: "cp.ndarray"  # same shape as equity_curves
+    drawdowns: "cp.ndarray"  # same shape as equity_curves
+    max_drawdowns: "cp.ndarray"  # (n_strategies, n_permutations)
+    valid_counts: "cp.ndarray"  # (n_strategies,)
+    n_permutations: int
+
+
+@dataclass(frozen=True)
+class _GpuResultSettings:
+    """Scalar settings shared by every per-strategy result of one GPU batch."""
+
+    quantile_level: float
+    ci_level: float
+    initial_capital: float
+    is_log_returns: bool
+    ruin_threshold: float
+    cagr_horizon_bars: Optional[int]
+    cagr_horizon_years: Optional[float]
+    n_sims_target_ruin_risk: int
+    n_sims_target_car: int
+    rank_error: float
+    n_sims_rationale: str
+
+
 def _gpu_matrix_optimized(
     batch_returns: BatchTradeReturns,
     quantile_level: float,
@@ -738,6 +798,48 @@ def _gpu_matrix_optimized(
     if random_state is not None:
         cp.random.seed(random_state)
 
+    equity_curves = _gpu_simulate_equity_curves(
+        gpu_matrix, valid_counts, n_permutations, initial_capital, is_log_returns
+    )
+    running_max, drawdowns, max_drawdowns = _gpu_running_max_and_drawdowns(equity_curves)
+    simulation = _GpuBatchSimulation(
+        equity_curves=equity_curves,
+        running_max=running_max,
+        drawdowns=drawdowns,
+        max_drawdowns=max_drawdowns,
+        valid_counts=valid_counts,
+        n_permutations=n_permutations,
+    )
+    settings = _GpuResultSettings(
+        quantile_level=quantile_level,
+        ci_level=ci_level,
+        initial_capital=initial_capital,
+        is_log_returns=is_log_returns,
+        ruin_threshold=ruin_threshold,
+        cagr_horizon_bars=cagr_horizon_bars,
+        cagr_horizon_years=cagr_horizon_years,
+        n_sims_target_ruin_risk=n_sims_target_ruin_risk,
+        n_sims_target_car=n_sims_target_car,
+        rank_error=rank_error,
+        n_sims_rationale=n_sims_rationale,
+    )
+
+    # Compute statistics for all strategies in parallel
+    results = []
+    for i in range(len(batch_returns.strategy_ids)):
+        results.append(_gpu_strategy_result(simulation, settings, i))
+
+    return results
+
+
+def _gpu_simulate_equity_curves(
+    gpu_matrix: "cp.ndarray",
+    valid_counts: "cp.ndarray",
+    n_permutations: int,
+    initial_capital: float,
+    is_log_returns: bool,
+) -> "cp.ndarray":
+    """Resample every strategy's trades with replacement and build padded equity curves."""
     # Create validity mask for padded values
     max_trades = gpu_matrix.shape[1]
     # F7-c batch item b: n_permutations x max_trades is the shared allocation
@@ -775,8 +877,11 @@ def _gpu_matrix_optimized(
     # Without this, running_max starts at the first trade and the opening drop is
     # invisible.
     start_column = cp.full((equity_curves.shape[0], equity_curves.shape[1], 1), initial_capital)
-    equity_curves = cp.concatenate([start_column, equity_curves], axis=2)
+    return cp.concatenate([start_column, equity_curves], axis=2)
 
+
+def _gpu_running_max_and_drawdowns(equity_curves: "cp.ndarray") -> Tuple["cp.ndarray", "cp.ndarray", "cp.ndarray"]:
+    """Return (running_max, drawdowns, per-path max drawdowns) for every strategy at once."""
     # Vectorized drawdown calculation across all strategies simultaneously
     # Use efficient scan operation instead of accumulate for running maximum
     n_strategies, n_permutations, max_trades = equity_curves.shape
@@ -793,74 +898,79 @@ def _gpu_matrix_optimized(
     # Calculate drawdowns with proper handling of zero division
     drawdowns = cp.where(running_max > 0, (running_max - equity_curves) / running_max, 0.0)
     max_drawdowns = cp.max(drawdowns, axis=2)  # (n_strategies, n_permutations)
+    return running_max, drawdowns, max_drawdowns
 
-    # Compute statistics for all strategies in parallel
-    results = []
-    for i in range(len(batch_returns.strategy_ids)):
-        strategy_drawdowns = max_drawdowns[i]
 
-        # GPU-accelerated statistics. R#4b: max_dd is the MAX_DD_QUANTILE_LEVEL
-        # quantile of the per-path distribution, never the raw maximum.
-        max_dd = float(cp.percentile(strategy_drawdowns, MAX_DD_QUANTILE_LEVEL * 100))
-        car = float(cp.percentile(strategy_drawdowns, quantile_level * 100))
+def _gpu_strategy_result(
+    simulation: _GpuBatchSimulation, settings: _GpuResultSettings, i: int
+) -> VinceDrawdownRiskResult:
+    """Build the result of strategy ``i`` from the batch simulation arrays."""
+    quantile_level = settings.quantile_level
+    initial_capital = settings.initial_capital
+    cagr_horizon_years = settings.cagr_horizon_years
+    n_permutations = simulation.n_permutations
+    strategy_drawdowns = simulation.max_drawdowns[i]
 
-        # F7: same exact order-statistic bounds as the CPU path. The rank
-        # indices are pure scipy/numpy; only the sorted sample lives on GPU.
-        host_drawdowns = cp.asnumpy(strategy_drawdowns)
-        car_ci_lower, car_ci_upper = quantile_order_statistic_ci(host_drawdowns, quantile_level, ci_level)
-        max_dd_ci_lower, max_dd_ci_upper = quantile_order_statistic_ci(host_drawdowns, MAX_DD_QUANTILE_LEVEL, ci_level)
+    # GPU-accelerated statistics. R#4b: max_dd is the MAX_DD_QUANTILE_LEVEL
+    # quantile of the per-path distribution, never the raw maximum.
+    max_dd = float(cp.percentile(strategy_drawdowns, MAX_DD_QUANTILE_LEVEL * 100))
+    car = float(cp.percentile(strategy_drawdowns, quantile_level * 100))
 
-        # Convert valid count to int for indexing and slicing
-        valid_count = int(valid_counts[i])
+    # F7: same exact order-statistic bounds as the CPU path. The rank
+    # indices are pure scipy/numpy; only the sorted sample lives on GPU.
+    host_drawdowns = cp.asnumpy(strategy_drawdowns)
+    car_ci_lower, car_ci_upper = quantile_order_statistic_ci(host_drawdowns, quantile_level, settings.ci_level)
+    max_dd_ci_lower, max_dd_ci_upper = quantile_order_statistic_ci(
+        host_drawdowns, MAX_DD_QUANTILE_LEVEL, settings.ci_level
+    )
 
-        # Calculate ruin risk with validity mask. Column 0 is the prepended
-        # initial capital, so the valid trade equity is columns 1..valid_count.
-        valid_equity = equity_curves[i, :, 1 : valid_count + 1]
-        min_equity = cp.min(valid_equity, axis=1)
-        ruin_count = cp.sum(min_equity < initial_capital * ruin_threshold)
-        ruin_risk = float(ruin_count / n_permutations)
+    # Convert valid count to int for indexing and slicing
+    valid_count = int(simulation.valid_counts[i])
 
-        # F7-c: CAGR is annualized over the caller-supplied window horizon,
-        # never this strategy's trade count (valid_count) or the path count —
-        # neither is a clock. Mirrors the CPU path.
-        if cagr_horizon_years is not None:
-            start_val, end_val = initial_capital, float(cp.mean(equity_curves[i, :, -1]))
-            cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
-        else:
-            cagr = float("nan")
+    # Calculate ruin risk with validity mask. Column 0 is the prepended
+    # initial capital, so the valid trade equity is columns 1..valid_count.
+    valid_equity = simulation.equity_curves[i, :, 1 : valid_count + 1]
+    min_equity = cp.min(valid_equity, axis=1)
+    ruin_count = cp.sum(min_equity < initial_capital * settings.ruin_threshold)
+    ruin_risk = float(ruin_count / n_permutations)
 
-        rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
+    # F7-c: CAGR is annualized over the caller-supplied window horizon,
+    # never this strategy's trade count (valid_count) or the path count —
+    # neither is a clock. Mirrors the CPU path.
+    if cagr_horizon_years is not None:
+        start_val, end_val = initial_capital, float(cp.mean(simulation.equity_curves[i, :, -1]))
+        cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
+    else:
+        cagr = float("nan")
 
-        results.append(
-            VinceDrawdownRiskResult(
-                peaks=running_max[i].get()[:valid_count],
-                drawdowns=drawdowns[i].get()[:valid_count],
-                max_dd=max_dd,
-                car=car,
-                rrr=rrr,
-                ruin_risk=ruin_risk,
-                quantile_level=quantile_level,
-                ci_level=ci_level,
-                n_simulations=n_permutations,
-                initial_capital=initial_capital,
-                ruin_threshold=ruin_threshold,
-                returns_mode=is_log_returns,
-                max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
-                n_sims_target_ruin_risk=n_sims_target_ruin_risk,
-                n_sims_target_car=n_sims_target_car,
-                rank_error=rank_error,
-                n_sims_rationale=n_sims_rationale,
-                car_ci_lower=car_ci_lower,
-                car_ci_upper=car_ci_upper,
-                max_dd_ci_lower=max_dd_ci_lower,
-                max_dd_ci_upper=max_dd_ci_upper,
-                cagr=float(cagr),
-                cagr_horizon_bars=cagr_horizon_bars,
-                cagr_horizon_years=cagr_horizon_years,
-            )
-        )
+    rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
 
-    return results
+    return VinceDrawdownRiskResult(
+        peaks=simulation.running_max[i].get()[:valid_count],
+        drawdowns=simulation.drawdowns[i].get()[:valid_count],
+        max_dd=max_dd,
+        car=car,
+        rrr=rrr,
+        ruin_risk=ruin_risk,
+        quantile_level=quantile_level,
+        ci_level=settings.ci_level,
+        n_simulations=n_permutations,
+        initial_capital=initial_capital,
+        ruin_threshold=settings.ruin_threshold,
+        returns_mode=settings.is_log_returns,
+        max_dd_quantile_level=MAX_DD_QUANTILE_LEVEL,
+        n_sims_target_ruin_risk=settings.n_sims_target_ruin_risk,
+        n_sims_target_car=settings.n_sims_target_car,
+        rank_error=settings.rank_error,
+        n_sims_rationale=settings.n_sims_rationale,
+        car_ci_lower=car_ci_lower,
+        car_ci_upper=car_ci_upper,
+        max_dd_ci_lower=max_dd_ci_lower,
+        max_dd_ci_upper=max_dd_ci_upper,
+        cagr=float(cagr),
+        cagr_horizon_bars=settings.cagr_horizon_bars,
+        cagr_horizon_years=cagr_horizon_years,
+    )
 
 
 def _vince_drawdown_risk_single(
@@ -890,42 +1000,14 @@ def _vince_drawdown_risk_single(
     ) = _resolve_n_simulations(quantile_level, error, ci_level)
 
     n_trades = len(log_returns_array)
-    if n_trades == 0:
-        raise ValueError(
-            "log_returns_array is empty: a drawdown/ruin distribution cannot be simulated from zero trades. "
-            "Filter empty series at the call site rather than reporting max_dd=0/ruin_risk=0 for them."
-        )
-    # F7-c batch item b: MAX_N_SIMULATIONS caps paths only; this catches an
-    # unusually large n_trades at a path count that alone stays under it.
-    _check_cell_bound(n_sims, n_trades)
+    _check_simulable(n_trades, n_sims)
 
     # 2) Generate equity curves and record minima
     if random_state is not None:
         np.random.seed(random_state)
 
-    # Per-path drawdown, fully vectorized over simulations: compute drawdown WITHIN
-    # each path and never across path boundaries (a concatenated cummax would let one
-    # path's peak bleed into the next path, inflating max_dd and car). R#4a (DG12,
-    # Vince eq. 5.04/5.05): sample sequences WITH replacement (n^q sequences,
-    # Monte-Carlo sampled) — a fixed-multiset permutation can never repeat a losing
-    # outcome and, because log returns are additive, always sums to the same
-    # terminal equity regardless of order.
-    perm_indices = np.random.randint(0, n_trades, size=(n_sims, n_trades))
-    permuted = log_returns_array[perm_indices]  # (n_sims, n_trades)
-    if is_log_returns:
-        equity = initial_capital * np.cumprod(np.exp(permuted), axis=1)
-    else:
-        equity = initial_capital * np.cumprod(1 + permuted, axis=1)
-
-    # Prepend starting capital so a first-trade loss registers as a drawdown.
-    start_col = np.full((n_sims, 1), initial_capital)
-    equity = np.concatenate([start_col, equity], axis=1)  # (n_sims, n_trades + 1)
-
-    running_max = np.maximum.accumulate(equity, axis=1)
-    # Guard division by zero exactly as the GPU path does (running_max can only hit 0
-    # with non-positive capital or a -100% simple return).
-    drawdowns_matrix = np.where(running_max > 0, (running_max - equity) / running_max, 0.0)
-    path_max_dds = drawdowns_matrix.max(axis=1)  # (n_sims,)
+    equity = _simulate_equity_paths(log_returns_array, n_sims, initial_capital, is_log_returns)
+    running_max, drawdowns_matrix, path_max_dds = _path_running_max_and_drawdowns(equity)
 
     # 3) Aggregate per-path drawdowns across paths (GPU semantics). R#4b:
     # MAX_DD_QUANTILE_LEVEL quantile, never the raw (non-convergent) maximum.
@@ -945,18 +1027,8 @@ def _vince_drawdown_risk_single(
     peaks = running_max[worst_idx]
     dd = drawdowns_matrix[worst_idx]
 
-    # 6) F7-c: CAGR is annualized over the caller-supplied WINDOW horizon, never
-    # n_trades (how many trades this array happens to hold — a property of the
-    # trade series, not a clock) or n_sims (how many paths were drawn, which
-    # elapses no time at all). A resampled path replays every trade in the
-    # array once, but those trades were placed somewhere across the calibration
-    # window; the window's bar span is what elapsed. When the caller supplied
-    # no horizon at all, cagr/rrr are reported as NaN rather than guessed.
-    if cagr_horizon_years is not None:
-        start_val, end_val = initial_capital, float(np.mean(equity[:, -1]))
-        cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
-    else:
-        cagr = float("nan")
+    # 6) CAGR over the caller-supplied window horizon (NaN when none was supplied)
+    cagr = _window_cagr(equity, initial_capital, cagr_horizon_years)
 
     # 7) RRR
     rrr = float(cagr / car) if car > 0 and not np.isnan(cagr) else np.nan
@@ -965,15 +1037,8 @@ def _vince_drawdown_risk_single(
     min_equity = equity[:, 1:].min(axis=1)
     ruin_risk = float(np.sum(min_equity < initial_capital * ruin_threshold)) / n_sims
 
-    # 9) Time-under-water (TUW): max consecutive bars with dd > 0 per path.
-    # dd[t] > 0 means equity is below its running peak at bar t.
-    # drawdowns_matrix shape: (n_sims, n_trades + 1); column 0 is always 0.0 (start).
-    under_water = (drawdowns_matrix > 0).astype(np.int8)  # (n_sims, n_trades + 1)
-    path_max_tuws = _compute_max_run_length(under_water)  # (n_sims,)
-
-    tuw_p50 = float(np.percentile(path_max_tuws, 50))
-    tuw_p95 = float(np.percentile(path_max_tuws, 95))
-    tuw_max = float(np.max(path_max_tuws))
+    # 9) Time-under-water (TUW)
+    tuw_p50, tuw_p95, tuw_max = _time_under_water_stats(drawdowns_matrix)
 
     return VinceDrawdownRiskResult(
         peaks=peaks,
@@ -1005,6 +1070,82 @@ def _vince_drawdown_risk_single(
         cagr_horizon_bars=cagr_horizon_bars,
         cagr_horizon_years=cagr_horizon_years,
     )
+
+
+def _check_simulable(n_trades: int, n_sims: int) -> None:
+    """Reject an empty trade series and an oversized simulation allocation."""
+    if n_trades == 0:
+        raise ValueError(
+            "log_returns_array is empty: a drawdown/ruin distribution cannot be simulated from zero trades. "
+            "Filter empty series at the call site rather than reporting max_dd=0/ruin_risk=0 for them."
+        )
+    # F7-c batch item b: MAX_N_SIMULATIONS caps paths only; this catches an
+    # unusually large n_trades at a path count that alone stays under it.
+    _check_cell_bound(n_sims, n_trades)
+
+
+def _window_cagr(equity: np.ndarray, initial_capital: float, cagr_horizon_years: Optional[float]) -> float:
+    """Annualized growth of the mean terminal equity over the window horizon."""
+    # F7-c: CAGR is annualized over the caller-supplied WINDOW horizon, never
+    # n_trades (how many trades this array happens to hold — a property of the
+    # trade series, not a clock) or n_sims (how many paths were drawn, which
+    # elapses no time at all). A resampled path replays every trade in the
+    # array once, but those trades were placed somewhere across the calibration
+    # window; the window's bar span is what elapsed. When the caller supplied
+    # no horizon at all, cagr/rrr are reported as NaN rather than guessed.
+    if cagr_horizon_years is not None:
+        start_val, end_val = initial_capital, float(np.mean(equity[:, -1]))
+        cagr = (end_val / start_val) ** (1 / cagr_horizon_years) - 1
+    else:
+        cagr = float("nan")
+    return cagr
+
+
+def _simulate_equity_paths(
+    log_returns_array: np.ndarray, n_sims: int, initial_capital: float, is_log_returns: bool
+) -> np.ndarray:
+    """Resample the trades with replacement; return equity paths (n_sims, n_trades + 1)."""
+    n_trades = len(log_returns_array)
+    # Per-path drawdown, fully vectorized over simulations: compute drawdown WITHIN
+    # each path and never across path boundaries (a concatenated cummax would let one
+    # path's peak bleed into the next path, inflating max_dd and car). R#4a (DG12,
+    # Vince eq. 5.04/5.05): sample sequences WITH replacement (n^q sequences,
+    # Monte-Carlo sampled) — a fixed-multiset permutation can never repeat a losing
+    # outcome and, because log returns are additive, always sums to the same
+    # terminal equity regardless of order.
+    perm_indices = np.random.randint(0, n_trades, size=(n_sims, n_trades))
+    permuted = log_returns_array[perm_indices]  # (n_sims, n_trades)
+    if is_log_returns:
+        equity = initial_capital * np.cumprod(np.exp(permuted), axis=1)
+    else:
+        equity = initial_capital * np.cumprod(1 + permuted, axis=1)
+
+    # Prepend starting capital so a first-trade loss registers as a drawdown.
+    start_col = np.full((n_sims, 1), initial_capital)
+    return np.concatenate([start_col, equity], axis=1)  # (n_sims, n_trades + 1)
+
+
+def _path_running_max_and_drawdowns(equity: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (running_max, drawdowns_matrix, per-path max drawdown) for equity paths."""
+    running_max = np.maximum.accumulate(equity, axis=1)
+    # Guard division by zero exactly as the GPU path does (running_max can only hit 0
+    # with non-positive capital or a -100% simple return).
+    drawdowns_matrix = np.where(running_max > 0, (running_max - equity) / running_max, 0.0)
+    path_max_dds = drawdowns_matrix.max(axis=1)  # (n_sims,)
+    return running_max, drawdowns_matrix, path_max_dds
+
+
+def _time_under_water_stats(drawdowns_matrix: np.ndarray) -> Tuple[float, float, float]:
+    """Return the (p50, p95, max) of the longest consecutive underwater stretch per path."""
+    # dd[t] > 0 means equity is below its running peak at bar t.
+    # drawdowns_matrix shape: (n_sims, n_trades + 1); column 0 is always 0.0 (start).
+    under_water = (drawdowns_matrix > 0).astype(np.int8)  # (n_sims, n_trades + 1)
+    path_max_tuws = _compute_max_run_length(under_water)  # (n_sims,)
+
+    tuw_p50 = float(np.percentile(path_max_tuws, 50))
+    tuw_p95 = float(np.percentile(path_max_tuws, 95))
+    tuw_max = float(np.max(path_max_tuws))
+    return tuw_p50, tuw_p95, tuw_max
 
 
 def _compute_max_run_length(binary_matrix: np.ndarray) -> np.ndarray:

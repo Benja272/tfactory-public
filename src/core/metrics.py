@@ -5,7 +5,7 @@ This module contains functions for calculating various performance metrics
 used in algorithmic trading and backtesting.
 """
 
-from typing import List, Optional, Union
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -800,21 +800,9 @@ def compute_portfolio_lsm_metrics(
     n_trades, n_systems = log_returns_matrix.shape
 
     # Calculate largest log loss vector
-    largest_log_loss_vector = np.array(
-        [
-            float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
-            for k in range(n_systems)
-        ]
-    )
+    largest_log_loss_vector = _largest_log_loss_vector(log_returns_matrix)
 
-    # Create empirical distributions
-    distributions = []
-    for k in range(n_systems):
-        dist = create_empirical_distribution(log_returns_matrix[:, k], n_clusters)
-        distributions.append(dist)
-
-    # Generate scenario combinations
-    scenario_combinations = generate_scenario_combinations(distributions)
+    scenario_combinations = _portfolio_scenario_combinations(log_returns_matrix, n_clusters)
 
     # Calculate weighted GHPR
     weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
@@ -837,22 +825,10 @@ def compute_portfolio_lsm_metrics(
     )
 
     if use_car:
-        [vince_result] = vince_drawdown_risk(
-            log_returns_array=[portfolio_log_returns],
-            confidence=car_confidence,
-            horizon_bars=horizon_bars,
-            periods_per_year=periods_per_year,
-            is_log_returns=True,  # Log returns, not P&L values
-            ruin_threshold=ruin_threshold,
+        risk_metric, vince_rrr, ruin_risk = _portfolio_car_risk(
+            portfolio_log_returns, car_confidence, horizon_bars, periods_per_year, ruin_threshold
         )
-        risk_metric = vince_result.car  # Access as attribute, not dict key
         risk_metric_name = "car"
-        # WS.F7c-f2: same NaN->-inf guard as metrics.py:1038 / optimization.py:431 —
-        # rrr is NaN whenever no horizon was supplied to vince_drawdown_risk (no
-        # periods_per_year/horizon_bars), and an un-guarded NaN here would silently
-        # propagate into any portfolio verdict that consumes vince_rrr.
-        vince_rrr = float(vince_result.rrr) if not np.isnan(vince_result.rrr) else float(-np.inf)
-        ruin_risk = vince_result.ruin_risk  # Access as attribute, not dict key
     else:
         risk_metric = max_dd_value
         risk_metric_name = "max_dd"
@@ -878,6 +854,56 @@ def compute_portfolio_lsm_metrics(
         use_permutations=use_permutations,
         confidence=confidence,
     )
+
+
+def _portfolio_scenario_combinations(log_returns_matrix: np.ndarray, n_clusters: int) -> List[ScenarioCombination]:
+    """Build the per-system empirical distributions and their joint scenario combinations."""
+    n_systems = log_returns_matrix.shape[1]
+    # Create empirical distributions
+    distributions = []
+    for k in range(n_systems):
+        dist = create_empirical_distribution(log_returns_matrix[:, k], n_clusters)
+        distributions.append(dist)
+
+    # Generate scenario combinations
+    return generate_scenario_combinations(distributions)
+
+
+def _largest_log_loss_vector(log_returns_matrix: np.ndarray) -> np.ndarray:
+    """Largest log loss per system column (1.0 for a system that never loses)."""
+    n_systems = log_returns_matrix.shape[1]
+    return np.array(
+        [
+            float(-np.min(log_returns_matrix[:, k])) if np.min(log_returns_matrix[:, k]) < 0 else 1.0
+            for k in range(n_systems)
+        ]
+    )
+
+
+def _portfolio_car_risk(
+    portfolio_log_returns: np.ndarray,
+    car_confidence: float,
+    horizon_bars: Optional[int],
+    periods_per_year: Optional[int],
+    ruin_threshold: float,
+) -> Tuple[float, float, float]:
+    """Return (CAR, guarded RRR, ruin risk) of the portfolio from the Vince drawdown engine."""
+    [vince_result] = vince_drawdown_risk(
+        log_returns_array=[portfolio_log_returns],
+        confidence=car_confidence,
+        horizon_bars=horizon_bars,
+        periods_per_year=periods_per_year,
+        is_log_returns=True,  # Log returns, not P&L values
+        ruin_threshold=ruin_threshold,
+    )
+    risk_metric = vince_result.car  # Access as attribute, not dict key
+    # WS.F7c-f2: same NaN->-inf guard as metrics.py:1038 / optimization.py:431 —
+    # rrr is NaN whenever no horizon was supplied to vince_drawdown_risk (no
+    # periods_per_year/horizon_bars), and an un-guarded NaN here would silently
+    # propagate into any portfolio verdict that consumes vince_rrr.
+    vince_rrr = float(vince_result.rrr) if not np.isnan(vince_result.rrr) else float(-np.inf)
+    ruin_risk = vince_result.ruin_risk  # Access as attribute, not dict key
+    return risk_metric, vince_rrr, ruin_risk
 
 
 def simulate_equity_curve(
