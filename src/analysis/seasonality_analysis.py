@@ -267,7 +267,9 @@ class SeasonalityAnalyzer:
 
         try:
             _, p_value = stats.kruskal(*groups)
-        except Exception:
+        except ValueError:
+            # scipy raises ValueError when every observation is identical: there is no
+            # between-season difference to detect, so p = 1.0 is the correct result.
             p_value = 1.0
 
         # Calculate pattern strength (coefficient of variation)
@@ -309,8 +311,9 @@ class SeasonalityAnalyzer:
             groups.append(season_data.values)
 
         try:
-            h_stat, p_value = stats.kruskal(*groups)  # noqa: F841 — h_stat unused (latent bug: see report)
-        except Exception:
+            _, p_value = stats.kruskal(*groups)
+        except ValueError:
+            # Identical observations in every season: no difference to detect, p = 1.0.
             p_value = 1.0
 
         # Calculate pattern strength
@@ -355,7 +358,8 @@ class SeasonalityAnalyzer:
                 "effect_size": float(eta_squared),
                 "p_value": float(p_value),
             }
-        except Exception:
+        except ValueError:
+            # Identical observations in every season: not significant, zero effect.
             return {"is_significant": False, "effect_size": 0.0}
 
     def analyze_regime_seasonality(

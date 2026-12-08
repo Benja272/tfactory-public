@@ -132,28 +132,24 @@ class TransitionAnalyzer:
         )
 
     def _calculate_stationary_distribution(self, transition_matrix: np.ndarray) -> np.ndarray:
-        """Calculate stationary distribution of transition matrix"""
-        try:
-            # Solve (P^T - I) * pi = 0 with constraint sum(pi) = 1
-            n_states = transition_matrix.shape[0]
-            A = transition_matrix.T - np.eye(n_states)
-            A = np.vstack([A, np.ones(n_states)])
-            b = np.zeros(n_states + 1)
-            b[-1] = 1
+        """Calculate stationary distribution of transition matrix.
 
-            # Use least squares to solve the overdetermined system
-            stationary, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+        A failed least-squares solve raises ``numpy.linalg.LinAlgError``: substituting a
+        uniform distribution would silently change every downstream persistence result.
+        """
+        # Solve (P^T - I) * pi = 0 with constraint sum(pi) = 1
+        n_states = transition_matrix.shape[0]
+        A = transition_matrix.T - np.eye(n_states)
+        A = np.vstack([A, np.ones(n_states)])
+        b = np.zeros(n_states + 1)
+        b[-1] = 1
 
-            # Ensure probabilities are non-negative and sum to 1
-            stationary = np.abs(stationary)
-            stationary = stationary / stationary.sum()
+        # Use least squares to solve the overdetermined system
+        stationary, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
 
-            return stationary
-
-        except Exception:
-            # Fallback to uniform distribution if calculation fails
-            n_states = transition_matrix.shape[0]
-            return np.full(n_states, 1.0 / n_states)
+        # Ensure probabilities are non-negative and sum to 1
+        stationary = np.abs(stationary)
+        return stationary / stationary.sum()
 
     def _calculate_expected_sojourn_times(self, transition_matrix: np.ndarray) -> Dict[int, float]:
         """Calculate expected sojourn time for each state"""

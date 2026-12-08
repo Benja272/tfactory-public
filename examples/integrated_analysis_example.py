@@ -122,8 +122,8 @@ def main():
     print("\n🔍 Step 5: Detailed component analysis...")
     
     # 5a. Transition analysis details
-    if 'transition_analysis' in comprehensive_analysis:
-        trans = comprehensive_analysis['transition_analysis']
+    if comprehensive_analysis.transition_analysis is not None:
+        trans = comprehensive_analysis.transition_analysis
         print(f"\n   📊 Transition Matrix Analysis:")
         print(f"      Expected sojourn times: {trans.expected_sojourn_times}")
         print(f"      Current persistence: {trans.current_duration} vs expected {trans.expected_duration:.1f}")
@@ -134,28 +134,21 @@ def main():
             print(f"      ✅ Normal persistence (p={trans.persistence_p_value:.3f})")
     
     # 5b. Seasonality analysis details
-    if 'seasonality_analysis' in comprehensive_analysis:
-        seasonal = comprehensive_analysis['seasonality_analysis']
-        significance = comprehensive_analysis['seasonality_significance']
-        
+    if comprehensive_analysis.seasonality_analysis is not None:
+        seasonal = comprehensive_analysis.seasonality_analysis
+        significance = comprehensive_analysis.seasonality_significance
+
         print(f"\n   📅 Seasonality Analysis Details:")
-        
+
         for timeframe, patterns in seasonal.items():
-            sig_result = significance.get(timeframe)
-            if sig_result:
-                print(f"      {timeframe.title()} patterns: {len(patterns)} detected")
-                print(f"         Significant: {sig_result.is_seasonal} (p={sig_result.p_value:.3f})")
-                print(f"         Effect size: {sig_result.effect_size:.3f}")
-                
-                if sig_result.seasonal_patterns:
-                    strongest_pattern = max(sig_result.seasonal_patterns.items(), key=lambda x: x[1])
-                    weakest_pattern = min(sig_result.seasonal_patterns.items(), key=lambda x: x[1])
-                    print(f"         Strongest: Period {strongest_pattern[0]} ({strongest_pattern[1]:.2f})")
-                    print(f"         Weakest: Period {weakest_pattern[0]} ({weakest_pattern[1]:.2f})")
-    
+            print(f"      {timeframe.title()} patterns: {len(patterns)} detected")
+            timeframe_significance = getattr(significance, timeframe)
+            if not timeframe_significance.available:
+                print(f"         Significance testing unavailable: {timeframe_significance.reason}")
+
     # 5c. Statistical validation details
-    if 'statistical_validation' in comprehensive_analysis:
-        validation = comprehensive_analysis['statistical_validation']
+    if comprehensive_analysis.statistical_validation is not None:
+        validation = comprehensive_analysis.statistical_validation
         
         print(f"\n   🎯 Statistical Validation Details:")
         print(f"      Risk Level: {validation.risk_level}")
@@ -226,8 +219,8 @@ def main():
     insights.append(f"📈 Current Market Regime: {current_label} (State {current_state})")
     
     # Transition-based insights
-    if 'transition_analysis' in comprehensive_analysis:
-        trans = comprehensive_analysis['transition_analysis']
+    if comprehensive_analysis.transition_analysis is not None:
+        trans = comprehensive_analysis.transition_analysis
         expected_duration = trans.expected_duration
         current_duration = trans.current_duration
         
@@ -239,19 +232,9 @@ def main():
         if trans.persistence_is_unusual:
             insights.append(f"⚠️ Unusual persistence detected - monitor for regime change signals")
     
-    # Seasonality-based insights
-    if 'seasonality_significance' in comprehensive_analysis:
-        significance = comprehensive_analysis['seasonality_significance']
-        
-        if significance['weekly'].is_seasonal:
-            insights.append(f"📅 Significant weekly patterns detected - consider day-of-week effects in strategy timing")
-        
-        if significance['monthly'].is_seasonal:
-            insights.append(f"📅 Significant monthly patterns detected - consider month-of-year effects in position sizing")
-    
     # Risk-based insights
-    if 'statistical_validation' in comprehensive_analysis:
-        validation = comprehensive_analysis['statistical_validation']
+    if comprehensive_analysis.statistical_validation is not None:
+        validation = comprehensive_analysis.statistical_validation
         
         if validation.risk_level == 'HIGH':
             insights.append(f"🚨 High risk environment detected - consider reducing position sizes")

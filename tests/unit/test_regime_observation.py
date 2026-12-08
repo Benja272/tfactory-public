@@ -8,10 +8,12 @@ the requested correlation must fail loudly instead of shipping a soft number.
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from src.analysis.conditional_priors import CATALOG_VERSION, PRIORS_ALLOWLIST
+from src.analysis.regime_cell import MacroRegimeCell, ObservedCorrelation
 from src.analysis.regime_observation import (
     DEFAULT_WINDOW_BUSINESS_DAYS,
     MIN_COVERAGE_RATIO,
@@ -27,22 +29,22 @@ EEM = ("eem_logret21", "riesgo_pais_logchg21")
 USD_EEM = ("dtwexbgs_logchg21", "eem_logret21")
 BAA = ("baa10y_d21", "riesgo_pais_logchg21")
 
-CELL = {
-    "as_of": "2026-09-04",
-    "global_state": 2,
-    "days_in_current_state": 37,
-    "riesgo_pais_bucket": "RP<800",
-    "brecha_bucket": "BR<10%",
-}
+CELL = MacroRegimeCell(
+    as_of="2026-09-04",
+    global_state=2,
+    days_in_current_state=37,
+    riesgo_pais_bucket="RP<800",
+    brecha_bucket="BR<10%",
+)
 
 
 def _observation(value, n_rows=DEFAULT_WINDOW_BUSINESS_DAYS):
-    return {
-        "observed_value": value,
-        "window_start": "2025-09-18",
-        "window_end": "2026-09-04",
-        "n_rows": n_rows,
-    }
+    return ObservedCorrelation(
+        observed_value=value,
+        window_start="2025-09-18",
+        window_end="2026-09-04",
+        n_rows=n_rows,
+    )
 
 
 def _observations(overrides=None):
@@ -59,7 +61,7 @@ def _observations(overrides=None):
 
 def _build(**kwargs):
     params = {
-        "cell": dict(CELL),
+        "cell": CELL,
         "observations": _observations(),
         "macro_matrix_path": "data/matrix/2026-09-05/r2/macro_matrix.csv",
         "global_states_path": "data/regime/2026-09-05/global_states.csv",
@@ -185,28 +187,27 @@ class TestFailLoudly:
             _build(observations=observations)
 
     def test_missing_observation_field_raises(self):
-        broken = _observation(-0.4213)
-        del broken["window_start"]
-        with pytest.raises(ValueError, match="window_start"):
-            _build(observations=_observations({SPX: broken}))
+        # A record with a missing field cannot be constructed at all.
+        with pytest.raises(TypeError, match="window_start"):
+            ObservedCorrelation(observed_value=-0.4213, window_end="2026-09-04", n_rows=252)
 
     def test_unscored_global_state_raises(self):
-        cell = dict(CELL, global_state=None)
+        cell = replace(CELL, global_state=None)
         with pytest.raises(ValueError, match="global state"):
             _build(cell=cell)
 
     def test_a_non_integer_global_state_raises(self):
         for value in ("G2", 2.0, True):
             with pytest.raises(ValueError, match="global state"):
-                _build(cell=dict(CELL, global_state=value))
+                _build(cell=replace(CELL, global_state=value))
 
     def test_unknown_global_state_index_raises(self):
-        cell = dict(CELL, global_state=7)
+        cell = replace(CELL, global_state=7)
         with pytest.raises(ValueError, match="global state"):
             _build(cell=cell)
 
     def test_missing_local_bucket_raises(self):
-        cell = dict(CELL, brecha_bucket=None)
+        cell = replace(CELL, brecha_bucket=None)
         with pytest.raises(ValueError, match="brecha"):
             _build(cell=cell)
 
@@ -224,7 +225,7 @@ class TestCellBlock:
         assert local["brecha"] == "BR<10%"
 
     def test_global_state_labels_match_the_priors_cell_labels(self):
-        document = _build(cell=dict(CELL, global_state=0))
+        document = _build(cell=replace(CELL, global_state=0))
         assert document["cell"]["global_state"] == {"key": "G0", "label": "calm"}
 
 

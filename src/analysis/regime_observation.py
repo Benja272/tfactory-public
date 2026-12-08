@@ -39,6 +39,8 @@ from src.analysis.regime_cell import (
     GLOBAL_STATE_KEYS,
     PERSIST,
     RIESGO_EDGES,
+    MacroRegimeCell,
+    ObservedCorrelation,
 )
 
 __all__ = [
@@ -74,9 +76,6 @@ COMPARABILITY_TEMPLATE = (
     "the range across successive months carry the weight one reading does not."
 )
 
-_REQUIRED_OBSERVATION_KEYS = ("observed_value", "window_start", "window_end", "n_rows")
-_REQUIRED_CELL_KEYS = ("as_of", "global_state", "days_in_current_state", "riesgo_pais_bucket", "brecha_bucket")
-
 
 def _round(value: float) -> float:
     return round(float(value), DECIMALS)
@@ -104,42 +103,38 @@ def _effective_observations(window_business_days: int) -> int:
     return window_business_days // OBSERVATION_STEP_DAYS
 
 
-def _read_cell(cell: Mapping[str, Any]) -> Dict[str, Any]:
+def _read_cell(cell: MacroRegimeCell) -> Dict[str, Any]:
     """Validate and shape the cell block, failing loudly on anything unscored."""
-    for field in _REQUIRED_CELL_KEYS:
-        if field not in cell:
-            raise ValueError(f"cell is missing '{field}'")
-
-    state = cell["global_state"]
+    state = cell.global_state
     # operator.index accepts numpy integers, which is what a states CSV yields, and rejects
     # bools, floats and strings — a float state would mean the caller interpolated one.
     if isinstance(state, bool):
-        raise ValueError(f"global state is not scored for as_of {cell['as_of']!r}: got {state!r}")
+        raise ValueError(f"global state is not scored for as_of {cell.as_of!r}: got {state!r}")
     try:
         state = operator.index(state)
     except TypeError:
-        raise ValueError(f"global state is not scored for as_of {cell['as_of']!r}: got {state!r}") from None
+        raise ValueError(f"global state is not scored for as_of {cell.as_of!r}: got {state!r}") from None
     if not 0 <= state < len(GLOBAL_STATE_KEYS):
         raise ValueError(f"global state {state} is outside the {len(GLOBAL_STATE_KEYS)} walk-forward states")
 
     for field, name in (("riesgo_pais_bucket", "riesgo país"), ("brecha_bucket", "brecha")):
-        if not cell[field]:
-            raise ValueError(f"local {name} bucket is not confirmed for as_of {cell['as_of']!r}")
+        if not getattr(cell, field):
+            raise ValueError(f"local {name} bucket is not confirmed for as_of {cell.as_of!r}")
 
     key = GLOBAL_STATE_KEYS[state]
     return {
-        "as_of": str(cell["as_of"]),
+        "as_of": str(cell.as_of),
         "global_state": {"key": key, "label": CELL_LABELS[key]},
-        "days_in_current_state": int(cell["days_in_current_state"]),
+        "days_in_current_state": int(cell.days_in_current_state),
         "local": {
-            "riesgo_pais": str(cell["riesgo_pais_bucket"]),
-            "brecha": str(cell["brecha_bucket"]),
+            "riesgo_pais": str(cell.riesgo_pais_bucket),
+            "brecha": str(cell.brecha_bucket),
         },
     }
 
 
 def _read_observation(
-    observations: Mapping[Tuple[str, str], Mapping[str, Any]],
+    observations: Mapping[Tuple[str, str], ObservedCorrelation],
     columns: Tuple[str, str],
     window_business_days: int,
 ) -> Dict[str, Any]:
@@ -148,15 +143,12 @@ def _read_observation(
     observation = observations.get(tuple(columns))
     if observation is None:
         raise ValueError(f"no observation for allowlisted pair {key}")
-    for field in _REQUIRED_OBSERVATION_KEYS:
-        if field not in observation:
-            raise ValueError(f"observation for {key} is missing '{field}'")
 
-    value = observation["observed_value"]
+    value = observation.observed_value
     if value is None or value != value:  # NaN-safe
         raise ValueError(f"observation for {key} has an undefined correlation over the requested window")
 
-    n_rows = int(observation["n_rows"])
+    n_rows = int(observation.n_rows)
     minimum = math.ceil(window_business_days * MIN_COVERAGE_RATIO)
     if n_rows < minimum:
         raise ValueError(
@@ -169,16 +161,16 @@ def _read_observation(
         "columns": {"x": columns[0], "y": columns[1]},
         "observed_value": _round(value),
         "window_business_days": window_business_days,
-        "window_start": str(observation["window_start"]),
-        "window_end": str(observation["window_end"]),
+        "window_start": str(observation.window_start),
+        "window_end": str(observation.window_end),
         "n_eff": _effective_observations(window_business_days),
         "n_rows": n_rows,
     }
 
 
 def build_observation_document(
-    cell: Mapping[str, Any],
-    observations: Mapping[Tuple[str, str], Mapping[str, Any]],
+    cell: MacroRegimeCell,
+    observations: Mapping[Tuple[str, str], ObservedCorrelation],
     *,
     macro_matrix_path: Union[str, Path],
     global_states_path: Union[str, Path],
@@ -189,11 +181,12 @@ def build_observation_document(
 ) -> Dict[str, Any]:
     """Assemble the regime observation contract from already-computed values.
 
-    Pure: no disk, no pandas, no HMM. ``cell`` carries ``as_of``, ``global_state`` (the
-    integer walk-forward state), ``days_in_current_state`` and the two confirmed bucket
-    labels. ``observations`` is indexed as ``observations[(column_x, column_y)]`` and each
-    leaf carries ``observed_value``, ``window_start``, ``window_end`` and ``n_rows`` (the
-    non-NaN row count actually used).
+    Pure: no disk, no pandas, no HMM. ``cell`` is a :class:`MacroRegimeCell` (``as_of``,
+    the integer walk-forward ``global_state``, ``days_in_current_state`` and the two
+    confirmed bucket labels). ``observations`` is indexed as ``observations[(column_x,
+    column_y)]`` and each leaf is an :class:`ObservedCorrelation` whose ``n_rows`` is the
+    non-NaN row count actually used. The return value stays a dict: it is the JSON
+    document consumed across repos, serialized byte-for-byte as built.
 
     Exactly the pairs in ``allowlist`` are emitted, so this document's keys are the priors
     document's keys. A missing pair, an undefined correlation, an unscored global state, an

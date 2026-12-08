@@ -22,8 +22,10 @@ Usage:
 """
 
 # Import for convenience functions
-from typing import Any, Dict
+from dataclasses import dataclass
+from typing import Dict, Optional
 
+import numpy as np
 import pandas as pd
 
 # Cross-timeframe analysis
@@ -93,6 +95,45 @@ from src.analysis.statistical_validation import (
 from src.preprocessing import OHLCData
 
 
+@dataclass(frozen=True)
+class SignificanceAvailability:
+    """Whether a seasonality significance test is available for one timeframe."""
+
+    available: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class SeasonalitySignificance:
+    """Availability of the weekly and monthly seasonality significance tests."""
+
+    weekly: SignificanceAvailability
+    monthly: SignificanceAvailability
+
+
+@dataclass(frozen=True)
+class ComprehensiveRegimeAnalysis:
+    """Combined output of :func:`analyze_regime_comprehensive`.
+
+    A component that was not requested leaves its result and its error ``None``. A
+    requested component whose statistical routine rejected the input (``ValueError`` or
+    ``numpy.linalg.LinAlgError``) leaves its result ``None`` and records the message in the
+    matching ``*_error`` field; any other exception propagates.
+    """
+
+    regime_result: RegimeAnalysisResult
+    asset_symbol: str
+    timeframe: str
+    analysis_timestamp: pd.Timestamp
+    transition_analysis: Optional[TransitionAnalysisResult] = None
+    transition_analysis_error: Optional[str] = None
+    seasonality_analysis: Optional[Dict[str, Dict[str, SeasonalPattern]]] = None
+    seasonality_significance: Optional[SeasonalitySignificance] = None
+    seasonality_analysis_error: Optional[str] = None
+    statistical_validation: Optional[RegimeValidationResult] = None
+    validation_error: Optional[str] = None
+
+
 # Convenience functions for integrated workflows
 def analyze_regime_comprehensive(
     regime_result: RegimeAnalysisResult,
@@ -101,7 +142,7 @@ def analyze_regime_comprehensive(
     include_validation: bool = True,
     include_transitions: bool = True,
     significance_level: float = 0.05,
-) -> Dict[str, Any]:
+) -> ComprehensiveRegimeAnalysis:
     """
     Comprehensive regime analysis combining all analysis components.
 
@@ -114,61 +155,72 @@ def analyze_regime_comprehensive(
         significance_level: Alpha level for statistical tests
 
     Returns:
-        Dictionary with all analysis results
+        ComprehensiveRegimeAnalysis with the result or error message of each component
     """
-    results = {
-        "regime_result": regime_result,
-        "asset_symbol": regime_result.asset_symbol,
-        "timeframe": regime_result.timeframe,
-        "analysis_timestamp": pd.Timestamp.now(),
-    }
+    transition_analysis: Optional[TransitionAnalysisResult] = None
+    transition_analysis_error: Optional[str] = None
+    seasonality_analysis: Optional[Dict[str, Dict[str, SeasonalPattern]]] = None
+    seasonality_significance: Optional[SeasonalitySignificance] = None
+    seasonality_analysis_error: Optional[str] = None
+    statistical_validation: Optional[RegimeValidationResult] = None
+    validation_error: Optional[str] = None
 
     # Transition analysis (always included as it's fundamental)
     if include_transitions:
         try:
             transition_analyzer = TransitionAnalyzer(significance_level)
-            transition_result = transition_analyzer.analyze_transitions(
+            transition_analysis = transition_analyzer.analyze_transitions(
                 regime_result.fitted_model,
                 regime_result.hidden_states,
                 regime_result.state_labels,
                 regime_result.asset_symbol,
                 regime_result.timeframe,
             )
-            results["transition_analysis"] = transition_result
-        except Exception as e:
-            results["transition_analysis_error"] = str(e)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            # Intended fallback (documented by the integration tests): short or degenerate
+            # series are reported through the error field instead of aborting the other components.
+            transition_analysis_error = str(e)
 
     # Seasonality analysis
     if include_seasonality:
         try:
             seasonality_analyzer = SeasonalityAnalyzer(significance_level=significance_level)
-            seasonal_patterns = seasonality_analyzer.analyze_regime_seasonality(
+            seasonality_analysis = seasonality_analyzer.analyze_regime_seasonality(
                 regime_result, ohlc_data, ["weekly", "monthly"]
             )
-            results["seasonality_analysis"] = seasonal_patterns
 
             # Note: Seasonality significance testing methods were removed due to statistical issues
-            # Basic pattern analysis is still available through seasonal_patterns
-            results["seasonality_significance"] = {
-                "weekly": {"available": False, "reason": "Significance testing removed due to independence violations"},
-                "monthly": {
-                    "available": False,
-                    "reason": "Significance testing removed due to independence violations",
-                },
-            }
-        except Exception as e:
-            results["seasonality_analysis_error"] = str(e)
+            # Basic pattern analysis is still available through seasonality_analysis
+            unavailable = SignificanceAvailability(
+                available=False, reason="Significance testing removed due to independence violations"
+            )
+            seasonality_significance = SeasonalitySignificance(weekly=unavailable, monthly=unavailable)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            # Same intended per-component fallback as the transition analysis above.
+            seasonality_analysis_error = str(e)
 
     # Statistical validation
     if include_validation:
         try:
             validator = RegimeValidator(alpha=significance_level)
-            validation_result = validator.validate_regime_result(regime_result, ohlc_data)
-            results["statistical_validation"] = validation_result
-        except Exception as e:
-            results["validation_error"] = str(e)
+            statistical_validation = validator.validate_regime_result(regime_result, ohlc_data)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            # Same intended per-component fallback as the transition analysis above.
+            validation_error = str(e)
 
-    return results
+    return ComprehensiveRegimeAnalysis(
+        regime_result=regime_result,
+        asset_symbol=regime_result.asset_symbol,
+        timeframe=regime_result.timeframe,
+        analysis_timestamp=pd.Timestamp.now(),
+        transition_analysis=transition_analysis,
+        transition_analysis_error=transition_analysis_error,
+        seasonality_analysis=seasonality_analysis,
+        seasonality_significance=seasonality_significance,
+        seasonality_analysis_error=seasonality_analysis_error,
+        statistical_validation=statistical_validation,
+        validation_error=validation_error,
+    )
 
 
 def quick_regime_analysis(regime_result: RegimeAnalysisResult, ohlc_data: OHLCData) -> str:
@@ -182,96 +234,79 @@ def quick_regime_analysis(regime_result: RegimeAnalysisResult, ohlc_data: OHLCDa
     Returns:
         Human-readable summary string
     """
-    try:
-        # Run comprehensive analysis
-        analysis = analyze_regime_comprehensive(
-            regime_result, ohlc_data, include_seasonality=True, include_validation=True
-        )
+    analysis = analyze_regime_comprehensive(regime_result, ohlc_data, include_seasonality=True, include_validation=True)
 
-        summary_lines = [
-            f"🔍 Regime Analysis Summary - {analysis['asset_symbol']}",
-            "=" * 50,
-            f"Current State: {regime_result.current_state_label} (State {regime_result.current_state})",
-            f"Total States Detected: {regime_result.selected_n_states}",
-            f"Analysis Period: {regime_result.analysis_period[0]} to {regime_result.analysis_period[1]}",
-            "",
-        ]
+    summary_lines = [
+        f"🔍 Regime Analysis Summary - {analysis.asset_symbol}",
+        "=" * 50,
+        f"Current State: {regime_result.current_state_label} (State {regime_result.current_state})",
+        f"Total States Detected: {regime_result.selected_n_states}",
+        f"Analysis Period: {regime_result.analysis_period[0]} to {regime_result.analysis_period[1]}",
+        "",
+    ]
 
-        # Add transition analysis
-        if "transition_analysis" in analysis:
-            trans = analysis["transition_analysis"]
-            summary_lines.extend(
-                [
-                    "📊 Transition Analysis:",
-                    f"   Current Duration: {trans.current_duration} periods",
-                    f"   Expected Duration: {trans.expected_duration:.1f} periods",
-                    f"   Persistence Percentile: {trans.persistence_percentile:.1f}%",
-                    f"   Unusual Persistence: {'Yes' if trans.persistence_is_unusual else 'No'} (p={trans.persistence_p_value:.3f})",
-                    "",
-                ]
-            )
-
-        # Add seasonality insights
-        if "seasonality_significance" in analysis:
-            seasonal = analysis["seasonality_significance"]
-            if seasonal["weekly"].get("available", False) and seasonal["monthly"].get("available", False):
-                summary_lines.extend(
-                    [
-                        "📅 Seasonality Analysis:",
-                        f"   Weekly Patterns: {'Significant' if seasonal['weekly'].is_seasonal else 'Not significant'} (p={seasonal['weekly'].p_value:.3f})",
-                        f"   Monthly Patterns: {'Significant' if seasonal['monthly'].is_seasonal else 'Not significant'} (p={seasonal['monthly'].p_value:.3f})",
-                        "",
-                    ]
-                )
-            else:
-                summary_lines.extend(
-                    [
-                        "📅 Seasonality Analysis:",
-                        "   Significance testing disabled (statistical independence issues)",
-                        "   Basic pattern analysis available in seasonality_analysis section",
-                        "",
-                    ]
-                )
-
-        # Add seasonality pattern summary if available
-        if "seasonality_analysis" in analysis:
-            seasonality_data = analysis["seasonality_analysis"]
-            if seasonality_data:
-                summary_lines.extend(
-                    ["📊 Seasonal Patterns Detected:", f"   Available patterns: {list(seasonality_data.keys())}", ""]
-                )
-
-        # Add validation results
-        if "statistical_validation" in analysis:
-            validation = analysis["statistical_validation"]
-            summary_lines.extend(
-                [
-                    "🎯 Statistical Validation:",
-                    f"   Risk Level: {validation.risk_level}",
-                    f"   Significant Indicators: {len(validation.significant_indicators)}",
-                    "",
-                ]
-            )
-
-            if validation.risk_factors:
-                summary_lines.extend(
-                    ["⚠️ Risk Factors:", *[f"   • {factor}" for factor in validation.risk_factors[:3]], ""]
-                )
-
-        # Add recommendations
+    # Add transition analysis
+    trans = analysis.transition_analysis
+    if trans is not None:
         summary_lines.extend(
             [
-                "💡 Key Insights:",
-                "   • Use transition analysis for regime change timing",
-                "   • Consider seasonality in strategy parameter selection",
-                "   • Monitor risk factors for position sizing adjustments",
+                "📊 Transition Analysis:",
+                f"   Current Duration: {trans.current_duration} periods",
+                f"   Expected Duration: {trans.expected_duration:.1f} periods",
+                f"   Persistence Percentile: {trans.persistence_percentile:.1f}%",
+                f"   Unusual Persistence: {'Yes' if trans.persistence_is_unusual else 'No'} (p={trans.persistence_p_value:.3f})",
+                "",
             ]
         )
 
-        return "\n".join(summary_lines)
+    # Add seasonality insights. Significance testing is permanently unavailable
+    # (see analyze_regime_comprehensive), so only the disabled notice can be reported.
+    if analysis.seasonality_significance is not None:
+        summary_lines.extend(
+            [
+                "📅 Seasonality Analysis:",
+                "   Significance testing disabled (statistical independence issues)",
+                "   Basic pattern analysis available in seasonality_analysis section",
+                "",
+            ]
+        )
 
-    except Exception as e:
-        return f"Error generating summary: {str(e)}"
+    # Add seasonality pattern summary if available
+    if analysis.seasonality_analysis:
+        summary_lines.extend(
+            [
+                "📊 Seasonal Patterns Detected:",
+                f"   Available patterns: {list(analysis.seasonality_analysis.keys())}",
+                "",
+            ]
+        )
+
+    # Add validation results
+    validation = analysis.statistical_validation
+    if validation is not None:
+        summary_lines.extend(
+            [
+                "🎯 Statistical Validation:",
+                f"   Risk Level: {validation.risk_level}",
+                f"   Significant Indicators: {len(validation.significant_indicators)}",
+                "",
+            ]
+        )
+
+        if validation.risk_factors:
+            summary_lines.extend(["⚠️ Risk Factors:", *[f"   • {factor}" for factor in validation.risk_factors[:3]], ""])
+
+    # Add recommendations
+    summary_lines.extend(
+        [
+            "💡 Key Insights:",
+            "   • Use transition analysis for regime change timing",
+            "   • Consider seasonality in strategy parameter selection",
+            "   • Monitor risk factors for position sizing adjustments",
+        ]
+    )
+
+    return "\n".join(summary_lines)
 
 
 # Version and metadata
@@ -337,6 +372,9 @@ __all__ = [
     "select_gating_value",
     # Convenience functions
     "analyze_regime_comprehensive",
+    "ComprehensiveRegimeAnalysis",
+    "SeasonalitySignificance",
+    "SignificanceAvailability",
     "quick_regime_analysis",
     # Module metadata
     "__version__",
