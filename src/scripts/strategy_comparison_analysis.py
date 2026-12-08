@@ -82,7 +82,7 @@ def main():
         print("\n🎯 Analysis Results Summary:")
         print("-" * 40)
 
-        for strategy_result in results["strategy_results"]:
+        for strategy_result in results.strategy_results:
             name = strategy_result.name
             total_return = strategy_result.backtest_result.total_return * 100
             num_trades = strategy_result.backtest_result.num_trades
@@ -94,15 +94,15 @@ def main():
         # Print report paths
         print("\n📄 Generated Reports:")
         print("-" * 40)
-        report_paths = results["report_paths"]
+        report_paths = results.report_paths
 
-        print(f"📊 Main Dashboard: {report_paths['dashboard']}")
-        print(f"📋 Detailed Comparison: {report_paths['detailed']}")
+        print(f"📊 Main Dashboard: {report_paths.dashboard}")
+        print(f"📋 Detailed Comparison: {report_paths.detailed}")
         print("📈 Individual Reports:")
-        for strategy_name, path in report_paths["individual"].items():
+        for strategy_name, path in report_paths.individual.items():
             print(f"   • {strategy_name}: {path}")
 
-        print(f"\n✅ Analysis complete! Open {report_paths['dashboard']} to view results.")
+        print(f"\n✅ Analysis complete! Open {report_paths.dashboard} to view results.")
 
     except Exception as e:
         print(f"\n❌ Analysis failed: {e}")

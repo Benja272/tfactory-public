@@ -114,6 +114,18 @@ class PhaseContext:
         return time.time() - self.start_time
 
 
+@dataclass(frozen=True)
+class ProgressStats:
+    """Snapshot of a tracked operation's progress."""
+
+    current: int
+    total: int
+    percentage: float
+    elapsed: float
+    eta: float
+    rate: float
+
+
 class ProgressTracker:
     """Tracks progress for long-running operations."""
 
@@ -125,7 +137,7 @@ class ProgressTracker:
         self.start_time = time.time()
         self.last_update = 0.0
 
-    def update(self, increment: int = 1) -> Dict[str, Any]:
+    def update(self, increment: int = 1) -> ProgressStats:
         """Update progress and return stats."""
         self.current += increment
         now = time.time()
@@ -138,14 +150,14 @@ class ProgressTracker:
             rate = 0
             eta = 0
 
-        return {
-            "current": self.current,
-            "total": self.total,
-            "percentage": (self.current / self.total) * 100,
-            "elapsed": elapsed,
-            "eta": eta,
-            "rate": rate,
-        }
+        return ProgressStats(
+            current=self.current,
+            total=self.total,
+            percentage=(self.current / self.total) * 100,
+            elapsed=elapsed,
+            eta=eta,
+            rate=rate,
+        )
 
     def is_complete(self) -> bool:
         """Check if progress is complete."""
@@ -365,24 +377,24 @@ class ValidationLogger:
             self._log_progress(tracker, stats)
             tracker.last_update = now
 
-    def _log_progress(self, tracker: ProgressTracker, stats: Dict[str, Any]):
+    def _log_progress(self, tracker: ProgressTracker, stats: ProgressStats):
         """Log progress information."""
         if self.config.show_progress_bars and tracker.show_bar:
             # Create colored progress bar
             bar_width = 30
-            filled = int(bar_width * stats["percentage"] / 100)
+            filled = int(bar_width * stats.percentage / 100)
             bar = f"{Colors.GREEN}{'█' * filled}{Colors.GRAY}{'░' * (bar_width - filled)}{Colors.RESET}"
-            progress_str = f"[{bar}] {stats['percentage']:.1f}%"
+            progress_str = f"[{bar}] {stats.percentage:.1f}%"
         else:
-            progress_str = f"{stats['current']}/{stats['total']} ({stats['percentage']:.1f}%)"
+            progress_str = f"{stats.current}/{stats.total} ({stats.percentage:.1f}%)"
 
         message_parts = [f"  {Colors.ARROW} {tracker.description}: {progress_str}"]
 
-        if self.config.show_timing and stats["elapsed"] > 1:
-            message_parts.append(f"{stats['elapsed']:.1f}s elapsed")
+        if self.config.show_timing and stats.elapsed > 1:
+            message_parts.append(f"{stats.elapsed:.1f}s elapsed")
 
-        if self.config.show_eta and stats["eta"] > 1 and not tracker.is_complete():
-            message_parts.append(f"ETA: {stats['eta']:.1f}s")
+        if self.config.show_eta and stats.eta > 1 and not tracker.is_complete():
+            message_parts.append(f"ETA: {stats.eta:.1f}s")
 
         message = " | ".join(message_parts)
         self._print_and_log(message, Colors.CYAN)

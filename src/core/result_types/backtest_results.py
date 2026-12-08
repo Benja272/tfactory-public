@@ -199,6 +199,37 @@ class DetailedTradeAnalysis:
         return float(np.min(self.trade_returns))
 
 
+@dataclass(frozen=True)
+class DetailedBacktestResult:
+    """Matrix aggregate metrics joined with the per-trade analysis of one strategy.
+
+    `Backtester.run_backtest` returns the aggregate `BacktestResult` and
+    `Backtester.extract_trades` the per-trade `DetailedTradeAnalysis`; report
+    generators need both, flat.
+    """
+
+    total_return: LogReturn
+    total_commission_costs: float
+    total_slippage_costs: float
+    num_trades: int
+    trades: List[Trade]
+    trade_returns: LogReturnArray
+    cumulative_returns: LogReturnArray
+
+    @classmethod
+    def from_parts(cls, matrix: BacktestResult, analysis: DetailedTradeAnalysis) -> "DetailedBacktestResult":
+        """Join one strategy's aggregate result with its trade analysis."""
+        return cls(
+            total_return=matrix.total_return,
+            total_commission_costs=matrix.total_commission_costs,
+            total_slippage_costs=matrix.total_slippage_costs,
+            num_trades=analysis.num_trades,
+            trades=analysis.trades,
+            trade_returns=analysis.trade_returns,
+            cumulative_returns=analysis.cumulative_returns,
+        )
+
+
 @dataclass
 class PanelPositions:
     """Per-asset held positions {-1, 0, 1}, produced by
