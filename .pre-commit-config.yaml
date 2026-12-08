@@ -19,10 +19,10 @@ repos:
   - repo: local
     hooks:
       - id: pytest-fast
-        name: pytest fast suite (-m fast -n auto)
+        name: pytest fast suite (-m fast -n 4, CPU paths)
         # Use the project venv's pytest directly so the hook works even when
         # `git commit` runs without the venv activated.
-        entry: venv/bin/pytest -m fast -n auto -q -p no:cacheprovider
+        entry: env CUDA_VISIBLE_DEVICES= venv/bin/pytest -m fast -n 4 -q -p no:cacheprovider
         language: system
         types: [python]
         pass_filenames: false

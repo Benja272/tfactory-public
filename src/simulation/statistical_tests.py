@@ -6,20 +6,87 @@ including t-tests, effect size calculations, and power analysis.
 """
 
 import warnings
-from typing import Any, Dict, Optional, Tuple
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
 
 import numpy as np
 import scipy.stats as stats
 import statsmodels.stats.power as smp
 
 
+@dataclass(frozen=True)
+class TTestResult:
+    """One-sample t-test outcome."""
+
+    t_statistic: float
+    p_value: float
+    degrees_of_freedom: int
+    sample_mean: float
+    sample_std: float
+    null_mean: float
+
+
+@dataclass(frozen=True)
+class PowerAnalysisResult:
+    """Power or required-sample-size analysis; exactly the fields of the requested mode are set.
+
+    - power given a one-sample size: `power`, `sample_size`
+    - required one-sample size: `required_sample_size`, `power` (the requested power)
+    - power given a two-sample size: `power`, `sample_size_per_group`
+    - required two-sample size: `required_sample_size_per_group`, `total_sample_size`, `power`
+    """
+
+    effect_size: float
+    alpha: float
+    power: float
+    sample_size: Optional[int]
+    required_sample_size: Optional[int]
+    sample_size_per_group: Optional[int]
+    required_sample_size_per_group: Optional[int]
+    total_sample_size: Optional[int]
+
+
+@dataclass(frozen=True)
+class StatisticPValue:
+    """A test statistic and its p-value."""
+
+    statistic: float
+    p_value: float
+
+
+@dataclass(frozen=True)
+class AndersonDarlingResult:
+    """Anderson-Darling normality test: statistic against tabulated critical values."""
+
+    statistic: float
+    critical_values: List[float]
+    significance_levels: List[float]
+
+
+@dataclass(frozen=True)
+class NormalityTestResult:
+    """Normality tests; a field is None when the sample size is outside that test's range."""
+
+    shapiro_wilk: Optional[StatisticPValue]  # n <= 5000
+    anderson_darling: AndersonDarlingResult
+    jarque_bera: Optional[StatisticPValue]  # n >= 20
+
+
+@dataclass(frozen=True)
+class DistributionComparison:
+    """Parametric, rank-based and distributional two-sample tests plus the effect size."""
+
+    t_test: StatisticPValue
+    mann_whitney: StatisticPValue
+    kolmogorov_smirnov: StatisticPValue
+    cohens_d: float
+
+
 class StatisticalTests:
     """Common statistical tests for bootstrap analysis."""
 
     @staticmethod
-    def one_sample_ttest(
-        sample: np.ndarray, null_mean: float = 0.0, alternative: str = "two-sided"
-    ) -> Dict[str, float]:
+    def one_sample_ttest(sample: np.ndarray, null_mean: float = 0.0, alternative: str = "two-sided") -> TTestResult:
         """
         Perform one-sample t-test using scipy.
 
@@ -29,7 +96,7 @@ class StatisticalTests:
             alternative: 'two-sided', 'greater', or 'less'
 
         Returns:
-            Dictionary with t-statistic, p-value, degrees of freedom
+            TTestResult with t-statistic, p-value, degrees of freedom
         """
         if len(sample) == 0:
             raise ValueError("Sample cannot be empty")
@@ -51,14 +118,14 @@ class StatisticalTests:
 
         # Use scipy's ttest_1samp directly
         result = stats.ttest_1samp(sample, null_mean, alternative=alternative)
-        return {
-            "t_statistic": float(result.__getattribute__("statistic")),
-            "p_value": float(result.__getattribute__("pvalue")),
-            "degrees_of_freedom": len(sample) - 1,
-            "sample_mean": float(np.mean(sample)),
-            "sample_std": float(np.std(sample, ddof=1)),
-            "null_mean": null_mean,
-        }
+        return TTestResult(
+            t_statistic=float(result.__getattribute__("statistic")),
+            p_value=float(result.__getattribute__("pvalue")),
+            degrees_of_freedom=len(sample) - 1,
+            sample_mean=float(np.mean(sample)),
+            sample_std=float(np.std(sample, ddof=1)),
+            null_mean=null_mean,
+        )
 
     @staticmethod
     def cohens_d(sample1: np.ndarray, sample2: Optional[np.ndarray] = None, null_mean: float = 0.0) -> float:
@@ -124,7 +191,7 @@ class StatisticalTests:
         sample_size: Optional[int] = None,
         power: Optional[float] = None,
         test_type: str = "one_sample",
-    ) -> Dict[str, Any]:
+    ) -> PowerAnalysisResult:
         """
         Estimate statistical power or required sample size using statsmodels.
 
@@ -136,7 +203,7 @@ class StatisticalTests:
             test_type: 'one_sample' or 'two_sample'
 
         Returns:
-            Dictionary with power analysis results
+            PowerAnalysisResult (only the fields of the requested mode are set)
         """
         if sample_size is None and power is None:
             raise ValueError("Either sample_size or power must be specified")
@@ -145,46 +212,61 @@ class StatisticalTests:
             if sample_size is not None:
                 # Calculate power given sample size
                 calculated_power = smp.ttest_power(effect_size, sample_size, alpha, alternative="two-sided")
-                return {
-                    "power": float(calculated_power),
-                    "effect_size": effect_size,
-                    "alpha": alpha,
-                    "sample_size": sample_size,
-                }
+                return PowerAnalysisResult(
+                    effect_size=effect_size,
+                    alpha=alpha,
+                    power=float(calculated_power),
+                    sample_size=sample_size,
+                    required_sample_size=None,
+                    sample_size_per_group=None,
+                    required_sample_size_per_group=None,
+                    total_sample_size=None,
+                )
             else:
                 # Calculate required sample size given power
                 required_n = smp.tt_solve_power(
                     effect_size=effect_size, alpha=alpha, power=power, alternative="two-sided"
                 )
-                return {
-                    "required_sample_size": int(np.ceil(required_n)),
-                    "effect_size": effect_size,
-                    "alpha": alpha,
-                    "power": float(power) if power is not None else 0.0,
-                }
+                return PowerAnalysisResult(
+                    effect_size=effect_size,
+                    alpha=alpha,
+                    power=float(power) if power is not None else 0.0,
+                    sample_size=None,
+                    required_sample_size=int(np.ceil(required_n)),
+                    sample_size_per_group=None,
+                    required_sample_size_per_group=None,
+                    total_sample_size=None,
+                )
 
         elif test_type == "two_sample":
             if sample_size is not None:
                 # Calculate power for two-sample test
                 calculated_power = smp.ttest_power(effect_size, sample_size / 2, alpha, alternative="two-sided")
-                return {
-                    "power": float(calculated_power),
-                    "effect_size": effect_size,
-                    "alpha": alpha,
-                    "sample_size_per_group": sample_size // 2,
-                }
+                return PowerAnalysisResult(
+                    effect_size=effect_size,
+                    alpha=alpha,
+                    power=float(calculated_power),
+                    sample_size=None,
+                    required_sample_size=None,
+                    sample_size_per_group=sample_size // 2,
+                    required_sample_size_per_group=None,
+                    total_sample_size=None,
+                )
             else:
                 # Calculate required sample size for two-sample test
                 required_n_per_group = smp.tt_solve_power(
                     effect_size=effect_size, alpha=alpha, power=power, alternative="two-sided"
                 )
-                return {
-                    "required_sample_size_per_group": int(np.ceil(required_n_per_group)),
-                    "total_sample_size": int(np.ceil(required_n_per_group)) * 2,
-                    "effect_size": effect_size,
-                    "alpha": alpha,
-                    "power": float(power) if power is not None else 0.0,
-                }
+                return PowerAnalysisResult(
+                    effect_size=effect_size,
+                    alpha=alpha,
+                    power=float(power) if power is not None else 0.0,
+                    sample_size=None,
+                    required_sample_size=None,
+                    sample_size_per_group=None,
+                    required_sample_size_per_group=int(np.ceil(required_n_per_group)),
+                    total_sample_size=int(np.ceil(required_n_per_group)) * 2,
+                )
 
         else:
             raise ValueError("test_type must be 'one_sample' or 'two_sample'")
@@ -214,7 +296,7 @@ class StatisticalTests:
         return (float(interval[0]), float(interval[1]))
 
     @staticmethod
-    def normality_test(sample: np.ndarray) -> Dict[str, float]:
+    def normality_test(sample: np.ndarray) -> NormalityTestResult:
         """
         Test for normality using multiple methods.
 
@@ -222,7 +304,7 @@ class StatisticalTests:
             sample: Sample data
 
         Returns:
-            Dictionary with test statistics and p-values
+            NormalityTestResult with each applicable test's statistic and p-value
         """
         if len(sample) < 8:
             raise ValueError(
@@ -233,33 +315,36 @@ class StatisticalTests:
         if len(sample) < 3:
             raise ValueError("Sample size must be at least 3 for normality tests")
 
-        results = {}
+        shapiro_wilk: Optional[StatisticPValue] = None
+        jarque_bera: Optional[StatisticPValue] = None
 
         # Shapiro-Wilk test (good for small samples)
         if len(sample) <= 5000:
             shapiro_stat, shapiro_p = stats.shapiro(sample)
-            results["shapiro_wilk"] = {"statistic": float(shapiro_stat), "p_value": float(shapiro_p)}
+            shapiro_wilk = StatisticPValue(statistic=float(shapiro_stat), p_value=float(shapiro_p))
 
         # Anderson-Darling test
         anderson_result = stats.anderson(sample, dist="norm")
-        results["anderson_darling"] = {
-            "statistic": float(anderson_result.__getattribute__("statistic")),
-            "critical_values": anderson_result.__getattribute__("critical_values").tolist(),
-            "significance_levels": anderson_result.__getattribute__("significance_level").tolist(),
-        }
+        anderson_darling = AndersonDarlingResult(
+            statistic=float(anderson_result.__getattribute__("statistic")),
+            critical_values=anderson_result.__getattribute__("critical_values").tolist(),
+            significance_levels=anderson_result.__getattribute__("significance_level").tolist(),
+        )
 
         # Jarque-Bera test (good for large samples)
         if len(sample) >= 20:
             jb_result = stats.jarque_bera(sample)
-            results["jarque_bera"] = {
-                "statistic": float(jb_result.__getattribute__("statistic")),
-                "p_value": float(jb_result.__getattribute__("pvalue")),
-            }
+            jarque_bera = StatisticPValue(
+                statistic=float(jb_result.__getattribute__("statistic")),
+                p_value=float(jb_result.__getattribute__("pvalue")),
+            )
 
-        return results
+        return NormalityTestResult(
+            shapiro_wilk=shapiro_wilk, anderson_darling=anderson_darling, jarque_bera=jarque_bera
+        )
 
     @staticmethod
-    def compare_distributions(sample1: np.ndarray, sample2: np.ndarray) -> Dict[str, Any]:
+    def compare_distributions(sample1: np.ndarray, sample2: np.ndarray) -> DistributionComparison:
         """
         Compare two distributions using various tests.
 
@@ -268,33 +353,29 @@ class StatisticalTests:
             sample2: Second sample
 
         Returns:
-            Dictionary with various test results
+            DistributionComparison with the t, Mann-Whitney and Kolmogorov-Smirnov tests and Cohen's d
         """
-        results = {}
-
         # Two-sample t-test
         t_result = stats.ttest_ind(sample1, sample2)
-        results["t_test"] = {
-            "statistic": float(t_result.__getattribute__("statistic")),
-            "p_value": float(t_result.__getattribute__("pvalue")),
-        }
 
         # Mann-Whitney U test (non-parametric)
         mw_result = stats.mannwhitneyu(sample1, sample2, alternative="two-sided")
-        results["mann_whitney"] = {
-            "statistic": float(mw_result.__getattribute__("statistic")),
-            "p_value": float(mw_result.__getattribute__("pvalue")),
-        }
 
         # Kolmogorov-Smirnov test
         ks_result = stats.ks_2samp(sample1, sample2)
-        results["kolmogorov_smirnov"] = {
-            "statistic": float(ks_result.__getattribute__("statistic")),
-            "p_value": float(ks_result.__getattribute__("pvalue")),
-        }
 
-        # Effect size
-        cohens_d = StatisticalTests.cohens_d(sample1, sample2)
-        results["cohens_d"] = {"effect_size": cohens_d}
-
-        return results
+        return DistributionComparison(
+            t_test=StatisticPValue(
+                statistic=float(t_result.__getattribute__("statistic")),
+                p_value=float(t_result.__getattribute__("pvalue")),
+            ),
+            mann_whitney=StatisticPValue(
+                statistic=float(mw_result.__getattribute__("statistic")),
+                p_value=float(mw_result.__getattribute__("pvalue")),
+            ),
+            kolmogorov_smirnov=StatisticPValue(
+                statistic=float(ks_result.__getattribute__("statistic")),
+                p_value=float(ks_result.__getattribute__("pvalue")),
+            ),
+            cohens_d=StatisticalTests.cohens_d(sample1, sample2),
+        )

@@ -500,7 +500,7 @@ def monkey_test(
         p_value=p_value,
         is_significant=bool(p_value < alpha),
         effect_size=float(effect_size),
-        statistical_power=power_result["power"],
+        statistical_power=power_result.power,
         random_distribution=RandomDistributionStats(
             mean=float(np.mean(random_results)),
             std=float(np.std(random_results)),
@@ -514,11 +514,11 @@ def monkey_test(
         enhanced_analysis=EnhancedMonkeyAnalysis(
             sampling_method=config.sampling_method,
             bootstrap_ci_percentile=bootstrap_ci,
-            sample_size_adequate=bool(power_result["power"] >= config.min_statistical_power),
+            sample_size_adequate=bool(power_result.power >= config.min_statistical_power),
             effect_size_adequate=bool(abs(effect_size) >= config.min_effect_size),
         ),
         n_random_strategies=len(random_results),
-        recommendation="PASS" if percentile_rank > 95 and power_result["power"] >= 0.8 else "FAIL",
+        recommendation="PASS" if percentile_rank > 95 and power_result.power >= 0.8 else "FAIL",
     )
 
 

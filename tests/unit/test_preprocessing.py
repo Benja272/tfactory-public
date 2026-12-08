@@ -139,12 +139,10 @@ class TestOHLCDataLogSpace:
 
             # Validate movement array dimensions
             expected_length = len(self.price_data) - start_idx - 1
-            assert len(movements["gap"]) == expected_length, f"Gap movements length incorrect for start_idx={start_idx}"
-            assert len(movements["high"]) == expected_length, (
-                f"High movements length incorrect for start_idx={start_idx}"
-            )
-            assert len(movements["low"]) == expected_length, f"Low movements length incorrect for start_idx={start_idx}"
-            assert len(movements["close"]) == expected_length, (
+            assert len(movements.gap) == expected_length, f"Gap movements length incorrect for start_idx={start_idx}"
+            assert len(movements.high) == expected_length, f"High movements length incorrect for start_idx={start_idx}"
+            assert len(movements.low) == expected_length, f"Low movements length incorrect for start_idx={start_idx}"
+            assert len(movements.close) == expected_length, (
                 f"Close movements length incorrect for start_idx={start_idx}"
             )
 
@@ -154,7 +152,7 @@ class TestOHLCDataLogSpace:
             expected_gap = log_data[perm_index:, 0] - log_data[perm_index - 1 : -1, 3]  # open[i] - close[i-1]
 
             np.testing.assert_array_almost_equal(
-                movements["gap"],
+                movements.gap,
                 expected_gap,
                 decimal=12,
                 err_msg=f"Gap movements calculation error for start_idx={start_idx}",
@@ -241,16 +239,16 @@ class TestOHLCDataLogSpace:
         validation_report = validate_data_quality(ohlc_data)
 
         # Test validation report structure
-        assert "missing_values" in validation_report
-        assert "duplicate_dates" in validation_report
-        assert "price_anomalies" in validation_report
-        assert "is_log_space" in validation_report
+        assert hasattr(validation_report, "missing_values")
+        assert hasattr(validation_report, "duplicate_dates")
+        assert hasattr(validation_report, "price_anomalies")
+        assert hasattr(validation_report, "is_log_space")
 
         # Test that issues are detected
-        assert validation_report["missing_values"]["Close"] > 0
-        assert validation_report["missing_values"]["Volume"] > 0
+        assert validation_report.missing_values["Close"] > 0
+        assert validation_report.missing_values["Volume"] > 0
         # Don't assert duplicate dates > 0 since duplicate detection may not work as expected
-        assert validation_report["is_log_space"]
+        assert validation_report.is_log_space
 
     def test_missing_data_handling_methods(self):
         """Test different missing data handling strategies."""

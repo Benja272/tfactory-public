@@ -9,7 +9,7 @@ NEW: Enhanced with OHLCData types that default to log space for optimal performa
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -23,6 +23,16 @@ class MetricType(Enum):
     SHARPE_RATIO = "sharpe_ratio"  # Sharpe Ratio (fast calculation)
     TOTAL_RETURN = "total_return"  # Total return (fast calculation)
     MAX_DRAWDOWN = "max_drawdown"  # Maximum Drawdown (requires drawdown calculation)
+
+
+@dataclass(frozen=True, eq=False)
+class RelativeMovements:
+    """Log-space bar movements used by bar permutation (see `OHLCData.compute_relative_movements`)."""
+
+    gap: np.ndarray
+    high: np.ndarray
+    low: np.ndarray
+    close: np.ndarray
 
 
 @dataclass
@@ -107,7 +117,7 @@ class OHLCData:
 
         return OHLCData(price_data, self.symbol, self.timeframe, is_log_space=False)
 
-    def compute_relative_movements(self, start_index: int = 0) -> dict:
+    def compute_relative_movements(self, start_index: int = 0) -> RelativeMovements:
         """
         Calculate relative movements for efficient permutation testing.
 
@@ -122,11 +132,11 @@ class OHLCData:
             start_index: Index to start calculating movements from
 
         Returns:
-            Dictionary with movement arrays:
-            - 'gap': Gap movements for opens (length: n_bars - 1 - start_index)
-            - 'high': High movements relative to open (length: n_bars - start_index)
-            - 'low': Low movements relative to open (length: n_bars - start_index)
-            - 'close': Close movements relative to open (length: n_bars - start_index)
+            RelativeMovements with:
+            - gap: Gap movements for opens (length: n_bars - 1 - start_index)
+            - high: High movements relative to open (length: n_bars - start_index)
+            - low: Low movements relative to open (length: n_bars - start_index)
+            - close: Close movements relative to open (length: n_bars - start_index)
         """
         # Ensure we work in log space for calculations
         if not self.is_log_space:
@@ -147,16 +157,14 @@ class OHLCData:
             raise ValueError("No bars available for permutation after start_index")
 
         # Calculate movements efficiently
-        movements = {
+        return RelativeMovements(
             # Gap movements: open[i] - close[i-1] (for bars from perm_index onward)
-            "gap": log_bars[perm_index:, 0] - log_bars[perm_index - 1 : -1, 3],
+            gap=log_bars[perm_index:, 0] - log_bars[perm_index - 1 : -1, 3],
             # Intrabar movements relative to open (for bars from perm_index onward)
-            "high": log_bars[perm_index:, 1] - log_bars[perm_index:, 0],
-            "low": log_bars[perm_index:, 2] - log_bars[perm_index:, 0],
-            "close": log_bars[perm_index:, 3] - log_bars[perm_index:, 0],
-        }
-
-        return movements
+            high=log_bars[perm_index:, 1] - log_bars[perm_index:, 0],
+            low=log_bars[perm_index:, 2] - log_bars[perm_index:, 0],
+            close=log_bars[perm_index:, 3] - log_bars[perm_index:, 0],
+        )
 
     def compute_log_returns(self, price_col: str = "Close") -> pd.Series:
         """
@@ -426,7 +434,20 @@ def align_signals_and_prices(signals: pd.Series, log_returns: pd.Series) -> Tupl
     return aligned_signals, aligned_log_returns
 
 
-def validate_data_quality(data: Union[pd.DataFrame, OHLCData]) -> dict:
+@dataclass(frozen=True)
+class DataQualityReport:
+    """Data-quality findings of an OHLCV frame."""
+
+    total_rows: int
+    # Missing-value count per column, keyed by column name.
+    missing_values: Dict[str, int]
+    duplicate_dates: int
+    date_gaps: Optional[int]
+    price_anomalies: Optional[int]
+    is_log_space: bool
+
+
+def validate_data_quality(data: Union[pd.DataFrame, OHLCData]) -> DataQualityReport:
     """
     Validates data quality and reports issues
 
@@ -434,7 +455,7 @@ def validate_data_quality(data: Union[pd.DataFrame, OHLCData]) -> dict:
         data: DataFrame with OHLCV data or OHLCData object
 
     Returns:
-        Dictionary with validation results
+        DataQualityReport with the validation findings
     """
     # Handle both DataFrame and OHLCData input
     if isinstance(data, OHLCData):
@@ -444,21 +465,15 @@ def validate_data_quality(data: Union[pd.DataFrame, OHLCData]) -> dict:
         df = data
         is_log_space = False
 
-    validation_report = {
-        "total_rows": len(df),
-        "missing_values": df.isnull().sum().to_dict(),
-        "duplicate_dates": df.index.duplicated().sum(),
-        "date_gaps": None,
-        "price_anomalies": None,
-        "is_log_space": is_log_space,
-    }
+    date_gaps: Optional[int] = None
+    price_anomalies: Optional[int] = None
 
     # Check for date gaps (more than 1 day for daily data)
     if len(df) > 1:
         date_diff = df.index.to_series().diff()
         expected_freq = pd.Timedelta(days=1)  # Assuming daily data
         gaps = (date_diff > expected_freq * 1.5).sum()  # Allow for weekends
-        validation_report["date_gaps"] = gaps
+        date_gaps = int(gaps)
 
     # Check for price anomalies (extreme price movements)
     close_col = None
@@ -479,9 +494,16 @@ def validate_data_quality(data: Union[pd.DataFrame, OHLCData]) -> dict:
             price_changes = price_changes.dropna().astype(float)  # Ensure numeric dtype
             extreme_moves = int((price_changes > 0.5).sum())  # >50% daily moves
 
-        validation_report["price_anomalies"] = extreme_moves
+        price_anomalies = extreme_moves
 
-    return validation_report
+    return DataQualityReport(
+        total_rows=len(df),
+        missing_values=df.isnull().sum().to_dict(),
+        duplicate_dates=int(df.index.duplicated().sum()),
+        date_gaps=date_gaps,
+        price_anomalies=price_anomalies,
+        is_log_space=is_log_space,
+    )
 
 
 def fill_missing_data(

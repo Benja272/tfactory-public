@@ -150,7 +150,7 @@ class BootstrapEngine:
             First-order autocorrelation coefficient
         """
         result = self.autocorr_detector.detect_autocorrelation(data)
-        return result["first_order_acf"]
+        return result.first_order_acf
 
     def resample(
         self, data: np.ndarray, n_bootstrap: int, method: str = "auto", financial_mode: Optional[bool] = None
@@ -243,41 +243,33 @@ class BootstrapEngine:
         n = len(data)
         bootstrap_samples = np.zeros((n_bootstrap, n))
 
-        try:
-            # Estimate a simple GARCH(1,1)-like model for volatility
-            residuals = data - np.mean(data)
+        # Estimate a simple GARCH(1,1)-like model for volatility
+        residuals = data - np.mean(data)
 
-            # Estimate time-varying volatility using rolling window
-            window_size = min(20, n // 4)
-            volatilities = np.zeros(n)
+        # Estimate time-varying volatility using rolling window
+        window_size = min(20, n // 4)
+        volatilities = np.zeros(n)
 
-            for i in range(n):
-                start_idx = max(0, i - window_size + 1)
-                end_idx = i + 1
-                volatilities[i] = np.std(residuals[start_idx:end_idx])
+        for i in range(n):
+            start_idx = max(0, i - window_size + 1)
+            end_idx = i + 1
+            volatilities[i] = np.std(residuals[start_idx:end_idx])
 
-            # Standardized residuals
-            standardized_residuals = residuals / (volatilities + 1e-8)  # Avoid division by zero
+        # Standardized residuals
+        standardized_residuals = residuals / (volatilities + 1e-8)  # Avoid division by zero
 
-            # Bootstrap procedure
-            for i in range(n_bootstrap):
-                # Resample standardized residuals using block bootstrap to preserve dependence
-                block_size = max(3, int(np.sqrt(n)))
-                resampled_std_residuals = self._block_bootstrap_residuals(standardized_residuals, block_size)
+        # Bootstrap procedure
+        for i in range(n_bootstrap):
+            # Resample standardized residuals using block bootstrap to preserve dependence
+            block_size = max(3, int(np.sqrt(n)))
+            resampled_std_residuals = self._block_bootstrap_residuals(standardized_residuals, block_size)
 
-                # Generate new volatility series (simple persistence model)
-                new_volatilities = self._bootstrap_volatilities(volatilities)
+            # Generate new volatility series (simple persistence model)
+            new_volatilities = self._bootstrap_volatilities(volatilities)
 
-                # Reconstruct returns
-                new_returns = resampled_std_residuals * new_volatilities + np.mean(data)
-                bootstrap_samples[i] = new_returns
-
-        except Exception:
-            # Fallback to stationary bootstrap if GARCH bootstrap fails (DG9/R#8:
-            # single block-length provider, not the flat 0.1n heuristic)
-            bootstrap_samples = self._stationary_bootstrap(
-                data, n_bootstrap, self.autocorr_detector.optimal_block_length(data)
-            )
+            # Reconstruct returns
+            new_returns = resampled_std_residuals * new_volatilities + np.mean(data)
+            bootstrap_samples[i] = new_returns
 
         return bootstrap_samples
 
@@ -342,16 +334,16 @@ class BootstrapEngine:
     def _ttest_summary(self, returns: np.ndarray, null_mean: float, desired_power: float) -> _TTestSummary:
         """Original-sample t-statistic, effect size, power and recommended sample size (SciPy, CPU)."""
         t_test_result = self.statistical_tests.one_sample_ttest(returns, null_mean)
-        original_t_stat = t_test_result["t_statistic"]
-        original_p_value = t_test_result["p_value"]  # noqa: F841 — latent bug: SciPy p-value computed but bootstrap p-value returned instead
+        original_t_stat = t_test_result.t_statistic
+        original_p_value = t_test_result.p_value  # noqa: F841 — latent bug: SciPy p-value computed but bootstrap p-value returned instead
 
         effect_size = self.statistical_tests.cohens_d(returns, null_mean=null_mean)
 
         power_result = self.statistical_tests.estimate_power(effect_size, sample_size=len(returns))
-        power = power_result["power"]
+        power = power_result.power
 
         sample_size_result = self.statistical_tests.estimate_power(effect_size, power=desired_power)
-        sample_size_rec = int(sample_size_result["required_sample_size"])
+        sample_size_rec = int(sample_size_result.required_sample_size)
         return _TTestSummary(
             t_statistic=original_t_stat,
             effect_size=effect_size,

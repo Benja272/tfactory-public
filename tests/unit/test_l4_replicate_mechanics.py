@@ -348,12 +348,12 @@ class TestPerWindowSeeding:
         oos_data = l3_context.get_oos_data()
         engine = MonteCarloEngine(use_gpu=False)
         source = oos_data.slice_by_index(artifacts[0].oos_start - 1, artifacts[0].oos_end)
-        original = source.to_log_space().compute_relative_movements()["close"]
+        original = source.to_log_space().compute_relative_movements().close
 
         def indices_for(period_idx: int, perm_idx: int) -> np.ndarray:
             seed = derive_permutation_seed(l3_context.random_state, period_idx, perm_idx)
             permuted = engine.generate_permutation_batch(source, 1, seed=seed)[0]
-            moved = permuted.to_log_space().compute_relative_movements()["close"]
+            moved = permuted.to_log_space().compute_relative_movements().close
             return np.argsort(np.argsort(moved)) - np.argsort(np.argsort(original))
 
         first = indices_for(0, 3)

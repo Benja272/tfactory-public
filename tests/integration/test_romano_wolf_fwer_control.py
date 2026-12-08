@@ -107,8 +107,8 @@ class TestRomanoWolfFWERControl:
                 raise ValueError(f"Strategy validation requires minimum 30 observations, got {len(returns)}")
 
             t_test_result = StatisticalTests.one_sample_ttest(returns, null_mean=0.0)
-            test_statistics.append(t_test_result["t_statistic"])
-            p_values.append(t_test_result["p_value"])
+            test_statistics.append(t_test_result.t_statistic)
+            p_values.append(t_test_result.p_value)
 
         return np.array(test_statistics), np.array(p_values)
 

@@ -25,7 +25,7 @@ class TestAutocorrelationDetector:
         autocorr_result = detector.detect_autocorrelation(data)
 
         # Should be close to zero for white noise
-        assert abs(autocorr_result["first_order_acf"]) < 0.2
+        assert abs(autocorr_result.first_order_acf) < 0.2
 
     def test_strong_autocorrelation(self):
         """Test detection on AR(1) process with strong autocorrelation."""
@@ -43,7 +43,7 @@ class TestAutocorrelationDetector:
         autocorr_result = detector.detect_autocorrelation(data)
 
         # Should detect strong positive autocorrelation
-        assert autocorr_result["first_order_acf"] > 0.5
+        assert autocorr_result.first_order_acf > 0.5
 
     def test_method_recommendation(self):
         """Test bootstrap method recommendation based on autocorrelation."""
@@ -79,7 +79,7 @@ class TestAutocorrelationDetector:
         constant_data = np.ones(50)
         autocorr_result = detector.detect_autocorrelation(constant_data)
         # Constant data has no variance, so autocorrelation should be NaN or 0
-        assert np.isnan(autocorr_result["first_order_acf"]) or autocorr_result["first_order_acf"] == 0.0
+        assert np.isnan(autocorr_result.first_order_acf) or autocorr_result.first_order_acf == 0.0
 
 
 class TestStatisticalTests:
@@ -96,8 +96,8 @@ class TestStatisticalTests:
         result = tests.one_sample_ttest(data, null_mean=0.0)
 
         # Should reject null hypothesis (mean = 0) strongly
-        assert abs(result["t_statistic"]) > 2.0  # Large t-statistic
-        assert result["p_value"] < 0.05  # Significant p-value
+        assert abs(result.t_statistic) > 2.0  # Large t-statistic
+        assert result.p_value < 0.05  # Significant p-value
 
     def test_cohens_d_calculation(self):
         """Test Cohen's d effect size calculation."""
@@ -116,11 +116,11 @@ class TestStatisticalTests:
 
         # Large effect should have high power
         power_result = tests.estimate_power(effect_size=1.0, sample_size=100)
-        assert power_result["power"] > 0.8
+        assert power_result.power > 0.8
 
         # Small effect should have low power
         power_result = tests.estimate_power(effect_size=0.1, sample_size=20)
-        assert power_result["power"] < 0.3
+        assert power_result.power < 0.3
 
     def test_sample_size_recommendation(self):
         """Test sample size recommendation."""
@@ -128,12 +128,12 @@ class TestStatisticalTests:
 
         # Large effect should need smaller sample
         result_large = tests.estimate_power(effect_size=1.0, power=0.8)
-        n_large = result_large["required_sample_size"]
+        n_large = result_large.required_sample_size
         assert n_large < 100
 
         # Small effect should need larger sample
         result_small = tests.estimate_power(effect_size=0.2, power=0.8)
-        n_small = result_small["required_sample_size"]
+        n_small = result_small.required_sample_size
         assert n_small > n_large
 
     def test_bootstrap_p_value(self):

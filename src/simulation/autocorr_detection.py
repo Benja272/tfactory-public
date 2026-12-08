@@ -9,12 +9,25 @@ Enhanced with financial-specific pattern detection.
 import warnings
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Dict, Optional
 
 import numpy as np
 from scipy.stats import chi2, ttest_ind
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tsa.stattools import acf, acovf, adfuller
+
+from src.simulation.autocorr_results import (
+    ArchEffectsResult,
+    AutocorrelationResult,
+    FinancialAutocorrMetrics,
+    FinancialComprehensiveAnalysis,
+    FinancialRiskIndicators,
+    LeverageEffectsResult,
+    LjungBoxResult,
+    RegimeAutocorrelation,
+    RegimeDependenceResult,
+    SeriesAnalysis,
+)
 
 if TYPE_CHECKING:
     from src.core.return_series import ReturnSeries
@@ -85,7 +98,9 @@ class AutocorrelationDetector:
     """
 
     @staticmethod
-    def detect_autocorrelation(data: np.ndarray, max_lag: int = 10, financial_mode: bool = False) -> Dict[str, Any]:
+    def detect_autocorrelation(
+        data: np.ndarray, max_lag: int = 10, financial_mode: bool = False
+    ) -> AutocorrelationResult:
         """
         Detect autocorrelation in time series data.
 
@@ -95,7 +110,7 @@ class AutocorrelationDetector:
             financial_mode: If True, uses financial-specific settings
 
         Returns:
-            Dictionary with autocorrelation measures
+            AutocorrelationResult with the ACF, its significant lags and (financial mode) extra metrics
         """
         if len(data) < 10:
             raise ValueError(
@@ -142,21 +157,19 @@ class AutocorrelationDetector:
                 if lag < len(confint) and (acf_values[lag] < confint[lag][0] or acf_values[lag] > confint[lag][1]):
                     significant_lags.append(lag)
 
-        result = {
-            "first_order_acf": first_order_acf,
-            "max_significant_lag": max(significant_lags) if significant_lags else 0,
-            "num_significant_lags": len(significant_lags),
-            "acf_values": acf_values.tolist(),
-        }
-
         # Add financial-specific analysis if requested
-        if financial_mode:
-            result.update(AutocorrelationDetector._financial_analysis(data, acf_values))
+        financial = AutocorrelationDetector._financial_analysis(data, acf_values) if financial_mode else None
 
-        return result
+        return AutocorrelationResult(
+            first_order_acf=first_order_acf,
+            max_significant_lag=max(significant_lags) if significant_lags else 0,
+            num_significant_lags=len(significant_lags),
+            acf_values=acf_values.tolist(),
+            financial=financial,
+        )
 
     @staticmethod
-    def _financial_analysis(data: np.ndarray, acf_values: np.ndarray) -> Dict[str, Any]:
+    def _financial_analysis(data: np.ndarray, acf_values: np.ndarray) -> FinancialAutocorrMetrics:
         """
         Perform financial-specific time series analysis.
 
@@ -165,14 +178,16 @@ class AutocorrelationDetector:
             acf_values: Autocorrelation function values
 
         Returns:
-            Dictionary with financial-specific measures
+            FinancialAutocorrMetrics (fields None when the ACF is too short)
         """
-        financial_metrics = {}
+        long_range_autocorr: Optional[float] = None
+        market_pattern: Optional[str] = None
+        short_term_persistence_value: Optional[float] = None
 
         # Long-range autocorrelation (financial series often have longer dependencies)
         if len(acf_values) > 20:
             long_range_acf = np.mean(np.abs(acf_values[10:21]))  # lags 10-20
-            financial_metrics["long_range_autocorr"] = float(long_range_acf)
+            long_range_autocorr = float(long_range_acf)
 
         # Momentum vs mean reversion classification
         if len(acf_values) > 5:
@@ -183,13 +198,17 @@ class AutocorrelationDetector:
                 pattern = "mean_reversion"
             else:
                 pattern = "random_walk"
-            financial_metrics["market_pattern"] = pattern
-            financial_metrics["short_term_persistence"] = float(short_term_persistence)
+            market_pattern = pattern
+            short_term_persistence_value = float(short_term_persistence)
 
-        return financial_metrics
+        return FinancialAutocorrMetrics(
+            long_range_autocorr=long_range_autocorr,
+            market_pattern=market_pattern,
+            short_term_persistence=short_term_persistence_value,
+        )
 
     @staticmethod
-    def detect_arch_effects(data: np.ndarray, max_lag: int = 5) -> Dict[str, Any]:
+    def detect_arch_effects(data: np.ndarray, max_lag: int = 5) -> ArchEffectsResult:
         """
         Detect ARCH/GARCH effects (volatility clustering) in financial returns.
 
@@ -198,70 +217,66 @@ class AutocorrelationDetector:
             max_lag: Maximum lag for ARCH test
 
         Returns:
-            Dictionary with ARCH test results
+            ArchEffectsResult; `reason` is set when the test could not be run
         """
         if len(data) < max_lag + 5:
-            return {
-                "has_arch_effects": False,
-                "reason": "Insufficient data for ARCH testing",
-                "arch_statistic": 0.0,
-                "arch_p_value": 1.0,
-            }
+            return ArchEffectsResult(
+                has_arch_effects=False,
+                arch_statistic=0.0,
+                arch_p_value=1.0,
+                volatility_clustering_strength=None,
+                reason="Insufficient data for ARCH testing",
+            )
 
+        # Engle's ARCH test using squared residuals
+        residuals = data - np.mean(data)
+        squared_residuals = residuals**2
+
+        # LM test for ARCH effects
+        # Regress squared residuals on lagged squared residuals
+        y = squared_residuals[max_lag:]
+        X = np.column_stack([squared_residuals[max_lag - i - 1 : -i - 1] for i in range(max_lag)])
+
+        # Add constant
+        X = np.column_stack([np.ones(len(X)), X])
+
+        # OLS regression
         try:
-            # Engle's ARCH test using squared residuals
-            residuals = data - np.mean(data)
-            squared_residuals = residuals**2
+            beta = np.linalg.lstsq(X, y, rcond=None)[0]
+        except np.linalg.LinAlgError:
+            # Intended fallback: SVD non-convergence is reported as "test not run" via `reason`
+            # (statistic 0, p-value 1), never as evidence for ARCH effects.
+            return ArchEffectsResult(
+                has_arch_effects=False,
+                arch_statistic=0.0,
+                arch_p_value=1.0,
+                volatility_clustering_strength=None,
+                reason="Numerical issues in ARCH test",
+            )
 
-            # LM test for ARCH effects
-            # Regress squared residuals on lagged squared residuals
-            y = squared_residuals[max_lag:]
-            X = np.column_stack([squared_residuals[max_lag - i - 1 : -i - 1] for i in range(max_lag)])
+        fitted = X @ beta
+        residuals_arch = y - fitted
 
-            # Add constant
-            X = np.column_stack([np.ones(len(X)), X])
+        # LM statistic
+        n = len(y)
+        ssr_restricted = np.sum((y - np.mean(y)) ** 2)
+        ssr_unrestricted = np.sum(residuals_arch**2)
 
-            # OLS regression
-            try:
-                beta = np.linalg.lstsq(X, y, rcond=None)[0]
-                fitted = X @ beta
-                residuals_arch = y - fitted
+        lm_statistic = n * (1 - ssr_unrestricted / ssr_restricted)
 
-                # LM statistic
-                n = len(y)
-                ssr_restricted = np.sum((y - np.mean(y)) ** 2)
-                ssr_unrestricted = np.sum(residuals_arch**2)
+        # Chi-square p-value (approximate)
+        p_value = 1 - chi2.cdf(lm_statistic, df=max_lag)
 
-                lm_statistic = n * (1 - ssr_unrestricted / ssr_restricted)
-
-                # Chi-square p-value (approximate)
-                p_value = 1 - chi2.cdf(lm_statistic, df=max_lag)
-
-                return {
-                    "has_arch_effects": p_value < 0.05,
-                    "arch_statistic": float(lm_statistic),
-                    "arch_p_value": float(p_value),
-                    "volatility_clustering_strength": float(np.std(squared_residuals) / np.mean(squared_residuals)),
-                }
-
-            except np.linalg.LinAlgError:
-                return {
-                    "has_arch_effects": False,
-                    "reason": "Numerical issues in ARCH test",
-                    "arch_statistic": 0.0,
-                    "arch_p_value": 1.0,
-                }
-
-        except Exception as e:
-            return {
-                "has_arch_effects": False,
-                "reason": f"ARCH test failed: {str(e)}",
-                "arch_statistic": 0.0,
-                "arch_p_value": 1.0,
-            }
+        return ArchEffectsResult(
+            has_arch_effects=bool(p_value < 0.05),
+            arch_statistic=float(lm_statistic),
+            arch_p_value=float(p_value),
+            volatility_clustering_strength=float(np.std(squared_residuals) / np.mean(squared_residuals)),
+            reason=None,
+        )
 
     @staticmethod
-    def detect_leverage_effects(data: np.ndarray, window_size: int = 20) -> Dict[str, Any]:
+    def detect_leverage_effects(data: np.ndarray, window_size: int = 20) -> LeverageEffectsResult:
         """
         Detect leverage effects (asymmetric volatility response) in returns.
 
@@ -270,84 +285,72 @@ class AutocorrelationDetector:
             window_size: Window for volatility calculation
 
         Returns:
-            Dictionary with leverage effect analysis
+            LeverageEffectsResult; `reason` is set when the test could not be run
         """
         if len(data) < window_size * 2:
-            return {
-                "has_leverage_effects": False,
-                "reason": "Insufficient data for leverage testing",
-                "leverage_ratio": 0.0,
-                "asymmetry_p_value": 1.0,
-            }
+            return AutocorrelationDetector._leverage_not_run("Insufficient data for leverage testing")
 
-        try:
-            # Calculate rolling volatility
-            volatility = np.array(
-                [
-                    np.std(data[i : i + window_size]) if i + window_size <= len(data) else np.nan
-                    for i in range(len(data) - window_size + 1)
-                ]
-            )
+        # Calculate rolling volatility
+        volatility = np.array(
+            [
+                np.std(data[i : i + window_size]) if i + window_size <= len(data) else np.nan
+                for i in range(len(data) - window_size + 1)
+            ]
+        )
 
-            # Align data
-            aligned_returns = data[window_size - 1 : -1]  # One lag
-            future_volatility = volatility[1:]  # Next period volatility
+        # Align data
+        aligned_returns = data[window_size - 1 : -1]  # One lag
+        future_volatility = volatility[1:]  # Next period volatility
 
-            # Remove NaN values
-            valid_mask = ~(np.isnan(aligned_returns) | np.isnan(future_volatility))
-            aligned_returns = aligned_returns[valid_mask]
-            future_volatility = future_volatility[valid_mask]
+        # Remove NaN values
+        valid_mask = ~(np.isnan(aligned_returns) | np.isnan(future_volatility))
+        aligned_returns = aligned_returns[valid_mask]
+        future_volatility = future_volatility[valid_mask]
 
-            if len(aligned_returns) < 30:
-                return {
-                    "has_leverage_effects": False,
-                    "reason": "Insufficient valid data after preprocessing",
-                    "leverage_ratio": 0.0,
-                    "asymmetry_p_value": 1.0,
-                }
+        if len(aligned_returns) < 30:
+            return AutocorrelationDetector._leverage_not_run("Insufficient valid data after preprocessing")
 
-            # Separate positive and negative returns
-            pos_mask = aligned_returns > 0
-            neg_mask = aligned_returns < 0
+        # Separate positive and negative returns
+        pos_mask = aligned_returns > 0
+        neg_mask = aligned_returns < 0
 
-            if not np.any(pos_mask) or not np.any(neg_mask):
-                return {
-                    "has_leverage_effects": False,
-                    "reason": "Insufficient positive or negative returns",
-                    "leverage_ratio": 0.0,
-                    "asymmetry_p_value": 1.0,
-                }
+        if not np.any(pos_mask) or not np.any(neg_mask):
+            return AutocorrelationDetector._leverage_not_run("Insufficient positive or negative returns")
 
-            # Calculate average volatility impact
-            pos_vol_impact = np.mean(future_volatility[pos_mask])
-            neg_vol_impact = np.mean(future_volatility[neg_mask])
+        # Calculate average volatility impact
+        pos_vol_impact = np.mean(future_volatility[pos_mask])
+        neg_vol_impact = np.mean(future_volatility[neg_mask])
 
-            # Leverage ratio (negative returns should increase volatility more)
-            leverage_ratio = neg_vol_impact / pos_vol_impact if pos_vol_impact > 0 else 1.0
+        # Leverage ratio (negative returns should increase volatility more)
+        leverage_ratio = neg_vol_impact / pos_vol_impact if pos_vol_impact > 0 else 1.0
 
-            # Statistical test for asymmetry
-            test_result = ttest_ind(future_volatility[neg_mask], future_volatility[pos_mask], equal_var=False)
-            p_val = test_result.__getattribute__("pvalue")
-            # Extract values from test result
+        # Statistical test for asymmetry
+        test_result = ttest_ind(future_volatility[neg_mask], future_volatility[pos_mask], equal_var=False)
+        p_val = test_result.__getattribute__("pvalue")
 
-            return {
-                "has_leverage_effects": leverage_ratio > 1.1 and p_val < 0.1,  # 10% significance
-                "leverage_ratio": float(leverage_ratio),
-                "asymmetry_p_value": float(p_val),
-                "pos_vol_impact": float(pos_vol_impact),
-                "neg_vol_impact": float(neg_vol_impact),
-            }
-
-        except Exception as e:
-            return {
-                "has_leverage_effects": False,
-                "reason": f"Leverage test failed: {str(e)}",
-                "leverage_ratio": 0.0,
-                "asymmetry_p_value": 1.0,
-            }
+        return LeverageEffectsResult(
+            has_leverage_effects=bool(leverage_ratio > 1.1 and p_val < 0.1),  # 10% significance
+            leverage_ratio=float(leverage_ratio),
+            asymmetry_p_value=float(p_val),
+            pos_vol_impact=float(pos_vol_impact),
+            neg_vol_impact=float(neg_vol_impact),
+            reason=None,
+        )
 
     @staticmethod
-    def ljung_box_test(data: np.ndarray, max_lag: int = 10, return_df: bool = False) -> Dict[str, Any]:
+    def _leverage_not_run(reason: str) -> LeverageEffectsResult:
+        """Result of a leverage test that could not run for lack of usable data (no evidence either way)."""
+        return LeverageEffectsResult(
+            has_leverage_effects=False,
+            leverage_ratio=0.0,
+            asymmetry_p_value=1.0,
+            pos_vol_impact=None,
+            neg_vol_impact=None,
+            reason=reason,
+        )
+
+    @staticmethod
+    def ljung_box_test(data: np.ndarray, max_lag: int = 10, return_df: bool = False) -> LjungBoxResult:
         """
         Perform Ljung-Box test for autocorrelation using statsmodels.
 
@@ -357,7 +360,7 @@ class AutocorrelationDetector:
             return_df: Whether to return full dataframe
 
         Returns:
-            Dictionary with test results
+            LjungBoxResult (per-lag `dataframe` only when `return_df`)
         """
         if len(data) < max_lag + 5:
             raise ValueError(
@@ -375,11 +378,13 @@ class AutocorrelationDetector:
         if return_df:
             # Return the full dataframe
             df = result
-            return {
-                "dataframe": df,
-                "min_p_value": float(df["lb_pvalue"].min()) if "lb_pvalue" in df.columns else 0.0,
-                "max_statistic": float(df["lb_stat"].max()) if "lb_stat" in df.columns else 0.0,
-            }
+            return LjungBoxResult(
+                min_p_value=float(df["lb_pvalue"].min()) if "lb_pvalue" in df.columns else 0.0,
+                max_statistic=float(df["lb_stat"].max()) if "lb_stat" in df.columns else 0.0,
+                statistic=None,
+                p_value=None,
+                dataframe=df,
+            )
         else:
             # statsmodels returns a DataFrame by default, extract values
             if hasattr(result, "iloc"):
@@ -392,12 +397,13 @@ class AutocorrelationDetector:
                 # Handle unexpected return format
                 raise ValueError("Unexpected return format from acorr_ljungbox")
 
-            return {
-                "statistic": float(lb_stat),
-                "p_value": float(lb_pvalue),
-                "min_p_value": float(min_p_value),
-                "max_statistic": float(max_statistic),
-            }
+            return LjungBoxResult(
+                min_p_value=float(min_p_value),
+                max_statistic=float(max_statistic),
+                statistic=float(lb_stat),
+                p_value=float(lb_pvalue),
+                dataframe=None,
+            )
 
     @staticmethod
     def recommend_method(
@@ -432,7 +438,7 @@ class AutocorrelationDetector:
         try:
             # Basic autocorrelation analysis
             acf_results = AutocorrelationDetector.detect_autocorrelation(data, financial_mode=financial_mode)
-            first_order_acf = abs(acf_results["first_order_acf"])
+            first_order_acf = abs(acf_results.first_order_acf)
 
             # Enhanced lag testing for financial data
             if financial_mode:
@@ -442,17 +448,17 @@ class AutocorrelationDetector:
 
             # Ljung-Box test
             lb_results = AutocorrelationDetector.ljung_box_test(data, max_lag=max_lag_test)
-            lb_p_value = lb_results["min_p_value"]
+            lb_p_value = lb_results.min_p_value
 
             # Financial-specific analysis
             if financial_mode:
                 # Test for ARCH effects
                 arch_results = AutocorrelationDetector.detect_arch_effects(data)
-                has_arch = arch_results["has_arch_effects"]
+                has_arch = arch_results.has_arch_effects
 
                 # Test for leverage effects
                 leverage_results = AutocorrelationDetector.detect_leverage_effects(data)
-                has_leverage = leverage_results["has_leverage_effects"]
+                has_leverage = leverage_results.has_leverage_effects
 
                 # Enhanced decision logic for financial data
                 if has_arch and has_leverage:
@@ -471,61 +477,71 @@ class AutocorrelationDetector:
                 else:
                     return "block"
 
-        except Exception:
-            # If any test fails, default to block (more conservative)
+        except (ValueError, np.linalg.LinAlgError):
+            # Intended fallback: a diagnostic that cannot run on this series (statsmodels rejects the
+            # lag count or sample with ValueError, or an SVD fails to converge) defaults to the
+            # conservative dependence-preserving "block" method. Any other error propagates.
             return "block"
 
     @staticmethod
-    def financial_comprehensive_analysis(data: np.ndarray, regimes: Optional[np.ndarray] = None) -> Dict[str, Any]:
+    def financial_comprehensive_analysis(
+        data: np.ndarray, regimes: Optional[np.ndarray] = None
+    ) -> FinancialComprehensiveAnalysis:
         """
         Comprehensive financial time series analysis with all enhanced features.
 
         Args:
-            data: Time series data (returns)
+            data: Time series data (returns), at least 10 observations
             regimes: Optional regime labels for regime-dependent analysis
 
         Returns:
-            Dictionary with comprehensive financial analysis
+            FinancialComprehensiveAnalysis with every diagnostic and the derived risk indicators
+
+        Raises:
+            ValueError: If fewer than 10 observations are given.
         """
         if len(data) < 10:
-            return {"error": "Insufficient data for comprehensive analysis"}
-
-        results = {}
+            raise ValueError(f"Comprehensive financial analysis requires minimum 10 observations, got {len(data)}.")
 
         # Enhanced autocorrelation analysis
         autocorr_results = AutocorrelationDetector.detect_autocorrelation(data, financial_mode=True)
-        results["autocorrelation"] = autocorr_results
 
         # ARCH/GARCH effects
         arch_results = AutocorrelationDetector.detect_arch_effects(data)
-        results["arch_effects"] = arch_results
 
         # Leverage effects
         leverage_results = AutocorrelationDetector.detect_leverage_effects(data)
-        results["leverage_effects"] = leverage_results
 
         # Enhanced method recommendation
         recommended_method = AutocorrelationDetector.recommend_method(data, financial_mode=True)
-        results["recommended_bootstrap_method"] = recommended_method
 
         # Regime-dependent analysis if regimes provided
+        regime_analysis: Optional[RegimeDependenceResult] = None
         if regimes is not None and len(np.unique(regimes)) > 1:
             regime_analysis = AutocorrelationDetector._analyze_regime_dependence(data, regimes)
-            results["regime_dependence"] = regime_analysis
 
         # Financial risk indicators
-        results["risk_indicators"] = {
-            "volatility_clustering": arch_results["has_arch_effects"],
-            "asymmetric_volatility": leverage_results["has_leverage_effects"],
-            "temporal_dependence": autocorr_results["num_significant_lags"] > 2,
-            "market_pattern": autocorr_results.get("market_pattern", "unknown"),
-            "bootstrap_complexity": recommended_method,
-        }
+        financial = autocorr_results.financial
+        market_pattern = financial.market_pattern if financial is not None and financial.market_pattern else "unknown"
+        risk_indicators = FinancialRiskIndicators(
+            volatility_clustering=arch_results.has_arch_effects,
+            asymmetric_volatility=leverage_results.has_leverage_effects,
+            temporal_dependence=autocorr_results.num_significant_lags > 2,
+            market_pattern=market_pattern,
+            bootstrap_complexity=recommended_method,
+        )
 
-        return results
+        return FinancialComprehensiveAnalysis(
+            autocorrelation=autocorr_results,
+            arch_effects=arch_results,
+            leverage_effects=leverage_results,
+            recommended_bootstrap_method=recommended_method,
+            regime_dependence=regime_analysis,
+            risk_indicators=risk_indicators,
+        )
 
     @staticmethod
-    def _analyze_regime_dependence(data: np.ndarray, regimes: np.ndarray) -> Dict[str, Any]:
+    def _analyze_regime_dependence(data: np.ndarray, regimes: np.ndarray) -> RegimeDependenceResult:
         """
         Analyze if autocorrelation structure varies across market regimes.
 
@@ -534,10 +550,10 @@ class AutocorrelationDetector:
             regimes: Regime labels
 
         Returns:
-            Dictionary with regime-dependent autocorrelation analysis
+            RegimeDependenceResult with per-regime autocorrelation and the heterogeneity measure
         """
         unique_regimes = np.unique(regimes)
-        regime_autocorr = {}
+        regime_autocorr: Dict[str, RegimeAutocorrelation] = {}
 
         for regime in unique_regimes:
             regime_mask = regimes == regime
@@ -545,24 +561,26 @@ class AutocorrelationDetector:
 
             if len(regime_data) > 10:  # Minimum data for analysis
                 autocorr_result = AutocorrelationDetector.detect_autocorrelation(regime_data)
-                regime_autocorr[f"regime_{regime}"] = {
-                    "first_order_acf": autocorr_result["first_order_acf"],
-                    "significant_lags": autocorr_result["num_significant_lags"],
-                    "sample_size": len(regime_data),
-                }
+                regime_autocorr[f"regime_{regime}"] = RegimeAutocorrelation(
+                    first_order_acf=autocorr_result.first_order_acf,
+                    significant_lags=autocorr_result.num_significant_lags,
+                    sample_size=len(regime_data),
+                )
 
         # Test for heterogeneity across regimes
         if len(regime_autocorr) >= 2:
-            acf_values = [r["first_order_acf"] for r in regime_autocorr.values()]
+            acf_values = [r.first_order_acf for r in regime_autocorr.values()]
             heterogeneity_measure = np.std(acf_values)
 
-            return {
-                "regime_autocorrelations": regime_autocorr,
-                "heterogeneity_measure": float(heterogeneity_measure),
-                "is_regime_dependent": heterogeneity_measure > 0.05,
-            }
+            return RegimeDependenceResult(
+                regime_autocorrelations=regime_autocorr,
+                heterogeneity_measure=float(heterogeneity_measure),
+                is_regime_dependent=bool(heterogeneity_measure > 0.05),
+            )
 
-        return {"regime_autocorrelations": regime_autocorr, "heterogeneity_measure": 0.0, "is_regime_dependent": False}
+        return RegimeDependenceResult(
+            regime_autocorrelations=regime_autocorr, heterogeneity_measure=0.0, is_regime_dependent=False
+        )
 
     @staticmethod
     def _flat_top_lag_window(x: float) -> float:
@@ -591,63 +609,59 @@ class AutocorrelationDetector:
         """
         n = len(data)
 
-        try:
-            threshold = c * np.sqrt(np.log10(n) / n)
-            # kn/m_max/fallback below are aligned to the `arch.bootstrap`
-            # reference implementation's `_single_optimal_block` (empirically
-            # cross-checked, Judgment Day P3 round 1, Judge A): kn uses
-            # `int(log10(n))`, not `ceil(sqrt(log10(n)))` — both formulas
-            # happen to agree at kn=5 across this module's typical n range,
-            # but the reference form is adopted verbatim to remove ambiguity.
-            k_n = max(5, int(np.log10(n)))
-            m_max = int(np.ceil(np.sqrt(n))) + k_n
-            max_lag_search = min(n - 1, m_max)
-            if max_lag_search < k_n + 1:
-                return n ** (1 / 3)
-
-            rho = acf(data, nlags=max_lag_search, fft=True)
-
-            m_hat = None
-            for m in range(1, max_lag_search - k_n + 1):
-                window = rho[m : m + k_n]
-                if np.all(np.abs(window) < threshold):
-                    m_hat = m
-                    break
-
-            if m_hat is not None:
-                block_bandwidth = min(2 * max(m_hat, 1), m_max)
-            else:
-                # Reference fallback (`arch.bootstrap.optimal_block_length` /
-                # `_single_optimal_block`): no consecutive insignificant run
-                # found within the search range -> use the FULL search
-                # bandwidth `m_max`, not the lag of peak correlation. The
-                # peak-correlation fallback this replaced systematically
-                # UNDERESTIMATED the true dependence horizon by 5-10x on
-                # series with a slow-decaying dependence structure (confirmed
-                # against the reference: AR(1) rho=0.97, n=400 gave 5.58 vs
-                # the reference's 30.60; a period-25 sinusoid gave 4.88 vs
-                # 52.0 clamped at b_max).
-                block_bandwidth = m_max
-
-            block_bandwidth = max(1, min(block_bandwidth, n - 1)) if n > 1 else 1
-
-            autocov = acovf(data, fft=True, nlag=block_bandwidth)
-
-            g_hat = 0.0
-            d_hat = float(autocov[0])
-            for k in range(1, block_bandwidth + 1):
-                weight = AutocorrelationDetector._flat_top_lag_window(k / block_bandwidth)
-                g_hat += 2.0 * weight * k * autocov[k]
-                d_hat += 2.0 * weight * autocov[k]
-
-            d_sb = 2.0 * (d_hat**2)
-            if d_sb <= 0 or g_hat == 0:
-                return n ** (1 / 3)
-
-            return ((2.0 * (g_hat**2)) / d_sb) ** (1 / 3) * n ** (1 / 3)
-
-        except Exception:
+        threshold = c * np.sqrt(np.log10(n) / n)
+        # kn/m_max/fallback below are aligned to the `arch.bootstrap`
+        # reference implementation's `_single_optimal_block` (empirically
+        # cross-checked, Judgment Day P3 round 1, Judge A): kn uses
+        # `int(log10(n))`, not `ceil(sqrt(log10(n)))` — both formulas
+        # happen to agree at kn=5 across this module's typical n range,
+        # but the reference form is adopted verbatim to remove ambiguity.
+        k_n = max(5, int(np.log10(n)))
+        m_max = int(np.ceil(np.sqrt(n))) + k_n
+        max_lag_search = min(n - 1, m_max)
+        if max_lag_search < k_n + 1:
             return n ** (1 / 3)
+
+        rho = acf(data, nlags=max_lag_search, fft=True)
+
+        m_hat = None
+        for m in range(1, max_lag_search - k_n + 1):
+            window = rho[m : m + k_n]
+            if np.all(np.abs(window) < threshold):
+                m_hat = m
+                break
+
+        if m_hat is not None:
+            block_bandwidth = min(2 * max(m_hat, 1), m_max)
+        else:
+            # Reference fallback (`arch.bootstrap.optimal_block_length` /
+            # `_single_optimal_block`): no consecutive insignificant run
+            # found within the search range -> use the FULL search
+            # bandwidth `m_max`, not the lag of peak correlation. The
+            # peak-correlation fallback this replaced systematically
+            # UNDERESTIMATED the true dependence horizon by 5-10x on
+            # series with a slow-decaying dependence structure (confirmed
+            # against the reference: AR(1) rho=0.97, n=400 gave 5.58 vs
+            # the reference's 30.60; a period-25 sinusoid gave 4.88 vs
+            # 52.0 clamped at b_max).
+            block_bandwidth = m_max
+
+        block_bandwidth = max(1, min(block_bandwidth, n - 1)) if n > 1 else 1
+
+        autocov = acovf(data, fft=True, nlag=block_bandwidth)
+
+        g_hat = 0.0
+        d_hat = float(autocov[0])
+        for k in range(1, block_bandwidth + 1):
+            weight = AutocorrelationDetector._flat_top_lag_window(k / block_bandwidth)
+            g_hat += 2.0 * weight * k * autocov[k]
+            d_hat += 2.0 * weight * autocov[k]
+
+        d_sb = 2.0 * (d_hat**2)
+        if d_sb <= 0 or g_hat == 0:
+            return n ** (1 / 3)
+
+        return ((2.0 * (g_hat**2)) / d_sb) ** (1 / 3) * n ** (1 / 3)
 
     @staticmethod
     def _raw_block_length_estimate(data: np.ndarray, c: float = 2.0) -> float:
@@ -716,7 +730,7 @@ class AutocorrelationDetector:
         return max(2, int(np.ceil(raw)))
 
     @staticmethod
-    def analyze_series(data: np.ndarray) -> Dict[str, Any]:
+    def analyze_series(data: np.ndarray) -> SeriesAnalysis:
         """
         Comprehensive analysis of time series properties.
 
@@ -724,50 +738,67 @@ class AutocorrelationDetector:
             data: Time series data
 
         Returns:
-            Dictionary with comprehensive analysis results
+            SeriesAnalysis; only length, recommendation and `reason` are set below 3 observations
         """
         if len(data) < 3:
-            return {
-                "method_recommendation": "simple",
-                "reason": "Insufficient data for autocorrelation analysis",
-                "series_length": len(data),
-            }
-
-        results: Dict[str, Any] = {}
-
-        # Basic statistics
-        results["series_length"] = len(data)
-        results["mean"] = float(np.mean(data))
-        results["std"] = float(np.std(data, ddof=1))
+            return SeriesAnalysis(
+                series_length=len(data),
+                method_recommendation="simple",
+                reason="Insufficient data for autocorrelation analysis",
+                mean=None,
+                std=None,
+                first_order_acf=None,
+                num_significant_lags=None,
+                ljung_box_p_value=None,
+                ljung_box_statistic=None,
+                optimal_block_length=None,
+                adf_statistic=None,
+                adf_p_value=None,
+                is_stationary=None,
+            )
 
         # Autocorrelation analysis
         acf_results = AutocorrelationDetector.detect_autocorrelation(data)
-        results["first_order_acf"] = acf_results["first_order_acf"]
-        results["num_significant_lags"] = acf_results["num_significant_lags"]
 
         # Ljung-Box test
         lb_results = AutocorrelationDetector.ljung_box_test(data)
-        results["ljung_box_p_value"] = lb_results["p_value"]
-        results["ljung_box_statistic"] = lb_results["statistic"]
 
         # Method recommendation
         method = AutocorrelationDetector.recommend_method(data)
-        results["method_recommendation"] = method
 
         # Optimal block length (if block method recommended)
-        if method == "block":
-            results["optimal_block_length"] = AutocorrelationDetector.optimal_block_length(data)
+        block_length = AutocorrelationDetector.optimal_block_length(data) if method == "block" else None
 
         # Stationarity test (ADF)
+        adf_statistic: Optional[float] = None
+        adf_p_value: Optional[float] = None
+        is_stationary: Optional[bool] = None
         try:
             adf_result = adfuller(data, autolag="AIC")
-            results["adf_statistic"] = float(adf_result[0])
-            results["adf_p_value"] = float(adf_result[1])
-            results["is_stationary"] = adf_result[1] < 0.05
-        except Exception:
-            results["is_stationary"] = None
+            adf_statistic = float(adf_result[0])
+            adf_p_value = float(adf_result[1])
+            is_stationary = bool(adf_result[1] < 0.05)
+        except ValueError:
+            # Intended fallback: statsmodels raises ValueError when ADF is undefined for the series
+            # (constant input, or too few observations for the lag search). Stationarity stays None
+            # ("not testable"), never a guessed True/False.
+            pass
 
-        return results
+        return SeriesAnalysis(
+            series_length=len(data),
+            method_recommendation=method,
+            reason=None,
+            mean=float(np.mean(data)),
+            std=float(np.std(data, ddof=1)),
+            first_order_acf=acf_results.first_order_acf,
+            num_significant_lags=acf_results.num_significant_lags,
+            ljung_box_p_value=lb_results.p_value,
+            ljung_box_statistic=lb_results.statistic,
+            optimal_block_length=block_length,
+            adf_statistic=adf_statistic,
+            adf_p_value=adf_p_value,
+            is_stationary=is_stationary,
+        )
 
 
 class AutocorrTier(Enum):
@@ -1014,11 +1045,11 @@ class AutocorrelationGate:
         lag = AutocorrelationGate.prespecified_lag(n)
         lb = AutocorrelationDetector.ljung_box_test(data, max_lag=lag)
         # `ljung_box_test` reports the statistic and p-value AT `max_lag` under
-        # these keys; `min_p_value`/`max_statistic` are the selected-over-lags
+        # `statistic`/`p_value`; `min_p_value`/`max_statistic` are the selected-over-lags
         # pair the ladder used to decide on, and 4b.6b is exactly the removal of
         # that selection.
-        lb_p = lb["p_value"]
-        lb_stat = lb["statistic"]
+        lb_p = lb.p_value
+        lb_stat = lb.statistic
         is_significant = lb_p < significance_level
 
         if not is_significant:
