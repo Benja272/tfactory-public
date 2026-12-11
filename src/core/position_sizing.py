@@ -1215,9 +1215,12 @@ def create_empirical_distribution(
         EmpiricalDistributionResult containing clustering information
 
     Process:
-    1. Apply K-means clustering to log returns
+    1. Apply K-means clustering to log returns (the partition, its seed and its probabilities)
     2. Calculate empirical probabilities: P_i = n_i / n_total
-    3. Return cluster information for scenario generation
+    3. Centre each cluster on the ARITHMETIC mean of its trades' simple returns, as Vince's
+       scenarios are arithmetic P&L; the centre is stored in log space, log(1 + mean(exp(r) - 1)),
+       so that ``compute_joint_hpr`` (log in, simple inside) recovers that arithmetic mean exactly
+    4. Return cluster information for scenario generation
     """
     if len(log_returns_series) == 0:
         raise ValueError("Log returns series cannot be empty")
@@ -1246,7 +1249,8 @@ def create_empirical_distribution(
     # Apply K-means clustering
     kmeans = KMeans(n_clusters=n_clusters_used, random_state=random_state, n_init=10)
     cluster_labels = kmeans.fit_predict(X)
-    cluster_centers = kmeans.cluster_centers_.flatten()
+    simple_returns = np.expm1(log_returns_series)
+    cluster_centers = np.array([np.log1p(np.mean(simple_returns[cluster_labels == k])) for k in range(n_clusters_used)])
 
     # Calculate empirical probabilities
     unique_labels, counts = np.unique(cluster_labels, return_counts=True)
@@ -1455,7 +1459,9 @@ def _portfolio_ghpr_objective(
     )
     vince_result = vince_results[0]  # Extract single result
 
-    if use_car and vince_result.car < max_dd_threshold or not use_car and vince_result.max_dd < max_dd_threshold:
+    # Same constraint as _build_optimal_f_result: risk <= max_dd_threshold is feasible, above it is penalized.
+    risk = vince_result.car if use_car else vince_result.max_dd
+    if risk > max_dd_threshold:
         return 1e6
 
     # Return negative GHPR (for minimization)

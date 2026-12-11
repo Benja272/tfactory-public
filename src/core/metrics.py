@@ -60,7 +60,8 @@ def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float
         L = 1 - exp(-largest_log_loss)        (= -min(s), the biggest simple loss)
         HPR_i(f) = 1 + f * (s_i / L)
 
-        f = 1.0 is the library's unsized trade: HPR_i = 1 + s_i.
+        f = 1 is the book's full fraction: the biggest loss has HPR 0 (ruin), which raises. The
+        unsized trade (HPR_i = 1 + s_i) is f = L, not f = 1.
 
     Example:
         - log returns ln(1.10), ln(0.95), ln(1.02) -> simple 0.10, -0.05, 0.02
@@ -73,11 +74,8 @@ def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float
         raise ValueError("f must be between 0 and 1 (where f=1 means 100% capital)")
 
     simple_returns = np.expm1(log_returns_array)
-    if f == 1.0:
-        hpr = 1.0 + simple_returns
-    else:
-        largest_simple_loss = -np.expm1(-largest_log_loss)
-        hpr = 1.0 + f * (simple_returns / largest_simple_loss)
+    largest_simple_loss = -np.expm1(-largest_log_loss)
+    hpr = 1.0 + f * (simple_returns / largest_simple_loss)
     # Check for negative HPR values (capital goes to zero or negative)
     if np.any(hpr <= 0):
         raise ValueError("HPR values must be positive. Reduce f or check log returns data.")

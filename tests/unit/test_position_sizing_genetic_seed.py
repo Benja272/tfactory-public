@@ -58,11 +58,12 @@ class TestFBoundsBoundSearchOnly:
         recorder = _RawSolutionRecorder(position_sizing._optimize_f_genetic)
         monkeypatch.setattr(position_sizing, "_optimize_f_genetic", recorder)
 
-        result = _run(0)
+        # Seed 1: the feasible-side constraint (risk <= max_dd_threshold) leaves seed 0 off the bound.
+        result = _run(1)
         raw = recorder.raw
         final = np.asarray(result.optimal_f_vector)
 
-        assert raw.sum() > 1.0, "seed 0 must exercise the normalization branch"
+        assert raw.sum() > 1.0, "seed 1 must exercise the normalization branch"
         assert abs(final.sum() - 1.0) < 1e-12
         assert np.all(final > 0) and np.all(final <= 1.0)
         np.testing.assert_allclose(final, raw / raw.sum(), rtol=0, atol=1e-12)

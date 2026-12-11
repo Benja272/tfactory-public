@@ -154,7 +154,7 @@ class PositionSizingLayerConfig:
     # LSM optimization parameters
     min_trades_for_sizing: int = 30
     n_clusters: int = 10
-    max_dd_threshold: float = 0.15
+    max_dd_threshold: float = 0.15  # optimal f is feasible when CAR (use_car) or MaxDD <= this
     f_bounds: Tuple[float, float] = (0.01, 1.0)
 
     # Risk management
@@ -162,7 +162,9 @@ class PositionSizingLayerConfig:
     car_confidence: float = 0.95
     ruin_threshold: float = 0.5
 
-    # Performance metric (ROMAD_CAR = CAGR/CAR, preferred for position-sizing layer)
+    # Performance metric (ROMAD_CAR = CAGR/CAR, preferred for position-sizing layer). SHARPE_RATIO is not
+    # meaningful here: Sharpe is invariant to the linear Vince HPR scaling, so its sizing benefit is 0 by
+    # construction (docs/KNOWN_ISSUES.md).
     metric: MetricType = MetricType.ROMAD_CAR
 
     # Optimization method
