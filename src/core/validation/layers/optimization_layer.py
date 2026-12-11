@@ -192,7 +192,9 @@ class OptimizationLayer(BaseValidationLayer):
         """Trade count of the best-scoring parameter set (0 when the grid table has no counts)."""
         best_n_trades = 0
         if optimization_result.all_results is not None and "n_trades" in optimization_result.all_results.columns:
-            best_idx = optimization_result.all_results[optimization_result.objective_metric].idxmax()
+            best_idx = MetricType(optimization_result.objective_metric).best_index(
+                optimization_result.all_results[optimization_result.objective_metric]
+            )
             best_n_trades = int(optimization_result.all_results.loc[best_idx, "n_trades"])
         return best_n_trades
 

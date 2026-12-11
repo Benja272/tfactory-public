@@ -502,7 +502,9 @@ class PermutationLayer(BaseValidationLayer):
                 # Fallback: extract from all_results DataFrame
                 opt_result = layer1_result.optimization_result
                 if opt_result.all_results is not None and "n_trades" in opt_result.all_results.columns:
-                    best_idx = opt_result.all_results[opt_result.objective_metric].idxmax()
+                    best_idx = MetricType(opt_result.objective_metric).best_index(
+                        opt_result.all_results[opt_result.objective_metric]
+                    )
                     phase1_best_n_trades = int(opt_result.all_results.loc[best_idx, "n_trades"])
         return phase1_best_n_trades
 
@@ -597,7 +599,9 @@ class PermutationLayer(BaseValidationLayer):
             total_filtered_param_sets = sum(r.n_filtered_by_min_trades for r in optimization_results)
             total_param_sets_evaluated = sum(r.n_evaluations for r in optimization_results)
             iterations_fully_filtered = sum(
-                1 for r in optimization_results if r.optimization_success and r.best_metric_value == -np.inf
+                1
+                for r in optimization_results
+                if r.optimization_success and r.best_metric_value == config.metric.worst_value
             )
             validation_logger.log_progress(f"Optimization completed: {len(permuted_results)} results generated")
             validation_logger.log_progress(
@@ -639,7 +643,10 @@ class PermutationLayer(BaseValidationLayer):
         # Failed replicates (np.nan above) are excluded from n_valid and the
         # denominator, never counted as "better" — p_value can never be 0.0.
         resampling_result = resampling_p_value(
-            original_performance, permuted_results, Alternative.GREATER, n_attempted=len(permuted_results)
+            original_performance,
+            permuted_results,
+            Alternative.GREATER if config.metric.higher_is_better else Alternative.LESS,
+            n_attempted=len(permuted_results),
         )
         p_value = resampling_result.p_value
         validation_logger.log_operation(

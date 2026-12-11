@@ -814,10 +814,10 @@ class TestLowerIsBetterMetricGuard:
         raises before any p-value is produced rather than silently inverting
         the test.
         """
-        from src.core.validation.layers.wf_permutation_layer import LOWER_IS_BETTER_METRICS, WFPermutationLayer
+        from src.core.validation.layers.wf_permutation_layer import WFPermutationLayer
         from src.core.validation.results.wf_permutation_results import POOLED_STATISTIC
 
-        assert POOLED_STATISTIC not in LOWER_IS_BETTER_METRICS
+        assert POOLED_STATISTIC.higher_is_better
         with pytest.raises(ValueError, match="MAX_DRAWDOWN"):
             WFPermutationLayer._reject_lower_is_better(MetricType.MAX_DRAWDOWN, "POOLED_STATISTIC")
 

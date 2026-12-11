@@ -29,6 +29,15 @@ class MetricType(Enum):
         """False for the metrics where a SMALLER value is the better outcome (drawdown)."""
         return self is not MetricType.MAX_DRAWDOWN
 
+    @property
+    def worst_value(self) -> float:
+        """Sentinel ranking last under this metric (invalid or filtered parameter sets)."""
+        return -np.inf if self.higher_is_better else np.inf
+
+    def best_index(self, values: pd.Series):
+        """Index label of the best entry of ``values`` (NaN skipped) under this metric's direction."""
+        return values.idxmax() if self.higher_is_better else values.idxmin()
+
     def improvement(self, new: float, old: float) -> float:
         """Signed gain of ``new`` over ``old``: positive when ``new`` is the better value for this metric."""
         return new - old if self.higher_is_better else old - new

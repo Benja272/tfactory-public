@@ -185,7 +185,7 @@ class BaseOptimizer(ABC):
                 # optimization_success=False) so callers count it; it never aborts the rest.
                 failed_result = OptimizationResult(
                     best_params={},
-                    best_metric_value=-np.inf,
+                    best_metric_value=self.objective_metric.worst_value,
                     best_signals=None,
                     best_backtest_result=None,
                     best_strategy_returns=None,
@@ -467,23 +467,25 @@ class StrategyOptimizer(BaseOptimizer):
             # Replace NaN with -inf for consistency with no-trades case
             if np.isnan(metric_value):
                 if self.verbose:
-                    validation_logger.log_progress(f"DEBUG: NaN detected for {metric_type.value}, replacing with -inf")
+                    validation_logger.log_progress(
+                        f"DEBUG: NaN detected for {metric_type.value}, replacing with the worst value"
+                    )
                     validation_logger.log_progress(f"Trade returns: {trade_returns_array}")
                     validation_logger.log_progress(
                         f"Mean: {np.mean(trade_returns_array)}, Std: {np.std(trade_returns_array)}"
                     )
                     validation_logger.log_progress(f"Length: {len(trade_returns_array)}")
                 validation_logger.log_operation(
-                    f"NaN metric {metric_type.value} replaced with -inf for param set {param_index}"
+                    f"NaN metric {metric_type.value} replaced with its worst value for param set {param_index}"
                 )
-                metric_value = -np.inf
+                metric_value = metric_type.worst_value
             return metric_value
         except (ValueError, ZeroDivisionError, FloatingPointError) as e:
             # Intended: a parameter set whose metric is mathematically undefined (e.g. a
             # degenerate return stream) ranks last, like the no-trades case. Programming
             # errors (TypeError, AttributeError, ...) propagate.
             validation_logger.log_progress(f"Warning: Failed to calculate {metric_type.value}: {e}")
-            return -np.inf
+            return metric_type.worst_value
 
     def _non_permutation_metrics(
         self,
@@ -500,7 +502,7 @@ class StrategyOptimizer(BaseOptimizer):
         """
         n_trades = len(trade_returns_array)
         if n_trades < max(2, min_trades_for_metric):
-            base_metrics = {mt.value: -np.inf for mt in metrics_to_calculate}
+            base_metrics = {mt.value: mt.worst_value for mt in metrics_to_calculate}
             base_metrics["n_trades"] = n_trades
             return base_metrics, True
 
@@ -529,7 +531,7 @@ class StrategyOptimizer(BaseOptimizer):
         """Compute per-parameter-set metrics and track the best signals."""
         results = []
         best_signals = None
-        best_metric = -np.inf
+        best_metric = objective_metric.worst_value
         vince_idx = 0  # Index for vince_results
 
         # Statistics tracking
@@ -549,6 +551,7 @@ class StrategyOptimizer(BaseOptimizer):
                     "romad_car": -np.inf,
                     "total_return": -np.inf,
                     "sharpe_ratio": -np.inf,
+                    "max_drawdown": np.inf,
                     "n_trades": 0,
                 }
             elif use_permutations:
@@ -574,8 +577,8 @@ class StrategyOptimizer(BaseOptimizer):
             results.append({"params": params, **metrics_dict})
 
             # Track best result for caching
-            current_metric_value = metrics_dict.get(objective_metric.value, -np.inf)
-            if current_metric_value > best_metric:
+            current_metric_value = metrics_dict.get(objective_metric.value, objective_metric.worst_value)
+            if objective_metric.improvement(current_metric_value, best_metric) > 0:
                 best_metric = current_metric_value
                 # Extract the column as a Series for the best signals
                 best_signals = all_signals.iloc[:, i].copy()
@@ -633,7 +636,7 @@ class StrategyOptimizer(BaseOptimizer):
         deflated_sharpe = None
         min_btl = None
 
-        best_idx = int(results_df[objective_metric.value].idxmax())
+        best_idx = int(objective_metric.best_index(results_df[objective_metric.value]))
         best_trade_returns = all_trade_returns[best_idx]
         if len(best_trade_returns) >= 2 and n_results > 1:
             sr_hat_nonannualized = sharpe_ratio(best_trade_returns, annualize=False)
@@ -654,7 +657,7 @@ class StrategyOptimizer(BaseOptimizer):
 
     def _select_best_result(self, results_df: pd.DataFrame, objective_metric: MetricType) -> pd.Series:
         """Pick the row with the best objective value and debug-log it when verbose."""
-        best_result = results_df.loc[results_df[objective_metric.value].idxmax()]
+        best_result = results_df.loc[objective_metric.best_index(results_df[objective_metric.value])]
         if self.verbose:
             validation_logger.log_progress("DEBUG: Best result analysis:")
             validation_logger.log_progress(
@@ -697,7 +700,7 @@ class StrategyOptimizer(BaseOptimizer):
         """Failure result for a batch run that produced no rows."""
         return OptimizationResult(
             best_params={},
-            best_metric_value=-np.inf,
+            best_metric_value=objective_metric.worst_value,
             best_signals=None,
             best_backtest_result=None,
             best_strategy_returns=None,
@@ -730,7 +733,9 @@ class StrategyOptimizer(BaseOptimizer):
             n_evaluations=len(results_df),
             objective_metric=objective_metric.value,
             error=None,
-            all_results=results_df.sort_values(by=objective_metric.value, ascending=False).reset_index(drop=True),
+            all_results=results_df.sort_values(
+                by=objective_metric.value, ascending=not objective_metric.higher_is_better
+            ).reset_index(drop=True),
             timings=timings,
             n_filtered_by_min_trades=assembly.insufficient_trades_count,
             deflated_sharpe=deflated_sharpe,
@@ -904,7 +909,7 @@ class StrategyOptimizer(BaseOptimizer):
         if not param_combinations:
             return OptimizationResult(
                 best_params={},
-                best_metric_value=-np.inf,
+                best_metric_value=self.objective_metric.worst_value,
                 best_signals=None,
                 best_backtest_result=None,
                 best_strategy_returns=None,
@@ -988,7 +993,7 @@ class StrategyOptimizer(BaseOptimizer):
             successful = [r for r in results if r.optimization_success]
             finite_metrics = [r.best_metric_value for r in successful if np.isfinite(r.best_metric_value)]
             avg_metric = np.mean(finite_metrics) if finite_metrics else 0.0
-            max_metric = max(finite_metrics, default=0.0)
+            max_metric = (max if self.objective_metric.higher_is_better else min)(finite_metrics, default=0.0)
 
             # Aggregate timing from individual results
             timed_results = [r for r in results if r.timings is not None]
@@ -1066,7 +1071,7 @@ class StrategyOptimizer(BaseOptimizer):
         n_datasets = len(datasets)
         _failed = OptimizationResult(
             best_params={},
-            best_metric_value=-np.inf,
+            best_metric_value=self.objective_metric.worst_value,
             best_signals=None,
             best_backtest_result=None,
             best_strategy_returns=None,
@@ -1092,7 +1097,7 @@ class StrategyOptimizer(BaseOptimizer):
                     # optimization_success=False), never silently dropped.
                     results[idx] = OptimizationResult(
                         best_params={},
-                        best_metric_value=-np.inf,
+                        best_metric_value=self.objective_metric.worst_value,
                         best_signals=None,
                         best_backtest_result=None,
                         best_strategy_returns=None,
@@ -1108,7 +1113,11 @@ class StrategyOptimizer(BaseOptimizer):
 
         successful_count = sum(1 for r in results if r.optimization_success)
         successful_metrics = [r.best_metric_value for r in results if r.optimization_success]
-        best_metric = max(successful_metrics) if successful_metrics else float("-inf")
+        best_metric = (
+            (max if self.objective_metric.higher_is_better else min)(successful_metrics)
+            if successful_metrics
+            else self.objective_metric.worst_value
+        )
         validation_logger.log_progress(
             f"Parallel complete: {successful_count}/{n_datasets} successful, "
             f"best {self.objective_metric.value}={best_metric:.4f}"
@@ -1136,7 +1145,7 @@ class StrategyOptimizer(BaseOptimizer):
                 results.append(
                     OptimizationResult(
                         best_params={},
-                        best_metric_value=-np.inf,
+                        best_metric_value=self.objective_metric.worst_value,
                         best_signals=None,
                         best_backtest_result=None,
                         best_strategy_returns=None,
@@ -1150,7 +1159,11 @@ class StrategyOptimizer(BaseOptimizer):
 
         successful_count = sum(1 for r in results if r.optimization_success)
         successful_metrics = [r.best_metric_value for r in results if r.optimization_success]
-        best_metric = max(successful_metrics) if successful_metrics else float("-inf")
+        best_metric = (
+            (max if self.objective_metric.higher_is_better else min)(successful_metrics)
+            if successful_metrics
+            else self.objective_metric.worst_value
+        )
         validation_logger.log_progress(
             f"Sequential complete: {successful_count}/{n_datasets} successful, "
             f"best {self.objective_metric.value}={best_metric:.4f}"

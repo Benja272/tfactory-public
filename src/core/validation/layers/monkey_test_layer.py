@@ -150,10 +150,6 @@ path cannot be reintroduced without the DG11 assertions noticing."""
 
 _GRANULARITY_GENERATOR_ID = "monkey_segment_replacement"
 
-# Metrics where a LOWER value is better need the lower-tail alternative; using
-# GREATER for all of them would silently invert the test for drawdown.
-_LOWER_IS_BETTER_METRICS = frozenset({MetricType.MAX_DRAWDOWN})
-
 # RS4 assigns equity-curve / drawdown / time-under-water criteria the CALENDAR
 # series: a drawdown computed on in-market bars only would splice away the flat
 # stretches the drawdown actually ran through. Everything else here is a
@@ -182,7 +178,7 @@ plain dataclass shared with callers that never reach this layer."""
 
 def alternative_for_metric(metric: MetricType) -> Alternative:
     """Tail direction the criterion metric implies (DG1)."""
-    return Alternative.LESS if metric in _LOWER_IS_BETTER_METRICS else Alternative.GREATER
+    return Alternative.GREATER if metric.higher_is_better else Alternative.LESS
 
 
 def series_kind_for_metric(metric: MetricType) -> ReturnSeriesKind:

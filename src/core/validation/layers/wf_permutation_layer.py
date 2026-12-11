@@ -193,16 +193,15 @@ information at all. An exact `== 0` test would miss floating-point noise like
 1e-15, so the comparison is against this tolerance. Applied to the POOLED
 replicate series, for the same reason the attrition floor is."""
 
-LOWER_IS_BETTER_METRICS = frozenset({MetricType.MAX_DRAWDOWN})
-"""Metrics whose GOOD direction is down.
-
-The pooled test counts `null >= observed` (`Alternative.GREATER`), so one of
-these would invert it: the deepest-drawdown run would score the smallest
-p-value. `POOLED_STATISTIC` is fixed at TOTAL_RETURN and cannot be one of them
-(asserted at import), but `WFPermutationLayerConfig.metric` still selects the
-per-window descriptive panel, which is rendered as observed-versus-null with a
-signed effect size — a lower-is-better criterion inverts the READING of that
-panel exactly as it would have inverted the test."""
+# Lower-is-better metrics are those with `MetricType.higher_is_better` False.
+#
+# The pooled test counts `null >= observed` (`Alternative.GREATER`), so one of
+# these would invert it: the deepest-drawdown run would score the smallest
+# p-value. `POOLED_STATISTIC` is fixed at TOTAL_RETURN and cannot be one of them
+# (asserted at import), but `WFPermutationLayerConfig.metric` still selects the
+# per-window descriptive panel, which is rendered as observed-versus-null with a
+# signed effect size — a lower-is-better criterion inverts the READING of that
+# panel exactly as it would have inverted the test.
 
 UNREPRODUCIBLE_METRICS = {
     MetricType.ROMAD_CAR: (
@@ -239,7 +238,7 @@ def _allowed_metric_names() -> List[str]:
 
     Both refusals print this list, so neither can suggest a metric the other
     one rejects — the lower-is-better guard used to recommend ROMAD_CAR."""
-    return sorted(m.name for m in MetricType if m not in LOWER_IS_BETTER_METRICS and m not in UNREPRODUCIBLE_METRICS)
+    return sorted(m.name for m in MetricType if m.higher_is_better and m not in UNREPRODUCIBLE_METRICS)
 
 
 def derive_permutation_seed(random_state: int, period_idx: int, perm_idx: int) -> int:
@@ -966,7 +965,7 @@ class WFPermutationLayer(BaseValidationLayer):
         REVERSES, so the worst window in the family collects the smallest
         p-value. There is no honest number to report here, only a raise.
         """
-        if metric in LOWER_IS_BETTER_METRICS:
+        if not metric.higher_is_better:
             raise ValueError(
                 f"{field_name}={metric.name} is a lower-is-better metric, but the Layer 4 "
                 f"permutation test counts null >= observed (upper tail). Using it would "
