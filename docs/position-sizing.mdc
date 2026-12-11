@@ -110,7 +110,10 @@ def compute_weighted_ghpr(
     Where:
     - M = total scenario combinations
     - probₖ = joint empirical probability from K-means
-    - HPR(f₁, ..., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (return_iₖ / BL_i)
+    - HPR(f₁, ..., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (return_iₖ / BL_i), Vince's linear HPR on ARITHMETIC inputs:
+      return_iₖ = exp(log_return_iₖ) - 1 and BL_i = 1 - exp(-largest_log_loss_i) (biggest simple loss).
+      The code takes log returns and a positive largest LOG loss and converts both inside
+      (`compute_joint_hpr`, `compute_hpr`).
     - Each HPR raised to power of empirical probability
     
     Statistical Advantage:
