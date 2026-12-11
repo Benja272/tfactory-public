@@ -14,6 +14,7 @@ from scipy.stats import norm
 
 # Import result objects for type safety
 from src.core.position_sizing import (
+    compute_account_hprs,
     compute_joint_hpr,
     create_empirical_distribution,
     generate_scenario_combinations,
@@ -225,6 +226,7 @@ def max_drawdown(
     periods_per_year: Optional[int] = None,
     horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
+    random_state: Optional[int] = None,
 ) -> float:
     """
     Maximum drawdown of a log-return series, as a SIMPLE fraction (0 to 1).
@@ -258,6 +260,8 @@ def max_drawdown(
         horizon_bars: F7-c: number of bars the calibration window spans. See
             periods_per_year; pass both or neither.
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
+        random_state: Seed of the permutation paths (None leaves them unseeded). With the same
+            seed and sizing as ``find_optimal_f`` the value equals its ``constraint_value``.
 
     Returns:
         Maximum drawdown as a fraction (0 to 1)
@@ -292,6 +296,7 @@ def max_drawdown(
         initial_capital=1.0,
         is_log_returns=True,  # Log returns, not P&L
         ruin_threshold=ruin_threshold,
+        random_state=random_state,
     )
 
     # Return the confidence percentile of drawdown distribution
@@ -765,9 +770,9 @@ def compute_lsm_metrics(
     twr_value = time_weighted_return(log_returns_array, f, largest_log_loss)
     egm_value = geometric_mean(hpr_array)
 
-    # Use permutation-based max drawdown calculation
+    # Permutation-based max drawdown of the sized account (the HPR equity path of this f)
     max_dd_value = max_drawdown(
-        log_returns_array,
+        np.log(hpr_array),
         use_permutations=use_permutations,
         confidence=confidence,
         error=error,
@@ -815,6 +820,7 @@ def compute_portfolio_lsm_metrics(
     error: Optional[float] = None,
     periods_per_year: Optional[int] = None,
     horizon_bars: Optional[int] = None,
+    random_state: Optional[int] = None,
 ) -> PortfolioLSMMetricsResult:
     """
     LSM analysis for portfolio of trading systems using empirical distributions and log returns with permutation-based drawdown
@@ -835,6 +841,7 @@ def compute_portfolio_lsm_metrics(
             vince_drawdown_risk calls below.
         horizon_bars: F7-c: number of bars the calibration window spans. See
             periods_per_year; pass both or neither.
+        random_state: Seed of the drawdown/CAR permutation paths (None leaves them unseeded).
 
     Returns:
         PortfolioLSMMetricsResult with portfolio-level LSM metrics using permutation-based drawdown
@@ -859,8 +866,11 @@ def compute_portfolio_lsm_metrics(
     # Calculate weighted GHPR
     weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
 
-    # Calculate portfolio log returns for Vince analysis
-    portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
+    # Sized account per trade (HPR equity path of this f vector) for the drawdown/CAR analysis
+    account_hprs = compute_account_hprs(log_returns_matrix, f_vector, largest_log_loss_vector)
+    if np.any(account_hprs <= 0):
+        raise ValueError("HPR values must be positive. Reduce f or check log returns data.")
+    portfolio_log_returns = np.log(account_hprs)
 
     # Simulate portfolio equity curve
     equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, largest_log_loss_vector)
@@ -874,11 +884,12 @@ def compute_portfolio_lsm_metrics(
         periods_per_year=periods_per_year,
         horizon_bars=horizon_bars,
         ruin_threshold=ruin_threshold,
+        random_state=random_state,
     )
 
     if use_car:
         risk_metric, vince_rrr, ruin_risk = _portfolio_car_risk(
-            portfolio_log_returns, car_confidence, horizon_bars, periods_per_year, ruin_threshold
+            portfolio_log_returns, car_confidence, horizon_bars, periods_per_year, ruin_threshold, random_state
         )
         risk_metric_name = "car"
     else:
@@ -938,6 +949,7 @@ def _portfolio_car_risk(
     horizon_bars: Optional[int],
     periods_per_year: Optional[int],
     ruin_threshold: float,
+    random_state: Optional[int],
 ) -> Tuple[float, float, float]:
     """Return (CAR, guarded RRR, ruin risk) of the portfolio from the Vince drawdown engine."""
     [vince_result] = vince_drawdown_risk(
@@ -947,6 +959,7 @@ def _portfolio_car_risk(
         periods_per_year=periods_per_year,
         is_log_returns=True,  # Log returns, not P&L values
         ruin_threshold=ruin_threshold,
+        random_state=random_state,
     )
     risk_metric = vince_result.car  # Access as attribute, not dict key
     # WS.F7c-f2: same NaN->-inf guard as metrics.py:1038 / optimization.py:431 —

@@ -1342,6 +1342,30 @@ def compute_joint_hpr(
     return 1.0 + np.sum(f_vector * (simple_returns / largest_simple_losses))
 
 
+def compute_account_hprs(
+    log_returns_matrix: np.ndarray, f_vector: np.ndarray, largest_log_loss_vector: np.ndarray
+) -> np.ndarray:
+    """
+    Per-trade HPR of the sized account: Vince's joint HPR applied to every trade row.
+
+    This is the account the f vector actually trades, so every drawdown/risk check that evaluates
+    or constrains an f runs on ``log(compute_account_hprs(...))`` (Vince measures the risk of an f
+    on the equity curve built from that f's HPRs), never on ``f * log_return``.
+
+    Args:
+        log_returns_matrix: 2D array, rows = trades, columns = systems (log returns)
+        f_vector: Position size fractions for each system
+        largest_log_loss_vector: Largest loss of each system as a positive LOG magnitude
+
+    Returns:
+        1D array of account HPRs, one per trade row: 1 + sum_k f_k * s_tk / L_k with
+        s = exp(log_return) - 1 and L_k = 1 - exp(-largest_log_loss_k). Values <= 0 mean ruin.
+    """
+    simple_returns = np.expm1(log_returns_matrix)
+    largest_simple_losses = -np.expm1(-largest_log_loss_vector)
+    return 1.0 + (simple_returns / largest_simple_losses) @ f_vector
+
+
 def compute_empirical_ghpr(
     scenario_combinations: List[ScenarioCombination], f_vector: np.ndarray, largest_log_loss_vector: np.ndarray
 ) -> float:
@@ -1447,25 +1471,60 @@ def _portfolio_ghpr_objective(
     if ghpr <= 0:
         return 1e6  # Large penalty for ruin
 
-    # Validate risk constraints
-    # Use CAR constraint with portfolio log returns
-    portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
-    vince_results = vince_drawdown_risk(
-        [portfolio_log_returns],  # Wrap in list for new interface
-        quantile_level=car_confidence,
-        is_log_returns=True,  # Log returns, not P&L values
-        ruin_threshold=ruin_threshold,
-        random_state=random_state,  # Use consistent random state
-    )
-    vince_result = vince_results[0]  # Extract single result
-
     # Same constraint as _build_optimal_f_result: risk <= max_dd_threshold is feasible, above it is penalized.
-    risk = vince_result.car if use_car else vince_result.max_dd
+    risk = _portfolio_account_risk(
+        f_vector, largest_log_loss_vector, log_returns_matrix, car_confidence, ruin_threshold, random_state, use_car
+    )
     if risk > max_dd_threshold:
         return 1e6
 
     # Return negative GHPR (for minimization)
     return -(ghpr - 1.0)
+
+
+def _portfolio_account_risk(
+    f_vector: np.ndarray,
+    largest_log_loss_vector: np.ndarray,
+    log_returns_matrix: np.ndarray,
+    car_confidence: float,
+    ruin_threshold: float,
+    random_state: int,
+    use_car: bool,
+) -> float:
+    """CAR (``use_car``) or MaxDD of the sized account's HPR equity path; 1.0 when a trade ruins it.
+
+    Vince measures the risk of an f on the equity curve built from that f's HPRs, so the path is
+    ``log(compute_account_hprs(...))``, never ``f * log_return``.
+    """
+    account_hprs = compute_account_hprs(log_returns_matrix, f_vector, largest_log_loss_vector)
+    if np.any(account_hprs <= 0):
+        return 1.0
+    [vince_result] = vince_drawdown_risk(
+        [np.log(account_hprs)],
+        quantile_level=car_confidence,
+        is_log_returns=True,
+        ruin_threshold=ruin_threshold,
+        random_state=random_state,  # Same paths for every f, so the risk is continuous in f
+    )
+    return float(vince_result.car if use_car else vince_result.max_dd)
+
+
+# SLSQP meets an active inequality only to about 1e-6, so it targets max_dd_threshold minus this
+# margin; the f it returns then passes the exact check of constraint_satisfied and of the GA penalty.
+SLSQP_FEASIBILITY_MARGIN = 1e-5
+
+
+def _risk_headroom(f_vector: np.ndarray, max_dd_threshold: float, *risk_args) -> float:
+    """SLSQP inequality ``max_dd_threshold - risk(f) >= 0`` (less the solver margin): the objective's constraint."""
+    return max_dd_threshold - SLSQP_FEASIBILITY_MARGIN - _portfolio_account_risk(f_vector, *risk_args)
+
+
+def _negative_ghpr(
+    f_vector: np.ndarray, scenario_combinations: List[ScenarioCombination], largest_log_loss_vector: np.ndarray
+) -> float:
+    """SLSQP objective: -(GHPR - 1), with the same ruin penalty as _portfolio_ghpr_objective."""
+    ghpr = compute_empirical_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
+    return 1e6 if ghpr <= 0 else -(ghpr - 1.0)
 
 
 def _validate_optimal_f_arguments(n_clusters: int, f_bounds: Tuple[float, float]) -> None:
@@ -1576,23 +1635,51 @@ def _optimize_f_scipy(
     f_bounds: Tuple[float, float],
     objective_args: Tuple,
 ) -> Tuple[np.ndarray, bool]:
-    """Optimize the f vector with SciPy SLSQP."""
+    """Optimize the f vector with SciPy SLSQP.
+
+    The drawdown constraint is passed to SLSQP as an inequality on the sized account's risk (the
+    same feasible set the GA's penalty in _portfolio_ghpr_objective encodes): a flat penalty gives
+    SLSQP no gradient, so an infeasible start would never move.
+    """
     # Use scipy optimization
     validation_logger.log_progress("Using scipy optimization...")
+    (
+        scenario_combinations,
+        largest_log_loss_vector,
+        log_returns_matrix,
+        car_confidence,
+        ruin_threshold,
+        random_state,
+        use_car,
+        max_dd_threshold,
+    ) = objective_args
 
     # Initial guess
     x0 = np.ones(n_systems) / n_systems * 0.1
 
-    # Constraints: sum of f <= 1, each f >= 0
+    # Constraints: sum of f <= 1, risk of the sized account <= max_dd_threshold
     constraints = [
         {"type": "ineq", "fun": lambda x: 1.0 - np.sum(x)},  # sum <= 1
+        {
+            "type": "ineq",
+            "fun": _risk_headroom,
+            "args": (
+                max_dd_threshold,
+                largest_log_loss_vector,
+                log_returns_matrix,
+                car_confidence,
+                ruin_threshold,
+                random_state,
+                use_car,
+            ),
+        },
     ]
     bounds = [f_bounds for _ in range(n_systems)]
 
     result = minimize(
-        _portfolio_ghpr_objective,
+        _negative_ghpr,
         x0,
-        args=objective_args,
+        args=(scenario_combinations, largest_log_loss_vector),
         method="SLSQP",
         bounds=bounds,
         constraints=constraints,
@@ -1633,12 +1720,12 @@ def _build_optimal_f_result(
         final_ghpr = compute_empirical_ghpr(scenario_combinations, optimal_f_vector, largest_log_loss_vector)
         equity_curve = simulate_aggregate_equity(optimal_f_vector, scenario_combinations, largest_log_loss_vector)
 
-        # Final constraint validation
-        portfolio_log_returns = np.sum(
-            log_returns_matrix * optimal_f_vector, axis=1
-        )  # Weighted portfolio log returns per trade
+        # Final constraint validation on the sized account's HPR equity path (same as the objective)
+        account_hprs = compute_account_hprs(log_returns_matrix, optimal_f_vector, largest_log_loss_vector)
+        if np.any(account_hprs <= 0):
+            raise ValueError("The optimal f vector ruins the account: a trade has HPR <= 0")
         vince_results = vince_drawdown_risk(
-            [portfolio_log_returns],  # Wrap in list for new interface
+            [np.log(account_hprs)],
             quantile_level=car_confidence,
             is_log_returns=True,  # Log returns, not P&L values
             ruin_threshold=ruin_threshold,

@@ -18,7 +18,9 @@ from sklearn.cluster import KMeans
 from src.core.metrics import (
     compute_ghpr,
     compute_hpr,
+    compute_lsm_metrics,
     compute_weighted_ghpr,
+    max_drawdown,
     simulate_equity_curve,
     time_weighted_return,
 )
@@ -31,6 +33,7 @@ from src.core.position_sizing import (
     find_optimal_f,
     generate_scenario_combinations,
     simulate_aggregate_equity,
+    vince_drawdown_risk,
 )
 from src.core.result_types.position_sizing_results import ScenarioCombination
 from src.scripts.strategy_validation_analysis import calculate_lsm_metrics
@@ -163,12 +166,15 @@ class TestArithmeticClusterCentres:
         )
 
 
-# 2:1 coin toss over 40 trades; system B is system A shifted by one trade.
+# 2:1 coin toss over 40 trades; the rows pair every outcome of A with every outcome of B equally often.
 COIN_A = np.log(np.array([1.2, 0.9] * 20))
-COIN_B = np.log(np.array([0.9, 1.2] * 20))
+COIN_B = np.log(np.array([1.2, 1.2, 0.9, 0.9] * 10))
 # Two independent 2:1 coin tosses at equal f: maximize (1/4)[ln(1+4f) + 2 ln(1+f) + ln(1-2f)],
 # i.e. 32 f^2 + 10 f - 4 = 0 -> f = (sqrt(612) - 10) / 64.
 TWO_COIN_OPTIMAL_F = (np.sqrt(612.0) - 10.0) / 64.0
+# At the optimal f the sized account's 95%-quantile drawdown is about 0.982 (one system) and 0.993
+# (two systems): full optimal f is that risky. A 0.995 threshold leaves the optimum feasible.
+FEASIBLE_THRESHOLD = 0.995
 
 
 class TestDrawdownConstraint:
@@ -186,18 +192,18 @@ class TestDrawdownConstraint:
         result = find_optimal_f(
             COIN_A.reshape(-1, 1),
             n_clusters=2,
-            max_dd_threshold=0.95,
+            max_dd_threshold=FEASIBLE_THRESHOLD,
             use_car=False,
             optimization_method="scipy",
             random_state=42,
         )
         assert result.optimal_f_vector[0] == pytest.approx(0.25, abs=1e-3)
         assert result.constraint_satisfied
-        assert result.constraint_value <= 0.95
+        assert result.constraint_value <= FEASIBLE_THRESHOLD
 
     def test_scipy_and_genetic_agree_on_the_feasible_two_system_optimum(self):
         matrix = np.column_stack([COIN_A, COIN_B])
-        common = dict(n_clusters=2, max_dd_threshold=0.95, use_car=False, random_state=42)
+        common = dict(n_clusters=2, max_dd_threshold=FEASIBLE_THRESHOLD, use_car=False, random_state=42)
         scipy_result = find_optimal_f(matrix, optimization_method="scipy", **common)
         genetic_result = find_optimal_f(
             matrix,
@@ -238,3 +244,78 @@ class TestUnsizedLsmReport:
         result = calculate_lsm_metrics(backtest_result, sized)
         assert result.f_fraction == 0.025
         assert result.twr == pytest.approx(np.prod(1.0 + 0.5 * REPORT_SIMPLE), abs=1e-12)
+
+
+# Small 2:1 coin toss: +2% / -1%. Unconstrained optimum f = 0.25 (exposure f / L = 25x), where every
+# losing trade is HPR 0.75 on the sized account: two losses in a row already draw it down 43.75%,
+# while the f * r path barely moves (0.25 * 1% per loss).
+SMALL_COIN_A = np.log(np.array([1.02, 0.99] * 20))
+SMALL_COIN_B = np.log(np.array([1.02, 1.02, 0.99, 0.99] * 10))
+SMALL_LARGEST_LOG_LOSS = -np.log(0.99)
+HPR_PATH_THRESHOLD = 0.3
+
+
+def _hpr_path_max_dd(log_returns_matrix: np.ndarray, f_vector: np.ndarray) -> float:
+    """Max drawdown of the sized account, built independently from the book HPRs of each trade row."""
+    simple = np.expm1(log_returns_matrix)
+    largest_simple_loss = -np.min(simple, axis=0)
+    account_hprs = 1.0 + (simple / largest_simple_loss) @ f_vector
+    [result] = vince_drawdown_risk(
+        [np.log(account_hprs)], quantile_level=0.95, is_log_returns=True, ruin_threshold=0.5, random_state=42
+    )
+    return result.max_dd
+
+
+class TestHprPathDrawdownConstraint:
+    def test_fixture_unconstrained_optimum_breaches_the_threshold_only_on_the_hpr_path(self):
+        matrix = SMALL_COIN_A.reshape(-1, 1)
+        [scaled] = vince_drawdown_risk([0.25 * SMALL_COIN_A], quantile_level=0.95, random_state=42)
+        assert scaled.max_dd < 0.05
+        assert _hpr_path_max_dd(matrix, np.array([0.25])) > HPR_PATH_THRESHOLD
+
+    def test_scipy_returns_an_f_whose_sized_account_respects_the_threshold(self):
+        matrix = SMALL_COIN_A.reshape(-1, 1)
+        result = find_optimal_f(
+            matrix,
+            n_clusters=2,
+            max_dd_threshold=HPR_PATH_THRESHOLD,
+            use_car=False,
+            optimization_method="scipy",
+            random_state=42,
+        )
+        f = result.optimal_f_vector
+        hpr_dd = _hpr_path_max_dd(matrix, f)
+        assert result.constraint_value == pytest.approx(hpr_dd, abs=1e-12)
+        assert result.constraint_satisfied
+        assert hpr_dd <= HPR_PATH_THRESHOLD
+        # The constraint binds: the answer sits below the unconstrained 0.25, close to the boundary.
+        assert f[0] < 0.25
+        assert hpr_dd > HPR_PATH_THRESHOLD - 0.05
+
+    def test_scipy_and_genetic_agree_when_the_hpr_path_constraint_binds(self):
+        matrix = np.column_stack([SMALL_COIN_A, SMALL_COIN_B])
+        common = dict(n_clusters=2, max_dd_threshold=HPR_PATH_THRESHOLD, use_car=False, random_state=42)
+        scipy_result = find_optimal_f(matrix, optimization_method="scipy", **common)
+        genetic_result = find_optimal_f(
+            matrix,
+            optimization_method="genetic",
+            genetic_config=GeneticConfig(
+                num_generations=40, sol_per_pop=20, num_parents_mating=8, keep_parents=2, random_seed=0
+            ),
+            **common,
+        )
+        for result in (scipy_result, genetic_result):
+            assert result.constraint_satisfied
+            assert _hpr_path_max_dd(matrix, result.optimal_f_vector) <= HPR_PATH_THRESHOLD
+            assert np.all(result.optimal_f_vector < TWO_COIN_OPTIMAL_F)
+        np.testing.assert_allclose(
+            genetic_result.optimal_f_vector.sum(), scipy_result.optimal_f_vector.sum(), rtol=0, atol=0.006
+        )
+
+    def test_lsm_metrics_drawdown_is_the_sized_account_drawdown(self):
+        np.random.seed(0)
+        result = compute_lsm_metrics(SMALL_COIN_A, f=0.25, largest_log_loss=SMALL_LARGEST_LOG_LOSS)
+        np.random.seed(0)
+        expected = max_drawdown(np.log(compute_hpr(SMALL_COIN_A, 0.25, SMALL_LARGEST_LOG_LOSS)))
+        assert result.max_drawdown == pytest.approx(expected, abs=1e-12)
+        assert result.max_drawdown > HPR_PATH_THRESHOLD

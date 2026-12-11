@@ -154,7 +154,7 @@ class PositionSizingLayerConfig:
     # LSM optimization parameters
     min_trades_for_sizing: int = 30
     n_clusters: int = 10
-    max_dd_threshold: float = 0.15  # optimal f is feasible when CAR (use_car) or MaxDD <= this
+    max_dd_threshold: float = 0.15  # optimal f is feasible when the sized account's CAR (use_car) or MaxDD <= this
     f_bounds: Tuple[float, float] = (0.01, 1.0)
 
     # Risk management
