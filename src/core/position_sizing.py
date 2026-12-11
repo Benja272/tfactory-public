@@ -1315,20 +1315,27 @@ def compute_joint_hpr(
     f_vector: np.ndarray, scenario_log_returns: np.ndarray, largest_log_loss_vector: np.ndarray
 ) -> float:
     """
-    Compute joint HPR for a multi-system scenario using log returns
+    Compute Vince's joint HPR for a multi-system scenario.
+
+    Same input convention as ``metrics.compute_hpr``: scenario values and largest losses arrive
+    in LOG space and are converted to SIMPLE returns before the book's linear formula, which is
+    defined on arithmetic P&L (*The Mathematics of Money Management*, 1992).
 
     Args:
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         scenario_log_returns: Log return values for each system in this scenario
-        largest_log_loss_vector: Largest log loss magnitudes for each system
+        largest_log_loss_vector: Largest loss of each system as a positive LOG magnitude
 
     Returns:
         Joint HPR value for this scenario
 
     Formula:
-        HPR_joint = 1 + ∑ᵢ fᵢ × (log_return_i / largest_log_loss_i)
+        s_i = exp(log_return_i) - 1,  L_i = 1 - exp(-largest_log_loss_i)  (biggest simple loss)
+        HPR_joint = 1 + ∑ᵢ fᵢ × (s_i / L_i)
     """
-    return 1.0 + np.sum(f_vector * (scenario_log_returns / largest_log_loss_vector))
+    simple_returns = np.expm1(scenario_log_returns)
+    largest_simple_losses = -np.expm1(-largest_log_loss_vector)
+    return 1.0 + np.sum(f_vector * (simple_returns / largest_simple_losses))
 
 
 def compute_empirical_ghpr(
@@ -1340,20 +1347,20 @@ def compute_empirical_ghpr(
     Args:
         scenario_combinations: List of ScenarioCombination objects with joint probabilities
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
-        largest_log_loss_vector: Largest log loss magnitudes for each system
+        largest_log_loss_vector: Largest loss of each system as a positive log magnitude
 
     Returns:
         Empirical GHPR = ∏ₖ HPRₖ^probₖ
 
     Where:
-    - Each HPR is calculated from log returns
+    - Each HPR is the book HPR of the scenario (log inputs converted to simple, see compute_joint_hpr)
     - Each HPR is raised to its empirical probability P_i
     - Joint probabilities come from K-means clustering
     """
     ghpr = 1.0
 
     for combo in scenario_combinations:
-        # Calculate joint HPR for this scenario using log returns
+        # Book HPR of this scenario (log inputs converted to simple inside)
         hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
 
         # Weight by empirical probability
@@ -1377,14 +1384,14 @@ def simulate_aggregate_equity(
     Args:
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
         scenario_combinations: List of ScenarioCombination objects with joint probabilities
-        largest_log_loss_vector: Largest log loss magnitudes for each system
+        largest_log_loss_vector: Largest loss of each system as a positive log magnitude
         initial_capital: Starting capital
 
     Returns:
         Simulated equity curve array
 
     Process:
-    1. For each scenario, calculate HPR using log returns
+    1. For each scenario, calculate the book HPR (log inputs converted to simple inside)
     2. Weight each scenario by its empirical probability
     3. Simulate equity progression over time
     """
@@ -1393,7 +1400,7 @@ def simulate_aggregate_equity(
     equity_curve[0] = initial_capital
 
     for i, combo in enumerate(scenario_combinations):
-        # Calculate HPR for this scenario using log returns
+        # Book HPR of this scenario (log inputs converted to simple inside)
         hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
 
         # Update equity (weighted by probability for realistic simulation)

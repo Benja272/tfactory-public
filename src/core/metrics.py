@@ -14,6 +14,7 @@ from scipy.stats import norm
 
 # Import result objects for type safety
 from src.core.position_sizing import (
+    compute_joint_hpr,
     create_empirical_distribution,
     generate_scenario_combinations,
     simulate_aggregate_equity,
@@ -38,34 +39,45 @@ EULER_MASCHERONI_GAMMA = 0.5772156649015329
 
 def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> np.ndarray:
     """
-    Compute Holding Period Return (HPR) for each trade using log returns
+    Compute Ralph Vince's Holding Period Return (HPR) for each trade.
+
+    Input convention (shared by every Vince HPR helper in ``metrics`` and ``position_sizing``):
+    trades and the largest loss are passed in LOG space, as everywhere else in the library, and
+    are converted to SIMPLE returns before the book formula is applied. Vince (*The Mathematics
+    of Money Management*, 1992) defines ``HPR = 1 + f * (-trade / biggest_loss)`` on ARITHMETIC
+    P&L, so the linear formula is kept and only its inputs are made arithmetic.
 
     Args:
-        log_returns_array: Array of trade log returns (e.g., 0.02 for 2% return)
-        f: Fraction of capital risked (0 < f ≤ 1, where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude (positive value)
+        log_returns_array: Array of trade log returns
+        f: Fraction of capital risked (0 < f <= 1)
+        largest_log_loss: Largest single-trade loss as a positive LOG magnitude (``-min(log_r)``)
 
     Returns:
         Array of HPR values
 
     Formula:
-        HPR_i(f) = 1 + f * (log_return_i / largest_log_loss)
+        s_i = exp(log_return_i) - 1
+        L = 1 - exp(-largest_log_loss)        (= -min(s), the biggest simple loss)
+        HPR_i(f) = 1 + f * (s_i / L)
+
+        f = 1.0 is the library's unsized trade: HPR_i = 1 + s_i.
 
     Example:
-        - log_return_i = 0.02 (2% gain)
-        - largest_log_loss = 0.05 (5% largest loss)
-        - f = 0.25 (25% of capital)
-        - HPR_i = 1 + 0.25 * (0.02 / 0.05) = 1 + 0.25 * 0.4 = 1.1
+        - log returns ln(1.10), ln(0.95), ln(1.02) -> simple 0.10, -0.05, 0.02
+        - largest_log_loss = -ln(0.95) -> L = 0.05
+        - f = 0.5 -> HPR = [2.0, 0.5, 1.2]
     """
     if largest_log_loss <= 0:
         raise ValueError("largest_log_loss must be positive")
     if f <= 0 or f > 1:
         raise ValueError("f must be between 0 and 1 (where f=1 means 100% capital)")
 
+    simple_returns = np.expm1(log_returns_array)
     if f == 1.0:
-        hpr = 1.0 + log_returns_array
+        hpr = 1.0 + simple_returns
     else:
-        hpr = 1.0 + f * (log_returns_array / largest_log_loss)
+        largest_simple_loss = -np.expm1(-largest_log_loss)
+        hpr = 1.0 + f * (simple_returns / largest_simple_loss)
     # Check for negative HPR values (capital goes to zero or negative)
     if np.any(hpr <= 0):
         raise ValueError("HPR values must be positive. Reduce f or check log returns data.")
@@ -105,12 +117,12 @@ def geometric_mean(returns: Union[pd.Series, ArrayLike]) -> float:
 
 def compute_ghpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
-    Compute traditional Geometric Holding Period Return (GHPR) using log returns
+    Compute traditional Geometric Holding Period Return (GHPR) of the book HPRs (see compute_hpr)
 
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude
+        largest_log_loss: Largest single-trade loss as a positive log magnitude
 
     Returns:
         GHPR value (equal weighting)
@@ -132,7 +144,7 @@ def compute_weighted_ghpr(
     Args:
         scenario_combinations: List of ScenarioCombination objects with joint probabilities
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
-        largest_log_loss_vector: Largest log loss magnitudes for each system
+        largest_log_loss_vector: Largest loss of each system as a positive log magnitude
 
     Returns:
         Weighted GHPR value
@@ -141,15 +153,15 @@ def compute_weighted_ghpr(
     - Each HPR is raised to the power of its empirical probability P_i
     - probₖ = ∏ᵢ P_i (joint probability from K-means clustering)
     - P_i = (trades in cluster i) / (total trades)
-    - scenario_values now contain log returns instead of dollar P&L
+    - scenario_values are log returns, converted to simple returns by compute_joint_hpr (book HPR)
 
     This replaces equal weighting with realistic empirical weighting
     """
     ghpr = 1.0
 
     for combo in scenario_combinations:
-        # Calculate HPR for this joint scenario using log returns
-        hpr = 1.0 + np.sum(f_vector * (combo.scenario_values / largest_log_loss_vector))
+        # Book HPR of this joint scenario (log inputs converted to simple inside)
+        hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
 
         # Each HPR raised to the power of its empirical probability
         if hpr > 0:
@@ -162,12 +174,12 @@ def compute_weighted_ghpr(
 
 def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
-    Compute Time-Weighted Return (TWR) using log returns
+    Compute Time-Weighted Return (TWR) of the book HPRs (see compute_hpr)
 
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude
+        largest_log_loss: Largest single-trade loss as a positive log magnitude
 
     Returns:
         TWR value
@@ -729,7 +741,7 @@ def compute_lsm_metrics(
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude (calculated if not provided)
+        largest_log_loss: Largest single-trade loss as a positive log magnitude (calculated if not provided)
         use_permutations: If True, use Monte Carlo permutations for max drawdown calculation
         confidence: Confidence level for permutation-based max drawdown
         error: Error margin for Monte Carlo simulation. Omitted resolves to the
@@ -957,7 +969,7 @@ def simulate_equity_curve(
     Args:
         log_returns_array: Array of trade log returns
         f: Position size fraction (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude
+        largest_log_loss: Largest single-trade loss as a positive log magnitude
         initial_capital: Starting capital
 
     Returns:

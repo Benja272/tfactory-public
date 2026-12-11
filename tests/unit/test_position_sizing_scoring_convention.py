@@ -24,8 +24,15 @@ from src.preprocessing import MetricType
 
 HORIZON_BARS = 60
 MIXED_TRADES = np.array([0.08, -0.05, 0.12, -0.03, 0.06, -0.07, 0.10])
-# Largest accumulated log loss is 0.10, so the sized exposure per unit log return is f / 0.10.
+# Largest accumulated log loss is 0.10, i.e. a biggest SIMPLE loss of 1 - exp(-0.10); the Vince HPR
+# scales each simple trade exp(r) - 1 by f / that loss.
 ACCUMULATED = [0.04, -0.10, 0.03, 0.05]
+LARGEST_SIMPLE_LOSS = 1.0 - np.exp(-0.10)
+
+
+def _sized_total(trades: np.ndarray, f: float) -> float:
+    """Compounded simple total of the book HPRs 1 + (f / L) * (exp(r) - 1)."""
+    return float(np.prod(1.0 + (f / LARGEST_SIMPLE_LOSS) * (np.exp(trades) - 1.0)) - 1.0)
 
 
 def _cached_opt() -> dict:
@@ -82,23 +89,27 @@ class TestLayerScoringConvention:
 
     def test_halving_exposure_on_a_winning_period_lowers_romad_by_the_hand_value(self, monkeypatch):
         trades = np.array([0.04, 0.06, 0.05])
-        # f = 0.05 over a largest loss of 0.10 -> exposure 0.5: HPRs 1.02, 1.03, 1.025.
+        # f = 0.05 over a biggest simple loss of 0.0951626 -> exposure 0.525417 on each simple trade:
+        # HPRs 1.021443, 1.032490, 1.026939, compounded total 0.083040.
         period = _evaluate_layer_period(
             monkeypatch, trades, _PeriodSizing(optimal_f=0.05, success=True, error=None), MetricType.ROMAD
         )
         assert period["unsized_performance"] == pytest.approx(np.exp(0.15) - 1.0, abs=1e-12)
-        assert period["sized_performance"] == pytest.approx(1.02 * 1.03 * 1.025 - 1.0, abs=1e-12)
+        assert period["sized_performance"] == pytest.approx(_sized_total(trades, 0.05), abs=1e-12)
+        assert period["sized_performance"] == pytest.approx(0.083040, abs=1e-6)
         assert period["sizing_benefit"] < 0.0
 
     def test_less_exposure_on_a_winning_period_is_not_scored_as_an_improvement(self, monkeypatch):
         trades = np.array([0.10, 0.10, 0.10])
-        # Exposure 0.95: sized 1.095**3 - 1 = 0.3129. The log total (0.30) would rank it above
-        # full exposure; the simple total (e**0.3 - 1 = 0.3499) correctly ranks it below.
+        # Exposure 0.095 / 0.0951626 = 0.998292 on each simple trade: sized total 0.349201, just
+        # below full exposure (e**0.3 - 1 = 0.349859). The log total (0.30) would rank them the
+        # other way round; the simple totals rank less exposure below full exposure.
         period = _evaluate_layer_period(
             monkeypatch, trades, _PeriodSizing(optimal_f=0.095, success=True, error=None), MetricType.ROMAD
         )
         assert period["unsized_performance"] == pytest.approx(np.exp(0.30) - 1.0, abs=1e-12)
-        assert period["sized_performance"] == pytest.approx(1.095**3 - 1.0, abs=1e-12)
+        assert period["sized_performance"] == pytest.approx(_sized_total(trades, 0.095), abs=1e-12)
+        assert period["sized_performance"] == pytest.approx(0.349201, abs=1e-6)
         assert period["sizing_benefit"] < 0.0
 
     def test_all_losing_period_scores_minus_one_on_both_sides(self, monkeypatch):
@@ -116,19 +127,20 @@ class TestLayerScoringConvention:
             monkeypatch, trades, _PeriodSizing(optimal_f=0.095, success=True, error=None), MetricType.TOTAL_RETURN
         )
         assert period["unsized_performance"] == pytest.approx(np.exp(0.30) - 1.0, abs=1e-12)
-        assert period["sizing_benefit"] == pytest.approx(1.095**3 - np.exp(0.30), abs=1e-12)
+        assert period["sizing_benefit"] == pytest.approx(_sized_total(trades, 0.095) + 1.0 - np.exp(0.30), abs=1e-12)
 
-    def test_sharpe_benefit_is_the_known_compute_hpr_linearization_residual(self, monkeypatch):
-        # Known limitation (docs/KNOWN_ISSUES.md): compute_hpr scales the LOG return, so the sized
-        # Sharpe is Sharpe(log_r) for any exposure while the unsized one is Sharpe(exp(log_r) - 1).
+    def test_sharpe_benefit_is_zero_because_sizing_scales_the_simple_trades(self, monkeypatch):
+        # compute_hpr scales the SIMPLE trade (Vince's arithmetic input), so the sized returns are
+        # (f / L) * (exp(log_r) - 1): a positive rescaling that leaves the scale-invariant Sharpe
+        # unchanged. The former log-linearization residual Sharpe(log_r) - Sharpe(simple) is gone.
         period = _evaluate_layer_period(
             monkeypatch, MIXED_TRADES, _PeriodSizing(optimal_f=0.05, success=True, error=None), MetricType.SHARPE_RATIO
         )
         simple = np.exp(MIXED_TRADES) - 1.0
         expected_unsized = np.mean(simple) / np.std(simple, ddof=1)
-        expected_sized = np.mean(MIXED_TRADES) / np.std(MIXED_TRADES, ddof=1)
         assert period["unsized_performance"] == pytest.approx(expected_unsized, abs=1e-12)
-        assert period["sizing_benefit"] == pytest.approx(expected_sized - expected_unsized, abs=1e-12)
+        assert period["sized_performance"] == pytest.approx(expected_unsized, abs=1e-12)
+        assert period["sizing_benefit"] == pytest.approx(0.0, abs=1e-12)
 
 
 class TestTesterCoreScoringConvention:
@@ -141,11 +153,11 @@ class TestTesterCoreScoringConvention:
         assert sized == unsized
 
     def test_halving_exposure_on_a_winning_period_lowers_romad_by_the_hand_value(self):
-        unsized, sized = _tester_scores(
-            np.array([0.04, 0.06, 0.05]), PeriodSizing(optimal_f=0.05, success=True, error=None)
-        )
+        trades = np.array([0.04, 0.06, 0.05])
+        unsized, sized = _tester_scores(trades, PeriodSizing(optimal_f=0.05, success=True, error=None))
         assert unsized == pytest.approx(np.exp(0.15) - 1.0, abs=1e-12)
-        assert sized == pytest.approx(1.02 * 1.03 * 1.025 - 1.0, abs=1e-12)
+        assert sized == pytest.approx(_sized_total(trades, 0.05), abs=1e-12)
+        assert sized == pytest.approx(0.083040, abs=1e-6)
 
     def test_less_exposure_on_a_winning_period_is_not_scored_as_an_improvement(self):
         unsized, sized = _tester_scores(
