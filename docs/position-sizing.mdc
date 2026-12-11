@@ -56,7 +56,9 @@ def create_empirical_distribution(
     
     Process:
     1. Apply K-means to identify similar return patterns
-    2. Calculate cluster centers (representative returns)
+    2. Calculate cluster centers (representative returns): K-means partitions the LOG returns,
+       each centre is the ARITHMETIC mean of its trades' simple returns (Vince's scenarios are
+       arithmetic P&L), stored as log(1 + mean) so the log-in HPR helpers recover it exactly
     3. Compute empirical probabilities P_i = n_i / n_total
     4. Validate clustering quality with silhouette analysis
     
