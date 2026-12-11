@@ -159,3 +159,61 @@ class TestTesterCoreScoringConvention:
         )
         assert unsized == pytest.approx(-1.0, abs=1e-12)
         assert sized == pytest.approx(-1.0, abs=1e-12)
+
+
+class TestSizingBenefitDirection:
+    """The sizing benefit is positive when sizing IMPROVES the metric, whichever direction improves it."""
+
+    @pytest.mark.parametrize(
+        "metric, higher",
+        [
+            (MetricType.ROMAD, True),
+            (MetricType.ROMAD_CAR, True),
+            (MetricType.SHARPE_RATIO, True),
+            (MetricType.TOTAL_RETURN, True),
+            (MetricType.MAX_DRAWDOWN, False),
+        ],
+    )
+    def test_metric_direction(self, metric, higher):
+        assert metric.higher_is_better is higher
+
+    # Exposure = f / 0.10 (largest accumulated log loss): f=0.05 halves it, f=0.20 doubles it.
+    def test_layer_sizing_that_reduces_drawdown_is_a_benefit(self, monkeypatch):
+        period = _evaluate_layer_period(
+            monkeypatch, MIXED_TRADES, _PeriodSizing(optimal_f=0.05, success=True, error=None), MetricType.MAX_DRAWDOWN
+        )
+        assert period["sized_performance"] < period["unsized_performance"]
+        assert period["sizing_benefit"] == pytest.approx(period["unsized_performance"] - period["sized_performance"])
+        assert period["sizing_benefit"] > 0.0
+
+    def test_layer_sizing_that_increases_drawdown_is_not_a_benefit(self, monkeypatch):
+        period = _evaluate_layer_period(
+            monkeypatch, MIXED_TRADES, _PeriodSizing(optimal_f=0.20, success=True, error=None), MetricType.MAX_DRAWDOWN
+        )
+        assert period["sized_performance"] > period["unsized_performance"]
+        assert period["sizing_benefit"] < 0.0
+
+    def test_layer_higher_is_better_benefit_is_still_sized_minus_unsized(self, monkeypatch):
+        period = _evaluate_layer_period(
+            monkeypatch, MIXED_TRADES, _PeriodSizing(optimal_f=0.20, success=True, error=None), MetricType.TOTAL_RETURN
+        )
+        assert period["sizing_benefit"] == pytest.approx(period["sized_performance"] - period["unsized_performance"])
+
+    @pytest.mark.parametrize("optimal_f, positive", [(0.05, True), (0.20, False)])
+    def test_tester_max_drawdown_benefit_sign(self, monkeypatch, optimal_f, positive):
+        tester = object.__new__(TesterCore)
+        tester.config = WalkForwardConfig(metric=MetricType.MAX_DRAWDOWN)
+        tester._optimization_cache = {1: _cached_opt()}
+        tester._trade_returns_cache = {0: list(ACCUMULATED), 1: list(MIXED_TRADES)}
+        tester._accumulated_returns = list(ACCUMULATED)
+        sizing = PeriodSizing(optimal_f=optimal_f, success=True, error=None)
+        monkeypatch.setattr(tester, "_size_period", MagicMock(return_value=sizing))
+        monkeypatch.setattr(
+            tester, "_cached_oos_backtest", MagicMock(return_value=SimpleNamespace(trade_returns=MIXED_TRADES))
+        )
+        results, evolution = [], []
+        tester._run_sizing_period(1, MagicMock(), results, evolution)
+        row = results[0]
+        assert (row["sized_performance"] < row["unsized_performance"]) is positive
+        assert row["sizing_benefit"] == pytest.approx(row["unsized_performance"] - row["sized_performance"])
+        assert (row["sizing_benefit"] > 0.0) is positive

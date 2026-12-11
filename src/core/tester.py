@@ -1841,7 +1841,7 @@ class TesterCore:
             "unsized_performance": unsized_performance,  # Pure returns (f=1, 100% capital)
             "sized_performance": sized_performance,  # With position sizing applied
             "sizing_benefit": (
-                sized_performance - unsized_performance
+                self.config.metric.improvement(sized_performance, unsized_performance)
                 if np.isfinite(sized_performance) and np.isfinite(unsized_performance)
                 else np.nan
             ),

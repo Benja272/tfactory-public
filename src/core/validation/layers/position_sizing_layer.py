@@ -42,7 +42,7 @@ from src.core.validation.base.layer_base import BaseValidationLayer
 from src.core.validation.layers.walk_forward_layer import pooled_panel_oos_bar_returns
 from src.core.validation.panel_windows import TRANSITION_BAR_EXCLUSION_REASON
 from src.logger_instance import validation_logger
-from src.preprocessing import MultiMarketOHLC
+from src.preprocessing import MetricType, MultiMarketOHLC
 from src.simulation.autocorr_detection import AutocorrelationDetector
 
 # 11.17: the path-risk diagnostic now carries P6's car_ci_lower/upper and
@@ -593,7 +593,13 @@ class PositionSizingLayer(BaseValidationLayer):
         )
 
         enhanced_period = self._build_enhanced_period(
-            period_idx, cached_opt, accumulated_up_to_period, sizing, unsized_performance, sized_performance
+            period_idx,
+            cached_opt,
+            accumulated_up_to_period,
+            sizing,
+            unsized_performance,
+            sized_performance,
+            config.metric,
         )
         evolution_entry = {
             "period": period_idx + 1,
@@ -743,6 +749,7 @@ class PositionSizingLayer(BaseValidationLayer):
         sizing: _PeriodSizing,
         unsized_performance: float,
         sized_performance: float,
+        metric: MetricType,
     ) -> Dict:
         """Per-period result row: cached optimization fields plus the dual (unsized/sized) performance."""
         return {
@@ -765,7 +772,7 @@ class PositionSizingLayer(BaseValidationLayer):
             "unsized_performance": unsized_performance,  # Pure returns (f=1, 100% capital)
             "sized_performance": sized_performance,  # With position sizing applied
             "sizing_benefit": (
-                sized_performance - unsized_performance
+                metric.improvement(sized_performance, unsized_performance)
                 if np.isfinite(sized_performance) and np.isfinite(unsized_performance)
                 else np.nan
             ),

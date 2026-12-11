@@ -24,6 +24,15 @@ class MetricType(Enum):
     TOTAL_RETURN = "total_return"  # Total return (fast calculation)
     MAX_DRAWDOWN = "max_drawdown"  # Maximum Drawdown (requires drawdown calculation)
 
+    @property
+    def higher_is_better(self) -> bool:
+        """False for the metrics where a SMALLER value is the better outcome (drawdown)."""
+        return self is not MetricType.MAX_DRAWDOWN
+
+    def improvement(self, new: float, old: float) -> float:
+        """Signed gain of ``new`` over ``old``: positive when ``new`` is the better value for this metric."""
+        return new - old if self.higher_is_better else old - new
+
 
 @dataclass(frozen=True, eq=False)
 class RelativeMovements:
