@@ -1749,10 +1749,13 @@ class TesterCore:
         """Score the OOS trades unsized (f=1) and sized with the period optimal f; returns (unsized, sized)."""
         optimal_f = sizing.optimal_f
         position_sizing_success = sizing.success
-        # Calculate unsized performance (f=1, 100% capital)
+        # Calculate unsized performance (f=1, 100% capital). Scored as SIMPLE returns exactly like
+        # the sized side, so the sizing benefit compares one convention and differs only by sizing.
         if oos_backtest.trade_returns is not None and len(oos_backtest.trade_returns) > 0:
             oos_trade_returns = oos_backtest.trade_returns
-            unsized_performance = calculate_performance_metrics(oos_trade_returns, self.config.metric, "log")
+            unsized_performance = calculate_performance_metrics(
+                np.exp(oos_trade_returns) - 1.0, self.config.metric, "simple"
+            )
         else:
             unsized_performance = np.nan
 
@@ -1777,9 +1780,6 @@ class TesterCore:
 
                 # Convert HPRs to simple returns for metric calculation
                 sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
-                # Mixed conventions vs the unsized score above: for ROMAD the numerator here is
-                # a compounded SIMPLE total return, there a LOG total return (the permutation
-                # drawdown denominator is a simple fraction in both).
                 sized_performance = calculate_performance_metrics(sized_simple_returns, self.config.metric, "simple")
 
                 validation_logger.log_progress(

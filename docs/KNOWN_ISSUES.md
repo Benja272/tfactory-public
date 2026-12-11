@@ -51,4 +51,5 @@ the reported sample std, or document the population-vs-sample choice explicitly.
   `calculate_romad_from_returns` divides by different drawdowns on its historical and permutation
   paths. Pinned by `tests/unit/test_drawdown_conventions.py`; unifying them is an owner decision
   because it changes ROMAD values.
+- Layer 5 / `TesterCore` sizing benefit: both sides are now scored as simple returns, but `compute_hpr` linearizes the trade (`HPR = 1 + (f/L)·log_r`, not `1 + (f/L)·(exp(log_r) - 1)`), so the sized side is understated by about `(f/L)·log_r²/2` per trade (a small bias against sizing for ROMAD and TOTAL_RETURN). For SHARPE_RATIO, which is scale-invariant, this residual is the whole benefit (`Sharpe(log_r) - Sharpe(exp(log_r) - 1)`); ROMAD_CAR and MAX_DRAWDOWN are unaffected (identical equity paths). Pinned by `tests/unit/test_position_sizing_scoring_convention.py`; changing `compute_hpr` is an owner decision.
 - `find_optimal_f`: `f_bounds` bounds the search, not the returned allocation; a raw f vector summing above 1.0 is divided by its sum, so returned f can fall below the lower bound (pinned by `tests/unit/test_position_sizing_genetic_seed.py`).

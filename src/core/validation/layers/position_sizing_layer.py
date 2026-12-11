@@ -569,12 +569,13 @@ class PositionSizingLayer(BaseValidationLayer):
 
         oos_trade_returns = self._get_oos_trade_returns(context, period_idx, cached_opt, oos_trade_returns_cache)
 
-        # Calculate unsized performance (f=1, 100% capital)
+        # Calculate unsized performance (f=1, 100% capital). Scored as SIMPLE returns exactly like
+        # the sized side, so the sizing benefit compares one convention and differs only by sizing.
         if len(oos_trade_returns) > 0:
             unsized_performance = calculate_performance_metrics(
-                oos_trade_returns,
+                np.exp(oos_trade_returns) - 1.0,
                 config.metric,
-                "log",
+                "simple",
                 horizon_bars=period_horizon_bars,
                 periods_per_year=365,
             )
@@ -717,9 +718,6 @@ class PositionSizingLayer(BaseValidationLayer):
 
                 # Convert HPRs to simple returns for metric calculation
                 sized_simple_returns = sized_hprs - 1.0  # HPR to simple returns: 1.05 -> 0.05
-                # Mixed conventions vs the unsized score above: for ROMAD the numerator here is
-                # a compounded SIMPLE total return, there a LOG total return (the permutation
-                # drawdown denominator is a simple fraction in both).
                 sized_performance = calculate_performance_metrics(
                     sized_simple_returns,
                     config.metric,
