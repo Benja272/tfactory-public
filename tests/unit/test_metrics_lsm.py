@@ -61,11 +61,11 @@ class TestLSMMathematicalCorrectness:
         f = self.f
         BL = self.BL
 
-        # Ralph Vince formula: HPR = 1 + f * (log_return / largest_log_loss)
+        # Ralph Vince formula on arithmetic inputs: HPR = 1 + f * (simple_return / biggest_simple_loss)
         computed_hpr = compute_hpr(pl_array, f, BL)
 
-        # Manual calculation for verification
-        expected_hpr = 1.0 + f * (pl_array / BL)
+        # Manual calculation for verification: log trades and the log loss converted to simple returns
+        expected_hpr = 1.0 + f * ((np.exp(pl_array) - 1.0) / (1.0 - np.exp(-BL)))
 
         # Test mathematical precision (1e-12 accuracy)
         np.testing.assert_array_almost_equal(

@@ -40,29 +40,26 @@ class TestGeneticSeedReproducibility:
         assert GeneticConfig(random_seed=7).random_seed == 7
 
 
-class _RawSolutionRecorder:
-    """Wraps the genetic optimizer and keeps the raw (pre-normalization) f vector."""
+# A raw GA solution summing above 1 with one element on the 0.01 floor. The GA itself no longer
+# produces one on this fixture: with the drawdown measured on the sized account (the HPR equity
+# path), every feasible f vector for these trades sums to about 0.04-0.11 (seeds 0-7), so the
+# normalization branch is driven with this fixed raw vector instead of a seed.
+RAW_ABOVE_ONE = np.array([0.01, 0.6, 0.5, 0.3])
 
-    def __init__(self, original):
-        self.original = original
-        self.raw = None
 
-    def __call__(self, *args, **kwargs):
-        solution, success = self.original(*args, **kwargs)
-        self.raw = np.array(solution)
-        return solution, success
+def _fixed_raw_solution(*args, **kwargs):
+    return RAW_ABOVE_ONE.copy(), True
 
 
 class TestFBoundsBoundSearchOnly:
     def test_sum_above_one_is_divided_by_sum(self, monkeypatch):
-        recorder = _RawSolutionRecorder(position_sizing._optimize_f_genetic)
-        monkeypatch.setattr(position_sizing, "_optimize_f_genetic", recorder)
+        monkeypatch.setattr(position_sizing, "_optimize_f_genetic", _fixed_raw_solution)
 
         result = _run(0)
-        raw = recorder.raw
+        raw = RAW_ABOVE_ONE
         final = np.asarray(result.optimal_f_vector)
 
-        assert raw.sum() > 1.0, "seed 0 must exercise the normalization branch"
+        assert raw.sum() > 1.0, "the raw vector must exercise the normalization branch"
         assert abs(final.sum() - 1.0) < 1e-12
         assert np.all(final > 0) and np.all(final <= 1.0)
         np.testing.assert_allclose(final, raw / raw.sum(), rtol=0, atol=1e-12)

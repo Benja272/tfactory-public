@@ -50,6 +50,7 @@ from src.core.result_types.tester_results import (
 )
 from src.core.return_series import ReturnSeriesKind
 from src.core.validation.layers.permutation_layer import MAX_INVALID_PERMUTATION_FRACTION
+from src.core.validation.layers.position_sizing_layer import is_sizing_improvement
 from src.logger_instance import validation_logger
 from src.preprocessing import MetricType, OHLCData
 from src.simulation import BenjaminiHochbergFDR, BootstrapEngine, MonteCarloEngine
@@ -1869,7 +1870,12 @@ class TesterCore:
         valid_benefits = [r["sizing_benefit"] for r in enhanced_oos_results if np.isfinite(r["sizing_benefit"])]
 
         periods_with_sizing = sum(1 for r in enhanced_oos_results if r["position_sizing_applied"])
-        periods_improved = sum(1 for b in valid_benefits if b > 0)
+        periods_improved = sum(
+            1
+            for r in enhanced_oos_results
+            if np.isfinite(r["sizing_benefit"])
+            and is_sizing_improvement(r["sizing_benefit"], r["sized_performance"], r["unsized_performance"])
+        )
 
         position_sizing_summary = {
             "total_periods": len(enhanced_oos_results),
@@ -1916,8 +1922,16 @@ class TesterCore:
         """Return the PASS/FAIL recommendation and its reason from the summary."""
         mean_benefit = position_sizing_summary["sizing_benefits"]["mean"]
         improvement_rate = position_sizing_summary["improvement_rate"]
+        benefit_scale = max(
+            abs(position_sizing_summary["sized_performance"]["mean"]),
+            abs(position_sizing_summary["unsized_performance"]["mean"]),
+        )
 
-        if np.isfinite(mean_benefit) and mean_benefit > 0 and improvement_rate > 0.5:
+        if (
+            np.isfinite(mean_benefit)
+            and is_sizing_improvement(mean_benefit, benefit_scale, 0.0)
+            and improvement_rate > 0.5
+        ):
             recommendation = "PASS"
             recommendation_reason = (
                 f"Positive mean benefit ({mean_benefit:.4f}) with {improvement_rate:.1%} improvement rate"

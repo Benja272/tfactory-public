@@ -16,7 +16,9 @@ class TestPortfolioLSMVinceRRRNaNGuard:
         rng = np.random.default_rng(0)
         # Two systems, enough trades for empirical clustering.
         log_returns_matrix = rng.normal(0.001, 0.02, size=(40, 2))
-        f_vector = np.array([1.0, 1.0])
+        # f = 1 per system is the book's ruin point (each worst trade alone has HPR 0), so the sized
+        # account must use fractions below it; the NaN guard does not depend on f.
+        f_vector = np.array([0.1, 0.1])
 
         result = compute_portfolio_lsm_metrics(
             log_returns_matrix,

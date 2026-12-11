@@ -56,7 +56,9 @@ def create_empirical_distribution(
     
     Process:
     1. Apply K-means to identify similar return patterns
-    2. Calculate cluster centers (representative returns)
+    2. Calculate cluster centers (representative returns): K-means partitions the LOG returns,
+       each centre is the ARITHMETIC mean of its trades' simple returns (Vince's scenarios are
+       arithmetic P&L), stored as log(1 + mean) so the log-in HPR helpers recover it exactly
     3. Compute empirical probabilities P_i = n_i / n_total
     4. Validate clustering quality with silhouette analysis
     
@@ -110,7 +112,10 @@ def compute_weighted_ghpr(
     Where:
     - M = total scenario combinations
     - probₖ = joint empirical probability from K-means
-    - HPR(f₁, ..., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (return_iₖ / BL_i)
+    - HPR(f₁, ..., fₙ)ₖ = 1 + ∑ᵢ fᵢ × (return_iₖ / BL_i), Vince's linear HPR on ARITHMETIC inputs:
+      return_iₖ = exp(log_return_iₖ) - 1 and BL_i = 1 - exp(-largest_log_loss_i) (biggest simple loss).
+      The code takes log returns and a positive largest LOG loss and converts both inside
+      (`compute_joint_hpr`, `compute_hpr`).
     - Each HPR raised to power of empirical probability
     
     Statistical Advantage:

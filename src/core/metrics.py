@@ -14,6 +14,8 @@ from scipy.stats import norm
 
 # Import result objects for type safety
 from src.core.position_sizing import (
+    compute_account_hprs,
+    compute_joint_hpr,
     create_empirical_distribution,
     generate_scenario_combinations,
     simulate_aggregate_equity,
@@ -38,34 +40,43 @@ EULER_MASCHERONI_GAMMA = 0.5772156649015329
 
 def compute_hpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> np.ndarray:
     """
-    Compute Holding Period Return (HPR) for each trade using log returns
+    Compute Ralph Vince's Holding Period Return (HPR) for each trade.
+
+    Input convention (shared by every Vince HPR helper in ``metrics`` and ``position_sizing``):
+    trades and the largest loss are passed in LOG space, as everywhere else in the library, and
+    are converted to SIMPLE returns before the book formula is applied. Vince (*The Mathematics
+    of Money Management*, 1992) defines ``HPR = 1 + f * (-trade / biggest_loss)`` on ARITHMETIC
+    P&L, so the linear formula is kept and only its inputs are made arithmetic.
 
     Args:
-        log_returns_array: Array of trade log returns (e.g., 0.02 for 2% return)
-        f: Fraction of capital risked (0 < f ≤ 1, where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude (positive value)
+        log_returns_array: Array of trade log returns
+        f: Fraction of capital risked (0 < f <= 1)
+        largest_log_loss: Largest single-trade loss as a positive LOG magnitude (``-min(log_r)``)
 
     Returns:
         Array of HPR values
 
     Formula:
-        HPR_i(f) = 1 + f * (log_return_i / largest_log_loss)
+        s_i = exp(log_return_i) - 1
+        L = 1 - exp(-largest_log_loss)        (= -min(s), the biggest simple loss)
+        HPR_i(f) = 1 + f * (s_i / L)
+
+        f = 1 is the book's full fraction: the biggest loss has HPR 0 (ruin), which raises. The
+        unsized trade (HPR_i = 1 + s_i) is f = L, not f = 1.
 
     Example:
-        - log_return_i = 0.02 (2% gain)
-        - largest_log_loss = 0.05 (5% largest loss)
-        - f = 0.25 (25% of capital)
-        - HPR_i = 1 + 0.25 * (0.02 / 0.05) = 1 + 0.25 * 0.4 = 1.1
+        - log returns ln(1.10), ln(0.95), ln(1.02) -> simple 0.10, -0.05, 0.02
+        - largest_log_loss = -ln(0.95) -> L = 0.05
+        - f = 0.5 -> HPR = [2.0, 0.5, 1.2]
     """
     if largest_log_loss <= 0:
         raise ValueError("largest_log_loss must be positive")
     if f <= 0 or f > 1:
         raise ValueError("f must be between 0 and 1 (where f=1 means 100% capital)")
 
-    if f == 1.0:
-        hpr = 1.0 + log_returns_array
-    else:
-        hpr = 1.0 + f * (log_returns_array / largest_log_loss)
+    simple_returns = np.expm1(log_returns_array)
+    largest_simple_loss = -np.expm1(-largest_log_loss)
+    hpr = 1.0 + f * (simple_returns / largest_simple_loss)
     # Check for negative HPR values (capital goes to zero or negative)
     if np.any(hpr <= 0):
         raise ValueError("HPR values must be positive. Reduce f or check log returns data.")
@@ -105,12 +116,12 @@ def geometric_mean(returns: Union[pd.Series, ArrayLike]) -> float:
 
 def compute_ghpr(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
-    Compute traditional Geometric Holding Period Return (GHPR) using log returns
+    Compute traditional Geometric Holding Period Return (GHPR) of the book HPRs (see compute_hpr)
 
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude
+        largest_log_loss: Largest single-trade loss as a positive log magnitude
 
     Returns:
         GHPR value (equal weighting)
@@ -132,7 +143,7 @@ def compute_weighted_ghpr(
     Args:
         scenario_combinations: List of ScenarioCombination objects with joint probabilities
         f_vector: Position size fractions for each system (where f=1 means 100% capital)
-        largest_log_loss_vector: Largest log loss magnitudes for each system
+        largest_log_loss_vector: Largest loss of each system as a positive log magnitude
 
     Returns:
         Weighted GHPR value
@@ -141,15 +152,15 @@ def compute_weighted_ghpr(
     - Each HPR is raised to the power of its empirical probability P_i
     - probₖ = ∏ᵢ P_i (joint probability from K-means clustering)
     - P_i = (trades in cluster i) / (total trades)
-    - scenario_values now contain log returns instead of dollar P&L
+    - scenario_values are log returns, converted to simple returns by compute_joint_hpr (book HPR)
 
     This replaces equal weighting with realistic empirical weighting
     """
     ghpr = 1.0
 
     for combo in scenario_combinations:
-        # Calculate HPR for this joint scenario using log returns
-        hpr = 1.0 + np.sum(f_vector * (combo.scenario_values / largest_log_loss_vector))
+        # Book HPR of this joint scenario (log inputs converted to simple inside)
+        hpr = compute_joint_hpr(f_vector, combo.scenario_values, largest_log_loss_vector)
 
         # Each HPR raised to the power of its empirical probability
         if hpr > 0:
@@ -162,12 +173,12 @@ def compute_weighted_ghpr(
 
 def time_weighted_return(log_returns_array: np.ndarray, f: float, largest_log_loss: float) -> float:
     """
-    Compute Time-Weighted Return (TWR) using log returns
+    Compute Time-Weighted Return (TWR) of the book HPRs (see compute_hpr)
 
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude
+        largest_log_loss: Largest single-trade loss as a positive log magnitude
 
     Returns:
         TWR value
@@ -215,6 +226,7 @@ def max_drawdown(
     periods_per_year: Optional[int] = None,
     horizon_bars: Optional[int] = None,
     ruin_threshold: float = 0.5,
+    random_state: Optional[int] = None,
 ) -> float:
     """
     Maximum drawdown of a log-return series, as a SIMPLE fraction (0 to 1).
@@ -248,6 +260,8 @@ def max_drawdown(
         horizon_bars: F7-c: number of bars the calibration window spans. See
             periods_per_year; pass both or neither.
         ruin_threshold: Ruin threshold for vince_drawdown_risk (not used for max drawdown)
+        random_state: Seed of the permutation paths (None leaves them unseeded). With the same
+            seed and sizing as ``find_optimal_f`` the value equals its ``constraint_value``.
 
     Returns:
         Maximum drawdown as a fraction (0 to 1)
@@ -282,6 +296,7 @@ def max_drawdown(
         initial_capital=1.0,
         is_log_returns=True,  # Log returns, not P&L
         ruin_threshold=ruin_threshold,
+        random_state=random_state,
     )
 
     # Return the confidence percentile of drawdown distribution
@@ -729,7 +744,7 @@ def compute_lsm_metrics(
     Args:
         log_returns_array: Array of trade log returns
         f: Fraction of capital risked (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude (calculated if not provided)
+        largest_log_loss: Largest single-trade loss as a positive log magnitude (calculated if not provided)
         use_permutations: If True, use Monte Carlo permutations for max drawdown calculation
         confidence: Confidence level for permutation-based max drawdown
         error: Error margin for Monte Carlo simulation. Omitted resolves to the
@@ -755,9 +770,9 @@ def compute_lsm_metrics(
     twr_value = time_weighted_return(log_returns_array, f, largest_log_loss)
     egm_value = geometric_mean(hpr_array)
 
-    # Use permutation-based max drawdown calculation
+    # Permutation-based max drawdown of the sized account (the HPR equity path of this f)
     max_dd_value = max_drawdown(
-        log_returns_array,
+        np.log(hpr_array),
         use_permutations=use_permutations,
         confidence=confidence,
         error=error,
@@ -805,6 +820,7 @@ def compute_portfolio_lsm_metrics(
     error: Optional[float] = None,
     periods_per_year: Optional[int] = None,
     horizon_bars: Optional[int] = None,
+    random_state: Optional[int] = None,
 ) -> PortfolioLSMMetricsResult:
     """
     LSM analysis for portfolio of trading systems using empirical distributions and log returns with permutation-based drawdown
@@ -825,6 +841,7 @@ def compute_portfolio_lsm_metrics(
             vince_drawdown_risk calls below.
         horizon_bars: F7-c: number of bars the calibration window spans. See
             periods_per_year; pass both or neither.
+        random_state: Seed of the drawdown/CAR permutation paths (None leaves them unseeded).
 
     Returns:
         PortfolioLSMMetricsResult with portfolio-level LSM metrics using permutation-based drawdown
@@ -849,8 +866,11 @@ def compute_portfolio_lsm_metrics(
     # Calculate weighted GHPR
     weighted_ghpr = compute_weighted_ghpr(scenario_combinations, f_vector, largest_log_loss_vector)
 
-    # Calculate portfolio log returns for Vince analysis
-    portfolio_log_returns = np.sum(log_returns_matrix * f_vector, axis=1)  # Weighted portfolio log returns per trade
+    # Sized account per trade (HPR equity path of this f vector) for the drawdown/CAR analysis
+    account_hprs = compute_account_hprs(log_returns_matrix, f_vector, largest_log_loss_vector)
+    if np.any(account_hprs <= 0):
+        raise ValueError("HPR values must be positive. Reduce f or check log returns data.")
+    portfolio_log_returns = np.log(account_hprs)
 
     # Simulate portfolio equity curve
     equity_curve = simulate_aggregate_equity(f_vector, scenario_combinations, largest_log_loss_vector)
@@ -864,11 +884,12 @@ def compute_portfolio_lsm_metrics(
         periods_per_year=periods_per_year,
         horizon_bars=horizon_bars,
         ruin_threshold=ruin_threshold,
+        random_state=random_state,
     )
 
     if use_car:
         risk_metric, vince_rrr, ruin_risk = _portfolio_car_risk(
-            portfolio_log_returns, car_confidence, horizon_bars, periods_per_year, ruin_threshold
+            portfolio_log_returns, car_confidence, horizon_bars, periods_per_year, ruin_threshold, random_state
         )
         risk_metric_name = "car"
     else:
@@ -928,6 +949,7 @@ def _portfolio_car_risk(
     horizon_bars: Optional[int],
     periods_per_year: Optional[int],
     ruin_threshold: float,
+    random_state: Optional[int],
 ) -> Tuple[float, float, float]:
     """Return (CAR, guarded RRR, ruin risk) of the portfolio from the Vince drawdown engine."""
     [vince_result] = vince_drawdown_risk(
@@ -937,6 +959,7 @@ def _portfolio_car_risk(
         periods_per_year=periods_per_year,
         is_log_returns=True,  # Log returns, not P&L values
         ruin_threshold=ruin_threshold,
+        random_state=random_state,
     )
     risk_metric = vince_result.car  # Access as attribute, not dict key
     # WS.F7c-f2: same NaN->-inf guard as metrics.py:1038 / optimization.py:431 —
@@ -957,7 +980,7 @@ def simulate_equity_curve(
     Args:
         log_returns_array: Array of trade log returns
         f: Position size fraction (where f=1 means 100% capital)
-        largest_log_loss: Largest single-trade log loss magnitude
+        largest_log_loss: Largest single-trade loss as a positive log magnitude
         initial_capital: Starting capital
 
     Returns:

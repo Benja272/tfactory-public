@@ -421,11 +421,14 @@ class TestWeightedGHPRCalculation:
 
         if strict_result.success and strict_result.constraint_satisfied:
             # If somehow satisfied, check that it's really satisfied
+            # Same permutation paths as find_optimal_f (random_state=42): the drawdown is a Monte-Carlo
+            # quantile, so only the same paths make the two numbers comparable to 1e-6.
             portfolio_metrics = compute_portfolio_lsm_metrics(
                 log_returns_matrix=self.log_returns_matrix,
                 f_vector=strict_result.optimal_f_vector,
                 n_clusters=2,
                 use_car=False,
+                random_state=42,
             )
 
             actual_dd = portfolio_metrics.max_drawdown
@@ -441,11 +444,13 @@ class TestWeightedGHPRCalculation:
         assert generous_result.success, "Should succeed with generous constraint"
         if generous_result.constraint_satisfied:
             # Verify the constraint is actually satisfied
+            # Same permutation paths as find_optimal_f (random_state=42), as for the strict case above.
             portfolio_metrics = compute_portfolio_lsm_metrics(
                 log_returns_matrix=self.log_returns_matrix,
                 f_vector=generous_result.optimal_f_vector,
                 n_clusters=2,
                 use_car=False,
+                random_state=42,
             )
 
             actual_dd = portfolio_metrics.max_drawdown
@@ -565,12 +570,22 @@ class TestMathematicalProperties:
         assert len(result.optimal_f_vector) == self.log_returns_matrix.shape[1], "f vector should be complete"
 
         # Calculate metrics with and without CAR
+        # Seeded paths: the max drawdown is a Monte-Carlo quantile, and on the sized account (HPR path)
+        # its sampling noise between two unseeded calls exceeds the 0.01 consistency check.
         metrics_no_car = compute_portfolio_lsm_metrics(
-            log_returns_matrix=self.log_returns_matrix, f_vector=result.optimal_f_vector, n_clusters=4, use_car=False
+            log_returns_matrix=self.log_returns_matrix,
+            f_vector=result.optimal_f_vector,
+            n_clusters=4,
+            use_car=False,
+            random_state=42,
         )
 
         metrics_with_car = compute_portfolio_lsm_metrics(
-            log_returns_matrix=self.log_returns_matrix, f_vector=result.optimal_f_vector, n_clusters=4, use_car=True
+            log_returns_matrix=self.log_returns_matrix,
+            f_vector=result.optimal_f_vector,
+            n_clusters=4,
+            use_car=True,
+            random_state=42,
         )
 
         # Both should have same basic structure

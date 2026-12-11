@@ -231,18 +231,23 @@ def calculate_lsm_metrics(backtest_result, comprehensive_results=None) -> Option
 
     trade_returns_array = np.array(backtest_result.trade_returns)
 
-    # Extract optimal f from validation results when position sizing ran; f=1.0 otherwise
-    optimal_f = 1.0
+    # Unsized: f equal to the biggest simple loss makes every Vince HPR the simple trade itself
+    # (f / L = 1). f = 1.0 is the book's ruin point and, from Layer 5, the "no sizing" default.
+    largest_log_loss = float(-np.min(trade_returns_array)) if np.min(trade_returns_array) < 0 else 1.0
+    optimal_f = float(-np.expm1(-largest_log_loss))
+    layer_f = None
     if (
         comprehensive_results
         and hasattr(comprehensive_results, "position_sizing_results")
         and comprehensive_results.position_sizing_results
         and hasattr(comprehensive_results.position_sizing_results, "final_optimal_f")
     ):
-        optimal_f = comprehensive_results.position_sizing_results.final_optimal_f
+        layer_f = comprehensive_results.position_sizing_results.final_optimal_f
+    if layer_f is not None and layer_f < 1.0:
+        optimal_f = layer_f
         print(f"      ✅ Using optimal f from validation: {optimal_f:.4f}")
     else:
-        print("      ⚠️ Using default f=1.0 (no position sizing from validation)")
+        print(f"      ⚠️ No position sizing from validation: unsized trades (f = largest loss = {optimal_f:.4f})")
 
     # A failing LSM computation propagates: a report without it would silently differ.
     return compute_lsm_metrics(trade_returns_array, f=optimal_f)
