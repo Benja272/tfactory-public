@@ -181,8 +181,27 @@ def _compute_m5_decomposition(
     """DG18/M5: ``total = trend + training_bias + skill``, verified against
     ``MCPT_TRN.CPP:357,371,385-394``. See ``permutation_results.py`` for the
     full derivation and the bar-vs-trade adaptation this records.
+
+    The decomposition is defined for a performance measure (higher is better), so for a
+    lower-is-better metric (MAX_DRAWDOWN) it is reported as not computed rather than as a
+    misleading trend/bias/skill split.
     """
     is_return_scale = config.metric is MetricType.TOTAL_RETURN
+
+    if not config.metric.higher_is_better:
+        return _M5DecompositionOutcome(
+            trend=float("nan"),
+            training_bias=float("nan"),
+            skill=float("nan"),
+            metric_is_return_scale=is_return_scale,
+            definition=(
+                f"Not computed: {config.metric.name} is a lower-is-better metric, and the trend/training_bias/skill "
+                "decomposition is defined for a performance measure (higher is better)."
+            ),
+            trend_per_return=float("nan"),
+            original_long_bars=0,
+            original_short_bars=0,
+        )
 
     if degenerate_null:
         return _M5DecompositionOutcome(
@@ -673,7 +692,9 @@ class PermutationLayer(BaseValidationLayer):
             # it is not computable when the null is degenerate.
             effect_size = float("nan")
         elif permuted_std > 0:
-            effect_size = float((original_performance - np.nanmean(permuted_results)) / permuted_std)
+            effect_size = float(
+                config.metric.improvement(original_performance, np.nanmean(permuted_results)) / permuted_std
+            )
         else:
             effect_size = 0.0
 
