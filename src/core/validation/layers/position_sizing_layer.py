@@ -53,6 +53,17 @@ from src.simulation.autocorr_detection import AutocorrelationDetector
 # PathRiskDiagnostic's field set, not a bump of position_sizing_sampling.
 register_algo_token("path_risk_diagnostic_fields", "v1")
 
+# A sizing benefit counts as an improvement only above this fraction of max(|sized|, |unsized|);
+# inside the band it is "no change". Sizing a scale-invariant metric (Sharpe) leaves sized and
+# unsized equal up to rounding (~1e-16 relative), and that noise must not PASS Layer 5.
+SIZING_BENEFIT_RTOL = 1e-9
+
+
+def is_sizing_improvement(benefit: float, sized: float, unsized: float) -> bool:
+    """True when ``benefit`` exceeds SIZING_BENEFIT_RTOL * max(|sized|, |unsized|)."""
+    return bool(benefit > SIZING_BENEFIT_RTOL * max(abs(sized), abs(unsized)))
+
+
 PANEL_CI_LEVEL = 0.95
 """Judgment Day round 1, Block 3.1: mirrors `vince_drawdown_risk`'s own
 `confidence` default (`position_sizing.py`'s `_resolve_levels`), which is what
@@ -397,7 +408,12 @@ class PositionSizingLayer(BaseValidationLayer):
         # Determine overall recommendation
         mean_benefit = position_sizing_summary_dict["sizing_benefits"]["mean"]
         recommendation, recommendation_reason = self._recommend(
-            mean_benefit, position_sizing_summary_dict["improvement_rate"]
+            mean_benefit,
+            position_sizing_summary_dict["improvement_rate"],
+            max(
+                abs(position_sizing_summary_dict["sized_performance"]["mean"]),
+                abs(position_sizing_summary_dict["unsized_performance"]["mean"]),
+            ),
         )
 
         validation_logger.log_progress(f"Position sizing validation complete: {recommendation}")
@@ -440,9 +456,17 @@ class PositionSizingLayer(BaseValidationLayer):
         return result
 
     @staticmethod
-    def _recommend(mean_benefit: float, improvement_rate: float) -> Tuple[str, str]:
-        """PASS/FAIL verdict and its reason from the mean sizing benefit and improvement rate."""
-        if np.isfinite(mean_benefit) and mean_benefit > 0 and improvement_rate > 0.5:
+    def _recommend(mean_benefit: float, improvement_rate: float, benefit_scale: float) -> Tuple[str, str]:
+        """PASS/FAIL verdict from the mean sizing benefit and improvement rate.
+
+        ``benefit_scale`` is max(|mean sized|, |mean unsized|): a mean benefit within
+        SIZING_BENEFIT_RTOL of it is no change, not a positive benefit.
+        """
+        if (
+            np.isfinite(mean_benefit)
+            and is_sizing_improvement(mean_benefit, benefit_scale, 0.0)
+            and improvement_rate > 0.5
+        ):
             return (
                 "PASS",
                 f"Positive mean benefit ({mean_benefit:.4f}) with {improvement_rate:.1%} improvement rate",
@@ -781,7 +805,12 @@ class PositionSizingLayer(BaseValidationLayer):
         valid_benefits = [r["sizing_benefit"] for r in enhanced_oos_results if np.isfinite(r["sizing_benefit"])]
 
         periods_with_sizing = sum(1 for r in enhanced_oos_results if r["position_sizing_applied"])
-        periods_improved = sum(1 for b in valid_benefits if b > 0)
+        periods_improved = sum(
+            1
+            for r in enhanced_oos_results
+            if np.isfinite(r["sizing_benefit"])
+            and is_sizing_improvement(r["sizing_benefit"], r["sized_performance"], r["unsized_performance"])
+        )
 
         return {
             "total_periods": len(enhanced_oos_results),
